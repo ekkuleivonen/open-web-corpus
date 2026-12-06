@@ -119,6 +119,13 @@ A member's signed statement that a capture, a page or a whole host should be rem
 - **It is not** a vote, and it is not a message to the admins. Nobody reviews it.
 - **Use instead of:** report, complaint, takedown request, removal request.
 
+## Format
+
+How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. Decided at capture, from the bytes where they prove it, otherwise from the media type.
+
+- **It is not** the media type. The two are recorded side by side, and differ when a server declares the wrong one.
+- **Use instead of:** detected type, sniffed type, actual type.
+
 ## Frontier
 
 For one site and one round, the pages found and not yet fetched: the bookkeepers' to-do list.
@@ -146,6 +153,13 @@ The first network, started by this project. A new installation asks to join it b
 
 - **It is not** the only network. Anyone can start another with the same program.
 - **Use instead of:** official network, default network, global network, mainnet.
+
+## Media type
+
+The type a server declares for a response, such as `text/html` or `application/json`. It is recorded, and helps decide the format, but never decides what is kept.
+
+- **It is not** the format, which is how the bytes were actually read.
+- **Use instead of:** content type, MIME type, declared type, announced type.
 
 ## Member
 
@@ -332,6 +346,13 @@ The rows of `hosts` for one site, published by its bookkeepers to the reliable p
 The part of a host name that anyone can register under, such as `com` or `co.uk`.
 
 - **Use instead of:** TLD, top-level domain, extension.
+
+## Text check
+
+The rule that decides whether a response is kept: its document must have no control bytes. It looks at the bytes, never at the media type.
+
+- **It is not** the format, which is decided only for documents that pass.
+- **Use instead of:** binary check, text detection.
 
 ## Vote
 

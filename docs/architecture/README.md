@@ -37,7 +37,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 3 | Crawl of address patterns, in rounds, with limits | [crawling](crawling.md) | Build | S1 |
 | 4 | Store: segments of capture records and text (rows from S2) | [storage](storage.md) | Build on Parquet | S1 |
 | 5 | Peer key and signing | [peers](peers.md) | Build | S1 |
-| 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
+| 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv`, any other text to `unparsed` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
 | 8 | Command line: SQL, requests, settings | [cli](cli.md) | Build | S2 |
 | 9 | Connection between peers, and `owc relay` able to carry bulk data; the connection mode chosen by benchmark | [networking](networking.md) | Build on libp2p | N1a |

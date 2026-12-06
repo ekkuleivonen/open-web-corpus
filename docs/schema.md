@@ -6,7 +6,7 @@ Everything a member can ask is asked in SQL against these tables. They are read-
 
 There are two groups:
 
-- **Corpus tables** hold what was captured from the web. The seven tables and their columns are decided.
+- **Corpus tables** hold what was captured from the web. The eight tables and their columns are decided.
 - **Network tables** hold the state of the network itself. Their columns are proposed, and the names are working names.
 
 Types are written plainly: text, integer, timestamp (always UTC), boolean, map, array.
@@ -17,12 +17,13 @@ Types are written plainly: text, integer, timestamp (always UTC), boolean, map, 
 hosts ──< pages ──1 captures ──< dom
                          │──< links
                          │──< json
-                         └──< csv
+                         │──< csv
+                         └──< unparsed
 ```
 
 - **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest complete capture.
-- **`dom`, `links`, `json` and `csv` hold what was inside each capture.** They are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
+- **`dom`, `links`, `json`, `csv` and `unparsed` hold what was inside each capture.** They are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
 
 So a question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -97,8 +98,8 @@ One row per fetch.
 | `is_complete` | boolean | True when the page came back whole and was read fully |
 | `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `too_large`, `not_text` or `refused` |
 | `has_body` | boolean | True when text was kept |
-| `media_type` | text | The type the server declared |
-| `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed` |
+| `media_type` | text | The media type the server declared |
+| `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type ([storage](architecture/storage.md)) |
 | `byte_length` | integer | Size of the text |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `round` | text | The round the fetch was part of |
@@ -175,6 +176,26 @@ One row per record in a CSV or TSV response. No header row is assumed and no typ
 | `row_index` | integer | Its place in the file |
 | `cells` | array of text | The record's cells |
 | `raw` | text | The record as written |
+
+### `unparsed`
+
+One row per kept capture that no parser reads: plain text, formats without a parser yet, and text sent with the wrong media type. Its `format` in `captures` is `unparsed`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `capture_id` | text | The capture the text came from |
+| `text` | text | The whole document, decoded into characters |
+
+The characters are decoded by a fixed rule: the byte order mark if there is one, otherwise the charset the server declared, otherwise UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule.
+
+```sql
+-- which media types end up unparsed, and how often
+SELECT media_type, count(*) AS n
+FROM captures
+WHERE format = 'unparsed'
+GROUP BY media_type
+ORDER BY n DESC;
+```
 
 ## Network tables
 
@@ -280,4 +301,4 @@ One row per removed capture and request that asked for it. Nothing else of a rem
 
 ## Not in the first version
 
-Helper functions: reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search. Until they exist, a page's text is read through `dom`, `json` and `csv`.
+Helper functions: reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search. Until they exist, a page's text is read through `dom`, `json`, `csv` and `unparsed`.

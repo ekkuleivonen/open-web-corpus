@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24]
+decisions: [8, 11, 12, 24, 29]
 ---
 
 # Storage
@@ -15,11 +15,22 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
 | Document | The text that came back: the response body after any compression is undone, and before any decoding of characters. Its fingerprint covers exactly those bytes. |
 | Note | A signed statement made later: a request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
-| Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV. Each row carries the version of the parser that made it. |
+| Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV, and `unparsed` for any other text. Each row carries the version of the parser that made it. |
 
 A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that observed it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. *(Proposed)* When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
 
-**Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. Whether it is text is decided by checking the bytes. For anything else, the capture is recorded with its type and size and the body is not kept. *(Decided)*
+**Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. The bytes decide, never the media type the server declared, because servers often declare the wrong one. A document is text if it has no control bytes (`0x00–0x08`, `0x0B`, `0x0E–0x1A`, `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard) anywhere in it. An empty document is text. For anything else, the capture is recorded with the error `not_text`, its media type and its size, and the body is not kept. No character decoding is needed for the check: UTF-8 and the older encodings never use those bytes for text. *(Decided)*
+
+**The format.** How a kept document is read is decided at capture, and recorded in `format` beside the media type. *(Decided)*
+
+1. A format proven from the bytes comes first. After an optional UTF-8 byte order mark and whitespace, a document that starts with one of the HTML patterns of the WHATWG MIME Sniffing Standard, such as `<!doctype html`, `<html` or `<!--`, is `html`, and one that starts with `<?xml` is `xml`. A document that parses whole as JSON, with an object or an array at the top, is `json`.
+2. A proven format beats the media type, except that a page declared as HTML that looks like XML stays `html`.
+3. Otherwise the media type decides, if it names a format the parsers read: `text/html` is `html`; `application/xml`, `text/xml` and any `…+xml` are `xml`; `text/csv` and `application/csv` are `csv`; `text/tab-separated-values` is `tsv`. JSON is used only when the bytes parse.
+4. Otherwise the format is `unparsed`, and the text goes into the `unparsed` table.
+
+This matters at capture and not only for the tables: the fetching peer finds links in what it reads as HTML or XML, so an HTML page sent as `text/plain` still has its links followed. What piles up in `unparsed` shows which parsers to add next. Since rows are rebuilt from the kept text, adding one needs no new fetching.
+
+Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV, TSV and other text sent with the wrong media type are read as `unparsed`.
 
 **Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is recorded with where it led. A site that answers with an error or a "prove you are human" page is captured exactly as served.
 

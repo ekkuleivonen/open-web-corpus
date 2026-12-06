@@ -44,12 +44,13 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [11. Parsing happens at capture](011-parsing-at-capture.md)
 - [12. When full, stop](012-when-full-stop.md)
+- [29. What counts as text, and how it is read](029-text-and-format.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 
 - [13. SQL in, results out](013-sql-in-results-out.md)
 - [19. No judgment of use](019-no-judgment-of-use.md)
-- [27. Seven corpus tables](027-seven-corpus-tables.md)
+- [27. Eight corpus tables](027-corpus-tables.md)
 
 **[flags](../architecture/flags.md)**: how content is removed
 
