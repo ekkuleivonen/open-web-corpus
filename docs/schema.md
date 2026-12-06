@@ -69,7 +69,7 @@ One row per address with at least one complete capture.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `url` | text | The address |
+| `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
 | `site` | text | Its registered domain |
 | `capture_id` | text | Its latest complete capture |
@@ -91,7 +91,7 @@ One row per fetch.
 | `site` | text | Its registered domain |
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
-| `requested_url` | text | The address as it was asked for |
+| `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
 | `final_url` | text | Where redirects led, if they did |
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
@@ -115,7 +115,7 @@ One row per link found in an HTML page or a sitemap.
 | `node_index` | integer | The `dom` node that is the link |
 | `raw_href` | text | The link as written in the page |
 | `anchor_text` | text | The link's text, up to 512 characters |
-| `target_url` | text | The address it points to, resolved |
+| `target_url` | text | The address it points to, resolved and in its normal form. `raw_href` keeps it as written. |
 | `target_host` | text | That address's host name |
 | `fragment` | text | The part after `#`, if any |
 

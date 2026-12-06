@@ -202,6 +202,13 @@ One row of the `dom` table: an element, a run of text or a comment in a parsed p
 
 - **It is not** a computer in the network. That is a peer.
 
+## Normal form
+
+The one spelling an address is given before a round checks whether it has seen it: host name in lowercase, no default port, no `#fragment`, query settings sorted, tracking settings and session ids removed. The rules are in [crawling](architecture/crawling.md). Two addresses with the same normal form are the same page.
+
+- **It is not** a guess that two pages have the same content. Case in the path, a trailing slash and `www.` are left as written.
+- **Use instead of:** canonical URL, normalized URL, cleaned URL.
+
 ## Note
 
 A signed statement other than a capture: a request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.

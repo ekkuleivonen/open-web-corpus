@@ -39,6 +39,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [9. A request is the one way in](009-requests.md)
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Bookkeepers need a quorum](026-bookkeeper-quorum.md)
+- [30. Every address has one normal form](030-normal-form.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
