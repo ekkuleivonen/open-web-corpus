@@ -26,6 +26,10 @@ class ClientGone(Exception):
     """The client closed the connection while we were still sending."""
 
 
+class HeadSent(Exception):
+    """The request was a HEAD and its headers are out: there is nothing more to send."""
+
+
 def phrase(status: int) -> str:
     try:
         return http.HTTPStatus(status).phrase
@@ -137,6 +141,7 @@ class Conn:
             raise ClientGone()
         if body:
             self.body_bytes += len(data)
+        await asyncio.sleep(0)                     # let other connections have a turn during a long body
 
     async def head(self, status: int, headers, reason: str | None = None):
         """Write the status line and the headers exactly as given."""
@@ -144,6 +149,8 @@ class Conn:
         out = [f"HTTP/1.1 {status} {reason or phrase(status)}".encode("latin-1")]
         out += [encode_header(name) + b": " + encode_header(value) for name, value in headers]
         await self.write(b"\r\n".join(out) + b"\r\n\r\n", body=False)
+        if self.head_only:                         # whatever the handler meant to send next, a HEAD gets no body
+            raise HeadSent()
 
     async def send(self, response: Response):
         """Write a well-formed response."""
@@ -157,7 +164,7 @@ class Conn:
         if not self.keep_alive:
             headers.append(("Connection", "close"))
         await self.head(response.status, headers)
-        if response.body and not self.head_only and not bodiless:
+        if response.body and not bodiless:
             await self.write(response.body)
 
     async def chunk(self, data: bytes):
@@ -248,6 +255,8 @@ async def serve_connection(app, listener: str, reader, writer):
     """Serve requests on one connection until either side is done with it."""
     peer = writer.get_extra_info("peername") or ("?", 0)
     conn = Conn(reader, writer)
+    app.connections.add(writer)
+    app.tasks.add(asyncio.current_task())
     try:
         while True:
             try:
@@ -261,7 +270,7 @@ async def serve_connection(app, listener: str, reader, writer):
             if request is None:
                 try:
                     await conn.send(Response(400, body="Bad request\n", content_type="text/plain", close=True))
-                except ClientGone:
+                except (ClientGone, HeadSent):
                     pass
                 break
             length = request.header("content-length")
@@ -286,7 +295,7 @@ async def serve_connection(app, listener: str, reader, writer):
                     result = await handler(request, conn)
                 if isinstance(result, Response):
                     await conn.send(result)
-            except ClientGone:
+            except (ClientGone, HeadSent):
                 pass
             except Exception:                      # a bug in a scenario must not take the server down
                 traceback.print_exc(file=sys.stderr)
@@ -294,7 +303,7 @@ async def serve_connection(app, listener: str, reader, writer):
                 if conn.status is None:
                     try:
                         await conn.send(Response(500, body="The test server failed\n", content_type="text/plain"))
-                    except ClientGone:
+                    except (ClientGone, HeadSent):
                         pass
             if listener != "control":
                 app.log.write({
@@ -314,6 +323,8 @@ async def serve_connection(app, listener: str, reader, writer):
             if not conn.keep_alive or conn.client_gone or conn.aborted:
                 break
     finally:
+        app.connections.discard(writer)
+        app.tasks.discard(asyncio.current_task())
         if not conn.aborted:
             try:
                 writer.close()

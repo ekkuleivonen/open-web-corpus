@@ -205,11 +205,14 @@ class Pattern:
                 text = text[len(scheme):]
         if "/" not in text:
             text += "/"
+        host, slash, rest = text.partition("/")
+        text = host.lower().split(":")[0] + slash + rest     # host names have no case, and a pattern has no port
         self.text = text
         convert = lambda s: "".join(".*" if c == "*" else re.escape(c) for c in s)
         if text.startswith("*."):
             rest = text[2:]
-            self.regex = re.compile(r"(?:.*\.)?" + convert(rest) + r"\Z", re.S)
+            # any host under the name, and the name itself. Not a slash: the wildcard stays inside the host name
+            self.regex = re.compile(r"(?:[^/]*\.)?" + convert(rest) + r"\Z", re.S)
             self.start = rest.split("/")[0] + "/"            # the front page of the name that follows
         else:
             self.regex = re.compile(convert(text) + r"\Z", re.S)

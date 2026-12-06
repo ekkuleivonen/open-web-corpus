@@ -2,6 +2,7 @@
 what a pattern must capture agrees with a real crawl of what the server serves."""
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import re
 import unittest
@@ -9,7 +10,7 @@ from collections import deque
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from testserver import gen
-from testserver.tests.util import control_json, fetch, log_lines, server
+from testserver.tests.util import control_json, fetch, server
 
 HREF = re.compile(r'<a href="([^"]*)"')
 
@@ -28,9 +29,19 @@ def links_on(address: str, body: bytes):
     return out
 
 
-def crawl(pattern_text: str, start=None):
-    """A small crawler that follows the design's rules, over real requests."""
-    pattern = gen.Pattern(pattern_text)
+def in_pattern(pattern: str, key: str) -> bool:
+    """The pattern rule, written a second time with the standard library's
+    wildcard matching, so that the generator's own rule is checked against
+    something it does not share. `key` is an address without scheme or port."""
+    glob = pattern.replace("[", "[[]").replace("?", "[?]")
+    if fnmatch.fnmatchcase(key, glob):
+        return True
+    return pattern.startswith("*.") and fnmatch.fnmatchcase(key, glob[2:])   # the bare domain itself
+
+
+def crawl(pattern: str, start: str):
+    """A small crawler that follows the design's rules, over real requests.
+    The caller says where the round starts, in the test's own words."""
     port = server().port
 
     def get(address):
@@ -42,22 +53,23 @@ def crawl(pattern_text: str, start=None):
         parts = urlsplit(address)
         return parts.hostname + parts.path + ("?" + parts.query if parts.query else "")
 
-    host, target = gen.split_key(start or pattern.start)
-    first = f"http://{host}:{port}{target}"
+    host, _, rest = start.partition("/")
+    first = f"http://{host}:{port}/{rest}"
     reply = get(first)
     if reply.status != 200:                          # gives nothing: read the host's front page once
         first = f"http://{host}:{port}/"
         reply = get(first)
-    seen, queue, kept = {first}, deque([(first, reply)]), set()
+    seen, queue, kept, asked = {first}, deque([(first, reply)]), set(), [first]
     while queue:
         address, reply = queue.popleft()
-        if pattern.matches(key(address)):
+        if in_pattern(pattern, key(address)):
             kept.add(address)
         for link in links_on(address, reply.body):
-            if link not in seen and pattern.matches(key(link)):
+            if link not in seen and in_pattern(pattern, key(link)):
                 seen.add(link)
+                asked.append(link)
                 queue.append((link, get(link)))
-    return kept
+    return kept, asked
 
 
 class Generated(unittest.TestCase):
@@ -149,24 +161,85 @@ class Generated(unittest.TestCase):
             self.assertEqual(hashlib.sha256(body).hexdigest(), digest, address)
 
     def test_a_real_crawl_captures_exactly_the_expected_list(self):
+        """The crawler here shares no pattern code with the generator. Where a
+        round starts is written out by hand for each case, from the rules in
+        docs/architecture/crawling.md."""
         port = str(server().port)
-        for pattern, start in (("*.small.co.uk/*", None), ("small.co.uk/*", None), ("news.small.co.uk/story/*", None),
-                               ("small.co.uk/news/*", None), ("*.small.co.uk/*", "news.small.co.uk/item?id=3"),
-                               ("news.small.co.uk/item*", "news.small.co.uk/")):
+        cases = (
+            # pattern, --from, where the round starts, is the front page read instead, how many pages
+            ("*.small.co.uk/*", None, "small.co.uk/", False, 120),            # the front page of the name after "*."
+            ("small.co.uk/*", None, "small.co.uk/", False, 60),               # the fixed part is the front page
+            ("news.small.co.uk/story/*", None, "news.small.co.uk/story/", True, None),   # no such page
+            ("small.co.uk/news/*", None, "small.co.uk/news/", True, None),
+            ("*.small.co.uk/*", "news.small.co.uk/item?id=3", "news.small.co.uk/item?id=3", False, 120),
+            ("news.small.co.uk/item*", "news.small.co.uk/", "news.small.co.uk/", False, None),   # a start outside the pattern
+        )
+        for pattern, named, start, fallback, count in cases:
             query = f"/expected?pattern={quote(pattern, safe='')}&port={port}"
-            if start:
-                query += "&from=" + quote(start, safe="")
+            if named:
+                query += "&from=" + quote(named, safe="")
             result = control_json(query)
-            self.assertEqual(crawl(pattern, start), set(result["addresses"]), pattern)
+            self.assertEqual(result["start"], f"http://{start.replace('/', f':{port}/', 1)}", pattern)
+            self.assertEqual(result["front_page_fallback"], fallback, pattern)
+            kept, asked = crawl(pattern, start)
+            self.assertEqual(kept, set(result["addresses"]), pattern)
+            self.assertEqual(set(asked) - kept, set(result["also_fetched"]), pattern)
             self.assertGreater(result["count"], 3, pattern)
-        whole = control_json(f"/expected?pattern={quote('*.small.co.uk/*', safe='')}")
-        self.assertEqual(whole["count"], 2 * self.small.per_host)
-        # a crawl of the site never asked the other site for anything
-        self.assertFalse([l for l in log_lines() if l["scenario"] == "other"])
+            if count is not None:
+                self.assertEqual(result["count"], count, pattern)
+        narrow = control_json(f"/expected?pattern={quote('news.small.co.uk/story/*', safe='')}")
+        self.assertLess(narrow["count"], 29)                         # a section is not fully linked from inside itself
+
+    def test_pages_carry_the_links_a_crawl_must_not_follow(self):
+        bodies = b"".join(self.small.render(h, j) for h in range(2) for j in range(60)).decode()
+        for trap in ('href="http://other.test/', 'href="mailto:', 'href="javascript:', 'href="tel:', '#part-2"', 'href="#top"'):
+            self.assertIn(trap, bodies)
+        self.assertIn('href="//', bodies)                            # a link without a scheme
+        self.assertIn('href="../', bodies)                           # a link relative to the page
 
     def test_a_page_nothing_links_to_is_still_served(self):
         orphan = self.small.target(1, self.small.per_host + 2)
         self.assertEqual(fetch("news.small.co.uk", orphan).status, 200)
+
+
+class Patterns(unittest.TestCase):
+    """The examples in docs/architecture/crawling.md, checked by hand."""
+
+    def check(self, pattern, yes, no):
+        compiled = gen.Pattern(pattern)
+        for key in yes:
+            self.assertTrue(compiled.matches(key), f"{pattern} should match {key}")
+            self.assertTrue(in_pattern(pattern, key), f"the test's own rule: {pattern} should match {key}")
+        for key in no:
+            self.assertFalse(compiled.matches(key), f"{pattern} should not match {key}")
+
+    def test_what_each_kind_of_pattern_matches(self):
+        self.check("*.example.com/*",
+                   yes=["example.com/", "example.com/a/b?c=1", "shop.example.com/", "a.b.example.com/x"],
+                   no=["badexample.com/", "example.com.evil.test/", "evil.test/x.example.com/y", "example.org/"])
+        self.check("example.com/*", yes=["example.com/", "example.com/a/b"], no=["shop.example.com/", "example.com.au/"])
+        self.check("en.wikipedia.org/wiki/*", yes=["en.wikipedia.org/wiki/", "en.wikipedia.org/wiki/A/B"],
+                   no=["en.wikipedia.org/w/index.php", "de.wikipedia.org/wiki/A"])
+        self.check("en.wikipedia.org/wiki/*/world", yes=["en.wikipedia.org/wiki/a/world", "en.wikipedia.org/wiki/a/b/world"],
+                   no=["en.wikipedia.org/wiki/a/world/x", "en.wikipedia.org/wiki/world"])
+        self.check("example.com/foo/bar/12", yes=["example.com/foo/bar/12"],
+                   no=["example.com/foo/bar/123", "example.com/foo/bar/12/", "example.com/foo/bar/1"])
+        self.check("example.com/item?id=4", yes=["example.com/item?id=4"], no=["example.com/itemXid=4", "example.com/item?id=40"])
+
+    def test_where_a_round_starts(self):
+        for pattern, start, single in (("*.example.com/*", "example.com/", False), ("example.com/*", "example.com/", False),
+                                       ("en.wikipedia.org/wiki/*", "en.wikipedia.org/wiki/", False),
+                                       ("en.wikipedia.org/wiki/*/world", "en.wikipedia.org/wiki/", False),
+                                       ("example.com/foo/bar/12", "example.com/foo/bar/12", True)):
+            compiled = gen.Pattern(pattern)
+            self.assertEqual((compiled.start, compiled.single), (start, single), pattern)
+
+    def test_a_pattern_is_read_without_case_in_the_host_and_without_a_port(self):
+        plain = control_json("/expected?pattern=" + quote("small.co.uk/*", safe=""))
+        self.assertEqual(plain["count"], 60)
+        for written in ("SMALL.CO.UK/*", "http://small.co.uk:8080/*", "Small.Co.Uk/*"):
+            self.assertEqual(control_json("/expected?pattern=" + quote(written, safe=""))["addresses"], plain["addresses"], written)
+        self.assertEqual(gen.Pattern("Example.COM/Path/*").text, "example.com/Path/*")    # the path keeps its case
 
 
 class Trap(unittest.TestCase):

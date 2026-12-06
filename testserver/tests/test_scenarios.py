@@ -39,12 +39,15 @@ class Core(unittest.TestCase):
 
     def test_several_requests_on_one_connection(self):
         conn = http.client.HTTPConnection("127.0.0.1", server().port, timeout=10)
-        for target in ("/", "/about/2", "/news/2001/1.html"):
-            conn.request("GET", target, headers={"Host": "big.test"})
+        conn.connect()
+        local = conn.sock.getsockname()
+        for method, target in (("GET", "/"), ("HEAD", "/about/2"), ("GET", "/about/2"), ("GET", "/news/2001/1.html")):
+            conn.request(method, target, headers={"Host": "big.test"})
             response = conn.getresponse()
             body = response.read()
             self.assertEqual(response.status, 200, target)
-            self.assertTrue(body.startswith(b"<!doctype html>"))
+            self.assertEqual(body.startswith(b"<!doctype html>"), method == "GET")
+            self.assertEqual(conn.sock.getsockname(), local, "the server closed the connection between requests")
         conn.close()
 
     def test_head_sends_the_headers_and_no_body(self):
@@ -52,6 +55,22 @@ class Core(unittest.TestCase):
         self.assertEqual(reply.status, 200)
         self.assertEqual(int(reply.header("content-length")), len(scenarios.fixture("notes.txt")))
         self.assertEqual(reply.body, b"")
+
+    def test_head_never_gets_a_body_even_from_a_broken_answer(self):
+        for host, target in (("slow.test", "/trickle?interval=0"), ("slow.test", "/cut-off"), ("slow.test", "/reset"),
+                             ("slow.test", "/endless"), ("slow.test", "/endless-chunked"), ("slow.test", "/delay?ms=1"),
+                             ("size.test", "/wrong-length/more"), ("size.test", "/wrong-length/less"),
+                             ("size.test", "/over-limit/stated"), ("size.test", "/over-limit/unstated"),
+                             ("size.test", "/gzip"), ("size.test", "/bomb?mb=1"), ("status.test", "/code/404"),
+                             ("big.test", "/"), ("trap.test", "/"), ("replay.test", "/")):
+            reply = fetch(host, target, method="HEAD", timeout=5)
+            self.assertTrue(reply.has_head, target)
+            self.assertEqual((reply.body, reply.ended), (b"", "closed"), f"{host}{target}")
+        saved = next(e for e in control_json(f"/replay?port={server().port}") if e["byte_length"] > 1000)
+        host = saved["address"].split("/")[2]
+        reply = fetch(host, saved["address"].split(host, 1)[1], method="HEAD")
+        self.assertEqual((reply.status, reply.body, reply.header("content-length")),
+                         (saved["status"], b"", str(saved["byte_length"])))
 
     def test_other_methods_and_unknown_hosts_are_refused(self):
         self.assertEqual(fetch("big.test", "/", method="POST").status, 405)
@@ -207,8 +226,8 @@ class Slow(unittest.TestCase):
 
     def test_reset(self):
         reply = fetch("slow.test", "/reset")
-        self.assertEqual(reply.ended, "reset")
-        self.assertLess(len(reply.body), 20000)
+        self.assertEqual((reply.status, reply.ended), (200, "reset"))
+        self.assertTrue(0 < len(reply.body) <= 10000, len(reply.body))
         at_once = fetch("slow.test", "/reset-at-once")
         self.assertEqual((at_once.raw, at_once.ended), (b"", "reset"))
 
@@ -222,6 +241,26 @@ class Slow(unittest.TestCase):
             line = next(l for l in lines if l["target"] == target)
             self.assertTrue(line["client_closed_early"])
             self.assertGreaterEqual(line["bytes_sent"], 1_000_000)
+
+
+    def test_an_endless_body_stops_for_a_client_that_stopped_reading(self):
+        import socket
+        target = "/endless?seconds=1&probe=stalled"
+        with socket.create_connection(("127.0.0.1", server().port), timeout=5) as s:
+            s.sendall(f"GET {target} HTTP/1.1\r\nHost: slow.test\r\n\r\n".encode())
+            s.recv(1000)                                             # read a little, then nothing more
+            lines = log_lines(lambda ls: any(l["target"] == target for l in ls), seconds=4)
+            self.assertTrue([l for l in lines if l["target"] == target], "the server is still sending")
+
+    def test_other_requests_are_answered_while_a_long_body_is_read(self):
+        took = []
+        reader = threading.Thread(target=lambda: fetch("slow.test", "/endless?seconds=2", timeout=10))
+        reader.start()
+        time.sleep(0.3)
+        for _ in range(5):
+            took.append(fetch("formats.test", "/notes.txt").seconds)
+        reader.join()
+        self.assertLess(max(took), 0.5)
 
 
 class Size(unittest.TestCase):
@@ -259,6 +298,7 @@ class Size(unittest.TestCase):
 
 class Rate(unittest.TestCase):
     def setUp(self):
+        # this empties the log that every test shares, which is fine while tests run one after another
         self.assertEqual(control("/reset", method="POST").status, 204)
 
     def test_one_client_going_too_fast_gets_429(self):
@@ -311,10 +351,17 @@ class CommandLine(unittest.TestCase):
                 self.assertNotIn("left over", on_disk)                # wiped at start
                 self.assertEqual(json.loads(on_disk)["target"], "/notes.txt")
                 self.assertEqual(fetch("control", "/log", port=ctl).body.decode(), on_disk)
+                import socket
+                held = socket.create_connection(("127.0.0.1", main), timeout=5)
+                held.sendall(b"GET /no-answer HTTP/1.1\r\nHost: slow.test\r\n\r\n")
+                time.sleep(0.2)
             finally:
+                asked = time.monotonic()
                 process.send_signal(signal.SIGTERM)
                 self.assertEqual(process.wait(10), 0)
+                self.assertLess(time.monotonic() - asked, 1.5, "stopping waits for clients that are still connected")
                 process.stdout.close()
+                held.close()
 
 
 if __name__ == "__main__":

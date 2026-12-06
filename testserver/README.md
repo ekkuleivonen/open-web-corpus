@@ -31,7 +31,9 @@ curl http://127.0.0.1:8080/                            # the list of hosts
 
 Links inside pages carry the same port the request came in on, and none when the request named none. So both ways of reaching the server work: addresses with the port in them, and addresses without it, sent to the server by the fetcher's test lookup.
 
-Only `GET` and `HEAD` are answered. Everything is plain HTTP for now.
+Only `GET` and `HEAD` are answered, and a `HEAD` never gets a body, even from the broken answers below. Everything is plain HTTP for now.
+
+In this file a megabyte is 1,048,576 bytes.
 
 ## Hosts
 
@@ -59,7 +61,7 @@ Every page is worked out from the seed and its own address, so nothing is stored
 - **Every page can be reached from its host's front page**, and the front page of `big.test` links to the other three hosts.
 - **Links are written four ways:** in full, from the root, relative to the page, and without a scheme. Some are repeated with a `#fragment`.
 - **Some links must not be followed:** to `other.test`, and `mailto:`, `javascript:` and `tel:` links.
-- **25 pages on each host have no link to them.** They are served when asked for, and a crawl must not find them.
+- **Some pages have no link to them:** 25 on each host of `big.test`, and 5 on each host of `small.co.uk`. They are served when asked for, and a crawl must not find them.
 - **A section is not fully linked from inside itself.** A round for `docs.big.test/guide/*` finds most of the section and not all of it, so a crawler that follows links outside its pattern captures too much and is caught.
 
 ### The right answer
@@ -138,7 +140,7 @@ A name that resolves to a private address is a case for the fetcher's own test l
 | `/endless` | A body with no stated length that never ends |
 | `/endless-chunked` | The same, sent in chunks |
 
-The endless bodies stop after ten minutes, as a safety. `?seconds=` changes that.
+The endless bodies stop after ten minutes, as a safety, also for a client that has stopped reading. `?seconds=` changes that.
 
 ### `size.test`
 
@@ -157,13 +159,13 @@ The endless bodies stop after ten minutes, as a safety. `?seconds=` changes that
 Both serve 2,000 small pages at `/p/<number>`, linked from `/`.
 
 - **`load.rate.test`** counts the requests it got from everyone in the last second. Up to ten, it answers in 20 ms. Each one above that adds 50 ms, up to three seconds.
-- **`strict.rate.test`** counts the requests it answered for one client address in the last second. From the sixth on it answers 429 with `Retry-After: 1`.
+- **`strict.rate.test`** counts the pages it gave one client address in the last second. When that is already five, it answers 429 with `Retry-After: 1`. A refusal is not counted, so a client that keeps hammering still gets five pages a second.
 
 The exact numbers are in `GET /hosts`, under `rates`. Peers on one machine share a client address. Telling them apart is a matter for the stage that first runs several peers.
 
 ### `replay.test`
 
-Each saved response is served at a host name of its own, with its path unchanged, so links between saved pages keep working:
+Each saved response is served at a host name of its own, with its path unchanged:
 
 ```
 https://en.wikipedia.org/wiki/Earth  ->  http://en.wikipedia.org.replay.test/wiki/Earth
@@ -179,7 +181,7 @@ A replay sends the saved status, the saved headers in their saved order, and the
 - `Transfer-Encoding`, `Connection`, `Keep-Alive` and `Alt-Svc` are left out, because they describe the original connection.
 - `Location` is pointed back into the test server.
 
-A link to a page that was not saved gets a 404.
+The saved bytes are never changed. So a link written relative to its page leads to another address under `replay.test`, and gets a 404 when that page was not saved. A link written in full still names the real site. A crawl of the replayed pages should be held to a pattern such as `*.replay.test/*`, and the fetcher's test lookup should resolve nothing but the test names.
 
 ## The request log
 

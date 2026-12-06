@@ -184,7 +184,7 @@ async def slow(request, conn):
         await conn.until_client_leaves(request.q("seconds", 600.0))
         return None
     if path == "/trickle":
-        size, interval = request.q("bytes", 30), request.q("interval", 1.0)
+        size, interval = max(0, request.q("bytes", 30)), max(0.0, request.q("interval", 1.0))
         body = filler(size)
         conn.will_close()
         await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
@@ -193,7 +193,7 @@ async def slow(request, conn):
             await asyncio.sleep(interval)
         return None
     if path in ("/cut-off", "/reset"):
-        size = request.q("bytes", 20000)
+        size = max(0, request.q("bytes", 20000))
         conn.will_close()
         await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
         await conn.write(filler(size // 2))
@@ -210,8 +210,12 @@ async def slow(request, conn):
         headers = [("Content-Type", TEXT)] + ([("Transfer-Encoding", "chunked")] if chunked else [("Connection", "close")])
         await conn.head(200, headers)
         stop = time.monotonic() + request.q("seconds", float(ENDLESS_SECONDS))
-        while time.monotonic() < stop:
-            await (conn.chunk(BLOCK) if chunked else conn.write(BLOCK))
+        try:
+            while time.monotonic() < stop:         # the time limit also ends a client that has stopped reading
+                send = conn.chunk(BLOCK) if chunked else conn.write(BLOCK)
+                await asyncio.wait_for(send, max(0.01, stop - time.monotonic()))
+        except asyncio.TimeoutError:
+            conn.reset()
         return None
     return not_found(request)
 
@@ -251,8 +255,6 @@ async def size(request, conn):
             await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(total))])
         else:
             await conn.head(200, [("Content-Type", TEXT), ("Transfer-Encoding", "chunked")])
-        if conn.head_only:
-            return None
         left = total
         while left > 0:
             part = BLOCK[:left] if left < len(BLOCK) else BLOCK

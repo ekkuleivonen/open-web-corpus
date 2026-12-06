@@ -10,7 +10,9 @@ saved bytes. It changes only what has to agree with the replay itself:
 - `Location` is pointed back into this server.
 
 Each saved address gets a host name of its own under `replay.test`, with its
-path unchanged, so links between saved pages keep working:
+path unchanged, so a link written relative to its page leads to another saved page. A link
+written in full still names the real site, because the saved bytes are not
+changed:
 
     https://en.wikipedia.org/wiki/Earth  ->  http://en.wikipedia.org.replay.test/wiki/Earth
     http://www.gov.uk/                   ->  http://www.gov.uk.http.replay.test/
@@ -144,6 +146,6 @@ class Replay:
             return not_found(request)
         status = saved.row["status"]
         await conn.head(status, saved.headers(request.port))
-        if saved.body and not conn.head_only and status >= 200 and status not in (204, 304):
+        if saved.body and status >= 200 and status not in (204, 304):
             await conn.write(saved.body)
         return None

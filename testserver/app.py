@@ -31,6 +31,8 @@ class App:
         self.seed = seed
         self.batches = default_batches() if batches is None else list(batches)
         self.servers = []
+        self.connections = set()
+        self.tasks = set()
         self.log = None
 
         self.big = gen.Site("big", "big.test", [
@@ -69,11 +71,14 @@ class App:
     async def stop(self):
         for server in self.servers:
             server.close()
-        for server in self.servers:
-            try:
-                await asyncio.wait_for(server.wait_closed(), 2)
-            except asyncio.TimeoutError:
-                pass
+        for writer in list(self.connections):      # do not wait for clients that are still connected
+            writer.transport.abort()
+        if self.tasks:                             # let the handlers of those connections finish
+            await asyncio.wait(list(self.tasks), timeout=2)
+        try:
+            await asyncio.wait_for(asyncio.gather(*(s.wait_closed() for s in self.servers)), 2)
+        except asyncio.TimeoutError:
+            pass
         if self.log:
             self.log.close()
 

@@ -6,6 +6,7 @@ import asyncio
 import atexit
 import json
 import os
+import shutil
 import socket
 import tempfile
 import threading
@@ -34,6 +35,7 @@ class Running:
         asyncio.run_coroutine_threadsafe(self.app.stop(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5)
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 _server = None
