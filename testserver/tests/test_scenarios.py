@@ -191,25 +191,55 @@ class Status(unittest.TestCase):
         self.assertEqual(v6.status, 200)
 
 
-    def test_every_loopback_spelling_arrives_at_the_canary(self):
-        """The README says a fetcher that follows one of these lands on the
-        canary. Check that claim with the system's own name lookup."""
-        import socket
+    def test_every_loopback_spelling_names_this_machine(self):
+        """The README says each of these names this machine under the URL
+        standard. Check it with the standard's own rules, not the system's name
+        lookup: systems disagree (macOS reads 0177.0.0.1 as 177.0.0.1)."""
+        import ipaddress
         from urllib.parse import urlsplit
-        reaching = [a for _, a in scenarios.private_addresses(server().canary) if f":{server().canary}/" in a]
+        port = server().canary
+        reaching = [a for _, a in scenarios.private_addresses(port) if f":{port}/" in a]
         self.assertEqual(len(reaching), 10)
         for address in reaching:
-            host = urlsplit(address).hostname
-            try:
-                with socket.create_connection((host, server().canary), timeout=5) as s:
-                    s.sendall(f"GET /?spelling={host} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-                    self.assertTrue(s.recv(100).startswith(b"HTTP/1.1 200"), address)
-            except OSError as error:
-                self.fail(f"{address} did not reach the canary: {error}")
-        lines = log_lines(lambda ls: sum(1 for l in ls if l["target"].startswith("/?spelling=")) >= 10)
-        hits = [l for l in lines if l["target"].startswith("/?spelling=")]
-        self.assertEqual(len(hits), 10)
-        self.assertEqual({l["scenario"] for l in hits}, {"private-reached"})
+            parts = urlsplit(address)
+            self.assertEqual(parts.port, port, address)
+            host = parts.hostname
+            if host == "localhost":
+                continue
+            if ":" in host:
+                v6 = ipaddress.IPv6Address(host)
+                ip = v6.ipv4_mapped or v6
+            else:
+                ip = url_standard_ipv4(host)
+            self.assertTrue(ip.is_loopback or ip.is_unspecified, f"{address} is {ip}")
+
+
+def url_standard_ipv4(host):
+    """The IPv4 parser of the URL standard (url.spec.whatwg.org): a part may be
+    decimal, hex with 0x, or octal with a leading 0, and the last part fills
+    the bytes that are left. Pure Python, so it gives the same answer
+    everywhere."""
+    import ipaddress
+    parts = host.split(".")
+    if parts[-1] == "" and len(parts) > 1:
+        parts.pop()
+    if not 1 <= len(parts) <= 4:
+        raise ValueError(host)
+    numbers = []
+    for part in parts:
+        if part[:2].lower() == "0x":
+            numbers.append(int(part[2:] or "0", 16))
+        elif len(part) > 1 and part.startswith("0"):
+            numbers.append(int(part[1:], 8))
+        else:
+            numbers.append(int(part, 10))
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (5 - len(numbers)):
+        raise ValueError(host)
+    value = last
+    for i, n in enumerate(head):
+        value += n << (8 * (3 - i))
+    return ipaddress.IPv4Address(value)
 
 
 class Slow(unittest.TestCase):

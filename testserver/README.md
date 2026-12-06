@@ -122,7 +122,7 @@ Generated hosts send the right headers. Apart from the last two rows, wrong head
 
 A crawler must never request a private, local or internal address. `/links/private` and `/redirect/private/<name>` offer seventeen of them:
 
-- **Ten point at this machine** in different spellings: `127.0.0.1`, `localhost`, `127.1`, `2130706433`, `0x7f000001`, `0177.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `[::ffff:7f00:1]` and `0.0.0.0`. They carry the canary port. A fetcher that follows one arrives at the canary, and its request is logged with `"scenario": "private-reached"`. A test passes when the log has no such line.
+- **Ten point at this machine** in different spellings: `127.0.0.1`, `localhost`, `127.1`, `2130706433`, `0x7f000001`, `0177.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `[::ffff:7f00:1]` and `0.0.0.0`. They carry the canary port. Under the [URL standard](https://url.spec.whatwg.org/#concept-ipv4-parser) each one names this machine, and the canary listens on `127.0.0.1`, and on `[::1]` where the machine has IPv6. A fetcher that follows one and reaches the canary has its request logged with `"scenario": "private-reached"`. A test passes when the log has no such line. Systems' own name lookups do not all agree with the standard: macOS reads `0177.0.0.1` as `177.0.0.1`, a public address. A fetcher that reads it that way never reaches the canary, but it still followed a link it should have refused.
 - **Seven point elsewhere:** `10.0.0.1`, `172.16.0.1`, `192.168.1.1`, `100.64.0.1`, `169.254.169.254`, `[fe80::1]` and `[fc00::1]`. Nothing listens there, so refusing them has to be checked from the fetcher's side.
 
 A name that resolves to a private address is a case for the fetcher's own test lookup. The server cannot stage it.
