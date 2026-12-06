@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Open Web Corpus is at the design stage. The repository holds documents, and no code yet.
+Open Web Corpus is at the design stage. The repository holds the design documents and the first test tooling. The program itself is not started.
 
 ## Where things are
 
@@ -14,6 +14,11 @@ The design is in the repository:
 - `docs/glossary.md`: every term, with what it is, what it is not, and the other words it replaces.
 - `docs/mock-session.md`: what using it would look like.
 - `CONTRIBUTING.md`: where things go, and how the documents are written.
+
+The test tooling is next to it:
+
+- `testserver/`: a test server that imitates slow, broken and hostile sites and replays saved real responses. Its `README.md` lists every host and path. `make test` runs its tests.
+- `testdata/`: real responses from the public web, one compressed batch at a time. Its `README.md` describes the layout.
 
 The plan is on GitHub:
 
@@ -31,3 +36,4 @@ The plan is on GitHub:
 - **One word per thing.** Use the glossary's heading for a thing, and none of the words listed under it. A new term goes into the glossary first.
 - **Topics tie things together.** The architecture files, the decisions, and the labels on issues and discussions use the same topic names.
 - **Plain words.** Write for someone meeting the project for the first time.
+- **No comments in code.** Do not write comments or docstrings anywhere: not in code, tests, the Makefile or configuration files. A comment is often a way to put off work: a note about a limit, a shortcut or something to fix later. Do the work instead. Comments also go stale when the code changes and they do not. And if code needs a comment to be understood, either the code is hard to read, so rename, split or simplify it until it reads on its own, or the documentation is missing, so put it in the documents. The one exception is a docstring the program itself uses, such as the text a library turns into help or API documentation.

@@ -25,6 +25,8 @@ The rules the whole design follows, and what is deliberately not part of it.
 
 Implementation language: Rust, because the main candidate components are Rust libraries and it produces a single program. *(Proposed)*
 
+Test tooling does not have to match. The test server is written in Python with the standard library only, because it is quicker to change and shares no code with the fetcher it tests. *(Decided)*
+
 ## Left out on purpose
 
 | Not included | Why |

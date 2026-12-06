@@ -32,7 +32,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 
 | # | Part | Topic | Reuse or build | First needed |
 |---:|---|---|---|---|
-| 1 | Test fixture corpus of saved pages, and a test server that imitates slow, broken and hostile sites | [crawling](crawling.md) | Build | S1 |
+| 1 | Saved real responses ([`testdata/`](../../testdata/README.md)), and a [test server](../../testserver/README.md) that imitates slow, broken and hostile sites | [crawling](crawling.md) | Build | S1 |
 | 2 | Fetcher with rate limits, refusals and the text check | [crawling](crawling.md) | Build on an HTTP library | S1 |
 | 3 | Crawl of address patterns, in rounds, with limits | [crawling](crawling.md) | Build | S1 |
 | 4 | Store: segments of capture records and text (rows from S2) | [storage](storage.md) | Build on Parquet | S1 |
