@@ -13,7 +13,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Thing | Meaning |
 |---|---|
 | Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
-| Document | The text that came back. |
+| Document | The text that came back: the response body after any compression is undone, and before any decoding of characters. Its fingerprint covers exactly those bytes. |
 | Note | A signed statement made later: a request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
 | Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV. Each row carries the version of the parser that made it. |
 

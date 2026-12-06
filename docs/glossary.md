@@ -93,7 +93,7 @@ Giving the same output for the same input, every time, on every machine.
 
 ## Document
 
-The text a page returned, or for a rendered page the finished page.
+The text a page returned: the response body after any compression is undone, and before any decoding of characters. For a rendered page, the finished page.
 
 - **It is not** an image or other media, and it is not one of this project's own documents.
 - **Use instead of:** payload, raw page, blob.
