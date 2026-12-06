@@ -5,11 +5,11 @@ A web server that behaves like the sites a crawler meets: large, slow, broken, h
 It is written in Python with the standard library only, so there is nothing to install. It was written for Python 3.9 or newer.
 
 ```sh
-make test-server     # start it, and leave it running
+make run-test-server # start it, and leave it running
 make test            # run its tests; they start a server of their own on free ports
 ```
 
-`make test-server` listens on three ports of `127.0.0.1`:
+`make run-test-server` listens on three ports of `127.0.0.1`:
 
 | Port | What it is for |
 |---|---|

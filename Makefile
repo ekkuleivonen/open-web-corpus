@@ -1,8 +1,8 @@
 PYTHON ?= python3
 
-.PHONY: test-server test
+.PHONY: run-test-server test
 
-test-server:
+run-test-server:
 	$(PYTHON) -m testserver
 
 test:

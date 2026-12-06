@@ -1,4 +1,4 @@
-"""Start the test server:  python3 -m testserver   (or: make test-server)"""
+"""Start the test server:  python3 -m testserver   (or: make run-test-server)"""
 from __future__ import annotations
 
 import argparse
