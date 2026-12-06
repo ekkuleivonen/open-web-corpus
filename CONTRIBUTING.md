@@ -5,7 +5,7 @@ Thank you for looking. OWC is at the design stage: there is no code yet, only th
 ## What helps most right now
 
 - **Poke holes in the design.** Read the [overview](docs/overview.md) and the [architecture](docs/architecture.md), and open an issue for anything that is wrong, contradictory, or would not work.
-- **Take on an open question.** The architecture lists them in section 9, with the stage that needs each one settled.
+- **Take on an open question.** They are [issues labelled "open question"](https://github.com/ekkuleivonen/open-web-corpus/issues?q=is%3Aissue+label%3A%22open+question%22), each on the milestone that needs it settled.
 - **Tell us about prior work.** If something here has been tried before, say where, and how it went.
 
 ## Where things go

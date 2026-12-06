@@ -1,6 +1,6 @@
 # Open Web Corpus: Decisions
 
-*The choices that are settled. The [architecture](architecture.md) marks them as Decided where they apply, and lists what is still open in its section 9. Terms are defined in the [glossary](glossary.md).*
+*The choices that are settled. The [architecture](architecture.md) marks them as Decided where they apply, and the [schema](schema.md) lists the tables. Open questions are tracked as issues. Terms are defined in the [glossary](glossary.md).*
 
 A decision can be changed, but it takes a strong case. Raise it in the project's discussions before changing a document.
 
@@ -30,4 +30,4 @@ A decision can be changed, but it takes a strong case. Raise it in the project's
 24. **Fetch when needed.** Nothing is copied to every peer just in case. An ordinary peer holds its pass, the admins' keys and its share of the data. The reliable peers hold the shared state, keep each site's books and count the votes.
 25. **Two kinds of peer:** reliable and not. Keeping a site's books is a chore every reliable peer does for some sites, not a third kind of peer.
 26. **Bookkeepers need a quorum.** A site has three, and one hands out work only while it can reach another. If the network splits, the side with one pauses that site.
-27. **Seven corpus tables:** `hosts`, `pages`, `captures`, `links`, `dom`, `json` and `csv`. The leaf tables are keyed by capture and hold history, and `pages` points at each address's latest complete capture. Helper functions are deferred.
+27. **Seven corpus tables:** `hosts`, `pages`, `captures`, `links`, `dom`, `json` and `csv`. The leaf tables are keyed by capture and hold history, and `pages` points at each address's latest complete capture. Helper functions are deferred. The [schema](schema.md) has the columns.

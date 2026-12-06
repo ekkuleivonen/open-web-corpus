@@ -21,7 +21,7 @@ Named technologies are proposed starting points, not commitments.
 5. **SQL in, results out.** A query returns the rows it asked for and nothing else. Coverage, verification, votes and membership are all tables, there for anyone who asks. Nothing is attached to a result that the user did not ask for. *(Decided)*
 6. **The program carries mechanisms. Each network carries its own policy.** Nothing about law or morals is built in. The only limits the program enforces by itself are technical. *(Decided)*
 7. **Build the simplest thing each stage needs.** A mechanism that guards against a misuse nobody has seen yet is named, and not built. *(Decided)*
-8. **The tables you query are not how data is stored.** The tables in section 3.2 are what members see and write SQL against. Underneath, storage is arranged for crawling, copying and answering: parts, segments, text stored once, rows rebuilt by each holder, summaries made at capture. Either side can change without the other. *(Decided)*
+8. **The tables you query are not how data is stored.** The tables in the [schema](schema.md) are what members see and write SQL against. Underneath, storage is arranged for crawling, copying and answering: parts, segments, text stored once, rows rebuilt by each holder, summaries made at capture. Either side can change without the other. *(Decided)*
 
 ## 2. What a member experiences
 
@@ -61,53 +61,24 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 
 ### 3.2 Tables
 
-All tables are read-only and all are queried the same way. *(Decided: any read-only SQL, and these seven tables.)*
-
-**The corpus.**
-
-| Table | One row per | Columns |
-|---|---|---|
-| `hosts` | Host name in the corpus | `host`, `site`, `suffix`, `pages`, `captures`, `first_observed_at`, `last_observed_at`, `bytes`, `links_to` |
-| `pages` | Address with at least one complete capture | `url`, `host`, `site`, `capture_id` (its latest complete capture), `observed_at`, `last_attempt_at`, `last_attempt_http_status` |
-| `captures` | Fetch, failed ones included | `capture_id`, `url`, `host`, `site`, `path`, `query`, `requested_url`, `final_url`, `observed_at`, `http_status`, `is_complete`, `error`, `has_body`, `media_type`, `format`, `byte_length`, `content_sha256`, `round`, `peer` |
-| `links` | Link found in an HTML page or a sitemap | `capture_id`, `node_index`, `raw_href`, `anchor_text`, `target_url`, `target_host`, `fragment` |
-| `dom` | Node of an HTML or XML page: element, text, comment | `capture_id`, `node_index`, `parent_index`, `subtree_end_index`, `sibling_index`, `depth`, `kind`, `name`, `namespace`, `value`, `attributes`, `text_direct`, `text` |
-| `json` | Value in a JSON response | `capture_id`, `value_index`, `parent_index`, `path`, `array_indices`, `kind`, `raw`, `string_value` |
-| `csv` | Record in a CSV or TSV response | `capture_id`, `row_index`, `cells`, `raw` |
-
-How they fit together:
-
-- **`captures` is every fetch.** `is_complete` says the page came back whole and was read fully, and `error` says why not otherwise. Deciding by fixed rules that a response is not the real page, such as a "prove you are human" page, is open (section 9).
-- **`pages` is the present.** It points at each address's latest complete capture. A failed fetch never replaces a page: `last_attempt_at` and `last_attempt_http_status` show the newest attempt, whatever came of it.
-- **`links`, `dom`, `json` and `csv` are narrow.** They are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history. Join `pages` for the present, or `captures` for one capture's facts.
-- **`subtree_end_index`** makes "everything inside this node" a simple range of `node_index`, with no recursion. `text_direct` is a node's own text, and `text` the text of everything inside it.
-- **`json` and `csv` make no guesses.** No types are inferred and no header row is assumed.
-- **`links_to`** on `hosts` counts, for each other site a host's pages link to, how many links.
-
-```sql
--- every second-level heading on one site, in its latest version
-SELECT p.url, p.observed_at, d.text
-FROM dom d
-JOIN pages p USING (capture_id)
-WHERE p.site = 'example.com' AND d.kind = 'element' AND d.name = 'h2';
-```
-
-The join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
-
-**The network.**
+The [schema](schema.md) lists every table and column. In short: *(Decided: any read-only SQL, and these seven corpus tables.)*
 
 | Table | One row per |
 |---|---|
-| `peers` | Peer: what it offers (storage, bandwidth, cores, memory), the storage it uses, how much of the time it is online, whether it counts as reliable, when it was last seen, and the work it has done. |
-| `members` | Member key, when it was admitted, and whether it is an admin. |
-| `requests` | Request: the pattern and its limit, who asked, when, which round serves it, how many pages it has captured and how many are still pending. Any member can query it. |
-| `flags`, `votes` | Flag raised, with its claim and its counts for and against. Each peer's vote on it, computed from `principles` (section 6). |
-| `principles` | Each peer's verdict per claim, with every change and its date. |
-| `removed_captures` | Capture removed by vote, once per request that asked for it: its flag, its address, the peer that fetched it, when, and who requested it. Nothing else of it is kept. |
+| `hosts` | Host name in the corpus |
+| `pages` | Address, pointing at its latest complete capture |
+| `captures` | Fetch, failed ones included |
+| `links` | Link found in a page or a sitemap |
+| `dom` | Node of an HTML or XML page |
+| `json` | Value in a JSON response |
+| `csv` | Record in a CSV or TSV response |
+| `peers`, `members`, `requests`, `flags`, `votes`, `principles`, `removed_captures` | The network's own state |
 
-In any query, `me()` is the asking peer's own key.
+`links`, `dom`, `json` and `csv` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
-**Helper functions are deferred.** Reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search will be useful, and none is in the first version. Until then the text of a page is read through `dom`, `json` and `csv`. *(Decided)*
+Deciding by fixed rules that a response is not the real page, such as a "prove you are human" page, so that `is_complete` can say so, is open.
+
+**Helper functions are deferred.** Reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search will be useful, and none is in the first version. *(Decided)*
 
 **Coverage and verification are questions, not attachments.** "How much of this host do we have, and how fresh?" is a query on `hosts`, `pages` or `captures`. "Which peer fetched this page, and did another fetch the same?" is a query on `captures`, where each row names its peer. A user who does not ask gets rows and nothing more. *(Decided)*
 
@@ -366,7 +337,7 @@ What a member is interested in is public within the network. We do not claim ano
 | 19 | Access requests and the `owc peers` admin commands | Build | N3 |
 | 20 | Browser rendering, then getting past bot blockers, as network capabilities | Reuse an installed browser | SX |
 | 21 | Handing the member list to a rule, and starting a network as an ordinary feature | Build | N4 |
-| 22 | Helper functions (visible text, CSS selectors, tables, comparing captures, search), agent interface, app | Build | Later, by demand |
+| 22 | Later, by demand: helper functions, search, an agent interface, an app. See the project's discussions. | Build | Later |
 
 **Licence:** MIT. Anyone may use, change and sell OWC, and copies must keep the copyright notice. *(Decided)*
 
@@ -393,20 +364,4 @@ Implementation language: Rust, because the main candidate components are Rust li
 
 ## 9. Open questions
 
-| Question | Settle by |
-|---|---|
-| The exact list of text formats kept | S1 |
-| Rules for addresses that differ only trivially, so a round does not loop | S1 |
-| Fixed rules for deciding that a response is not the real page, such as a "prove you are human" page, so that `is_complete` can say so | S2 |
-| How the asking peer learns the full list of parts to read, and the default limit on rows brought to it | N1b design |
-| How peers connect: relays, direct, or routed through several peers. Benchmarked first. | N1a (measured) |
-| How many bookkeepers a site needs, how their copies of the books are kept in step, how the list of reliable peers is agreed, and what happens to a round when that list changes | N1a design |
-| How much computing a peer needs per amount of data, and the other resource minimums and defaults. All are configuration, found by running a network on real data. | N1 and N2 (measured) |
-| How large the reliable core must be for a network of mostly laptops to stay available | N1 and N3 (measured) |
-| How long a new capture takes to become queryable, and whether that is bearable | N1b (measured) |
-| Whether cold raw text should later be stored in a more space-saving coded form instead of full copies. Coded data cannot be queried in place. | N4 |
-| Handing the member list to a rule, and carrying data into a new network when leaving | N4 design |
-| How big a part is, and how one is split as a site grows | N1a design |
-| Very large sites whose frontier does not fit on a few bookkeepers | N4 |
-| How a flag could carry proof that peers' principles can check | When flags are misused |
-| Small published summaries per segment, so that queries can skip parts that cannot match | N5 |
+Open questions are tracked as [issues labelled "open question"](https://github.com/ekkuleivonen/open-web-corpus/issues?q=is%3Aissue+label%3A%22open+question%22), each on the milestone that has to settle it. Ideas that are not planned work, such as helper functions, search and an agent interface, are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas).
