@@ -1,0 +1,65 @@
+# Open Web Corpus
+
+**A shared, queryable copy of the public web, run on its members' computers.**
+
+Open Web Corpus (OWC) is open-source software for networks that hold the public web as data. Join one, and you can ask questions across millions of pages in SQL, without building a crawler first. People and AI agents go straight to the questions.
+
+> **Status: design stage.** Nothing is built yet. This repository holds the design, and it is open for comment.
+
+## Why
+
+The web was built to be read one page at a time. Asking a question across thousands of pages, or watching how they change, still starts with building a crawler, storing what it finds and wrangling it into shape. That work is the same every time, and many people with a good question never get past it.
+
+OWC does that work once, together. Pages become tables, and a network of ordinary computers keeps them, so that what one member asked for is there for everyone.
+
+## How it works
+
+- **Ask for a site, or a part of one.** The network follows its links and captures the pages. Ask again later and history builds up.
+- **Query all of it.** Any member can query everything the network holds, in plain SQL. The computers that hold the data do the work, so a count over a million pages comes back as one row. You can export rows too. Only very large exports are refused, because the network is there to do that computing for you.
+- **Share the work.** Your computer takes a share of the crawling, storing and computing. Many small contributions add up to something no single member could run.
+- **Decide together.** What stays in a network is up to its members. Anyone can flag content, and each computer votes by rules its owner set in advance.
+- **Start your own.** OWC is a technology for many networks. Anyone can start one with its own rules, and anyone can leave.
+
+## What it would look like
+
+```
+$ owc request '*.example.org/*'
+Requested: every page on every host of example.org.
+
+$ owc sql "SELECT site, host, pages, latest_capture FROM hosts ORDER BY pages DESC LIMIT 3"
+site              host                    pages  latest_capture
+gov.uk            www.gov.uk            610,033  2026-12-06 03:40
+ycombinator.com   news.ycombinator.com  150,000  2026-12-01 22:31
+python.org        docs.python.org        48,210  2026-12-04 09:12
+```
+
+The [mock session](docs/mock-session.md) walks through joining, querying, requesting, flagging and running a network.
+
+## Good to know
+
+- **You join by asking.** A network's admins approve new computers, and each one offers some storage, bandwidth and computing.
+- **Your computer does some of the fetching.** Pages are fetched from members' own connections, within rate limits that protect each site, so the sites your computer fetches see its address.
+- **A network's data is shared.** Everything it captures is open to all its members.
+- **It reads the public web.** If a person can see a page without logging in or paying, code may fetch it. The first network will not follow robots.txt.
+- **Text first.** HTML, CSV, JSON and the like. Pages that need a browser, and pages behind bot blockers, come later.
+- **Removal is quick.** If most computers' rules agree with a flag, the content is removed at once.
+
+The [overview](docs/overview.md) is frank about the hard parts, including what we have chosen not to solve yet.
+
+## Documents
+
+| Document | What it covers |
+|---|---|
+| [Overview](docs/overview.md) | What OWC is, why, how it works, and the hard parts |
+| [Architecture](docs/architecture.md) | The design, the parts to build, and the open questions |
+| [Roadmap](docs/roadmap.md) | The stages, their tests, and what has been decided |
+| [Glossary](docs/glossary.md) | Every term in one place |
+| [Mock session](docs/mock-session.md) | What a member and an admin would type and see |
+
+## Contributing
+
+The most useful thing right now is to poke holes in the design. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+[MIT](LICENSE).

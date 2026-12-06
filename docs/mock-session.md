@@ -1,0 +1,327 @@
+# Open Web Corpus: Mock Terminal Session
+
+*Nothing here is built. This is a picture of what a member and an admin would type and see. Command, table and column names are working names, and every number is made up. The notes under each scene say which guesses matter most.*
+
+Three words used throughout:
+
+- A **site** is a registered domain, such as `example.com`. Each host name under it, such as `shop.example.com`, is a **host**.
+- A **page** is one address on a host. The network knows of it once a link to it is found.
+- A **capture** is one fetch of one page. A page has many captures over time.
+
+## 1. Install and ask to join
+
+```
+$ owc init
+Open Web Corpus 0.1
+
+Network to join [owc-main, the main network]:
+  (press Enter to accept, paste another network's address, or type "new" to start your own)
+>
+
+owc-main does not honour robots.txt. Your computer will fetch public web pages for the network.
+The sites it fetches will see this computer's network address.
+
+What will this computer offer? Press Enter to accept each default.
+  storage    [100 GB]: 200
+  bandwidth  [50 GB per day]:
+  cores      [4]:
+  memory     [8 GB]: 2
+      owc-main needs at least 4 GB of memory.
+  memory     [8 GB]: 8
+  online     [24 hours per day]:
+
+
+Created your peer key: peer-7f3a…c21e
+Access request sent to owc-main. Run `owc status` to see when it is approved.
+```
+
+*Guesses: the defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. There is no email: `owc status` is how you hear back.*
+
+## 2. Approved
+
+```
+$ owc status
+network     owc-main (413 members)
+membership  approved
+offering    200 GB storage, 50 GB per day, 4 cores, 8 GB memory, 24 h per day
+doing now   crawling 3 sites, holding 0.2 GB, 0 queries answered today
+done so far 0.2 GB stored, 310 captures made
+requests    none
+```
+
+*Guesses: your peer starts working the moment you are approved. Your own requests are listed here, and scene 7 shows that. There is no request budget yet.*
+
+## 3. First look
+
+```
+$ owc sql "SELECT site, host, pages, failures, latest_capture FROM hosts ORDER BY pages DESC LIMIT 5"
+site              host                    pages  failures  latest_capture
+gov.uk            www.gov.uk            610,033    4,120   2026-12-06 03:40
+ycombinator.com   news.ycombinator.com  150,000       88   2026-12-01 22:31
+python.org        docs.python.org        48,210       12   2026-12-04 09:12
+stripe.com        stripe.com             21,877        0   2026-11-30 17:05
+example.com       shop.example.com          852       40   2026-11-03 19:40
+(5 rows, 2.1 s)
+```
+
+*Guesses: one row per host, with the site it belongs to. "pages" counts the pages captured, "failures" those whose latest fetch failed. `hosts` describes finished rounds: a crawl still running shows up in `requests`, not here.*
+
+## 4. What tables are there?
+
+```
+$ owc sql "SHOW TABLES"
+hosts  pages  captures  elements  links
+peers  members  requests  flags  principles  votes  removed_captures
+
+$ owc sql "DESCRIBE elements"
+column        type       meaning
+site          text       site the page belongs to
+host          text       host name of the page
+url           text       address of the page
+captured_at   timestamp  when this version was fetched
+capture_id    text       the capture this row came from
+position      integer    place in reading order
+parent        integer    position of the enclosing element
+tag           text       h1, p, a, td ... or #text for a run of text
+attributes    map        the element's attributes
+text          text       all text inside the element
+```
+
+*Guesses: the table design is undecided. One row per element and per run of text. `elements` and `links` hold every capture. Joining to `pages` on `capture_id` gives the latest version of each page.*
+
+## 5. A real question
+
+```
+$ owc sql "
+  SELECT e.host, count(*) AS matches
+  FROM elements e
+  JOIN pages p USING (capture_id)
+  WHERE e.host IN ('stripe.com', 'shop.example.com')
+    AND e.tag = 'h2' AND e.text ILIKE '%pricing%'
+  GROUP BY e.host"
+host               matches
+stripe.com              14
+shop.example.com         1
+(2 rows, 3.8 s)
+```
+
+## 5b. When the data cannot be reached
+
+```
+$ owc sql "SELECT count(*) FROM elements WHERE host = 'docs.python.org' AND tag = 'code'"
+ERROR: no peer holding 3 of the 41 parts of python.org could be reached.
+Nothing was returned. Try again later.
+```
+
+*A query fails loudly instead of returning part of an answer.*
+
+## 6. How much should I trust that 1?
+
+Nothing was attached to the answer, so you ask.
+
+```
+$ owc sql "SELECT state, count(*) FROM pages WHERE host = 'shop.example.com' GROUP BY state"
+state        count
+ok             812
+http_error      40
+(2 rows, 0.4 s)
+
+$ owc sql "SELECT peer, count(*) FROM captures WHERE host = 'shop.example.com'  GROUP BY peer"
+peer              count
+peer-19bd…77a0    1,830
+peer-e402…1c9f      722
+(2 rows, 0.6 s)
+
+$ owc sql "SELECT captured_at, outcome, size FROM captures WHERE url = 'https://shop.example.com/pricing' ORDER BY captured_at"
+captured_at       outcome    size
+2026-10-02 08:14  ok       41,203
+2026-11-03 19:40  ok       41,977
+2026-12-06 11:58  ok       44,510
+(3 rows, 0.3 s)
+```
+
+*Guesses: a page's state is how coverage is read. Each capture names the peer that fetched it. The third query shows one page with three captures, one per round.*
+
+## 7. Ask for a site
+
+```
+$ owc request '*.example.org/*'
+example.org is not in the corpus.
+Requested: every page on every host of example.org.
+
+$ owc request 'en.wikipedia.org/wiki/Category:*' --from en.wikipedia.org/wiki/Special:Categories --limit 30000
+Requested: en.wikipedia.org/wiki/Category:*, starting from Special:Categories, up to 30,000 pages.
+
+$ cat requests.txt
+example.com/hello/* --limit 100
+example.com/world/* --limit 100
+example.com/foo/bar/12
+
+$ owc request --file requests.txt
+Requested 3 patterns on 1 site.
+
+$ owc status
+...
+requests    example.org        paused     1,140 pages captured, 2,900 pending; the network is short of storage
+            wikipedia.org      waiting    the network is short of storage
+            example.com (3)    waiting    the network is short of storage
+
+$ owc sql "SELECT pattern, requested_by, state, captured, pending FROM requests WHERE site = 'example.org'"
+pattern           requested_by     state    captured  pending
+*.example.org/*   peer-7f3a…c21e   paused      1,140    2,900
+(1 row, 0.3 s)
+```
+
+*Guesses: `requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line. When the network is full, new requests wait and running rounds pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
+
+## 8. Why is it waiting?
+
+There is no separate capacity table. It is one query on `peers`.
+
+```
+$ owc sql "SELECT sum(storage_offered) AS offered, sum(storage_used) AS used FROM peers WHERE reliable"
+offered   used
+38.0 TB   37.6 TB
+(1 row, 0.1 s)
+
+$ owc sql "SELECT peer, storage_offered, storage_used, cores, online_share, reliable, last_seen FROM peers ORDER BY storage_offered DESC LIMIT 4"
+peer             storage_offered  storage_used  cores  online_share  reliable  last_seen
+peer-19bd…77a0   2.0 TB           2.0 TB           32  100%          yes       now
+peer-a11c…90de   1.0 TB           1.0 TB           16  100%          yes       now
+peer-7f3a…c21e   200 GB           0.2 GB            4  100%          no        now
+peer-e402…1c9f   100 GB           98 GB             4   31%          no        6 hours ago
+(4 rows, 0.1 s)
+```
+
+*Guesses: `peers` has one row per peer, with what it offers and uses and how much of the time it is online. What counts for "full" is the storage of reliable peers, the ones online nearly all the time. A new peer is not counted as reliable until it has been online for a while. `owc status` already said in words what the network is short of.*
+
+## 9. Change what you offer
+
+```
+$ owc offer --storage 500GB
+Now offering 500 GB storage.
+```
+
+## 10. Flag something
+
+You can flag one capture, a page, or a whole host. A flag carries one claim, by its number, and an optional note.
+
+```
+$ owc claims
+ #  claim
+ 1  Sexual material involving children
+ 2  Intimate material about a person, published without their consent
+ 3  Its purpose is to get a named private person hurt
+ 4  Instructions for killing many people
+ 5  Personal information about the private person asking
+ 6  A business or public figure wants it gone
+
+$ owc flag --page https://forum.example.net/thread/9912 --claim 5 \
+      --note "My home address, posted without my consent"
+Flagged the page and all 4 of its captures under claim 5.
+231 of 413 peers' principles are for removal under claim 5. Removed.
+
+$ owc flag --capture cap-88e1…03bb --claim 5        # one capture only
+$ owc flag --host leaks.example.net --claim 3       # everything from a host
+```
+
+*Guesses: one claim per flag. The note is free text, at most 280 characters. If two claims apply, that is two flags. A flag acts at once: under a claim most peers are for, the content is removed immediately and for good.*
+
+## 11. Look at a vote
+
+```
+$ owc sql "SELECT target, claim, state, votes_for, votes_against, peers FROM flags WHERE flagged_by = me()"
+target                                  claim  state    votes_for  votes_against  peers
+https://forum.example.net/thread/9912       5  removed        231            182    413
+(1 row, 0.1 s)
+
+$ owc sql "SELECT peer, verdict FROM votes WHERE flag_id = 'flag-2c70…e9' LIMIT 3"
+peer             verdict
+peer-19bd…77a0   for
+peer-a11c…90de   for
+peer-0d55…b3f1   against
+(3 rows, 0.1 s)
+```
+
+*Guesses: votes are computed from each peer's published principles, so sleeping peers count and the result is immediate. For and against add up to the number of peers. 231 of 413 is more than half, so the page was removed. The columns are `votes_for` and `votes_against` because `for` alone is a reserved word in SQL.*
+
+## 12. How your own peer votes
+
+```
+$ owc principles
+ #  claim                                                                yours     network default
+ 1  Sexual material involving children                                   for       for
+ 2  Intimate material about a person, published without their consent    for       for
+ 3  Its purpose is to get a named private person hurt                    for       for
+ 4  Instructions for killing many people                                 for       for
+ 5  Personal information about the private person asking                 for       for
+ 6  A business or public figure wants it gone                            against   against
+
+$ owc principles set 4 against
+Claim 4 is now: against. This applies to flags raised from now on.
+```
+
+*Guesses: these six claims and their defaults are placeholders for the ones the maintainer will write. "For" always means for removal.*
+
+## 13. Leaving
+
+```
+$ owc leave
+You are leaving owc-main. Its data stays on this computer in ~/.owc/networks/owc-main/ and is no longer shared or updated.
+Leave? [y/N] y
+
+$ owc init --network new
+Started a network of one. You are its first admin.
+Write its rules and settings in ~/.owc/networks/<name>/network.toml, publish them with `owc network publish`, then share its address so others can ask to join.
+```
+
+## 14. The admin's side
+
+Admins use the `owc peers` family of commands.
+
+```
+$ owc peers requests
+peer             offers                                   asked
+peer-7f3a…c21e   200 GB, 50 GB/day, 4 cores, 8 GB, 24 h   2 hours ago
+
+$ owc peers approve peer-7f3a…c21e
+Approved. The peer will see it in `owc status`.
+```
+
+Watching for a member whose requests keep leading to removals:
+
+```
+$ owc sql "SELECT requested_by, count(DISTINCT flag_id) AS flags FROM removed_captures GROUP BY requested_by ORDER BY flags DESC LIMIT 3"
+requested_by        flags
+peer-5c1d…e7a2         14
+peer-19bd…77a0          1
+peer-a11c…90de          1
+(3 rows, 0.2 s)
+
+$ owc peers remove peer-5c1d…e7a2
+Removed from owc-main.
+```
+
+Sharing the admin role, so the maintainer can leave:
+
+```
+$ owc peers make-admin peer-a11c…90de
+peer-a11c…90de is now an admin of owc-main.
+```
+
+*Guesses: `removed_captures` has one row per removed capture and request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote.*
+
+## 15. Running a relay
+
+```
+$ owc relay
+This peer is reachable from outside and will now also pass traffic for other peers.
+Relaying is recorded as part of the work this peer does.
+```
+
+*Guesses: a relay is an ordinary peer with one more job, started from the same program.*
+
+## What this session does not show
+
+- An AI agent. It would run exactly these commands.
+- Any background activity. Crawling, storing and answering other members' queries happen without the member doing anything.
