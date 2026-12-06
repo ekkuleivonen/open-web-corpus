@@ -42,6 +42,7 @@ pub(crate) struct Slot {
     site: OwnedMutexGuard<Site>,
     pace: Pace,
     started: Instant,
+    before: Option<Instant>,
 }
 
 struct Site {
@@ -75,14 +76,18 @@ impl Sites {
                 })
                 .clone()
         };
-        let site = lock.lock_owned().await;
+        let mut site = lock.lock_owned().await;
         if let Some(next) = site.next {
             tokio::time::sleep_until(next).await;
         }
+        let started = Instant::now();
+        let held_until = started + site.interval;
+        let before = site.next.replace(held_until);
         Slot {
             site,
             pace: self.pace,
-            started: Instant::now(),
+            started,
+            before,
         }
     }
 }
@@ -94,6 +99,10 @@ impl Slot {
 
     pub(crate) fn finish(mut self, outcome: Outcome) {
         self.site.record(self.pace, Instant::now(), outcome);
+    }
+
+    pub(crate) fn unused(mut self) {
+        self.site.next = self.before;
     }
 }
 
@@ -200,6 +209,35 @@ mod tests {
         let finished = Instant::now();
         first.finish(Outcome::Answered(Duration::from_secs(5)));
         assert_eq!(waiting.await.unwrap(), finished + SECOND);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_given_up_midway_still_holds_the_next_one_back() {
+        let sites = Sites::new(pace());
+        let start = Instant::now();
+        let abandoned = sites.slot("example.com").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(abandoned);
+        sites
+            .slot("example.com")
+            .await
+            .finish(Outcome::Answered(Duration::ZERO));
+        assert_eq!(start.elapsed(), SECOND);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_that_sent_nothing_leaves_the_pace_as_it_was() {
+        let sites = Sites::new(pace());
+        let start = Instant::now();
+        sites.slot("example.com").await.unused();
+        sites.slot("example.com").await.unused();
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        sites
+            .slot("example.com")
+            .await
+            .finish(Outcome::Answered(Duration::ZERO));
+        sites.slot("example.com").await.unused();
+        assert_eq!(start.elapsed(), SECOND);
     }
 
     fn site() -> Site {

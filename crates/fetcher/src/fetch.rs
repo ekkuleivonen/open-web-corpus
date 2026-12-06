@@ -85,12 +85,18 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return capture.failed(CaptureError::Refused);
         };
+        let slot = self.sites.slot(&site).await;
         let addresses = match self.addresses(url).await {
             Ok(addresses) => addresses,
-            Err(Unreachable::Refused) => return capture.failed(CaptureError::Refused),
-            Err(Unreachable::NotFound) => return capture.failed(CaptureError::NetworkError),
+            Err(Unreachable::Refused) => {
+                slot.unused();
+                return capture.failed(CaptureError::Refused);
+            }
+            Err(Unreachable::NotFound) => {
+                slot.finish(Outcome::Strained(None));
+                return capture.failed(CaptureError::NetworkError);
+            }
         };
-        let slot = self.sites.slot(&site).await;
         let capture = self.exchange(capture, &addresses).await;
         let outcome = outcome(&capture, slot.elapsed());
         slot.finish(outcome);
@@ -311,6 +317,28 @@ mod tests {
             panic!("a public address was refused");
         };
         assert_eq!(addresses, ["1.1.1.1:80".parse().unwrap()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_that_does_not_resolve_slows_the_site_down() {
+        let fetcher = fetcher(&[]);
+        let start = tokio::time::Instant::now();
+        for _ in 0..3 {
+            let capture = fetcher.fetch(&url("http://example.com/")).await;
+            assert_eq!(capture.error, Some(CaptureError::NetworkError));
+        }
+        assert_eq!(start.elapsed(), Duration::from_secs(2 + 4));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_name_does_not_hold_the_site_back() {
+        let fetcher = fetcher(&[[10, 0, 0, 1]]);
+        let start = tokio::time::Instant::now();
+        for _ in 0..3 {
+            let capture = fetcher.fetch(&url("http://example.com/")).await;
+            assert_eq!(capture.error, Some(CaptureError::Refused));
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[test]
