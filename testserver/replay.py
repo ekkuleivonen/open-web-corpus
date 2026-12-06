@@ -93,8 +93,6 @@ class Replay:
 
     def load(self, archive: str):
         name = os.path.basename(archive).split(".")[0]
-        # one pass, in the archive's own order: a gzip stream cannot seek back,
-        # so reading members out of order decompresses the archive again each time
         with tarfile.open(archive, "r|gz") as tar:
             files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
         manifest = files[f"{name}/manifest.jsonl"].decode("utf-8")
@@ -108,7 +106,6 @@ class Replay:
             saved = Saved(name, row, body)
             self.saved.append(saved)
             self.by_id[(name, saved.id)] = saved
-            # an address saved in two batches is served from the newest one
             self.by_address[(saved.host, saved.target)] = saved
             self.by_loose[(saved.host, unquote(saved.target))] = saved
 

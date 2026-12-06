@@ -49,8 +49,6 @@ class App:
         self.rates = scenarios.Rates()
         self.replay = Replay(self.batches)
 
-    # -- starting and stopping -------------------------------------------------
-
     async def start(self):
         self.log = RequestLog(self.log_path)
         listen = lambda name: functools.partial(serve_connection, self, name)
@@ -58,22 +56,21 @@ class App:
         control = await asyncio.start_server(listen("control"), self.bind, self.control_port)
         self.port = main.sockets[0].getsockname()[1]
         self.control_port = control.sockets[0].getsockname()[1]
-        # the canary always listens on the loopback addresses, whatever --bind says
         canary = await asyncio.start_server(listen("canary"), "127.0.0.1", self.canary_port)
         self.canary_port = canary.sockets[0].getsockname()[1]
         self.servers = [main, control, canary]
         try:
             self.servers.append(await asyncio.start_server(listen("canary"), "::1", self.canary_port))
         except OSError:
-            pass                                   # no IPv6 on this machine
+            pass
         self.hosts = self._hosts()
 
     async def stop(self):
         for server in self.servers:
             server.close()
-        for writer in list(self.connections):      # do not wait for clients that are still connected
+        for writer in list(self.connections):
             writer.transport.abort()
-        if self.tasks:                             # end the handlers of those connections, whatever they are waiting for
+        if self.tasks:
             for task in list(self.tasks):
                 task.cancel()
             await asyncio.wait(list(self.tasks), timeout=2)
@@ -83,8 +80,6 @@ class App:
             pass
         if self.log:
             self.log.close()
-
-    # -- which host gets which scenario ------------------------------------------
 
     def _hosts(self):
         hosts = {}
@@ -139,8 +134,6 @@ class App:
     async def _unknown(self, request, conn):
         return Response(404, body=f"No scenario is named {request.host!r}.\nKnown hosts: {', '.join(self.hosts)}\n",
                         content_type=TEXT)
-
-    # -- the control port ----------------------------------------------------------
 
     def describe(self):
         private = scenarios.private_addresses(self.canary_port)

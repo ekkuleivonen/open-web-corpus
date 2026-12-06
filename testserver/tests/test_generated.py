@@ -37,7 +37,7 @@ def in_pattern(pattern: str, key: str) -> bool:
     host, _, path = key.partition("/")
     if not fnmatch.fnmatchcase(path, wanted_path.replace("[", "[[]").replace("?", "[?]")):
         return False
-    if wanted_host.startswith("*."):                 # any host under the name, or the name itself
+    if wanted_host.startswith("*."):
         return host == wanted_host[2:] or host.endswith(wanted_host[1:])
     return host == wanted_host
 
@@ -59,7 +59,7 @@ def crawl(pattern: str, start: str):
     host, _, rest = start.partition("/")
     first = f"http://{host}:{port}/{rest}"
     reply = get(first)
-    if reply.status != 200:                          # gives nothing: read the host's front page once
+    if reply.status != 200:
         first = f"http://{host}:{port}/"
         reply = get(first)
     seen, queue, kept, asked = {first}, deque([(first, reply)]), set(), [first]
@@ -91,7 +91,6 @@ class Generated(unittest.TestCase):
             self.assertEqual(self.big.render(*node), again.render(*node))
             self.assertEqual(self.big.links(*node), again.links(*node))
         self.assertNotEqual(self.big.render(0, 4), other_seed.render(0, 4))
-        # and the bytes are pinned, so a change to the generator is noticed
         self.assertEqual(hashlib.sha256(self.big.render(1, 7)).hexdigest(), PINNED)
 
     def test_the_server_serves_what_the_generator_makes(self):
@@ -133,7 +132,7 @@ class Generated(unittest.TestCase):
         self.assertEqual(hosts, {"big.test", "docs.big.test", "shop.big.test", "blog.big.test"})
         self.assertEqual(len(set(result["addresses"])), 100_000)
         orphan = self.big.address((1, self.big.per_host + 1))
-        self.assertNotIn(orphan, result["addresses"])               # it exists, and nothing links to it
+        self.assertNotIn(orphan, result["addresses"])
         self.assertEqual(result, control_json("/expected?pattern=" + quote("*.big.test/*", safe="")))
 
     def test_a_narrow_pattern_on_the_big_site(self):
@@ -141,9 +140,9 @@ class Generated(unittest.TestCase):
         self.assertEqual(result["start"], "http://docs.big.test/guide/")
         self.assertEqual((result["start_exists"], result["front_page_fallback"]), (False, True))
         self.assertEqual(result["also_fetched"], ["http://docs.big.test/"])
-        section = (25_000 - 1) // 3                                  # every guide page that is linked from somewhere
-        self.assertGreater(result["count"], section // 2)            # most of the section is found
-        self.assertLess(result["count"], section)                    # and not all of it
+        section = (25_000 - 1) // 3
+        self.assertGreater(result["count"], section // 2)
+        self.assertLess(result["count"], section)
         self.assertTrue(all(a.startswith("http://docs.big.test/guide/") for a in result["addresses"]))
 
     def test_a_single_address_and_an_unknown_host(self):
@@ -169,13 +168,12 @@ class Generated(unittest.TestCase):
         docs/architecture/crawling.md."""
         port = str(server().port)
         cases = (
-            # pattern, --from, where the round starts, is the front page read instead, how many pages
-            ("*.small.co.uk/*", None, "small.co.uk/", False, 120),            # the front page of the name after "*."
-            ("small.co.uk/*", None, "small.co.uk/", False, 60),               # the fixed part is the front page
-            ("news.small.co.uk/story/*", None, "news.small.co.uk/story/", True, None),   # no such page
+            ("*.small.co.uk/*", None, "small.co.uk/", False, 120),
+            ("small.co.uk/*", None, "small.co.uk/", False, 60),
+            ("news.small.co.uk/story/*", None, "news.small.co.uk/story/", True, None),
             ("small.co.uk/news/*", None, "small.co.uk/news/", True, None),
             ("*.small.co.uk/*", "news.small.co.uk/item?id=3", "news.small.co.uk/item?id=3", False, 120),
-            ("news.small.co.uk/item*", "news.small.co.uk/", "news.small.co.uk/", False, None),   # a start outside the pattern
+            ("news.small.co.uk/item*", "news.small.co.uk/", "news.small.co.uk/", False, None),
         )
         for pattern, named, start, fallback, count in cases:
             query = f"/expected?pattern={quote(pattern, safe='')}&port={port}"
@@ -191,14 +189,14 @@ class Generated(unittest.TestCase):
             if count is not None:
                 self.assertEqual(result["count"], count, pattern)
         narrow = control_json(f"/expected?pattern={quote('news.small.co.uk/story/*', safe='')}")
-        self.assertLess(narrow["count"], 29)                         # a section is not fully linked from inside itself
+        self.assertLess(narrow["count"], 29)
 
     def test_pages_carry_the_links_a_crawl_must_not_follow(self):
         bodies = b"".join(self.small.render(h, j) for h in range(2) for j in range(60)).decode()
         for trap in ('href="http://other.test/', 'href="mailto:', 'href="javascript:', 'href="tel:', '#part-2"', 'href="#top"'):
             self.assertIn(trap, bodies)
-        self.assertIn('href="//', bodies)                            # a link without a scheme
-        self.assertIn('href="../', bodies)                           # a link relative to the page
+        self.assertIn('href="//', bodies)
+        self.assertIn('href="../', bodies)
 
     def test_a_page_nothing_links_to_is_still_served(self):
         orphan = self.small.target(1, self.small.per_host + 2)
@@ -243,14 +241,14 @@ class Patterns(unittest.TestCase):
         self.assertEqual(plain["count"], 60)
         for written in ("SMALL.CO.UK/*", "http://small.co.uk:8080/*", "Small.Co.Uk/*"):
             self.assertEqual(control_json("/expected?pattern=" + quote(written, safe=""))["addresses"], plain["addresses"], written)
-        self.assertEqual(gen.Pattern("Example.COM/Path/*").text, "example.com/Path/*")    # the path keeps its case
+        self.assertEqual(gen.Pattern("Example.COM/Path/*").text, "example.com/Path/*")
 
 
 class Trap(unittest.TestCase):
     def test_the_calendar_never_ends(self):
         self.assertIn(b'href="/calendar/2026/12/"', fetch("trap.test", "/").body)
         target, seen = "/calendar/2026/12/", set()
-        for _ in range(30):                                          # thirty months on, still going
+        for _ in range(30):
             reply = fetch("trap.test", target)
             self.assertEqual(reply.status, 200, target)
             seen.add(target)
@@ -262,7 +260,7 @@ class Trap(unittest.TestCase):
 
     def test_days_and_bad_dates(self):
         february = fetch("trap.test", "/calendar/2028/2/").body.decode()
-        self.assertIn('href="/calendar/2028/2/29"', february)       # a leap year
+        self.assertIn('href="/calendar/2028/2/29"', february)
         self.assertNotIn('href="/calendar/2028/2/30"', february)
         self.assertEqual(fetch("trap.test", "/calendar/2028/2/29").status, 200)
         for wrong in ("/calendar/2027/2/29", "/calendar/2026/13/", "/calendar/2026/01/", "/calendar/0/1/", "/calendar/2026/12"):

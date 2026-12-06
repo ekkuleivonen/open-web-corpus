@@ -52,7 +52,7 @@ def server() -> Running:
 class Reply:
     def __init__(self, raw: bytes, ended: str, seconds: float):
         self.raw = raw
-        self.ended = ended            # "closed", "timeout", "reset" or "enough"
+        self.ended = ended
         self.seconds = seconds
         head, mark, self.body = raw.partition(b"\r\n\r\n")
         self.has_head = bool(mark)

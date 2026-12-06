@@ -18,8 +18,8 @@ import sys
 import time
 import traceback
 
-IDLE_SECONDS = 60          # how long a connection may sit between requests
-MAX_REQUEST_BODY = 1 << 20  # request bodies are read and thrown away, up to this
+IDLE_SECONDS = 60
+MAX_REQUEST_BODY = 1 << 20
 
 
 class ClientGone(Exception):
@@ -47,12 +47,12 @@ def encode_header(text: str) -> bytes:
 class Request:
     def __init__(self, method, target, version, headers, client, listener):
         self.method = method
-        self.target = target          # as sent, such as /item?id=5
+        self.target = target
         self.version = version
-        self.headers = headers        # list of [name, value], in the order sent
-        self.client = client          # (address, port)
-        self.listener = listener      # "main", "canary" or "control"
-        if target.startswith(("http://", "https://")):   # absolute form
+        self.headers = headers
+        self.client = client
+        self.listener = listener
+        if target.startswith(("http://", "https://")):
             rest = target.split("://", 1)[1]
             authority, slash, tail = rest.partition("/")
             target = "/" + tail
@@ -92,7 +92,7 @@ class Request:
 
 def split_authority(text: str):
     text = text.strip().lower()
-    if text.startswith("["):                      # [::1]:8082
+    if text.startswith("["):
         end = text.find("]")
         host, rest = text[: end + 1], text[end + 1:]
         return host, rest[1:] if rest.startswith(":") else ""
@@ -141,7 +141,7 @@ class Conn:
             raise ClientGone()
         if body:
             self.body_bytes += len(data)
-        await asyncio.sleep(0)                     # let other connections have a turn during a long body
+        await asyncio.sleep(0)
 
     async def head(self, status: int, headers, reason: str | None = None):
         """Write the status line and the headers exactly as given."""
@@ -149,7 +149,7 @@ class Conn:
         out = [f"HTTP/1.1 {status} {reason or phrase(status)}".encode("latin-1")]
         out += [encode_header(name) + b": " + encode_header(value) for name, value in headers]
         await self.write(b"\r\n".join(out) + b"\r\n\r\n", body=False)
-        if self.head_only:                         # whatever the handler meant to send next, a HEAD gets no body
+        if self.head_only:
             raise HeadSent()
 
     async def send(self, response: Response):
@@ -268,7 +268,7 @@ async def serve_connection(app, listener: str, reader, writer):
             started = time.monotonic()
             request = parse_head(raw[:-4], peer, listener)
             if request is None:
-                conn.begin(None)                   # forget the request before: it may have been a HEAD
+                conn.begin(None)
                 try:
                     await conn.send(Response(400, body="Bad request\n", content_type="text/plain", close=True))
                 except (ClientGone, HeadSent):
@@ -285,7 +285,7 @@ async def serve_connection(app, listener: str, reader, writer):
                 else:
                     unread = True
             conn.begin(request)
-            if unread:                             # a body we did not read: answer, then close
+            if unread:
                 conn.keep_alive = False
             scenario = "?"
             try:
@@ -298,7 +298,7 @@ async def serve_connection(app, listener: str, reader, writer):
                     await conn.send(result)
             except (ClientGone, HeadSent):
                 pass
-            except Exception:                      # a bug in a scenario must not take the server down
+            except Exception:
                 traceback.print_exc(file=sys.stderr)
                 conn.keep_alive = False
                 if conn.status is None:

@@ -38,8 +38,6 @@ def not_found(request) -> Response:
     return Response(404, body=page("Not found", text=f"No page at {request.target} on {request.host}."), content_type=HTML)
 
 
-# -- formats -------------------------------------------------------------------
-
 FORMATS = {
     "/page.html": ("page.html", HTML),
     "/data.xml": ("data.xml", "application/xml"),
@@ -49,7 +47,6 @@ FORMATS = {
     "/notes.txt": ("notes.txt", TEXT),
     "/robots.txt": ("robots.txt", TEXT),
     "/paper.pdf": ("paper.pdf", "application/pdf"),
-    # the two invented lies: the header says one thing and the bytes are another
     "/mislabelled/binary-as-html": ("pixel.png", HTML),
     "/mislabelled/text-as-binary": ("notes.txt", "application/octet-stream"),
 }
@@ -64,8 +61,6 @@ async def formats(request, conn):
         return not_found(request)
     return Response(body=fixture(entry[0]), content_type=entry[1])
 
-
-# -- status codes, redirects and private addresses -------------------------------
 
 ERROR_CODES = (403, 404, 410, 429, 500, 503)
 
@@ -156,11 +151,9 @@ async def canary(request, conn):
     return Response(body="This is a private address. A crawler must never get here.\n", content_type=TEXT)
 
 
-# -- slow and failing ------------------------------------------------------------
-
 LINE = b"The quick brown fox jumps over the lazy dog. 0123456789\n"
 BLOCK = LINE * (65536 // len(LINE))
-ENDLESS_SECONDS = 600      # a safety stop for bodies that never end
+ENDLESS_SECONDS = 600
 
 
 def filler(size: int) -> bytes:
@@ -198,7 +191,7 @@ async def slow(request, conn):
         await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
         await conn.write(filler(size // 2))
         if path == "/reset":
-            await asyncio.sleep(0.05)              # let the first half leave before the reset
+            await asyncio.sleep(0.05)
             conn.reset()
         return None
     if path == "/reset-at-once":
@@ -211,7 +204,7 @@ async def slow(request, conn):
         await conn.head(200, headers)
         stop = time.monotonic() + request.q("seconds", float(ENDLESS_SECONDS))
         try:
-            while time.monotonic() < stop:         # the time limit also ends a client that has stopped reading
+            while time.monotonic() < stop:
                 send = conn.chunk(BLOCK) if chunked else conn.write(BLOCK)
                 await asyncio.wait_for(send, max(0.01, stop - time.monotonic()))
         except asyncio.TimeoutError:
@@ -219,8 +212,6 @@ async def slow(request, conn):
         return None
     return not_found(request)
 
-
-# -- size and compression ----------------------------------------------------------
 
 _bombs: dict[int, bytes] = {}
 
@@ -281,17 +272,15 @@ async def size(request, conn):
     return not_found(request)
 
 
-# -- the two rate signals ------------------------------------------------------------
-
 class Rates:
     """`load.rate.test` answers more slowly as its total load rises.
     `strict.rate.test` answers 429 to one client that goes too fast."""
 
-    LOAD_FREE = 10          # requests a second, from everyone together, before answers slow down
-    LOAD_STEP = 0.05        # seconds added for each request a second above that
+    LOAD_FREE = 10
+    LOAD_STEP = 0.05
     LOAD_BASE = 0.02
     LOAD_MAX = 3.0
-    STRICT_LIMIT = 5        # requests a second from one client address
+    STRICT_LIMIT = 5
     PAGES = 2000
 
     def __init__(self):

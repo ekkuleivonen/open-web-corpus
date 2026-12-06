@@ -36,3 +36,4 @@ The plan is on GitHub:
 - **One word per thing.** Use the glossary's heading for a thing, and none of the words listed under it. A new term goes into the glossary first.
 - **Topics tie things together.** The architecture files, the decisions, and the labels on issues and discussions use the same topic names.
 - **Plain words.** Write for someone meeting the project for the first time.
+- **No comments in code.** Do not write comments anywhere: not in code, tests, the Makefile or configuration files. A comment is often a way to put off work: a note about a limit, a shortcut or something to fix later. Do the work instead. And if code needs a comment to be understood, that is a sign the code itself is hard to read: rename, split or simplify it until it reads on its own.

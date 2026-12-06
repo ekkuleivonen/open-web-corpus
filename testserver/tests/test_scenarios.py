@@ -90,7 +90,7 @@ class Core(unittest.TestCase):
     def test_other_methods_and_unknown_hosts_are_refused(self):
         self.assertEqual(fetch("big.test", "/", method="POST").status, 405)
         self.assertEqual(fetch("nothing.test", "/").status, 404)
-        self.assertEqual(fetch("127.0.0.1", "/").status, 200)        # by address: the list of hosts
+        self.assertEqual(fetch("127.0.0.1", "/").status, 200)
 
     def test_the_control_port_describes_the_server(self):
         hosts = control_json("/hosts")
@@ -122,7 +122,7 @@ class Formats(unittest.TestCase):
         self.assertTrue(binary.body.startswith(b"\x89PNG\r\n\x1a\n"))
         text = fetch("formats.test", "/mislabelled/text-as-binary")
         self.assertEqual(text.header("content-type"), "application/octet-stream")
-        text.body.decode("utf-8")                                    # it really is text
+        text.body.decode("utf-8")
 
     def test_the_pdf_is_a_pdf(self):
         reply = fetch("formats.test", "/paper.pdf")
@@ -189,7 +189,6 @@ class Status(unittest.TestCase):
         except OSError:
             self.skipTest("no IPv6 loopback on this machine")
         self.assertEqual(v6.status, 200)
-
 
     def test_every_loopback_spelling_names_this_machine(self):
         """The README says each of these names this machine under the URL
@@ -260,7 +259,7 @@ class Slow(unittest.TestCase):
         self.assertEqual((reply.status, len(reply.body), reply.header("content-length")), (200, 10, "10"))
         self.assertGreaterEqual(reply.seconds, 0.4)
         self.assertEqual(reply.ended, "closed")
-        slow = fetch("slow.test", "/trickle", timeout=0.6)            # the default really is a byte a second
+        slow = fetch("slow.test", "/trickle", timeout=0.6)
         self.assertEqual(slow.ended, "timeout")
         self.assertLessEqual(len(slow.body), 2)
 
@@ -287,18 +286,16 @@ class Slow(unittest.TestCase):
             self.assertTrue(line["client_closed_early"])
             self.assertGreaterEqual(line["bytes_sent"], 1_000_000)
 
-
     def test_an_endless_body_stops_for_a_client_that_stopped_reading(self):
         import socket
         target = "/endless?seconds=1&probe=stalled"
         with socket.create_connection(("127.0.0.1", server().port), timeout=5) as s:
             s.sendall(f"GET {target} HTTP/1.1\r\nHost: slow.test\r\n\r\n".encode())
-            s.recv(1000)                                             # read a little, then nothing more
+            s.recv(1000)
             lines = log_lines(lambda ls: any(l["target"] == target for l in ls), seconds=4)
             self.assertTrue([l for l in lines if l["target"] == target], "the server is still sending")
 
     def test_other_requests_are_answered_while_a_long_body_is_read(self):
-        # the reader is a process of its own: inside this one it would be too slow to keep the server busy
         drain = ("import socket,sys\n"
                  "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=10)\n"
                  "s.sendall(b'GET /endless?seconds=3 HTTP/1.1\\r\\nHost: slow.test\\r\\n\\r\\n')\n"
@@ -350,7 +347,6 @@ class Size(unittest.TestCase):
 
 class Rate(unittest.TestCase):
     def setUp(self):
-        # this empties the log that every test shares, which is fine while tests run one after another
         self.assertEqual(control("/reset", method="POST").status, 204)
 
     def test_one_client_going_too_fast_gets_429(self):
@@ -400,7 +396,7 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(fetch("formats.test", "/notes.txt", port=main).status, 200)
                 with open(log) as f:
                     on_disk = f.read()
-                self.assertNotIn("left over", on_disk)                # wiped at start
+                self.assertNotIn("left over", on_disk)
                 self.assertEqual(json.loads(on_disk)["target"], "/notes.txt")
                 self.assertEqual(fetch("control", "/log", port=ctl).body.decode(), on_disk)
                 import socket

@@ -44,13 +44,11 @@ class ReplayBatch(unittest.TestCase):
             reply = fetch(parts.netloc, target, timeout=30)
             where = f'{entry["id"]} {row["requested_url"]}'
             self.assertEqual(reply.status, row["status"], where)
-            # the bytes
             if row.get("body_file"):
                 self.assertEqual(hashlib.sha256(reply.body).hexdigest(), row["sha256"], where)
                 self.assertEqual(len(reply.body), row["byte_length"], where)
             else:
                 self.assertEqual(reply.body, b"", where)
-            # the headers: the saved ones, in the saved order, apart from the few a replay must change
             decoded = bool(row.get("body_decoded"))
             saved = [(n, as_sent(v)) for n, v in row["response_headers"]
                      if n.lower() not in LEFT_OUT and not (decoded and n.lower() == "content-encoding")]
@@ -62,7 +60,6 @@ class ReplayBatch(unittest.TestCase):
                 if name.lower() != "location":
                     self.assertEqual(value, was, f"{where} {name}")
                     continue
-                # a redirect stays inside the test server
                 self.assertTrue(urlsplit(value).hostname.endswith(".replay.test"), f"{where} {value}")
                 self.assertEqual(urlsplit(value).port, server().port, where)
                 if row.get("redirects_to"):
