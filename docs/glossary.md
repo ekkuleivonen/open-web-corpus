@@ -21,8 +21,8 @@ What a new peer sends to a network's admins in order to join, with the resources
 
 What the documents call a URL: where one page is found, such as `https://example.com/docs/intro`. Column names in the tables keep `url`.
 
-- **It is not** a network address, which is the internet address of a computer.
-- **Use instead of:** URL and URI in prose, link.
+- **It is not** a network address, which is the internet address of a computer. It is not a link either: a link is found inside a page and points to an address.
+- **Use instead of:** URL, URI, web address.
 
 ## Admin
 
