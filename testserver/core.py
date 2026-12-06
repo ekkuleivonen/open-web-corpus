@@ -268,6 +268,7 @@ async def serve_connection(app, listener: str, reader, writer):
             started = time.monotonic()
             request = parse_head(raw[:-4], peer, listener)
             if request is None:
+                conn.begin(None)                   # forget the request before: it may have been a HEAD
                 try:
                     await conn.send(Response(400, body="Bad request\n", content_type="text/plain", close=True))
                 except (ClientGone, HeadSent):

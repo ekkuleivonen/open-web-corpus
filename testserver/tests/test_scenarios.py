@@ -72,6 +72,21 @@ class Core(unittest.TestCase):
         self.assertEqual((reply.status, reply.body, reply.header("content-length")),
                          (saved["status"], b"", str(saved["byte_length"])))
 
+    def test_a_bad_request_after_a_head_still_gets_its_answer(self):
+        import socket
+        with socket.create_connection(("127.0.0.1", server().port), timeout=5) as s:
+            s.sendall(b"HEAD / HTTP/1.1\r\nHost: big.test\r\n\r\n")
+            self.assertTrue(s.recv(65536).startswith(b"HTTP/1.1 200"))
+            s.sendall(b"nonsense\r\n\r\n")
+            answer = b""
+            while True:
+                data = s.recv(65536)
+                if not data:
+                    break
+                answer += data
+        self.assertTrue(answer.startswith(b"HTTP/1.1 400"))
+        self.assertTrue(answer.endswith(b"\r\n\r\nBad request\n"))
+
     def test_other_methods_and_unknown_hosts_are_refused(self):
         self.assertEqual(fetch("big.test", "/", method="POST").status, 405)
         self.assertEqual(fetch("nothing.test", "/").status, 404)
@@ -253,14 +268,21 @@ class Slow(unittest.TestCase):
             self.assertTrue([l for l in lines if l["target"] == target], "the server is still sending")
 
     def test_other_requests_are_answered_while_a_long_body_is_read(self):
-        took = []
-        reader = threading.Thread(target=lambda: fetch("slow.test", "/endless?seconds=2", timeout=10))
-        reader.start()
-        time.sleep(0.3)
-        for _ in range(5):
-            took.append(fetch("formats.test", "/notes.txt").seconds)
-        reader.join()
-        self.assertLess(max(took), 0.5)
+        # the reader is a process of its own: inside this one it would be too slow to keep the server busy
+        drain = ("import socket,sys\n"
+                 "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=10)\n"
+                 "s.sendall(b'GET /endless?seconds=3 HTTP/1.1\\r\\nHost: slow.test\\r\\n\\r\\n')\n"
+                 "b=bytearray(1<<20)\n"
+                 "try:\n"
+                 "    while s.recv_into(b): pass\n"
+                 "except OSError: pass\n")
+        reader = subprocess.Popen([sys.executable, "-c", drain, str(server().port)])
+        try:
+            time.sleep(0.5)
+            took = [fetch("formats.test", "/notes.txt").seconds for _ in range(10)]
+        finally:
+            reader.wait(15)
+        self.assertLess(max(took), 0.3)
 
 
 class Size(unittest.TestCase):

@@ -73,7 +73,9 @@ class App:
             server.close()
         for writer in list(self.connections):      # do not wait for clients that are still connected
             writer.transport.abort()
-        if self.tasks:                             # let the handlers of those connections finish
+        if self.tasks:                             # end the handlers of those connections, whatever they are waiting for
+            for task in list(self.tasks):
+                task.cancel()
             await asyncio.wait(list(self.tasks), timeout=2)
         try:
             await asyncio.wait_for(asyncio.gather(*(s.wait_closed() for s in self.servers)), 2)

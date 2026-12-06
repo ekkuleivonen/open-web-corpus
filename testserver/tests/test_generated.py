@@ -33,10 +33,13 @@ def in_pattern(pattern: str, key: str) -> bool:
     """The pattern rule, written a second time with the standard library's
     wildcard matching, so that the generator's own rule is checked against
     something it does not share. `key` is an address without scheme or port."""
-    glob = pattern.replace("[", "[[]").replace("?", "[?]")
-    if fnmatch.fnmatchcase(key, glob):
-        return True
-    return pattern.startswith("*.") and fnmatch.fnmatchcase(key, glob[2:])   # the bare domain itself
+    wanted_host, _, wanted_path = pattern.partition("/")
+    host, _, path = key.partition("/")
+    if not fnmatch.fnmatchcase(path, wanted_path.replace("[", "[[]").replace("?", "[?]")):
+        return False
+    if wanted_host.startswith("*."):                 # any host under the name, or the name itself
+        return host == wanted_host[2:] or host.endswith(wanted_host[1:])
+    return host == wanted_host
 
 
 def crawl(pattern: str, start: str):
@@ -212,6 +215,7 @@ class Patterns(unittest.TestCase):
             self.assertTrue(in_pattern(pattern, key), f"the test's own rule: {pattern} should match {key}")
         for key in no:
             self.assertFalse(compiled.matches(key), f"{pattern} should not match {key}")
+            self.assertFalse(in_pattern(pattern, key), f"the test's own rule: {pattern} should not match {key}")
 
     def test_what_each_kind_of_pattern_matches(self):
         self.check("*.example.com/*",
