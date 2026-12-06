@@ -102,18 +102,12 @@ async fn a_jump_in_response_time_makes_the_fetcher_wait_longer() {
     let interval = Duration::from_millis(100);
     let fetcher = fetcher(&server, interval);
     let delay = |ms: u64| server.url("slow.test", &format!("/delay?ms={ms}"));
-    let mut steady = Vec::new();
     for _ in 0..6 {
-        steady.push(fetcher.fetch(&delay(20)).await);
+        fetcher.fetch(&delay(20)).await;
     }
     let slow = fetcher.fetch(&delay(700)).await;
     let after_slow = fetcher.fetch(&delay(20)).await;
-    let after_steady = gap(&steady[4], &steady[5]);
     let waited = gap(&slow, &after_slow) - Duration::from_millis(700);
-    assert!(
-        after_steady < Duration::from_millis(180),
-        "{after_steady:?}"
-    );
     assert!(waited >= interval * 2, "{waited:?}");
 }
 

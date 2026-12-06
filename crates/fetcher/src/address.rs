@@ -77,8 +77,6 @@ fn in_range(ip: u128, net: u128, len: u8, bits: u8) -> bool {
 pub enum Refusal {
     Scheme,
     Credentials,
-    NoHost,
-    Address,
 }
 
 pub fn refuse_url(url: &Url) -> Option<Refusal> {
@@ -87,9 +85,6 @@ pub fn refuse_url(url: &Url) -> Option<Refusal> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Some(Refusal::Credentials);
-    }
-    if url.host().is_none() || url.port_or_known_default().is_none() {
-        return Some(Refusal::NoHost);
     }
     None
 }

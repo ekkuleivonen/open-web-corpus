@@ -129,6 +129,15 @@ async fn gzip_is_undone_and_the_headers_are_kept_as_sent() {
 }
 
 #[tokio::test]
+async fn an_empty_body_labelled_gzip_is_empty() {
+    let server = TestServer::start().await;
+    let capture = server.fetch("size.test", "/gzip-empty").await;
+    assert!(capture.is_complete(), "{capture:?}");
+    assert_eq!(capture.byte_length, Some(0));
+    assert_eq!(capture.redirect_url.unwrap().path(), "/gzip");
+}
+
+#[tokio::test]
 async fn a_body_that_claims_gzip_and_is_not_is_a_network_error() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/gzip-lie").await;

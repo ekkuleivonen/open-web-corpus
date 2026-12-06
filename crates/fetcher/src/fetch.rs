@@ -6,7 +6,8 @@ use bytes::Bytes;
 use futures_util::TryStreamExt;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::redirect;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
+use tokio::time::{Instant, timeout};
 use tokio_util::io::StreamReader;
 use url::{Host, Url};
 
@@ -97,9 +98,8 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 return capture.failed(CaptureError::NetworkError);
             }
         };
-        let capture = self.exchange(capture, &addresses).await;
-        let outcome = outcome(&capture, slot.elapsed());
-        slot.finish(outcome);
+        let (capture, answered_after) = self.exchange(capture, &addresses).await;
+        slot.finish(outcome(&capture, answered_after));
         capture
     }
 
@@ -108,10 +108,9 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         let found = match url.host().ok_or(Unreachable::Refused)? {
             Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
             Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-            Host::Domain(name) => self
-                .lookup
-                .lookup(name, port)
+            Host::Domain(name) => timeout(self.limits.connect, self.lookup.lookup(name, port))
                 .await
+                .map_err(|_| Unreachable::NotFound)?
                 .map_err(|_| Unreachable::NotFound)?,
         };
         if found.is_empty() {
@@ -127,25 +126,35 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         Ok(allowed)
     }
 
-    async fn exchange(&self, mut capture: Capture, addresses: &[SocketAddr]) -> Capture {
+    async fn exchange(
+        &self,
+        capture: Capture,
+        addresses: &[SocketAddr],
+    ) -> (Capture, Option<Duration>) {
         let Ok(client) = self.client(&capture.url, addresses) else {
-            return capture.failed(CaptureError::NetworkError);
+            return (capture.failed(CaptureError::NetworkError), None);
         };
+        let mut capture = capture;
         capture.observed_at = SystemTime::now();
+        let sent = Instant::now();
         let request = client
             .get(capture.url.clone())
             .headers(capture.request_headers.clone());
         let Ok(response) = request.send().await else {
-            return capture.failed(CaptureError::NetworkError);
+            return (capture.failed(CaptureError::NetworkError), None);
         };
+        let answered_after = sent.elapsed();
+        (self.read(capture, response).await, Some(answered_after))
+    }
+
+    async fn read(&self, mut capture: Capture, response: reqwest::Response) -> Capture {
         let status = response.status();
         capture.http_status = Some(status.as_u16());
         capture.response_headers = response.headers().clone();
         capture.media_type = header_text(&capture.response_headers, header::CONTENT_TYPE)
             .map(|value| media_type_essence(&value));
         if status.is_redirection() {
-            capture.redirect_url = header_text(&capture.response_headers, header::LOCATION)
-                .and_then(|location| capture.url.join(&location).ok());
+            capture.redirect_url = redirect_target(&capture.url, &capture.response_headers);
         }
         let encoding = encoding(&capture.response_headers);
         if matches!(encoding, Encoding::Identity)
@@ -193,7 +202,10 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         response: reqwest::Response,
         encoding: Encoding,
     ) -> io::Result<Option<Vec<u8>>> {
-        let body = StreamReader::new(response.bytes_stream().map_err(io::Error::other));
+        let mut body = StreamReader::new(response.bytes_stream().map_err(io::Error::other));
+        if body.fill_buf().await?.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
         let reader: Box<dyn AsyncRead + Unpin + Send> = match encoding {
             Encoding::Gzip => {
                 let mut decoder = async_compression::tokio::bufread::GzipDecoder::new(body);
@@ -212,13 +224,13 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 }
 
-fn outcome(capture: &Capture, took: Duration) -> Outcome {
-    match (capture.error, capture.http_status) {
-        (Some(CaptureError::NetworkError), _) => Outcome::Strained(None),
-        (_, Some(status)) if status == 429 || status >= 500 => {
+fn outcome(capture: &Capture, answered_after: Option<Duration>) -> Outcome {
+    match (capture.error, capture.http_status, answered_after) {
+        (Some(CaptureError::NetworkError), _, _) | (_, _, None) => Outcome::Strained(None),
+        (_, Some(status), _) if status == 429 || status >= 500 => {
             Outcome::Strained(retry_after(&capture.response_headers, SystemTime::now()))
         }
-        _ => Outcome::Answered(took),
+        (_, _, Some(answered_after)) => Outcome::Answered(answered_after),
     }
 }
 
@@ -233,8 +245,11 @@ fn request_headers() -> HeaderMap {
 fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
     headers
         .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+}
+
+fn redirect_target(url: &Url, headers: &HeaderMap) -> Option<Url> {
+    url.join(&header_text(headers, header::LOCATION)?).ok()
 }
 
 fn encoding(headers: &HeaderMap) -> Encoding {
@@ -339,6 +354,28 @@ mod tests {
             assert_eq!(capture.error, Some(CaptureError::Refused));
         }
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_location_in_raw_utf8_still_gives_the_redirect_target() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::LOCATION,
+            HeaderValue::from_bytes(b"/caf\xc3\xa9?q=\xe2\x82\xac").unwrap(),
+        );
+        let target = redirect_target(&url("http://example.com/a/b"), &headers).unwrap();
+        assert_eq!(target.as_str(), "http://example.com/caf%C3%A9?q=%E2%82%AC");
+    }
+
+    #[test]
+    fn the_shipped_limits_are_the_decided_ones() {
+        let limits = Limits::default();
+        assert_eq!(limits.max_document_bytes, 10 * 1024 * 1024);
+        assert_eq!(limits.connect, Duration::from_secs(10));
+        assert_eq!(limits.response, Duration::from_secs(30));
+        let pace = Pace::default();
+        assert_eq!(pace.interval, Duration::from_secs(1));
+        assert_eq!(pace.longest_wait, Duration::from_secs(15 * 60));
     }
 
     #[test]

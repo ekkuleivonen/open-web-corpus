@@ -41,7 +41,6 @@ pub(crate) struct Sites {
 pub(crate) struct Slot {
     site: OwnedMutexGuard<Site>,
     pace: Pace,
-    started: Instant,
     before: Option<Instant>,
 }
 
@@ -86,17 +85,12 @@ impl Sites {
         Slot {
             site,
             pace: self.pace,
-            started,
             before,
         }
     }
 }
 
 impl Slot {
-    pub(crate) fn elapsed(&self) -> Duration {
-        self.started.elapsed()
-    }
-
     pub(crate) fn finish(mut self, outcome: Outcome) {
         self.site.record(self.pace, Instant::now(), outcome);
     }
@@ -202,7 +196,10 @@ mod tests {
         let first = sites.slot("example.com").await;
         let waiting = tokio::spawn({
             let sites = sites.clone();
-            async move { sites.slot("example.com").await.started }
+            async move {
+                let _slot = sites.slot("example.com").await;
+                Instant::now()
+            }
         });
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(!waiting.is_finished());

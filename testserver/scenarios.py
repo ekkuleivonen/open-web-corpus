@@ -223,6 +223,7 @@ async def size(request, conn):
         links = [("/over-limit/stated", "A large body with a stated length"),
                  ("/over-limit/unstated", "A large body with no stated length"),
                  ("/gzip", "A gzip body"), ("/gzip-lie", "A body labelled gzip that is not"),
+                 ("/gzip-empty", "A redirect labelled gzip with no body"),
                  ("/wrong-length/more", "A stated length longer than the body"),
                  ("/wrong-length/less", "A stated length shorter than the body"),
                  ("/bomb", "A small compressed body that unpacks to a large one")]
@@ -248,6 +249,8 @@ async def size(request, conn):
                         body=gzip.compress(sample, mtime=0), content_type=HTML)
     if path == "/gzip-lie":
         return Response(headers=[("Content-Encoding", "gzip")], body=sample, content_type=HTML)
+    if path == "/gzip-empty":
+        return Response(301, [("Location", "/gzip"), ("Content-Encoding", "gzip")])
     if path in ("/wrong-length/more", "/wrong-length/less"):
         stated = len(sample) + 500 if path.endswith("more") else len(sample) - 500
         conn.close_after_this_answer()
