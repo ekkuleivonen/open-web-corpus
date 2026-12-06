@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29]
+decisions: [8, 11, 12, 24, 29, 31]
 ---
 
 # Storage
@@ -32,7 +32,7 @@ This matters at capture and not only for the tables: the fetching peer finds lin
 
 Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV, TSV and other text sent with the wrong media type are read as `unparsed`.
 
-**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is recorded with where it led. A site that answers with an error or a "prove you are human" page is captured exactly as served.
+**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is a complete capture of its own address, recorded with where it pointed. The round fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a "prove you are human" page is captured exactly as served.
 
 **Time** comes from the observing peer's clock. A peer whose operating system reports an unsynchronized clock does not crawl.
 

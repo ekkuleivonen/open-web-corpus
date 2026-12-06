@@ -218,9 +218,9 @@ A signed statement other than a capture: a request, a flag, a change of principl
 
 ## Page
 
-One address on the web with at least one complete capture. Its row in `pages` points at the latest one, and each round that reaches it adds a capture.
+One address on the web with at least one complete capture, whose latest complete capture is not a redirect. Its row in `pages` points at that capture, and each round that reaches it adds a capture.
 
-- **It is not** a capture, and it is not a site. An address that has only ever failed has captures and no page.
+- **It is not** a capture, and it is not a site. An address that has only ever failed, or that now redirects, has captures and no page.
 - **Use instead of:** resource, entry, URL record.
 
 ## Part

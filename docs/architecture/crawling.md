@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Requests, patterns, rounds, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32]
 ---
 
 # Crawling
@@ -70,9 +70,13 @@ The numbers in the network record are ceilings. Below them, the network finds ea
 - **A jump in the site's response time**, seen across peers, means the site as a whole is near its limit. The bookkeepers slow the whole network down for that site.
 - **"Too many requests" answers to one peer** mean that peer has reached what the site allows a single visitor. That peer slows down, and the others carry on.
 
+Until a network record sets them, the program uses its own ceilings: 1 request a second per peer per site, one at a time, at most 10 MiB of document, 10 seconds to connect and 30 seconds for the whole response. *(Decided)*
+
 No setting turns the limits off. Separate networks do not know about each other, so their loads add up, and we say so.
 
-**What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [flags](flags.md)).
+**What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, including a user name or password written in an address, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [flags](flags.md)).
+
+**How the program introduces itself.** Every request sends `User-Agent: OWCBot/<version> (https://github.com/ekkuleivonen/open-web-corpus)`, in the form the Wikimedia User-Agent Policy asks for, and `Accept-Encoding: gzip`. It never pretends to be a browser. *(Decided)*
 
 **What a network decides.** Whether robots.txt is honoured. The main network will not honour it: the public web is whatever a person can see without logging in or paying, and what a person may open in a browser, their code may open too. *(Decided)*
 

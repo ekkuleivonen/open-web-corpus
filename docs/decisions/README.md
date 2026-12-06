@@ -40,12 +40,14 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Bookkeepers need a quorum](026-bookkeeper-quorum.md)
 - [30. Every address has one normal form](030-normal-form.md)
+- [32. How a fetch is made](032-how-a-fetch-is-made.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
 - [11. Parsing happens at capture](011-parsing-at-capture.md)
 - [12. When full, stop](012-when-full-stop.md)
 - [29. What counts as text, and how it is read](029-text-and-format.md)
+- [31. A redirect is a capture, not a page](031-redirects.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 

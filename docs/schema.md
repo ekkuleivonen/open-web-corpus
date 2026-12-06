@@ -65,7 +65,7 @@ One row per host name in the corpus.
 
 ### `pages`
 
-One row per address with at least one complete capture.
+One row per address with at least one complete capture, unless its latest complete capture is a redirect. An address that now redirects is not a page, and its captures stay in `captures`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -92,7 +92,7 @@ One row per fetch.
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
-| `final_url` | text | Where redirects led, if they did |
+| `redirect_url` | text | Where this response pointed, if it was a redirect. The round fetches that address as a capture of its own. |
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
 | `is_complete` | boolean | True when the page came back whole and was read fully |
