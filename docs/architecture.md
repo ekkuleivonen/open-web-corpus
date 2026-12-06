@@ -1,6 +1,6 @@
 # Open Web Corpus: Architecture and Parts
 
-*Status: design stage. Read the [overview](overview.md) first. Terms are defined in the [glossary](glossary.md). The [roadmap](roadmap.md) says when each part is built. Stage names such as S2 or N1a refer to it.*
+*Status: design stage. Read the [overview](overview.md) first. Terms are defined in the [glossary](glossary.md). The settled choices are listed in [decisions](decisions.md). Stage names such as S2 or N1a are the project's [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), which say when each part is built.*
 
 Nothing here is built yet.
 
@@ -33,7 +33,7 @@ A peer is a single program with these parts.
 
 | Part | Job |
 |---|---|
-| Fetcher | Takes crawl work, requests pages within the rate limits, records every outcome. |
+| Fetcher | Takes crawl work, requests pages within the rate limits, records every fetch, failed or not. |
 | Store | Keeps sealed batches called segments: capture records, their raw text and their rows, for part of one site. |
 | Parser | Turns HTML into rows as each page is captured. Fixed and versioned. |
 | Tables | Rebuildable rows, in Parquet (a standard columnar file format). |
@@ -46,30 +46,58 @@ A peer is a single program with these parts.
 
 | Thing | Meaning |
 |---|---|
-| Capture | One fetch attempt on one address at one moment, with its outcome. Never changed. |
+| Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
 | Document | The text that came back. |
 | Note | A signed statement made later: a request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
-| Element and link rows | The parsed page. Each row carries the version of the parser that made it. |
+| Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV. Each row carries the version of the parser that made it. |
 
-A **capture record** holds the address, the time, how it was fetched, the outcome, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that observed it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. *(Proposed)* When a capture is removed by vote, the whole record goes, and the flag keeps the trace (section 6).
+A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that observed it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. *(Proposed)* When a capture is removed by vote, the whole record goes, and the flag keeps the trace (section 6).
 
 **Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. Whether it is text is decided by checking the bytes. For anything else, the capture is recorded with its type and size and the body is not kept. *(Decided)*
 
-**Outcomes** are explicit: `ok`, `redirect`, `http_error`, `network_error`, `too_large`, `not_text`, `refused` (a rule of the network forbade the fetch). A site that answers with an error or a "prove you are human" page is captured exactly as served.
+**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is recorded with where it led. A site that answers with an error or a "prove you are human" page is captured exactly as served.
 
 **Time** comes from the observing peer's clock. A peer whose operating system reports an unsynchronized clock does not crawl.
 
 ### 3.2 Tables
 
-All tables are read-only and all are queried the same way. *(Decided: any read-only SQL)*
+All tables are read-only and all are queried the same way. *(Decided: any read-only SQL, and these seven tables.)*
+
+**The corpus.**
+
+| Table | One row per | Columns |
+|---|---|---|
+| `hosts` | Host name in the corpus | `host`, `site`, `suffix`, `pages`, `captures`, `first_observed_at`, `last_observed_at`, `bytes`, `links_to` |
+| `pages` | Address with at least one complete capture | `url`, `host`, `site`, `capture_id` (its latest complete capture), `observed_at`, `last_attempt_at`, `last_attempt_http_status` |
+| `captures` | Fetch, failed ones included | `capture_id`, `url`, `host`, `site`, `path`, `query`, `requested_url`, `final_url`, `observed_at`, `http_status`, `is_complete`, `error`, `has_body`, `media_type`, `format`, `byte_length`, `content_sha256`, `round`, `peer` |
+| `links` | Link found in an HTML page or a sitemap | `capture_id`, `node_index`, `raw_href`, `anchor_text`, `target_url`, `target_host`, `fragment` |
+| `dom` | Node of an HTML or XML page: element, text, comment | `capture_id`, `node_index`, `parent_index`, `subtree_end_index`, `sibling_index`, `depth`, `kind`, `name`, `namespace`, `value`, `attributes`, `text_direct`, `text` |
+| `json` | Value in a JSON response | `capture_id`, `value_index`, `parent_index`, `path`, `array_indices`, `kind`, `raw`, `string_value` |
+| `csv` | Record in a CSV or TSV response | `capture_id`, `row_index`, `cells`, `raw` |
+
+How they fit together:
+
+- **`captures` is every fetch.** `is_complete` says the page came back whole and was read fully, and `error` says why not otherwise. Deciding by fixed rules that a response is not the real page, such as a "prove you are human" page, is open (section 9).
+- **`pages` is the present.** It points at each address's latest complete capture. A failed fetch never replaces a page: `last_attempt_at` and `last_attempt_http_status` show the newest attempt, whatever came of it.
+- **`links`, `dom`, `json` and `csv` are narrow.** They are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history. Join `pages` for the present, or `captures` for one capture's facts.
+- **`subtree_end_index`** makes "everything inside this node" a simple range of `node_index`, with no recursion. `text_direct` is a node's own text, and `text` the text of everything inside it.
+- **`json` and `csv` make no guesses.** No types are inferred and no header row is assumed.
+- **`links_to`** on `hosts` counts, for each other site a host's pages link to, how many links.
+
+```sql
+-- every second-level heading on one site, in its latest version
+SELECT p.url, p.observed_at, d.text
+FROM dom d
+JOIN pages p USING (capture_id)
+WHERE p.site = 'example.com' AND d.kind = 'element' AND d.name = 'h2';
+```
+
+The join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
+
+**The network.**
 
 | Table | One row per |
 |---|---|
-| `hosts` | Host name in the corpus, such as `shop.example.com`, with its `site` (`example.com`) and its `suffix` (`com`, or `co.uk` for `example.co.uk`): pages captured and failures, each counted over the latest capture of every page, the time of the latest capture, and `links_to`: for each other site its pages link to, how many links, counted the same way. |
-| `pages` | Page, meaning one address, that the network knows of: its site and host, its state (`ok` or a failure), and `capture_id`, the id of its latest successful capture. A page has many captures over time. |
-| `captures` | One fetch of one page, including failures: time, outcome, status, headers, size, the round it belonged to, and the peer that fetched it. A `body` column gives the raw text. |
-| `elements` | Part of a page: every element and run of text, with its parent and its place in reading order. |
-| `links` | Link found on a page. |
 | `peers` | Peer: what it offers (storage, bandwidth, cores, memory), the storage it uses, how much of the time it is online, whether it counts as reliable, when it was last seen, and the work it has done. |
 | `members` | Member key, when it was admitted, and whether it is an admin. |
 | `requests` | Request: the pattern and its limit, who asked, when, which round serves it, how many pages it has captured and how many are still pending. Any member can query it. |
@@ -77,11 +105,11 @@ All tables are read-only and all are queried the same way. *(Decided: any read-o
 | `principles` | Each peer's verdict per claim, with every change and its date. |
 | `removed_captures` | Capture removed by vote, once per request that asked for it: its flag, its address, the peer that fetched it, when, and who requested it. Nothing else of it is kept. |
 
-`pages`, `captures`, `elements` and `links` all carry `site`, `host` and `url`. `elements` and `links` cover every capture. A query about the present joins them to `pages` on `capture_id`, which gives each page's latest successful capture, so a later failed fetch does not make a page's content disappear. A query without that join reads history. The join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally. *(Decided)*
+In any query, `me()` is the asking peer's own key.
 
-Table and column names are still to be polished. *(Open)* In any query, `me()` is the asking peer's own key.
+**Helper functions are deferred.** Reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search will be useful, and none is in the first version. Until then the text of a page is read through `dom`, `json` and `csv`. *(Decided)*
 
-**Coverage and verification are questions, not attachments.** "How much of this host do we have, and how fresh?" is a query on `hosts` or `pages`. "Which peer fetched this page, and did another fetch the same?" is a query on `captures`, where each row names its peer. A user who does not ask gets rows and nothing more. *(Decided)*
+**Coverage and verification are questions, not attachments.** "How much of this host do we have, and how fresh?" is a query on `hosts`, `pages` or `captures`. "Which peer fetched this page, and did another fetch the same?" is a query on `captures`, where each row names its peer. A user who does not ask gets rows and nothing more. *(Decided)*
 
 Queries have memory, time and output limits and can be cancelled. They can read these tables and nothing else: no files, no network, no extensions.
 
@@ -191,7 +219,7 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **What a network decides.** Whether robots.txt is honoured. The main network will not honour it: the public web is whatever a person can see without logging in or paying, and what a person may open in a browser, their code may open too. *(Decided)*
 
-**Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (roadmap, stage SX). When a network turns one on, every member does it. Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text.
+**Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, every member does it. Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text.
 
 ### 5.2 Storing
 
@@ -322,7 +350,7 @@ What a member is interested in is public within the network. We do not claim ano
 | 3 | Crawl of address patterns, in rounds, with limits | Build | S1 |
 | 4 | Store: segments of capture records and text (rows from S2) | Build on Parquet | S1 |
 | 5 | Peer key and signing | Build | S1 |
-| 6 | Deterministic HTML parser to rows | Build on html5ever (an HTML parsing library) | S2 |
+| 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv` | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
 | 7 | SQL engine with the corpus tables | Build on DataFusion | S2 |
 | 8 | Command line: SQL, requests, settings | Build | S2 |
 | 9 | Connection between peers, and `owc relay` able to carry bulk data; the connection mode chosen by benchmark | Build on libp2p | N1a |
@@ -338,7 +366,7 @@ What a member is interested in is public within the network. We do not claim ano
 | 19 | Access requests and the `owc peers` admin commands | Build | N3 |
 | 20 | Browser rendering, then getting past bot blockers, as network capabilities | Reuse an installed browser | SX |
 | 21 | Handing the member list to a rule, and starting a network as an ordinary feature | Build | N4 |
-| 22 | Agent interface, app, text search, tables for CSV and JSON | Build | Later, by demand |
+| 22 | Helper functions (visible text, CSS selectors, tables, comparing captures, search), agent interface, app | Build | Later, by demand |
 
 **Licence:** MIT. Anyone may use, change and sell OWC, and copies must keep the copyright notice. *(Decided)*
 
@@ -369,7 +397,7 @@ Implementation language: Rust, because the main candidate components are Rust li
 |---|---|
 | The exact list of text formats kept | S1 |
 | Rules for addresses that differ only trivially, so a round does not loop | S1 |
-| The tables themselves. Pages, elements and links are a first proposal. They have not been tested across many machines. | S2, then N1 |
+| Fixed rules for deciding that a response is not the real page, such as a "prove you are human" page, so that `is_complete` can say so | S2 |
 | How the asking peer learns the full list of parts to read, and the default limit on rows brought to it | N1b design |
 | How peers connect: relays, direct, or routed through several peers. Benchmarked first. | N1a (measured) |
 | How many bookkeepers a site needs, how their copies of the books are kept in step, how the list of reliable peers is agreed, and what happens to a round when that list changes | N1a design |

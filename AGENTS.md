@@ -7,11 +7,13 @@ Open Web Corpus is at the design stage. The repository holds documents, and no c
 - `README.md`: what the project is, for a newcomer.
 - `docs/overview.md`: the idea, the commitments and the hard parts. Start here.
 - `docs/architecture.md`: the design. It marks each choice as decided, proposed or open.
-- `docs/roadmap.md`: the stages and their tests. Section 5 lists what has been decided.
+- `docs/decisions.md`: the choices that are settled.
 - `docs/glossary.md`: every term, defined once.
 - `docs/mock-session.md`: what using it would look like.
 - `CONTRIBUTING.md`: how changes are proposed and how the documents are written.
-- GitHub issues: where work is tracked. Each task names its roadmap stage and what "done" means.
+- GitHub milestones: the roadmap. Each stage is a milestone with its goal and exit test.
+- GitHub issues: the work. Each task names its stage and what "done" means.
+- GitHub discussions: ideas and questions.
 
 ## How we work
 

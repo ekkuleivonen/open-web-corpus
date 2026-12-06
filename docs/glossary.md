@@ -1,6 +1,6 @@
 # Open Web Corpus: Glossary
 
-*One list of terms for the [overview](overview.md), the [architecture](architecture.md) and the [roadmap](roadmap.md). Nothing here is built yet.*
+*One list of terms for the [overview](overview.md), the [architecture](architecture.md) and the [decisions](decisions.md). Nothing here is built yet.*
 
 **Access request.** What a new peer sends to a network's admins in order to join, with the resources it offers.
 
@@ -12,9 +12,11 @@
 
 **Capability.** Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
 
-**Capture.** One fetch of one page at one moment: the time, how it was requested, what came back and which peer fetched it. A failed fetch is also a capture. A page has many captures over time.
+**Capture.** One fetch of one page at one moment: the time, how it was requested, what came back and which peer fetched it. It is complete, or it carries an error saying why not. A page has many captures over time.
 
 **Claim.** One of the numbered things a network lets its members say about content when flagging it, such as "personal information about the private person asking". A network's claims are in its network record.
+
+**Complete.** Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
 
 **Contribution.** The work a peer has done for the network: crawling, storing, answering queries, and for reliable peers also keeping books, holding the shared state and relaying. It is recorded, and may later limit what a member can request. It never buys votes.
 
@@ -24,7 +26,7 @@
 
 **Document.** The text a page returned, or for a rendered page the finished page.
 
-**Element.** One piece of a page's structure, such as a heading, a paragraph or a table cell.
+**Element.** One piece of a page's structure, such as a heading, a paragraph or a table cell. Elements are one kind of node in the `dom` table.
 
 **Fingerprint.** A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Segments and texts are named by their fingerprints.
 
@@ -48,11 +50,11 @@
 
 **Network record.** The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, claims, default principles, member list and admins.
 
+**Node.** One row of the `dom` table: an element, a run of text or a comment in a parsed page, with its place in the page's tree.
+
 **Note.** A signed statement other than a capture: a request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.
 
-**Outcome.** How a capture ended: `ok`, `redirect`, `http_error`, `network_error`, `too_large`, `not_text` or `refused`.
-
-**Page.** One address on the web, as the network knows it. Each round that reaches it adds a capture.
+**Page.** One address on the web with at least one complete capture. Its row in `pages` points at the latest one, and each round that reaches it adds a capture.
 
 **Part.** A share of one site, by address. Every capture of a page goes to the same part, so a page's history stays together.
 

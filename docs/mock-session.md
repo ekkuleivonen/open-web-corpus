@@ -54,51 +54,54 @@ requests    none
 ## 3. First look
 
 ```
-$ owc sql "SELECT site, host, pages, failures, latest_capture FROM hosts ORDER BY pages DESC LIMIT 5"
-site              host                    pages  failures  latest_capture
-gov.uk            www.gov.uk            610,033    4,120   2026-12-06 03:40
-ycombinator.com   news.ycombinator.com  150,000       88   2026-12-01 22:31
-python.org        docs.python.org        48,210       12   2026-12-04 09:12
-stripe.com        stripe.com             21,877        0   2026-11-30 17:05
-example.com       shop.example.com          852       40   2026-11-03 19:40
+$ owc sql "SELECT site, host, pages, captures, last_observed_at FROM hosts ORDER BY pages DESC LIMIT 5"
+site              host                    pages   captures  last_observed_at
+gov.uk            www.gov.uk            610,033  1,244,870  2026-12-06 03:40
+ycombinator.com   news.ycombinator.com  150,000    150,088  2026-12-01 22:31
+python.org        docs.python.org        48,210     96,432  2026-12-04 09:12
+stripe.com        stripe.com             21,877     21,877  2026-11-30 17:05
+example.com       shop.example.com          812      2,552  2026-11-03 19:40
 (5 rows, 2.1 s)
 ```
 
-*Guesses: one row per host, with the site it belongs to. "pages" counts the pages captured, "failures" those whose latest fetch failed. `hosts` describes finished rounds: a crawl still running shows up in `requests`, not here.*
+*Guesses: one row per host, with the site it belongs to. "pages" counts addresses with at least one complete capture, and "captures" every fetch, failed ones included. `hosts` describes finished rounds: a crawl still running shows up in `requests`, not here.*
 
 ## 4. What tables are there?
 
 ```
 $ owc sql "SHOW TABLES"
-hosts  pages  captures  elements  links
+hosts  pages  captures  links  dom  json  csv
 peers  members  requests  flags  principles  votes  removed_captures
 
-$ owc sql "DESCRIBE elements"
-column        type       meaning
-site          text       site the page belongs to
-host          text       host name of the page
-url           text       address of the page
-captured_at   timestamp  when this version was fetched
-capture_id    text       the capture this row came from
-position      integer    place in reading order
-parent        integer    position of the enclosing element
-tag           text       h1, p, a, td ... or #text for a run of text
-attributes    map        the element's attributes
-text          text       all text inside the element
+$ owc sql "DESCRIBE dom"
+column             type     meaning
+capture_id         text     the capture this node came from
+node_index         integer  place in document order
+parent_index       integer  node_index of the enclosing node
+subtree_end_index  integer  node_index of the last node inside this one
+sibling_index      integer  place among its siblings
+depth              integer  how deep in the tree
+kind               text     element, text, comment ...
+name               text     h1, p, a, td ... for an element
+namespace          text     for XML
+value              text     for a text or comment node
+attributes         map      an element's attributes
+text_direct        text     this node's own text
+text               text     the text of everything inside it
 ```
 
-*Guesses: the table design is undecided. One row per element and per run of text. `elements` and `links` hold every capture. Joining to `pages` on `capture_id` gives the latest version of each page.*
+*Guesses: `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest complete version of each page.*
 
 ## 5. A real question
 
 ```
 $ owc sql "
-  SELECT e.host, count(*) AS matches
-  FROM elements e
+  SELECT p.host, count(*) AS matches
+  FROM dom d
   JOIN pages p USING (capture_id)
-  WHERE e.host IN ('stripe.com', 'shop.example.com')
-    AND e.tag = 'h2' AND e.text ILIKE '%pricing%'
-  GROUP BY e.host"
+  WHERE p.host IN ('stripe.com', 'shop.example.com')
+    AND d.name = 'h2' AND d.text ILIKE '%pricing%'
+  GROUP BY p.host"
 host               matches
 stripe.com              14
 shop.example.com         1
@@ -108,7 +111,7 @@ shop.example.com         1
 ## 5b. When the data cannot be reached
 
 ```
-$ owc sql "SELECT count(*) FROM elements WHERE host = 'docs.python.org' AND tag = 'code'"
+$ owc sql "SELECT count(*) FROM dom d JOIN pages p USING (capture_id) WHERE p.host = 'docs.python.org' AND d.name = 'code'"
 ERROR: no peer holding 3 of the 41 parts of python.org could be reached.
 Nothing was returned. Try again later.
 ```
@@ -120,27 +123,27 @@ Nothing was returned. Try again later.
 Nothing was attached to the answer, so you ask.
 
 ```
-$ owc sql "SELECT state, count(*) FROM pages WHERE host = 'shop.example.com' GROUP BY state"
-state        count
-ok             812
-http_error      40
+$ owc sql "SELECT is_complete, error, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY is_complete, error"
+is_complete  error        count
+true                      2,430
+false        http_error     122
 (2 rows, 0.4 s)
 
-$ owc sql "SELECT peer, count(*) FROM captures WHERE host = 'shop.example.com'  GROUP BY peer"
+$ owc sql "SELECT peer, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY peer"
 peer              count
 peer-19bd…77a0    1,830
 peer-e402…1c9f      722
 (2 rows, 0.6 s)
 
-$ owc sql "SELECT captured_at, outcome, size FROM captures WHERE url = 'https://shop.example.com/pricing' ORDER BY captured_at"
-captured_at       outcome    size
-2026-10-02 08:14  ok       41,203
-2026-11-03 19:40  ok       41,977
-2026-12-06 11:58  ok       44,510
+$ owc sql "SELECT observed_at, is_complete, byte_length FROM captures WHERE url = 'https://shop.example.com/pricing' ORDER BY observed_at"
+observed_at       is_complete  byte_length
+2026-10-02 08:14  true              41,203
+2026-11-03 19:40  true              41,977
+2026-12-06 11:58  true              44,510
 (3 rows, 0.3 s)
 ```
 
-*Guesses: a page's state is how coverage is read. Each capture names the peer that fetched it. The third query shows one page with three captures, one per round.*
+*Guesses: coverage is read from `captures`: what was fetched, and whether each fetch was complete. Each capture names the peer that fetched it. The third query shows one page with three captures, one per round. The host's 812 pages come from a crawl that is far from all of the site, and `requests` shows whether one is still running.*
 
 ## 7. Ask for a site
 

@@ -1,6 +1,6 @@
 # Open Web Corpus: Overview and Vision
 
-*See also the [architecture](architecture.md), the [roadmap](roadmap.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
+*See also the [architecture](architecture.md), the [decisions](decisions.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
 
 ## 1. What Open Web Corpus is
 
@@ -33,7 +33,7 @@ There is a second reason, and it is an attitude. If a person may open a page in 
 
 ```sql
 -- every host in the corpus: its site, how much of it, and how fresh
-SELECT site, host, pages, captured, latest_capture
+SELECT site, host, pages, captures, last_observed_at
 FROM hosts
 ORDER BY pages DESC;
 ```
@@ -41,11 +41,11 @@ ORDER BY pages DESC;
 Then they ask their question:
 
 ```sql
--- every second-level heading on one site, with the capture it came from
-SELECT e.url, e.captured_at, e.text
-FROM elements e
-JOIN pages p USING (capture_id)   -- the latest version of each page
-WHERE p.site = 'example.com' AND e.tag = 'h2';
+-- every second-level heading on one site, in its latest version
+SELECT p.url, p.observed_at, d.text
+FROM dom d
+JOIN pages p USING (capture_id)
+WHERE p.site = 'example.com' AND d.name = 'h2';
 ```
 
 3. **Ask for a site that is missing or stale.** A *site* is a registered domain, such as `example.com`, with every host under it. You request an address pattern, such as `*.example.com/*` for the whole site, `en.wikipedia.org/wiki/*` for one part, or a single address, with a limit on the number of pages if you like. A file of patterns works too. The network schedules it at once. To have it crawled again later, you request it again.
@@ -56,7 +56,7 @@ Everything else is a command as well: changing what your peer offers, flagging c
 
 - **It crawls.** A request is crawled from a starting page by following links that match its pattern, up to its limit, each page once per round (a round is one crawl made for a request). A page that no matching page links to is not found. Nothing repeats on a timer: a new crawl is a new request. The work is spread across all members' peers. Every peer fetches. Two limits protect each site: one for a single peer, and one for the whole network.
 - **It stores.** Each peer keeps what the server sent, the time, and how the request was made. Only text is kept: HTML, CSV, JSON and the like. Copies are spread over several peers, and the ones that must survive sit on peers that are reliably online, so the data outlives laptops that come and go. Nothing is dropped to make room. When the network is full it stops crawling and says what it is short of, which is the cue for its members to grow it.
-- **It makes tables.** A fixed, repeatable parser converts each HTML page into rows: one per page, one per element or run of text, one per link. The same input always gives the same rows. No AI is involved.
+- **It makes tables.** Fixed, repeatable parsers turn each response into rows. An HTML page becomes one row per node (`dom`) and one per link (`links`). JSON and CSV responses get tables of their own. The same input always gives the same rows. No AI is involved.
 - **It answers.** A query runs on the peers that hold the data, so a count over a million pages comes back as one row. You can export rows too, in bulk. Only very large exports are refused: the network is there to compute what you need. A query about named sites is the fastest and the least likely to fail. If some data it needs cannot be reached, the query fails and says what was missing, instead of returning part of an answer.
 
 ### What you get back

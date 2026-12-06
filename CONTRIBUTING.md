@@ -8,19 +8,20 @@ Thank you for looking. OWC is at the design stage: there is no code yet, only th
 - **Take on an open question.** The architecture lists them in section 9, with the stage that needs each one settled.
 - **Tell us about prior work.** If something here has been tried before, say where, and how it went.
 
-## How to raise something
+## Where things go
 
-Open an issue. There are four templates: a problem in the design, a proposal, a bug and a task. A blank issue is fine too. Small fixes to wording are welcome as pull requests. Keep the other documents in step when you change one. If you use an AI agent, point it at [AGENTS.md](AGENTS.md).
+- **An idea or a question** goes to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). Most ideas are not work yet, and a discussion lets them be argued over without cluttering the task list. One that is ready to be built becomes a task.
+- **A piece of work** is an issue. That includes a problem in the design: say which document and section, what is wrong, and what you would change. There are templates for a task and a bug, and a blank issue is fine too.
+- **The roadmap** is the list of [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones). Each stage is a milestone with its goal and its exit test, and a stage is finished when that test passes. No dates are given.
+- **Decisions** live in the documents. An issue or a discussion can argue for a change, and [decisions](docs/decisions.md) is where it becomes settled.
 
-## How work is tracked
-
-In GitHub issues. Each piece of work is a task issue that names its roadmap stage and says what "done" means. A stage is finished when its exit test in the [roadmap](docs/roadmap.md) passes.
+Small fixes to wording are welcome as pull requests. Keep the other documents in step when you change one. If you use an AI agent, point it at [AGENTS.md](AGENTS.md).
 
 ## How decisions are made
 
 The [architecture](docs/architecture.md) marks each choice as **Decided**, **Proposed** or **Open**.
 
-- **Decided** choices are settled. The [roadmap](docs/roadmap.md), section 5, lists them. You are welcome to argue with one, but expect it to need a strong case.
+- **Decided** choices are settled, and [decisions](docs/decisions.md) lists them. You are welcome to argue with one, but expect it to need a strong case.
 - **Proposed** choices are the current best guess. Better ideas are wanted.
 - **Open** questions are unsolved.
 
@@ -34,7 +35,7 @@ One habit worth knowing: a mechanism that guards against a misuse nobody has see
 
 ## Code
 
-Code will follow the [roadmap](docs/roadmap.md), starting with a single peer that crawls one site. The proposed language is Rust. This section will grow when there is something to build against.
+Code will follow the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. The proposed language is Rust. This section will grow when there is something to build against.
 
 ## Licence
 

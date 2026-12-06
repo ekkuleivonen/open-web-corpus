@@ -26,8 +26,8 @@ OWC does that work once, together. Pages become tables, and a network of ordinar
 $ owc request '*.example.org/*'
 Requested: every page on every host of example.org.
 
-$ owc sql "SELECT site, host, pages, latest_capture FROM hosts ORDER BY pages DESC LIMIT 3"
-site              host                    pages  latest_capture
+$ owc sql "SELECT site, host, pages, last_observed_at FROM hosts ORDER BY pages DESC LIMIT 3"
+site              host                    pages  last_observed_at
 gov.uk            www.gov.uk            610,033  2026-12-06 03:40
 ycombinator.com   news.ycombinator.com  150,000  2026-12-01 22:31
 python.org        docs.python.org        48,210  2026-12-04 09:12
@@ -52,13 +52,17 @@ The [overview](docs/overview.md) is frank about the hard parts, including what w
 |---|---|
 | [Overview](docs/overview.md) | What OWC is, why, how it works, and the hard parts |
 | [Architecture](docs/architecture.md) | The design, the parts to build, and the open questions |
-| [Roadmap](docs/roadmap.md) | The stages, their tests, and what has been decided |
+| [Decisions](docs/decisions.md) | The choices that are settled |
 | [Glossary](docs/glossary.md) | Every term in one place |
 | [Mock session](docs/mock-session.md) | What a member and an admin would type and see |
 
+## Roadmap
+
+The plan is a series of stages, each ending in a test that has to pass before the next begins: one peer that crawls a site, then tables and SQL, then several peers in one lab, then peers far apart, then the first outside members, then networks anyone can join. The stages, their tests and the work in each are tracked as [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues.
+
 ## Contributing
 
-The most useful thing right now is to poke holes in the design. See [CONTRIBUTING.md](CONTRIBUTING.md).
+The most useful thing right now is to poke holes in the design. Ideas and questions go to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions), and work is tracked in issues. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
