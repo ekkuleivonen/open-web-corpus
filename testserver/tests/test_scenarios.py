@@ -126,6 +126,8 @@ class Formats(unittest.TestCase):
         reply = fetch("formats.test", "/paper.pdf")
         self.assertEqual(reply.header("content-type"), "application/pdf")
         self.assertTrue(reply.body.startswith(b"%PDF-1.4"))
+        self.assertIn(b"/FlateDecode", reply.body)
+        self.assertTrue(any(byte < 0x09 for byte in reply.body))
 
 
 class Status(unittest.TestCase):
