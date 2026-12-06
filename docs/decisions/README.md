@@ -12,6 +12,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [21. Success is adoption](021-success-is-adoption.md)
 - [22. The project](022-the-project.md)
 - [23. No AI in the tables, the corpus or the votes](023-no-ai.md)
+- [28. The program is written in Rust](028-rust.md)
 
 **[peers](../architecture/peers.md)**: what a peer is, and what it holds
 

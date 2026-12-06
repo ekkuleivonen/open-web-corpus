@@ -35,9 +35,9 @@ One habit worth knowing: a mechanism that guards against a misuse nobody has see
 
 ## Code
 
-Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. The proposed language is Rust.
+Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. It is written in Rust, as one Cargo workspace: one crate per part in `crates/`, and the program itself in `crates/owc`, kept thin. `make test` runs the Rust tests and the test server's tests, and `make lint` checks formatting and runs clippy. Both run on every push.
 
-The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. `make test` runs its tests, and they should pass before and after any change to it.
+The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. Its tests should pass before and after any change to it.
 
 Code has no comments and no docstrings. A comment often puts off work that should be done now, and it goes stale when the code changes. Code that needs one to be understood should be made easier to read, or the missing explanation belongs in the documents. The exception is a docstring the program uses, such as the one the test server's `--help` prints.
 

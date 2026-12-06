@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Open Web Corpus is at the design stage. The repository holds the design documents and the first test tooling. The program itself is not started.
+Open Web Corpus is at the design stage. The repository holds the design documents, the first test tooling, and the skeleton of the program.
 
 ## Where things are
 
@@ -15,9 +15,14 @@ The design is in the repository:
 - `docs/mock-session.md`: what using it would look like.
 - `CONTRIBUTING.md`: where things go, and how the documents are written.
 
+The program is in Rust, one Cargo workspace:
+
+- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1, empty until they are built.
+- `make test` runs every test, Rust and Python. `make lint` checks formatting and runs clippy.
+
 The test tooling is next to it:
 
-- `testserver/`: a test server that imitates slow, broken and hostile sites and replays saved real responses. Its `README.md` lists every host and path. `make test` runs its tests.
+- `testserver/`: a test server that imitates slow, broken and hostile sites and replays saved real responses. Its `README.md` lists every host and path.
 - `testdata/`: real responses from the public web, one compressed batch at a time. Its `README.md` describes the layout.
 
 The plan is on GitHub:

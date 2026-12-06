@@ -5,8 +5,8 @@ A web server that behaves like the sites a crawler meets: large, slow, broken, h
 It is written in Python with the standard library only, so there is nothing to install. It was written for Python 3.9 or newer.
 
 ```sh
-make run-test-server # start it, and leave it running
-make test            # run its tests; they start a server of their own on free ports
+make run-test-server   # start it, and leave it running
+python3 -m unittest discover -s testserver/tests -t .   # run its tests; they start a server of their own on free ports
 ```
 
 `make run-test-server` listens on three ports of `127.0.0.1`:

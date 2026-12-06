@@ -1,7 +1,7 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23]
+decisions: [1, 2, 18, 21, 22, 23, 28]
 ---
 
 # Project
@@ -23,7 +23,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 
 **Licence:** MIT. Anyone may use, change and sell OWC, and copies must keep the copyright notice. *(Decided)*
 
-Implementation language: Rust, because the main candidate components are Rust libraries and it produces a single program. *(Proposed)*
+Implementation language: Rust, because the main candidate components are Rust libraries and it produces a single program. The code is one Cargo workspace, with one crate per part in `crates/`. *(Decided)*
 
 Test tooling does not have to match. The test server is written in Python with the standard library only, because it is quicker to change and shares no code with the fetcher it tests. *(Decided)*
 
