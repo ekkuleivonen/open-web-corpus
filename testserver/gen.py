@@ -1,10 +1,3 @@
-"""Hosts generated from a seed.
-
-Every page is a pure function of the seed and its address, so nothing is stored
-and every run is identical. Because the generator knows every link it will ever
-serve, it can also run a crawl of its own in memory and say which addresses a
-pattern must capture. That list is the right answer a crawler is checked against.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -28,9 +21,7 @@ def mix(*parts) -> int:
     return int.from_bytes(hashlib.blake2b(data, digest_size=8).digest(), "big")
 
 
-class Rng:
-    """splitmix64. Small, and the same on every version of Python."""
-
+class SplitMix64:
     def __init__(self, seed: int):
         self.state = seed & MASK
 
@@ -55,23 +46,21 @@ def escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def relative(from_target: str, to_target: str) -> str:
-    """The link from one address to another on the same host, written relative to the page."""
+def relative_link(from_target: str, to_target: str) -> str:
     from_path = from_target.split("?")[0]
     to_path, mark, query = to_target.partition("?")
     base = from_path[: from_path.rfind("/") + 1]
     rel = posixpath.relpath(to_path, base)
     if to_path.endswith("/") and not rel.endswith("/"):
         rel += "/"
-    if rel.split("/")[0].find(":") >= 0:
+    first_segment_would_read_as_a_scheme = ":" in rel.split("/")[0]
+    if first_segment_would_read_as_a_scheme:
         rel = "./" + rel
     return rel + mark + query
 
 
 class Site:
-    """One generated site: a registered domain and the hosts under it."""
-
-    SHAPES = {
+    ADDRESS_SHAPES = {
         "plain": (lambda sec, j: f"/{sec}/{j}", re.compile(r"^/([a-z]+)/(\d+)$")),
         "dir": (lambda sec, j: f"/{sec}/{j}/", re.compile(r"^/([a-z]+)/(\d+)/$")),
         "html": (lambda sec, j: f"/{sec}/{2000 + j % 25}/{j}.html", re.compile(r"^/([a-z]+)/\d{4}/(\d+)\.html$")),
@@ -92,16 +81,15 @@ class Site:
         if j == 0:
             return "/"
         section, shape = self.sections[h][j % len(self.sections[h])]
-        return self.SHAPES[shape][0](section, j)
+        return self.ADDRESS_SHAPES[shape][0](section, j)
 
     def locate(self, host: str, target: str):
-        """The page at an address, as (host number, page number), or None."""
         h = self.index.get(host)
         if h is None:
             return None
         if target == "/":
             return (h, 0)
-        for _, pattern in self.SHAPES.values():
+        for _, pattern in self.ADDRESS_SHAPES.values():
             m = pattern.match(target)
             if m and str(int(m.group(2))) == m.group(2):
                 j = int(m.group(2))
@@ -113,36 +101,43 @@ class Site:
         h, j = node
         return f"http://{self.hosts[h]}{':' + port if port else ''}{self.target(h, j)}"
 
-    def key(self, node) -> str:
-        """The address as a pattern sees it: host and target, no scheme and no port."""
+    def host_and_target(self, node) -> str:
         h, j = node
         return self.hosts[h] + self.target(h, j)
 
-    def links(self, h: int, j: int):
-        """Every page this page links to, in page order. Pages numbered from
-        `per_host` up are orphans: they exist, and nothing links to them."""
-        m = self.per_host
-        out = [(h, 0)]
-        if j >= m:
-            return out
-        for child in (2 * j + 1, 2 * j + 2):
-            if child < m:
-                out.append((h, child))
-        rng = Rng(mix(self.seed, self.name, "links", h, j))
+    def is_orphan(self, j: int) -> bool:
+        return j >= self.per_host
+
+    def tree_children(self, j: int):
+        return [child for child in (2 * j + 1, 2 * j + 2) if child < self.per_host]
+
+    def random_pages_in_the_same_section(self, h: int, j: int, rng: SplitMix64, how_many: int):
         width = len(self.sections[h])
         r = j % width
-        count = (m - 1) // width if r == 0 else (m - 1 - r) // width + 1
-        for _ in range(2):
-            out.append((h, (r or width) + width * rng.below(count)))
-        out.append((h, rng.below(m)))
-        out.append((rng.below(len(self.hosts)), rng.below(m)))
+        pages_in_section = (self.per_host - 1) // width if r == 0 else (self.per_host - 1 - r) // width + 1
+        return [(r or width) + width * rng.below(pages_in_section) for _ in range(how_many)]
+
+    def front_page_links(self, h: int):
+        width = len(self.sections[h])
+        first_page_of_each_section = [(h, first) for first in range(1, width + 1) if first < self.per_host]
+        other_front_pages = [(k, 0) for k in range(len(self.hosts)) if k != h] if h == 0 else [(0, 0)]
+        return first_page_of_each_section + other_front_pages
+
+    def links(self, h: int, j: int):
+        out = [(h, 0)]
+        if self.is_orphan(j):
+            return out
+        out += [(h, child) for child in self.tree_children(j)]
+        rng = SplitMix64(mix(self.seed, self.name, "links", h, j))
+        out += [(h, page) for page in self.random_pages_in_the_same_section(h, j, rng, 2)]
+        out.append((h, rng.below(self.per_host)))
+        out.append((rng.below(len(self.hosts)), rng.below(self.per_host)))
         if j == 0:
-            out += [(h, first) for first in range(1, width + 1) if first < m]
-            out += [(k, 0) for k in range(len(self.hosts)) if k != h] if h == 0 else [(0, 0)]
+            out += self.front_page_links(h)
         return out
 
     def render(self, h: int, j: int, port: str = "") -> bytes:
-        rng = Rng(mix(self.seed, self.name, "page", h, j))
+        rng = SplitMix64(mix(self.seed, self.name, "page", h, j))
         suffix = f":{port}" if port else ""
         here = self.target(h, j)
         title = rng.words(2, 4).title()
@@ -157,37 +152,46 @@ class Site:
             elif form == 1:
                 href = to
             elif form == 2:
-                href = relative(here, to)
+                href = relative_link(here, to)
             else:
                 href = f"//{self.hosts[h]}{suffix}{to}"
             items.append(f'<li><a href="{escape(href)}">{escape(rng.words(1, 4))}</a></li>')
-            if n == 1:
+            repeated_with_a_fragment = n == 1
+            if repeated_with_a_fragment:
                 items.append(f'<li><a href="{escape(href)}#part-2">{escape(rng.words(1, 3))}</a></li>')
-        decoys = ['<a href="#top">Back to top</a>']
+        links_a_crawl_must_not_follow = ['<a href="#top">Back to top</a>']
         pick = rng.below(8)
         if pick < 3:
-            decoys.append(f'<a href="http://other.test{suffix}/from/{self.name}/{h}/{j}">{escape(rng.words(1, 3))}</a>')
+            links_a_crawl_must_not_follow.append(f'<a href="http://other.test{suffix}/from/{self.name}/{h}/{j}">{escape(rng.words(1, 3))}</a>')
         if pick == 3:
-            decoys.append(f'<a href="mailto:hello@{self.domain}">Write to us</a>')
+            links_a_crawl_must_not_follow.append(f'<a href="mailto:hello@{self.domain}">Write to us</a>')
         if pick == 4:
-            decoys.append('<a href="javascript:void(0)">Open menu</a>')
+            links_a_crawl_must_not_follow.append('<a href="javascript:void(0)">Open menu</a>')
         if pick == 5:
-            decoys.append('<a href="tel:+15555550100">Call us</a>')
+            links_a_crawl_must_not_follow.append('<a href="tel:+15555550100">Call us</a>')
         paragraphs = "\n".join(f"<p>{escape(rng.words(20, 60))}.</p>" for _ in range(2 + rng.below(4)))
         html = (
             "<!doctype html>\n"
             f'<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>{escape(title)} - {self.hosts[h]}</title>\n</head>\n'
             f'<body id="top">\n<h1>{escape(title)}</h1>\n{paragraphs}\n'
             f"<ul>\n" + "\n".join(items) + "\n</ul>\n"
-            f"<p>{' | '.join(decoys)}</p>\n</body>\n</html>\n"
+            f"<p>{' | '.join(links_a_crawl_must_not_follow)}</p>\n</body>\n</html>\n"
         )
         return html.encode("utf-8")
 
 
-class Pattern:
-    """An address pattern as the design writes them: `*` matches anything,
-    slashes included, and a leading `*.` also matches the bare domain."""
+ANY_SUBDOMAIN_OR_NONE = r"(?:[^/]*\.)?"
 
+
+def host_without_case_or_port(host: str) -> str:
+    return host.lower().split(":")[0]
+
+
+def wildcard_regex(text: str) -> str:
+    return "".join(".*" if c == "*" else re.escape(c) for c in text)
+
+
+class Pattern:
     def __init__(self, text: str):
         text = text.strip()
         for scheme in ("http://", "https://"):
@@ -196,40 +200,35 @@ class Pattern:
         if "/" not in text:
             text += "/"
         host, slash, rest = text.partition("/")
-        text = host.lower().split(":")[0] + slash + rest
+        text = host_without_case_or_port(host) + slash + rest
         self.text = text
-        convert = lambda s: "".join(".*" if c == "*" else re.escape(c) for c in s)
         if text.startswith("*."):
-            rest = text[2:]
-            self.regex = re.compile(r"(?:[^/]*\.)?" + convert(rest) + r"\Z", re.S)
-            self.start = rest.split("/")[0] + "/"
+            name = text[2:]
+            self.regex = re.compile(ANY_SUBDOMAIN_OR_NONE + wildcard_regex(name) + r"\Z", re.S)
+            front_page_of_the_name = name.split("/")[0] + "/"
+            self.start = front_page_of_the_name
         else:
-            self.regex = re.compile(convert(text) + r"\Z", re.S)
-            self.start = text.split("*")[0]
-        self.single = "*" not in text
+            self.regex = re.compile(wildcard_regex(text) + r"\Z", re.S)
+            fixed_part_before_the_first_wildcard = text.split("*")[0]
+            self.start = fixed_part_before_the_first_wildcard
+        self.is_one_address = "*" not in text
 
-    def matches(self, key: str) -> bool:
-        return bool(self.regex.match(key))
+    def matches(self, host_and_target: str) -> bool:
+        return bool(self.regex.match(host_and_target))
 
 
-def split_key(text: str):
+def split_host_and_target(text: str):
     text = text.strip()
     for scheme in ("http://", "https://"):
         if text.startswith(scheme):
             text = text[len(scheme):]
     host, slash, rest = text.partition("/")
-    return host.lower().split(":")[0], "/" + rest
+    return host_without_case_or_port(host), "/" + rest
 
 
 def expected(sites, pattern_text: str, start: str | None = None, port: str = "", fingerprints: bool = False):
-    """Which addresses a round for this pattern must capture.
-
-    This follows the rules in docs/architecture/crawling.md: where a round
-    starts, that a starting page outside the pattern is read for links but not
-    kept, and that only links matching the pattern are followed.
-    """
     pattern = Pattern(pattern_text)
-    host, target = split_key(start or pattern.start)
+    host, target = split_host_and_target(start or pattern.start)
     site = next((s for s in sites if host in s.index), None)
     if site is None:
         return {"error": f"no generated site has the host {host!r}", "pattern": pattern.text}
@@ -238,7 +237,7 @@ def expected(sites, pattern_text: str, start: str | None = None, port: str = "",
     node = site.locate(host, target)
     if node is None:
         result["start_exists"] = False
-        if pattern.single:
+        if pattern.is_one_address:
             return {**result, "count": 0, "addresses": []}
         result["front_page_fallback"] = True
         node = (site.index[host], 0)
@@ -247,12 +246,12 @@ def expected(sites, pattern_text: str, start: str | None = None, port: str = "",
     kept = []
     while queue:
         current = queue.popleft()
-        if pattern.matches(site.key(current)):
+        if pattern.matches(site.host_and_target(current)):
             kept.append(current)
         else:
             result["also_fetched"].append(site.address(current, port))
         for link in site.links(*current):
-            if link not in seen and pattern.matches(site.key(link)):
+            if link not in seen and pattern.matches(site.host_and_target(link)):
                 seen.add(link)
                 queue.append(link)
     kept.sort()
@@ -274,7 +273,6 @@ TRAP_DAY = re.compile(r"^/calendar/(\d+)/(\d{1,2})/(\d{1,2})$")
 
 
 def trap_page(target: str):
-    """A calendar that goes on for ever. Returns the page, or None for an unknown address."""
     def shell(title, links):
         items = "\n".join(f'<li><a href="{href}">{text}</a></li>' for href, text in links)
         return (f'<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>{title}</title>\n</head>\n'

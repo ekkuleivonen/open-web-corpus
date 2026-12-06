@@ -1,5 +1,3 @@
-"""One test for each line of "What it serves" that is written by hand, plus the
-request log and the command line."""
 from __future__ import annotations
 
 import gzip
@@ -16,7 +14,7 @@ import time
 import unittest
 
 from testserver import scenarios
-from testserver.tests.util import ROOT, control, control_json, fetch, log_lines, server
+from testserver.tests.util import ROOT, Running, control, control_json, fetch, log_lines, server
 
 
 class Core(unittest.TestCase):
@@ -122,7 +120,7 @@ class Formats(unittest.TestCase):
         self.assertTrue(binary.body.startswith(b"\x89PNG\r\n\x1a\n"))
         text = fetch("formats.test", "/mislabelled/text-as-binary")
         self.assertEqual(text.header("content-type"), "application/octet-stream")
-        text.body.decode("utf-8")
+        self.assertEqual(text.body, scenarios.fixture("notes.txt"))
 
     def test_the_pdf_is_a_pdf(self):
         reply = fetch("formats.test", "/paper.pdf")
@@ -191,9 +189,6 @@ class Status(unittest.TestCase):
         self.assertEqual(v6.status, 200)
 
     def test_every_loopback_spelling_names_this_machine(self):
-        """The README says each of these names this machine under the URL
-        standard. Check it with the standard's own rules, not the system's name
-        lookup: systems disagree (macOS reads 0177.0.0.1 as 177.0.0.1)."""
         import ipaddress
         from urllib.parse import urlsplit
         port = server().canary
@@ -214,10 +209,6 @@ class Status(unittest.TestCase):
 
 
 def url_standard_ipv4(host):
-    """The IPv4 parser of the URL standard (url.spec.whatwg.org): a part may be
-    decimal, hex with 0x, or octal with a leading 0, and the last part fills
-    the bytes that are left. Pure Python, so it gives the same answer
-    everywhere."""
     import ipaddress
     parts = host.split(".")
     if parts[-1] == "" and len(parts) > 1:
@@ -259,9 +250,9 @@ class Slow(unittest.TestCase):
         self.assertEqual((reply.status, len(reply.body), reply.header("content-length")), (200, 10, "10"))
         self.assertGreaterEqual(reply.seconds, 0.4)
         self.assertEqual(reply.ended, "closed")
-        slow = fetch("slow.test", "/trickle", timeout=0.6)
-        self.assertEqual(slow.ended, "timeout")
-        self.assertLessEqual(len(slow.body), 2)
+        default_byte_a_second = fetch("slow.test", "/trickle", timeout=0.6)
+        self.assertEqual(default_byte_a_second.ended, "timeout")
+        self.assertLessEqual(len(default_byte_a_second.body), 2)
 
     def test_cut_off(self):
         reply = fetch("slow.test", "/cut-off")
@@ -289,21 +280,21 @@ class Slow(unittest.TestCase):
     def test_an_endless_body_stops_for_a_client_that_stopped_reading(self):
         import socket
         target = "/endless?seconds=1&probe=stalled"
-        with socket.create_connection(("127.0.0.1", server().port), timeout=5) as s:
-            s.sendall(f"GET {target} HTTP/1.1\r\nHost: slow.test\r\n\r\n".encode())
-            s.recv(1000)
+        with socket.create_connection(("127.0.0.1", server().port), timeout=5) as stalled_reader:
+            stalled_reader.sendall(f"GET {target} HTTP/1.1\r\nHost: slow.test\r\n\r\n".encode())
+            stalled_reader.recv(1000)
             lines = log_lines(lambda ls: any(l["target"] == target for l in ls), seconds=4)
             self.assertTrue([l for l in lines if l["target"] == target], "the server is still sending")
 
     def test_other_requests_are_answered_while_a_long_body_is_read(self):
-        drain = ("import socket,sys\n"
-                 "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=10)\n"
-                 "s.sendall(b'GET /endless?seconds=3 HTTP/1.1\\r\\nHost: slow.test\\r\\n\\r\\n')\n"
-                 "b=bytearray(1<<20)\n"
-                 "try:\n"
-                 "    while s.recv_into(b): pass\n"
-                 "except OSError: pass\n")
-        reader = subprocess.Popen([sys.executable, "-c", drain, str(server().port)])
+        fast_reader_in_a_process_of_its_own = ("import socket,sys\n"
+                                               "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=10)\n"
+                                               "s.sendall(b'GET /endless?seconds=3 HTTP/1.1\\r\\nHost: slow.test\\r\\n\\r\\n')\n"
+                                               "b=bytearray(1<<20)\n"
+                                               "try:\n"
+                                               "    while s.recv_into(b): pass\n"
+                                               "except OSError: pass\n")
+        reader = subprocess.Popen([sys.executable, "-c", fast_reader_in_a_process_of_its_own, str(server().port)])
         try:
             time.sleep(0.5)
             took = [fetch("formats.test", "/notes.txt").seconds for _ in range(10)]
@@ -345,25 +336,29 @@ class Size(unittest.TestCase):
         self.assertEqual(len(gzip.decompress(reply.body)), 5 * 1024 * 1024)
 
 
-class Rate(unittest.TestCase):
+class RateAndResetOnAServerOfTheirOwn(unittest.TestCase):
     def setUp(self):
-        self.assertEqual(control("/reset", method="POST").status, 204)
+        self.own = Running()
+        self.addCleanup(self.own.stop)
+
+    def get(self, host, target):
+        return fetch(host, target, port=self.own.port)
 
     def test_one_client_going_too_fast_gets_429(self):
-        limit = scenarios.Rates.STRICT_LIMIT
-        statuses = [fetch("strict.rate.test", f"/p/{i}").status for i in range(limit + 3)]
+        limit = scenarios.Rates.STRICT_REQUESTS_PER_SECOND_PER_CLIENT
+        statuses = [self.get("strict.rate.test", f"/p/{i}").status for i in range(limit + 3)]
         self.assertEqual(statuses[:limit], [200] * limit)
         self.assertEqual(statuses[limit:], [429] * 3)
-        self.assertEqual(fetch("strict.rate.test", "/").header("retry-after"), "1")
+        self.assertEqual(self.get("strict.rate.test", "/").header("retry-after"), "1")
         time.sleep(1.1)
-        self.assertEqual(fetch("strict.rate.test", "/").status, 200)
+        self.assertEqual(self.get("strict.rate.test", "/").status, 200)
 
     def test_answers_slow_down_as_total_load_rises(self):
-        calm = fetch("load.rate.test", "/")
+        calm = self.get("load.rate.test", "/")
         self.assertLess(calm.seconds, 0.3)
         time.sleep(1.1)
         took = []
-        threads = [threading.Thread(target=lambda i=i: took.append(fetch("load.rate.test", f"/p/{i}").seconds))
+        threads = [threading.Thread(target=lambda i=i: took.append(self.get("load.rate.test", f"/p/{i}").seconds))
                    for i in range(40)]
         for t in threads:
             t.start()
@@ -373,11 +368,15 @@ class Rate(unittest.TestCase):
         self.assertGreater(max(took), 0.8)
         self.assertLess(min(took), 0.3)
 
-    def test_reset_empties_the_log(self):
-        fetch("big.test", "/")
-        self.assertTrue(log_lines())
-        control("/reset", method="POST")
-        self.assertEqual(log_lines(), [])
+    def test_reset_empties_the_log_and_forgets_the_rate_counters(self):
+        limit = scenarios.Rates.STRICT_REQUESTS_PER_SECOND_PER_CLIENT
+        for i in range(limit):
+            self.get("strict.rate.test", f"/p/{i}")
+        self.assertEqual(self.get("strict.rate.test", "/").status, 429)
+        self.assertTrue(log_lines(on=self.own))
+        self.assertEqual(control("/reset", method="POST", on=self.own).status, 204)
+        self.assertEqual(log_lines(on=self.own), [])
+        self.assertEqual(self.get("strict.rate.test", "/").status, 200)
 
 
 class CommandLine(unittest.TestCase):

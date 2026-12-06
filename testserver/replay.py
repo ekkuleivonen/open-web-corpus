@@ -1,22 +1,3 @@
-"""Replay of real responses saved under testdata/.
-
-A replay sends the saved status, the saved headers in their saved order, and the
-saved bytes. It changes only what has to agree with the replay itself:
-
-- `Content-Length` is the length of the stored body.
-- `Content-Encoding` is left out when the body is stored decoded.
-- `Transfer-Encoding`, `Connection`, `Keep-Alive` and `Alt-Svc` are left out,
-  because they describe the original connection and not this one.
-- `Location` is pointed back into this server.
-
-Each saved address gets a host name of its own under `replay.test`, with its
-path unchanged, so a link written relative to its page leads to another saved page. A link
-written in full still names the real site, because the saved bytes are not
-changed:
-
-    https://en.wikipedia.org/wiki/Earth  ->  http://en.wikipedia.org.replay.test/wiki/Earth
-    http://www.gov.uk/                   ->  http://www.gov.uk.http.replay.test/
-"""
 from __future__ import annotations
 
 import json
@@ -54,8 +35,7 @@ class Saved:
         self.host = mapped_host(scheme, host)
         self.target = target
 
-    def location(self, value: str, port: str) -> str:
-        """Where a saved redirect leads, inside this server."""
+    def location_inside_test_server(self, value: str, port: str) -> str:
         absolute = urljoin(self.row["requested_url"], value)
         parts = urlsplit(absolute)
         if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -67,15 +47,14 @@ class Saved:
             target += "#" + parts.fragment
         return f"http://{mapped_host(parts.scheme, parts.hostname)}{':' + port if port else ''}{target}"
 
-    def headers(self, port: str = ""):
-        """The headers a replay sends: the saved ones, with the changes listed above."""
+    def replayed_headers(self, port: str = ""):
         out = []
         for name, value in self.row["response_headers"]:
             low = name.lower()
             if low in LEFT_OUT or (low == "content-encoding" and self.row.get("body_decoded")):
                 continue
             if low == "location":
-                value = self.location(value, port)
+                value = self.location_inside_test_server(value, port)
             out.append((name, value))
         if self.row["status"] >= 200 and self.row["status"] not in (204, 304):
             out.append(("Content-Length", str(len(self.body))))
@@ -133,7 +112,7 @@ class Replay:
             rows = "\n".join(
                 f'<tr><td>{s.batch}/{s.id}</td><td>{s.row["status"]}</td><td>{escape(str(s.row.get("actual_format") or ""))}</td>'
                 f'<td>{escape(", ".join(s.row.get("tags") or []))}</td>'
-                f'<td><a href="http://{request.authority(s.host)}{escape(s.target)}">{escape(s.row["requested_url"])}</a></td></tr>'
+                f'<td><a href="http://{request.host_with_client_port(s.host)}{escape(s.target)}">{escape(s.row["requested_url"])}</a></td></tr>'
                 for s in self.saved)
             body = (f'<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Saved responses</title>\n</head>\n'
                     f"<body>\n<h1>Saved responses</h1>\n<p>{len(self.saved)} real responses, replayed as they were served.</p>\n"
@@ -144,7 +123,7 @@ class Replay:
         if saved is None:
             return not_found(request)
         status = saved.row["status"]
-        await conn.head(status, saved.headers(request.port))
+        await conn.write_head(status, saved.replayed_headers(request.port))
         if saved.body and status >= 200 and status not in (204, 304):
             await conn.write(saved.body)
         return None

@@ -1,5 +1,3 @@
-"""Puts the server together: the listeners, which host name gets which scenario,
-and the control port."""
 from __future__ import annotations
 
 import asyncio
@@ -15,11 +13,20 @@ from .replay import SUFFIX as REPLAY_SUFFIX, Replay
 from .scenarios import HTML, TEXT, not_found, page
 
 READ = ("GET", "HEAD")
+LOOPBACK_V4 = "127.0.0.1"
+LOOPBACK_V6 = "::1"
 DEFAULT_LOG = os.path.join("target", "test-server", "requests.jsonl")
 
 
 def default_batches():
     return sorted(glob.glob(os.path.join("testdata", "batch-*.tar.gz")))
+
+
+async def start_server_if_the_machine_has_ipv6(handler, address: str, port: int):
+    try:
+        return await asyncio.start_server(handler, address, port)
+    except OSError:
+        return None
 
 
 class App:
@@ -56,30 +63,33 @@ class App:
         control = await asyncio.start_server(listen("control"), self.bind, self.control_port)
         self.port = main.sockets[0].getsockname()[1]
         self.control_port = control.sockets[0].getsockname()[1]
-        canary = await asyncio.start_server(listen("canary"), "127.0.0.1", self.canary_port)
-        self.canary_port = canary.sockets[0].getsockname()[1]
-        self.servers = [main, control, canary]
-        try:
-            self.servers.append(await asyncio.start_server(listen("canary"), "::1", self.canary_port))
-        except OSError:
-            pass
+        self.servers = [main, control] + await self._start_canary_on_loopback_only(listen("canary"))
         self.hosts = self._hosts()
+
+    async def _start_canary_on_loopback_only(self, handler):
+        v4 = await asyncio.start_server(handler, LOOPBACK_V4, self.canary_port)
+        self.canary_port = v4.sockets[0].getsockname()[1]
+        v6 = await start_server_if_the_machine_has_ipv6(handler, LOOPBACK_V6, self.canary_port)
+        return [v4] + ([v6] if v6 else [])
 
     async def stop(self):
         for server in self.servers:
             server.close()
-        for writer in list(self.connections):
-            writer.transport.abort()
-        if self.tasks:
-            for task in list(self.tasks):
-                task.cancel()
-            await asyncio.wait(list(self.tasks), timeout=2)
+        await self._drop_connected_clients_without_waiting()
         try:
             await asyncio.wait_for(asyncio.gather(*(s.wait_closed() for s in self.servers)), 2)
         except asyncio.TimeoutError:
             pass
         if self.log:
             self.log.close()
+
+    async def _drop_connected_clients_without_waiting(self):
+        for writer in list(self.connections):
+            writer.transport.abort()
+        for task in list(self.tasks):
+            task.cancel()
+        if self.tasks:
+            await asyncio.wait(list(self.tasks), timeout=2)
 
     def _hosts(self):
         hosts = {}

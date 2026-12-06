@@ -1,5 +1,3 @@
-"""The generated hosts: the same on every run, and the generator's own list of
-what a pattern must capture agrees with a real crawl of what the server serves."""
 from __future__ import annotations
 
 import fnmatch
@@ -20,7 +18,6 @@ def unescape(text):
 
 
 def links_on(address: str, body: bytes):
-    """Every http link on a page, resolved, without its fragment."""
     out = []
     for href in HREF.findall(body.decode("utf-8")):
         resolved = urldefrag(urljoin(address, unescape(href)))[0]
@@ -29,12 +26,9 @@ def links_on(address: str, body: bytes):
     return out
 
 
-def in_pattern(pattern: str, key: str) -> bool:
-    """The pattern rule, written a second time with the standard library's
-    wildcard matching, so that the generator's own rule is checked against
-    something it does not share. `key` is an address without scheme or port."""
+def matches_by_fnmatch(pattern: str, host_and_target: str) -> bool:
     wanted_host, _, wanted_path = pattern.partition("/")
-    host, _, path = key.partition("/")
+    host, _, path = host_and_target.partition("/")
     if not fnmatch.fnmatchcase(path, wanted_path.replace("[", "[[]").replace("?", "[?]")):
         return False
     if wanted_host.startswith("*."):
@@ -42,9 +36,7 @@ def in_pattern(pattern: str, key: str) -> bool:
     return host == wanted_host
 
 
-def crawl(pattern: str, start: str):
-    """A small crawler that follows the design's rules, over real requests.
-    The caller says where the round starts, in the test's own words."""
+def crawl_over_http(pattern: str, start: str):
     port = server().port
 
     def get(address):
@@ -52,7 +44,7 @@ def crawl(pattern: str, start: str):
         target = parts.path + ("?" + parts.query if parts.query else "")
         return fetch(parts.netloc, target)
 
-    def key(address):
+    def host_and_target(address):
         parts = urlsplit(address)
         return parts.hostname + parts.path + ("?" + parts.query if parts.query else "")
 
@@ -60,15 +52,15 @@ def crawl(pattern: str, start: str):
     first = f"http://{host}:{port}/{rest}"
     reply = get(first)
     if reply.status != 200:
-        first = f"http://{host}:{port}/"
-        reply = get(first)
+        front_page = f"http://{host}:{port}/"
+        first, reply = front_page, get(front_page)
     seen, queue, kept, asked = {first}, deque([(first, reply)]), set(), [first]
     while queue:
         address, reply = queue.popleft()
-        if in_pattern(pattern, key(address)):
+        if matches_by_fnmatch(pattern, host_and_target(address)):
             kept.add(address)
         for link in links_on(address, reply.body):
-            if link not in seen and in_pattern(pattern, key(link)):
+            if link not in seen and matches_by_fnmatch(pattern, host_and_target(link)):
                 seen.add(link)
                 asked.append(link)
                 queue.append((link, get(link)))
@@ -91,7 +83,7 @@ class Generated(unittest.TestCase):
             self.assertEqual(self.big.render(*node), again.render(*node))
             self.assertEqual(self.big.links(*node), again.links(*node))
         self.assertNotEqual(self.big.render(0, 4), other_seed.render(0, 4))
-        self.assertEqual(hashlib.sha256(self.big.render(1, 7)).hexdigest(), PINNED)
+        self.assertEqual(hashlib.sha256(self.big.render(1, 7)).hexdigest(), PINNED_SHA256_OF_DOCS_PAGE_7)
 
     def test_the_server_serves_what_the_generator_makes(self):
         for node in [(0, 0), (1, 3), (2, 10), (3, 4), (2, 25_003)]:
@@ -110,8 +102,6 @@ class Generated(unittest.TestCase):
             self.assertIsNone(self.big.locate("big.test", wrong), wrong)
 
     def test_links_as_written_lead_where_the_generator_says(self):
-        """Absolute, root-relative, path-relative and scheme-relative links all
-        have to resolve to the addresses in the generator's own list."""
         for site in (self.big, self.small):
             for h in range(len(site.hosts)):
                 for j in list(range(0, 60)) + [site.per_host - 1]:
@@ -131,8 +121,8 @@ class Generated(unittest.TestCase):
         hosts = {urlsplit(a).hostname for a in result["addresses"]}
         self.assertEqual(hosts, {"big.test", "docs.big.test", "shop.big.test", "blog.big.test"})
         self.assertEqual(len(set(result["addresses"])), 100_000)
-        orphan = self.big.address((1, self.big.per_host + 1))
-        self.assertNotIn(orphan, result["addresses"])
+        orphan_nothing_links_to = self.big.address((1, self.big.per_host + 1))
+        self.assertNotIn(orphan_nothing_links_to, result["addresses"])
         self.assertEqual(result, control_json("/expected?pattern=" + quote("*.big.test/*", safe="")))
 
     def test_a_narrow_pattern_on_the_big_site(self):
@@ -140,9 +130,9 @@ class Generated(unittest.TestCase):
         self.assertEqual(result["start"], "http://docs.big.test/guide/")
         self.assertEqual((result["start_exists"], result["front_page_fallback"]), (False, True))
         self.assertEqual(result["also_fetched"], ["http://docs.big.test/"])
-        section = (25_000 - 1) // 3
-        self.assertGreater(result["count"], section // 2)
-        self.assertLess(result["count"], section)
+        guide_pages_linked_from_somewhere = (25_000 - 1) // 3
+        self.assertGreater(result["count"], guide_pages_linked_from_somewhere // 2)
+        self.assertLess(result["count"], guide_pages_linked_from_somewhere)
         self.assertTrue(all(a.startswith("http://docs.big.test/guide/") for a in result["addresses"]))
 
     def test_a_single_address_and_an_unknown_host(self):
@@ -163,9 +153,6 @@ class Generated(unittest.TestCase):
             self.assertEqual(hashlib.sha256(body).hexdigest(), digest, address)
 
     def test_a_real_crawl_captures_exactly_the_expected_list(self):
-        """The crawler here shares no pattern code with the generator. Where a
-        round starts is written out by hand for each case, from the rules in
-        docs/architecture/crawling.md."""
         port = str(server().port)
         cases = (
             ("*.small.co.uk/*", None, "small.co.uk/", False, 120),
@@ -175,14 +162,14 @@ class Generated(unittest.TestCase):
             ("*.small.co.uk/*", "news.small.co.uk/item?id=3", "news.small.co.uk/item?id=3", False, 120),
             ("news.small.co.uk/item*", "news.small.co.uk/", "news.small.co.uk/", False, None),
         )
-        for pattern, named, start, fallback, count in cases:
+        for pattern, from_param, start, front_page_fallback, count in cases:
             query = f"/expected?pattern={quote(pattern, safe='')}&port={port}"
-            if named:
-                query += "&from=" + quote(named, safe="")
+            if from_param:
+                query += "&from=" + quote(from_param, safe="")
             result = control_json(query)
             self.assertEqual(result["start"], f"http://{start.replace('/', f':{port}/', 1)}", pattern)
-            self.assertEqual(result["front_page_fallback"], fallback, pattern)
-            kept, asked = crawl(pattern, start)
+            self.assertEqual(result["front_page_fallback"], front_page_fallback, pattern)
+            kept, asked = crawl_over_http(pattern, start)
             self.assertEqual(kept, set(result["addresses"]), pattern)
             self.assertEqual(set(asked) - kept, set(result["also_fetched"]), pattern)
             self.assertGreater(result["count"], 3, pattern)
@@ -195,25 +182,24 @@ class Generated(unittest.TestCase):
         bodies = b"".join(self.small.render(h, j) for h in range(2) for j in range(60)).decode()
         for trap in ('href="http://other.test/', 'href="mailto:', 'href="javascript:', 'href="tel:', '#part-2"', 'href="#top"'):
             self.assertIn(trap, bodies)
-        self.assertIn('href="//', bodies)
-        self.assertIn('href="../', bodies)
+        scheme_relative, path_relative = 'href="//', 'href="../'
+        self.assertIn(scheme_relative, bodies)
+        self.assertIn(path_relative, bodies)
 
     def test_a_page_nothing_links_to_is_still_served(self):
         orphan = self.small.target(1, self.small.per_host + 2)
         self.assertEqual(fetch("news.small.co.uk", orphan).status, 200)
 
 
-class Patterns(unittest.TestCase):
-    """The examples in docs/architecture/crawling.md, checked by hand."""
-
+class PatternExamplesFromCrawlingDoc(unittest.TestCase):
     def check(self, pattern, yes, no):
         compiled = gen.Pattern(pattern)
         for key in yes:
             self.assertTrue(compiled.matches(key), f"{pattern} should match {key}")
-            self.assertTrue(in_pattern(pattern, key), f"the test's own rule: {pattern} should match {key}")
+            self.assertTrue(matches_by_fnmatch(pattern, key), f"the test's own rule: {pattern} should match {key}")
         for key in no:
             self.assertFalse(compiled.matches(key), f"{pattern} should not match {key}")
-            self.assertFalse(in_pattern(pattern, key), f"the test's own rule: {pattern} should not match {key}")
+            self.assertFalse(matches_by_fnmatch(pattern, key), f"the test's own rule: {pattern} should not match {key}")
 
     def test_what_each_kind_of_pattern_matches(self):
         self.check("*.example.com/*",
@@ -234,7 +220,7 @@ class Patterns(unittest.TestCase):
                                        ("en.wikipedia.org/wiki/*/world", "en.wikipedia.org/wiki/", False),
                                        ("example.com/foo/bar/12", "example.com/foo/bar/12", True)):
             compiled = gen.Pattern(pattern)
-            self.assertEqual((compiled.start, compiled.single), (start, single), pattern)
+            self.assertEqual((compiled.start, compiled.is_one_address), (start, single), pattern)
 
     def test_a_pattern_is_read_without_case_in_the_host_and_without_a_port(self):
         plain = control_json("/expected?pattern=" + quote("small.co.uk/*", safe=""))
@@ -254,20 +240,21 @@ class Trap(unittest.TestCase):
             seen.add(target)
             target = re.search(r'href="([^"]+)">Next month', reply.body.decode()).group(1)
         self.assertEqual(len(seen), 30)
-        self.assertEqual(target, "/calendar/2029/6/")
+        thirty_months_after_december_2026 = "/calendar/2029/6/"
+        self.assertEqual(target, thirty_months_after_december_2026)
         far = fetch("trap.test", "/calendar/123456789/12/").body.decode()
         self.assertIn('href="/calendar/123456790/1/"', far)
 
     def test_days_and_bad_dates(self):
-        february = fetch("trap.test", "/calendar/2028/2/").body.decode()
-        self.assertIn('href="/calendar/2028/2/29"', february)
-        self.assertNotIn('href="/calendar/2028/2/30"', february)
+        leap_february = fetch("trap.test", "/calendar/2028/2/").body.decode()
+        self.assertIn('href="/calendar/2028/2/29"', leap_february)
+        self.assertNotIn('href="/calendar/2028/2/30"', leap_february)
         self.assertEqual(fetch("trap.test", "/calendar/2028/2/29").status, 200)
         for wrong in ("/calendar/2027/2/29", "/calendar/2026/13/", "/calendar/2026/01/", "/calendar/0/1/", "/calendar/2026/12"):
             self.assertEqual(fetch("trap.test", wrong).status, 404, wrong)
 
 
-PINNED = "e1c568b9644a25b236704f8983fa8a5ae1b16035b0294e2d69b0ad3503f9fdb1"
+PINNED_SHA256_OF_DOCS_PAGE_7 = "e1c568b9644a25b236704f8983fa8a5ae1b16035b0294e2d69b0ad3503f9fdb1"
 
 if __name__ == "__main__":
     unittest.main()

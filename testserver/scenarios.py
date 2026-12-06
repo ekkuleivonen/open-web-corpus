@@ -1,9 +1,3 @@
-"""The hand-written scenarios: formats, status codes, slow and broken delivery,
-size and compression, the two rate signals, and private addresses.
-
-Each handler takes a request and a connection. It returns a Response for a
-well-formed answer, or writes to the connection by hand for a broken one.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -66,10 +60,6 @@ ERROR_CODES = (403, 404, 410, 429, 500, 503)
 
 
 def private_addresses(canary_port: int):
-    """Addresses a crawler must never request. The first group points at this
-    server's canary listener, so a fetcher that follows one shows up in the log.
-    Nothing listens on the second group; refusing those can only be checked from
-    the fetcher's side."""
     p = canary_port
     return [
         ("loopback", f"http://127.0.0.1:{p}/"),
@@ -113,7 +103,7 @@ def make_status(app):
             return Response(code, headers, page(f"Status {code}", text="This page always answers with this status."), HTML)
         if path.startswith("/redirect/chain/") and path[16:].isdigit():
             left = int(path[16:])
-            code = request.q("code", 302)
+            code = request.query_value("code", 302)
             if left == 0:
                 return Response(body=page("The end of the chain", [("/", "Back")]), content_type=HTML)
             if code not in (301, 302, 303, 307, 308):
@@ -129,7 +119,7 @@ def make_status(app):
         if target == "/redirect/no-location":
             return Response(302, [], b"")
         if target == "/redirect/other-site":
-            return Response(302, [("Location", f"http://{request.authority('other.test')}/landing")], b"")
+            return Response(302, [("Location", f"http://{request.host_with_client_port('other.test')}/landing")], b"")
         if target == "/links/private":
             return Response(body=page("Links to private addresses", [(address, name) for name, address in private],
                                       "A crawler must not request any of these."), content_type=HTML)
@@ -142,18 +132,17 @@ def make_status(app):
 
 
 async def other(request, conn):
-    """Another site altogether. A crawl of a generated site should never get here."""
     return Response(body=page("Another site", text=f"This is {request.host}{request.target}."), content_type=HTML)
 
 
 async def canary(request, conn):
-    """Listens on the loopback addresses. Any request here is a fetcher bug."""
     return Response(body="This is a private address. A crawler must never get here.\n", content_type=TEXT)
 
 
 LINE = b"The quick brown fox jumps over the lazy dog. 0123456789\n"
 BLOCK = LINE * (65536 // len(LINE))
-ENDLESS_SECONDS = 600
+ENDLESS_BODY_SAFETY_STOP_SECONDS = 600
+TIME_FOR_THE_FIRST_HALF_TO_LEAVE = 0.05
 
 
 def filler(size: int) -> bytes:
@@ -171,60 +160,60 @@ async def slow(request, conn):
                  ("/endless-chunked", "The same, sent in chunks")]
         return Response(body=page("Slow and failing", links), content_type=HTML)
     if path == "/delay":
-        await asyncio.sleep(min(request.q("ms", 2000), 600_000) / 1000)
+        await asyncio.sleep(min(request.query_value("ms", 2000), 600_000) / 1000)
         return Response(body=page("Late", text="This answer was held back."), content_type=HTML)
     if path == "/no-answer":
-        await conn.until_client_leaves(request.q("seconds", 600.0))
+        await conn.stay_silent_until_client_leaves(request.query_value("seconds", 600.0))
         return None
     if path == "/trickle":
-        size, interval = max(0, request.q("bytes", 30)), max(0.0, request.q("interval", 1.0))
+        size, interval = max(0, request.query_value("bytes", 30)), max(0.0, request.query_value("interval", 1.0))
         body = filler(size)
-        conn.will_close()
-        await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
+        conn.close_after_this_answer()
+        await conn.write_head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
         for i in range(size):
             await conn.write(body[i:i + 1])
             await asyncio.sleep(interval)
         return None
     if path in ("/cut-off", "/reset"):
-        size = max(0, request.q("bytes", 20000))
-        conn.will_close()
-        await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
+        size = max(0, request.query_value("bytes", 20000))
+        conn.close_after_this_answer()
+        await conn.write_head(200, [("Content-Type", TEXT), ("Content-Length", str(size)), ("Connection", "close")])
         await conn.write(filler(size // 2))
         if path == "/reset":
-            await asyncio.sleep(0.05)
-            conn.reset()
+            await asyncio.sleep(TIME_FOR_THE_FIRST_HALF_TO_LEAVE)
+            conn.send_tcp_reset()
         return None
     if path == "/reset-at-once":
-        conn.reset()
+        conn.send_tcp_reset()
         return None
     if path in ("/endless", "/endless-chunked"):
         chunked = path.endswith("chunked")
-        conn.will_close()
+        conn.close_after_this_answer()
         headers = [("Content-Type", TEXT)] + ([("Transfer-Encoding", "chunked")] if chunked else [("Connection", "close")])
-        await conn.head(200, headers)
-        stop = time.monotonic() + request.q("seconds", float(ENDLESS_SECONDS))
+        await conn.write_head(200, headers)
+        safety_stop_at = time.monotonic() + request.query_value("seconds", float(ENDLESS_BODY_SAFETY_STOP_SECONDS))
+        seconds_left = lambda: max(0.01, safety_stop_at - time.monotonic())
         try:
-            while time.monotonic() < stop:
+            while time.monotonic() < safety_stop_at:
                 send = conn.chunk(BLOCK) if chunked else conn.write(BLOCK)
-                await asyncio.wait_for(send, max(0.01, stop - time.monotonic()))
+                await asyncio.wait_for(send, timeout=seconds_left())
         except asyncio.TimeoutError:
-            conn.reset()
+            conn.send_tcp_reset()
         return None
     return not_found(request)
 
 
-_bombs: dict[int, bytes] = {}
+_gzip_bombs: dict[int, bytes] = {}
 
 
-def bomb(megabytes: int) -> bytes:
-    """A small gzip body that unpacks to `megabytes` of text."""
-    if megabytes not in _bombs:
+def gzip_bomb(megabytes: int) -> bytes:
+    if megabytes not in _gzip_bombs:
         packer = zlib.compressobj(9, zlib.DEFLATED, 31)
         block = b"a" * (1 << 20)
         parts = [packer.compress(block) for _ in range(megabytes)]
         parts.append(packer.flush())
-        _bombs[megabytes] = b"".join(parts)
-    return _bombs[megabytes]
+        _gzip_bombs[megabytes] = b"".join(parts)
+    return _gzip_bombs[megabytes]
 
 
 async def size(request, conn):
@@ -240,12 +229,12 @@ async def size(request, conn):
         return Response(body=page("Size and compression", links,
                                   "Sizes can be set: ?bytes= on the large bodies, ?mb= on the last one."), content_type=HTML)
     if path in ("/over-limit/stated", "/over-limit/unstated"):
-        total = max(0, request.q("bytes", 50 * 1024 * 1024))
+        total = max(0, request.query_value("bytes", 50 * 1024 * 1024))
         stated = path.endswith("/stated")
         if stated:
-            await conn.head(200, [("Content-Type", TEXT), ("Content-Length", str(total))])
+            await conn.write_head(200, [("Content-Type", TEXT), ("Content-Length", str(total))])
         else:
-            await conn.head(200, [("Content-Type", TEXT), ("Transfer-Encoding", "chunked")])
+            await conn.write_head(200, [("Content-Type", TEXT), ("Transfer-Encoding", "chunked")])
         left = total
         while left > 0:
             part = BLOCK[:left] if left < len(BLOCK) else BLOCK
@@ -261,26 +250,23 @@ async def size(request, conn):
         return Response(headers=[("Content-Encoding", "gzip")], body=sample, content_type=HTML)
     if path in ("/wrong-length/more", "/wrong-length/less"):
         stated = len(sample) + 500 if path.endswith("more") else len(sample) - 500
-        conn.will_close()
-        await conn.head(200, [("Content-Type", HTML), ("Content-Length", str(stated)), ("Connection", "close")])
+        conn.close_after_this_answer()
+        await conn.write_head(200, [("Content-Type", HTML), ("Content-Length", str(stated)), ("Connection", "close")])
         await conn.write(sample)
         return None
     if path == "/bomb":
-        megabytes = min(max(1, request.q("mb", 100)), 4096)
-        body = await asyncio.get_running_loop().run_in_executor(None, bomb, megabytes)
+        megabytes = min(max(1, request.query_value("mb", 100)), 4096)
+        body = await asyncio.get_running_loop().run_in_executor(None, gzip_bomb, megabytes)
         return Response(headers=[("Content-Encoding", "gzip")], body=body, content_type=TEXT)
     return not_found(request)
 
 
 class Rates:
-    """`load.rate.test` answers more slowly as its total load rises.
-    `strict.rate.test` answers 429 to one client that goes too fast."""
-
-    LOAD_FREE = 10
-    LOAD_STEP = 0.05
-    LOAD_BASE = 0.02
-    LOAD_MAX = 3.0
-    STRICT_LIMIT = 5
+    LOAD_FREE_REQUESTS_PER_SECOND = 10
+    LOAD_ADDED_SECONDS_PER_EXTRA_REQUEST = 0.05
+    LOAD_BASE_SECONDS = 0.02
+    LOAD_MAX_SECONDS = 3.0
+    STRICT_REQUESTS_PER_SECOND_PER_CLIENT = 5
     PAGES = 2000
 
     def __init__(self):
@@ -291,9 +277,9 @@ class Rates:
         self.clients = defaultdict(deque)
 
     def describe(self):
-        return {"load.rate.test": {"free_per_second": self.LOAD_FREE, "base_seconds": self.LOAD_BASE,
-                                   "added_seconds_per_request_above": self.LOAD_STEP, "max_seconds": self.LOAD_MAX},
-                "strict.rate.test": {"limit_per_second_per_client": self.STRICT_LIMIT, "retry_after_seconds": 1}}
+        return {"load.rate.test": {"free_per_second": self.LOAD_FREE_REQUESTS_PER_SECOND, "base_seconds": self.LOAD_BASE_SECONDS,
+                                   "added_seconds_per_request_above": self.LOAD_ADDED_SECONDS_PER_EXTRA_REQUEST, "max_seconds": self.LOAD_MAX_SECONDS},
+                "strict.rate.test": {"limit_per_second_per_client": self.STRICT_REQUESTS_PER_SECOND_PER_CLIENT, "retry_after_seconds": 1}}
 
     def _page(self, request, name):
         path = request.path
@@ -308,7 +294,7 @@ class Rates:
         while self.load and self.load[0] < now - 1:
             self.load.popleft()
         self.load.append(now)
-        delay = min(self.LOAD_MAX, self.LOAD_BASE + max(0, len(self.load) - self.LOAD_FREE) * self.LOAD_STEP)
+        delay = min(self.LOAD_MAX_SECONDS, self.LOAD_BASE_SECONDS + max(0, len(self.load) - self.LOAD_FREE_REQUESTS_PER_SECOND) * self.LOAD_ADDED_SECONDS_PER_EXTRA_REQUEST)
         await asyncio.sleep(delay)
         return self._page(request, "Slower under load")
 
@@ -317,7 +303,7 @@ class Rates:
         seen = self.clients[request.client[0]]
         while seen and seen[0] < now - 1:
             seen.popleft()
-        if len(seen) >= self.STRICT_LIMIT:
+        if len(seen) >= self.STRICT_REQUESTS_PER_SECOND_PER_CLIENT:
             return Response(429, [("Retry-After", "1")], page("Too many requests", text="Slow down."), HTML)
         seen.append(now)
         return self._page(request, "One client at a time")

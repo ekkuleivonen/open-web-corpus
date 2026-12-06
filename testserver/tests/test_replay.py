@@ -1,4 +1,3 @@
-"""Batch 001 unpacks and replays, and each response matches its line in the manifest."""
 from __future__ import annotations
 
 import hashlib

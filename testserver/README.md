@@ -219,7 +219,7 @@ Requests to the control port are not logged.
 
 | File | What is in it |
 |---|---|
-| `core.py` | Reading requests and writing responses by hand, and the request log |
+| `core.py` | Reading requests and writing responses by hand, and the request log. There is no web framework on purpose: a framework repairs wrong lengths, cut-off bodies and bad compression, and those are what this server has to send |
 | `app.py` | The listeners, which host gets which scenario, and the control port |
 | `gen.py` | The generated sites, the pattern rules, the expected list, and the calendar |
 | `scenarios.py` | Formats, status codes, slow and failing, size, rates, private addresses |

@@ -1,5 +1,3 @@
-"""Helpers for the test server's own tests: one server shared by all of them,
-and a client that reads raw bytes, so broken responses can be checked as sent."""
 from __future__ import annotations
 
 import asyncio
@@ -19,8 +17,6 @@ BATCH = os.path.join(ROOT, "testdata", "batch-001.tar.gz")
 
 
 class Running:
-    """A server on free ports, in a thread of its own."""
-
     def __init__(self):
         self.dir = tempfile.mkdtemp(prefix="owc-test-server-")
         self.log_path = os.path.join(self.dir, "requests.jsonl")
@@ -84,8 +80,6 @@ class Reply:
 
 def fetch(host: str, target: str = "/", method: str = "GET", port: int | None = None, timeout: float = 10.0,
           enough: int | None = None, address: str = "127.0.0.1", headers=()) -> Reply:
-    """One request on a fresh connection. Reads until the server closes, the
-    time runs out, the connection is reset, or `enough` bytes have arrived."""
     port = port or server().port
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     started = time.monotonic()
@@ -114,8 +108,8 @@ def fetch(host: str, target: str = "/", method: str = "GET", port: int | None = 
     return Reply(raw, ended, time.monotonic() - started)
 
 
-def control(target: str, method: str = "GET") -> Reply:
-    return fetch("control", target, method=method, port=server().control, timeout=120)
+def control(target: str, method: str = "GET", on: Running | None = None) -> Reply:
+    return fetch("control", target, method=method, port=(on or server()).control, timeout=120)
 
 
 def control_json(target: str):
@@ -123,12 +117,10 @@ def control_json(target: str):
     return json.loads(reply.body.decode("utf-8"))
 
 
-def log_lines(wait_for=None, seconds: float = 5.0):
-    """The request log, read from the control port. With `wait_for`, a function
-    of the lines, keep reading until it is true or the time is up."""
+def log_lines(wait_until=None, seconds: float = 5.0, on: Running | None = None):
     deadline = time.monotonic() + seconds
     while True:
-        lines = [json.loads(line) for line in control("/log").body.decode("utf-8").splitlines() if line]
-        if wait_for is None or wait_for(lines) or time.monotonic() > deadline:
+        lines = [json.loads(line) for line in control("/log", on=on).body.decode("utf-8").splitlines() if line]
+        if wait_until is None or wait_until(lines) or time.monotonic() > deadline:
             return lines
         time.sleep(0.05)

@@ -1,10 +1,3 @@
-"""The connection loop.
-
-Requests are read by hand and responses are written byte by byte, with no web
-framework in between. That is on purpose: a framework repairs wrong lengths,
-cut-off bodies and bad compression, and those are exactly what this server has
-to be able to send.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -18,16 +11,16 @@ import sys
 import time
 import traceback
 
-IDLE_SECONDS = 60
-MAX_REQUEST_BODY = 1 << 20
+IDLE_SECONDS_BETWEEN_REQUESTS = 60
+MAX_REQUEST_BODY_TO_DISCARD = 1 << 20
 
 
 class ClientGone(Exception):
-    """The client closed the connection while we were still sending."""
+    pass
 
 
-class HeadSent(Exception):
-    """The request was a HEAD and its headers are out: there is nothing more to send."""
+class HeadGetsNoBody(Exception):
+    pass
 
 
 def phrase(status: int) -> str:
@@ -44,22 +37,25 @@ def encode_header(text: str) -> bytes:
         return text.encode("utf-8")
 
 
+def split_absolute_form(target: str):
+    rest = target.split("://", 1)[1]
+    authority, _, tail = rest.partition("/")
+    return authority, "/" + tail
+
+
 class Request:
-    def __init__(self, method, target, version, headers, client, listener):
+    def __init__(self, method: str, target_as_sent: str, version: str, headers: list[list[str]],
+                 client: tuple[str, int], listener: str):
         self.method = method
-        self.target = target
         self.version = version
         self.headers = headers
         self.client = client
         self.listener = listener
-        if target.startswith(("http://", "https://")):
-            rest = target.split("://", 1)[1]
-            authority, slash, tail = rest.partition("/")
-            target = "/" + tail
-            self.target = target
-            host_raw = authority
+        if target_as_sent.startswith(("http://", "https://")):
+            host_raw, target = split_absolute_form(target_as_sent)
         else:
-            host_raw = self.header("host") or ""
+            host_raw, target = self.header("host") or "", target_as_sent
+        self.target = target
         self.host_raw = host_raw
         self.host, self.port = split_authority(host_raw)
         self.path, _, self.query_string = target.partition("?")
@@ -76,8 +72,7 @@ class Request:
                 return value
         return None
 
-    def q(self, name: str, default):
-        """A query value, converted to the type of the default."""
+    def query_value(self, name: str, default):
         if name not in self.query:
             return default
         try:
@@ -85,17 +80,20 @@ class Request:
         except ValueError:
             return default
 
-    def authority(self, host: str) -> str:
-        """`host` with the same port the client used, so links stay reachable."""
+    def host_with_client_port(self, host: str) -> str:
         return f"{host}:{self.port}" if self.port else host
+
+
+def split_bracketed_ipv6_authority(text: str):
+    end = text.find("]")
+    host, rest = text[: end + 1], text[end + 1:]
+    return host, rest[1:] if rest.startswith(":") else ""
 
 
 def split_authority(text: str):
     text = text.strip().lower()
     if text.startswith("["):
-        end = text.find("]")
-        host, rest = text[: end + 1], text[end + 1:]
-        return host, rest[1:] if rest.startswith(":") else ""
+        return split_bracketed_ipv6_authority(text)
     host, _, port = text.partition(":")
     return host, port
 
@@ -110,16 +108,18 @@ class Response:
         self.close = close
 
 
-class Conn:
-    """One connection. A handler either returns a Response, or writes by hand."""
+async def let_other_connections_run():
+    await asyncio.sleep(0)
 
+
+class Conn:
     def __init__(self, reader, writer):
         self.reader = reader
         self.writer = writer
         self.aborted = False
-        self.begin(None)
+        self.start_exchange(None)
 
-    def begin(self, request):
+    def start_exchange(self, request):
         self.status = None
         self.body_bytes = 0
         self.client_gone = False
@@ -141,19 +141,17 @@ class Conn:
             raise ClientGone()
         if body:
             self.body_bytes += len(data)
-        await asyncio.sleep(0)
+        await let_other_connections_run()
 
-    async def head(self, status: int, headers, reason: str | None = None):
-        """Write the status line and the headers exactly as given."""
+    async def write_head(self, status: int, headers, reason: str | None = None):
         self.status = status
         out = [f"HTTP/1.1 {status} {reason or phrase(status)}".encode("latin-1")]
         out += [encode_header(name) + b": " + encode_header(value) for name, value in headers]
         await self.write(b"\r\n".join(out) + b"\r\n\r\n", body=False)
         if self.head_only:
-            raise HeadSent()
+            raise HeadGetsNoBody()
 
-    async def send(self, response: Response):
-        """Write a well-formed response."""
+    async def send_well_formed(self, response: Response):
         headers = list(response.headers)
         names = {name.lower() for name, _ in headers}
         bodiless = response.status in (204, 304) or response.status < 200
@@ -163,7 +161,7 @@ class Conn:
             self.keep_alive = False
         if not self.keep_alive:
             headers.append(("Connection", "close"))
-        await self.head(response.status, headers)
+        await self.write_head(response.status, headers)
         if response.body and not bodiless:
             await self.write(response.body)
 
@@ -175,12 +173,10 @@ class Conn:
     async def end_chunks(self):
         await self.write(b"0\r\n\r\n", body=False)
 
-    def will_close(self):
-        """Called by handlers that leave the connection unusable for a next request."""
+    def close_after_this_answer(self):
         self.keep_alive = False
 
-    def reset(self):
-        """Close with a TCP reset instead of a normal close."""
+    def send_tcp_reset(self):
         self.keep_alive = False
         self.aborted = True
         sock = self.writer.get_extra_info("socket")
@@ -191,8 +187,7 @@ class Conn:
                 pass
         self.writer.transport.abort()
 
-    async def until_client_leaves(self, seconds: float):
-        """Wait, sending nothing, until the client closes or the time is up."""
+    async def stay_silent_until_client_leaves(self, seconds: float):
         self.keep_alive = False
         try:
             await asyncio.wait_for(self.reader.read(1), seconds)
@@ -220,8 +215,6 @@ def parse_head(raw: bytes, client, listener):
 
 
 class RequestLog:
-    """One JSON line per request, in a file that is wiped when the server starts."""
-
     def __init__(self, path: str):
         self.path = path
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -251,8 +244,36 @@ def now_utc() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+async def send_unless_client_gone(conn: Conn, response: Response):
+    try:
+        await conn.send_well_formed(response)
+    except (ClientGone, HeadGetsNoBody):
+        pass
+
+
+async def discard_request_body(reader, request: Request) -> bool:
+    length = request.header("content-length")
+    if request.header("transfer-encoding"):
+        return True
+    if not (length and length.isdigit() and int(length) > 0):
+        return False
+    if int(length) > MAX_REQUEST_BODY_TO_DISCARD:
+        return True
+    try:
+        await asyncio.wait_for(reader.readexactly(int(length)), IDLE_SECONDS_BETWEEN_REQUESTS)
+    except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError):
+        raise ClientGone()
+    return False
+
+
+async def answer_a_scenario_bug_and_keep_serving(conn: Conn):
+    traceback.print_exc(file=sys.stderr)
+    conn.keep_alive = False
+    if conn.status is None:
+        await send_unless_client_gone(conn, Response(500, body="The test server failed\n", content_type="text/plain"))
+
+
 async def serve_connection(app, listener: str, reader, writer):
-    """Serve requests on one connection until either side is done with it."""
     peer = writer.get_extra_info("peername") or ("?", 0)
     conn = Conn(reader, writer)
     app.connections.add(writer)
@@ -260,7 +281,7 @@ async def serve_connection(app, listener: str, reader, writer):
     try:
         while True:
             try:
-                raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), IDLE_SECONDS)
+                raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), IDLE_SECONDS_BETWEEN_REQUESTS)
             except (asyncio.IncompleteReadError, asyncio.LimitOverrunError,
                     asyncio.TimeoutError, ConnectionError, OSError):
                 break
@@ -268,24 +289,15 @@ async def serve_connection(app, listener: str, reader, writer):
             started = time.monotonic()
             request = parse_head(raw[:-4], peer, listener)
             if request is None:
-                conn.begin(None)
-                try:
-                    await conn.send(Response(400, body="Bad request\n", content_type="text/plain", close=True))
-                except (ClientGone, HeadSent):
-                    pass
+                conn.start_exchange(None)
+                await send_unless_client_gone(conn, Response(400, body="Bad request\n", content_type="text/plain", close=True))
                 break
-            length = request.header("content-length")
-            unread = bool(request.header("transfer-encoding"))
-            if length and length.isdigit() and int(length) > 0:
-                if int(length) <= MAX_REQUEST_BODY:
-                    try:
-                        await asyncio.wait_for(reader.readexactly(int(length)), IDLE_SECONDS)
-                    except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError):
-                        break
-                else:
-                    unread = True
-            conn.begin(request)
-            if unread:
+            try:
+                body_left_unread = await discard_request_body(reader, request)
+            except ClientGone:
+                break
+            conn.start_exchange(request)
+            if body_left_unread:
                 conn.keep_alive = False
             scenario = "?"
             try:
@@ -295,17 +307,11 @@ async def serve_connection(app, listener: str, reader, writer):
                 else:
                     result = await handler(request, conn)
                 if isinstance(result, Response):
-                    await conn.send(result)
-            except (ClientGone, HeadSent):
+                    await conn.send_well_formed(result)
+            except (ClientGone, HeadGetsNoBody):
                 pass
             except Exception:
-                traceback.print_exc(file=sys.stderr)
-                conn.keep_alive = False
-                if conn.status is None:
-                    try:
-                        await conn.send(Response(500, body="The test server failed\n", content_type="text/plain"))
-                    except (ClientGone, HeadSent):
-                        pass
+                await answer_a_scenario_bug_and_keep_serving(conn)
             if listener != "control":
                 app.log.write({
                     "time": received,
