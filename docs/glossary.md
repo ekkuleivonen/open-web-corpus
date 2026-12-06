@@ -1,6 +1,6 @@
 # Open Web Corpus: Glossary
 
-*One list of terms for the [overview](overview.md), the [architecture](architecture.md), the [schema](schema.md) and the [decisions](decisions.md). Nothing here is built yet.*
+*One list of terms for the [overview](overview.md), the [architecture](architecture.md), the [schema](schema.md) and the [decisions](decisions/README.md). Nothing here is built yet.*
 
 **Access request.** What a new peer sends to a network's admins in order to join, with the resources it offers.
 

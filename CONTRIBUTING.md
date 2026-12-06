@@ -13,7 +13,7 @@ Thank you for looking. OWC is at the design stage: there is no code yet, only th
 - **An idea or a question** goes to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). That includes open questions about the design. A discussion lets things be argued over without cluttering the task list. Once something is settled and there is something to build, it becomes an issue.
 - **A piece of work** is an issue: something that can be done now and closed. That includes a problem in the design: say which document and section, what is wrong, and what you would change. There are templates for a task and a bug, and a blank issue is fine too.
 - **The roadmap** is the list of [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones). Each stage is a milestone with its goal and its exit test, and a stage is finished when that test passes. No dates are given.
-- **Decisions** live in the documents. A discussion can argue for a change, and [decisions](docs/decisions.md) is where it becomes settled.
+- **Decisions** live in the documents. A discussion can argue for a change, and [decisions](docs/decisions/README.md) is where it becomes settled.
 
 Small fixes to wording are welcome as pull requests. Keep the other documents in step when you change one. If you use an AI agent, point it at [AGENTS.md](AGENTS.md).
 
@@ -21,7 +21,7 @@ Small fixes to wording are welcome as pull requests. Keep the other documents in
 
 The [architecture](docs/architecture.md) marks each choice as **Decided**, **Proposed** or **Open**.
 
-- **Decided** choices are settled, and [decisions](docs/decisions.md) lists them. You are welcome to argue with one, but expect it to need a strong case.
+- **Decided** choices are settled, and [decisions](docs/decisions/README.md) lists them. You are welcome to argue with one, but expect it to need a strong case.
 - **Proposed** choices are the current best guess. Better ideas are wanted.
 - **Open** questions are unsolved.
 

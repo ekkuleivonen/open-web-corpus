@@ -1,6 +1,6 @@
 # Open Web Corpus: Overview and Vision
 
-*See also the [architecture](architecture.md), the [schema](schema.md), the [decisions](decisions.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
+*See also the [architecture](architecture.md), the [schema](schema.md), the [decisions](decisions/README.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
 
 ## 1. What Open Web Corpus is
 

@@ -1,6 +1,6 @@
 # Open Web Corpus: Architecture and Parts
 
-*Status: design stage. Read the [overview](overview.md) first. Terms are defined in the [glossary](glossary.md). The settled choices are listed in [decisions](decisions.md). Stage names such as S2 or N1a are the project's [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), which say when each part is built.*
+*Status: design stage. Read the [overview](overview.md) first. Terms are defined in the [glossary](glossary.md). The settled choices are listed in [decisions](decisions/README.md). Stage names such as S2 or N1a are the project's [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), which say when each part is built.*
 
 Nothing here is built yet.
 

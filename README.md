@@ -53,7 +53,7 @@ The [overview](docs/overview.md) is frank about the hard parts, including what w
 | [Overview](docs/overview.md) | What OWC is, why, how it works, and the hard parts |
 | [Architecture](docs/architecture.md) | The design and the parts to build |
 | [Schema](docs/schema.md) | The tables you can query, column by column |
-| [Decisions](docs/decisions.md) | The choices that are settled |
+| [Decisions](docs/decisions/README.md) | The choices that are settled, one file each |
 | [Glossary](docs/glossary.md) | Every term in one place |
 | [Mock session](docs/mock-session.md) | What a member and an admin would type and see |
 

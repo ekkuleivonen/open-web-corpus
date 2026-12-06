@@ -10,7 +10,7 @@ The design is in the repository:
 - `docs/overview.md`: the idea, the commitments and the hard parts. Start here.
 - `docs/architecture.md`: the design. It marks each choice as decided, proposed or open.
 - `docs/schema.md`: the tables a member can query, column by column.
-- `docs/decisions.md`: the choices that are settled.
+- `docs/decisions/`: the choices that are settled, one small file each. Its `README.md` is the index, with a one-line summary of every decision. Read the index, and open only the decisions your task touches.
 - `docs/glossary.md`: every term, defined once.
 - `docs/mock-session.md`: what using it would look like.
 - `CONTRIBUTING.md`: where things go, and how the documents are written.
@@ -23,7 +23,7 @@ The plan is on GitHub:
 
 ## How we work
 
-- **Decisions come first.** Check the decision list before proposing a change. When the maintainer settles or reverses something with you, update `docs/decisions.md` and bring the other documents in step. Otherwise, raise it in a discussion.
+- **Decisions come first.** Check the decision index before proposing a change. When the maintainer settles or reverses something with you, add or edit that decision's file and its line in the index, and bring the other documents in step. Otherwise, raise it in a discussion.
 - **A question becomes work when it can be built.** Ideas and open questions start as discussions. Once one is settled, its answer goes into the documents, and anything to build becomes an issue.
 - **Close the loop.** When a task is done, close its issue and tick the line it passes in the stage's exit test. When a question is settled, say so in its discussion.
 - **Simpler wins.** We would sooner remove or narrow something than add to it. A problem nobody has seen yet gets named, not solved.
