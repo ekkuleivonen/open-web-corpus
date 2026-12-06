@@ -1,6 +1,6 @@
 # Open Web Corpus: Decisions
 
-*The choices that are settled. The [architecture](architecture.md) marks them as Decided where they apply, and the [schema](schema.md) lists the tables. Open questions are tracked as issues. Terms are defined in the [glossary](glossary.md).*
+*The choices that are settled. The [architecture](architecture.md) marks them as Decided where they apply, and the [schema](schema.md) lists the tables. Open questions are in the project's discussions. Terms are defined in the [glossary](glossary.md).*
 
 A decision can be changed, but it takes a strong case. Raise it in the project's discussions before changing a document.
 

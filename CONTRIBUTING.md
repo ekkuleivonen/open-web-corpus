@@ -5,15 +5,15 @@ Thank you for looking. OWC is at the design stage: there is no code yet, only th
 ## What helps most right now
 
 - **Poke holes in the design.** Read the [overview](docs/overview.md) and the [architecture](docs/architecture.md), and open an issue for anything that is wrong, contradictory, or would not work.
-- **Take on an open question.** They are [issues labelled "open question"](https://github.com/ekkuleivonen/open-web-corpus/issues?q=is%3Aissue+label%3A%22open+question%22), each on the milestone that needs it settled.
+- **Take on an open question.** They are in [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a), and each stage's "scope and exit test" issue lists the ones it needs settled.
 - **Tell us about prior work.** If something here has been tried before, say where, and how it went.
 
 ## Where things go
 
-- **An idea or a question** goes to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). Most ideas are not work yet, and a discussion lets them be argued over without cluttering the task list. One that is ready to be built becomes a task.
-- **A piece of work** is an issue. That includes a problem in the design: say which document and section, what is wrong, and what you would change. There are templates for a task and a bug, and a blank issue is fine too.
+- **An idea or a question** goes to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). That includes open questions about the design. A discussion lets things be argued over without cluttering the task list. Once something is settled and there is something to build, it becomes an issue.
+- **A piece of work** is an issue: something that can be done now and closed. That includes a problem in the design: say which document and section, what is wrong, and what you would change. There are templates for a task and a bug, and a blank issue is fine too.
 - **The roadmap** is the list of [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones). Each stage is a milestone with its goal and its exit test, and a stage is finished when that test passes. No dates are given.
-- **Decisions** live in the documents. An issue or a discussion can argue for a change, and [decisions](docs/decisions.md) is where it becomes settled.
+- **Decisions** live in the documents. A discussion can argue for a change, and [decisions](docs/decisions.md) is where it becomes settled.
 
 Small fixes to wording are welcome as pull requests. Keep the other documents in step when you change one. If you use an AI agent, point it at [AGENTS.md](AGENTS.md).
 

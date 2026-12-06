@@ -8,7 +8,7 @@ Each choice carries one of three labels:
 
 - **Decided**: a settled choice of the project.
 - **Proposed**: our current design choice. Change it if testing finds something better.
-- **Open**: not yet solved. Section 9 lists these with the stage that must settle them.
+- **Open**: not yet solved. Open questions are in the project's discussions (section 9).
 
 Named technologies are proposed starting points, not commitments.
 
@@ -364,4 +364,4 @@ Implementation language: Rust, because the main candidate components are Rust li
 
 ## 9. Open questions
 
-Open questions are tracked as [issues labelled "open question"](https://github.com/ekkuleivonen/open-web-corpus/issues?q=is%3Aissue+label%3A%22open+question%22), each on the milestone that has to settle it. Ideas that are not planned work, such as helper functions, search and an agent interface, are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas).
+Open questions are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a). Each stage's "scope and exit test" issue lists the ones it needs settled. A question becomes an issue once there is something to build. Ideas that are not planned work, such as helper functions, search and an agent interface, are in discussions too.
