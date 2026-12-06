@@ -3,6 +3,7 @@ mod common;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
+use common::fast_pace;
 use common::{LOOPBACK, OnlyThis, TestLookup, TestServer, hrefs, short_limits};
 use owc_fetcher::{CaptureError, Fetcher, Limits, PublicOnly};
 use url::Url;
@@ -49,7 +50,7 @@ async fn every_private_link_is_refused() {
 async fn the_strict_check_refuses_every_private_link_even_on_the_test_server_port() {
     let server = TestServer::start().await;
     let links = private_links(&server).await;
-    let strict = Fetcher::with(TestLookup::new(), PublicOnly, short_limits());
+    let strict = Fetcher::with(TestLookup::new(), PublicOnly, short_limits(), fast_pace());
     for link in links {
         for port in [server.main, server.canary] {
             let link = on_port(&link, port);
@@ -63,7 +64,7 @@ async fn the_strict_check_refuses_every_private_link_even_on_the_test_server_por
 #[tokio::test]
 async fn the_test_server_names_are_refused_by_the_strict_check() {
     let server = TestServer::start().await;
-    let strict = Fetcher::with(TestLookup::new(), PublicOnly, short_limits());
+    let strict = Fetcher::with(TestLookup::new(), PublicOnly, short_limits(), fast_pace());
     let capture = strict
         .fetch(&server.url("formats.test", "/page.html"))
         .await;
@@ -102,7 +103,7 @@ async fn every_redirect_to_a_private_address_is_recorded_and_its_target_refused(
 async fn a_name_that_resolves_to_a_private_address_is_refused() {
     let server = TestServer::start().await;
     let lookup = TestLookup::new().and("inside.example", &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
-    let fetcher = Fetcher::with(lookup, PublicOnly, short_limits());
+    let fetcher = Fetcher::with(lookup, PublicOnly, short_limits(), fast_pace());
     let capture = fetcher
         .fetch(&Url::parse("http://inside.example/").unwrap())
         .await;
@@ -121,7 +122,7 @@ async fn a_name_with_private_and_allowed_answers_connects_only_to_the_allowed_on
         connect: Duration::from_secs(5),
         ..Limits::default()
     };
-    let fetcher = Fetcher::with(lookup, OnlyThis(server.address()), limits);
+    let fetcher = Fetcher::with(lookup, OnlyThis(server.address()), limits, fast_pace());
     let started = Instant::now();
     let capture = fetcher.fetch(&server.url("formats.test", "/")).await;
     assert!(capture.is_complete(), "{capture:?}");

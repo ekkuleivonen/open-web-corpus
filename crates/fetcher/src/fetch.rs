@@ -13,6 +13,8 @@ use url::{Host, Url};
 use crate::address::{AddressCheck, PublicOnly, refuse_url};
 use crate::capture::{Capture, CaptureError};
 use crate::lookup::{Lookup, SystemLookup};
+use crate::rate::{Outcome, Pace, Sites, retry_after};
+use crate::site::site;
 use crate::text::{format, is_text, media_type_essence};
 
 pub const USER_AGENT: &str = concat!(
@@ -42,11 +44,12 @@ pub struct Fetcher<L = SystemLookup, C = PublicOnly> {
     lookup: L,
     check: C,
     limits: Limits,
+    sites: Sites,
 }
 
 impl Fetcher {
     pub fn new() -> Fetcher {
-        Fetcher::with(SystemLookup, PublicOnly, Limits::default())
+        Fetcher::with(SystemLookup, PublicOnly, Limits::default(), Pace::default())
     }
 }
 
@@ -68,24 +71,30 @@ enum Encoding {
 }
 
 impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
-    pub fn with(lookup: L, check: C, limits: Limits) -> Fetcher<L, C> {
+    pub fn with(lookup: L, check: C, limits: Limits, pace: Pace) -> Fetcher<L, C> {
         Fetcher {
             lookup,
             check,
             limits,
+            sites: Sites::new(pace),
         }
     }
 
     pub async fn fetch(&self, url: &Url) -> Capture {
         let capture = Capture::new(url, request_headers());
-        if refuse_url(url).is_some() {
+        let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return capture.failed(CaptureError::Refused);
-        }
-        match self.addresses(url).await {
-            Ok(addresses) => self.exchange(capture, &addresses).await,
-            Err(Unreachable::Refused) => capture.failed(CaptureError::Refused),
-            Err(Unreachable::NotFound) => capture.failed(CaptureError::NetworkError),
-        }
+        };
+        let addresses = match self.addresses(url).await {
+            Ok(addresses) => addresses,
+            Err(Unreachable::Refused) => return capture.failed(CaptureError::Refused),
+            Err(Unreachable::NotFound) => return capture.failed(CaptureError::NetworkError),
+        };
+        let slot = self.sites.slot(&site).await;
+        let capture = self.exchange(capture, &addresses).await;
+        let outcome = outcome(&capture, slot.elapsed());
+        slot.finish(outcome);
+        capture
     }
 
     async fn addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, Unreachable> {
@@ -197,6 +206,16 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 }
 
+fn outcome(capture: &Capture, took: Duration) -> Outcome {
+    match (capture.error, capture.http_status) {
+        (Some(CaptureError::NetworkError), _) => Outcome::Strained(None),
+        (_, Some(status)) if status == 429 || status >= 500 => {
+            Outcome::Strained(retry_after(&capture.response_headers, SystemTime::now()))
+        }
+        _ => Outcome::Answered(took),
+    }
+}
+
 fn request_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
@@ -246,7 +265,12 @@ mod tests {
             .iter()
             .map(|&octets| IpAddr::V4(Ipv4Addr::from(octets)))
             .collect();
-        Fetcher::with(Answers(answers), PublicOnly, Limits::default())
+        Fetcher::with(
+            Answers(answers),
+            PublicOnly,
+            Limits::default(),
+            Pace::default(),
+        )
     }
 
     fn url(text: &str) -> Url {

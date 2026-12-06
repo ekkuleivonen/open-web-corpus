@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use owc_fetcher::{AddressCheck, Capture, Fetcher, Limits, Lookup};
+use owc_fetcher::{AddressCheck, Capture, Fetcher, Limits, Lookup, Pace};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -99,7 +99,12 @@ impl TestServer {
     }
 
     pub fn fetcher_with(&self, limits: Limits) -> Fetcher<TestLookup, OnlyThis> {
-        Fetcher::with(TestLookup::new(), OnlyThis(self.address()), limits)
+        Fetcher::with(
+            TestLookup::new(),
+            OnlyThis(self.address()),
+            limits,
+            fast_pace(),
+        )
     }
 
     pub async fn fetch(&self, host: &str, path: &str) -> Capture {
@@ -119,6 +124,13 @@ pub fn short_limits() -> Limits {
         max_document_bytes: 10 * 1024 * 1024,
         connect: Duration::from_secs(1),
         response: Duration::from_secs(2),
+    }
+}
+
+pub fn fast_pace() -> Pace {
+    Pace {
+        interval: Duration::from_millis(1),
+        longest_wait: Duration::from_secs(2),
     }
 }
 
