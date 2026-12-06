@@ -93,22 +93,24 @@ class Replay:
 
     def load(self, archive: str):
         name = os.path.basename(archive).split(".")[0]
-        with tarfile.open(archive, "r:gz") as tar:
-            members = {m.name: m for m in tar.getmembers() if m.isfile()}
-            manifest = tar.extractfile(members[f"{name}/manifest.jsonl"]).read().decode("utf-8")
-            for line in manifest.splitlines():
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                body = b""
-                if row.get("body_file"):
-                    body = tar.extractfile(members[f"{name}/{row['body_file']}"]).read()
-                saved = Saved(name, row, body)
-                self.saved.append(saved)
-                self.by_id[(name, saved.id)] = saved
-                # an address saved in two batches is served from the newest one
-                self.by_address[(saved.host, saved.target)] = saved
-                self.by_loose[(saved.host, unquote(saved.target))] = saved
+        # one pass, in the archive's own order: a gzip stream cannot seek back,
+        # so reading members out of order decompresses the archive again each time
+        with tarfile.open(archive, "r|gz") as tar:
+            files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+        manifest = files[f"{name}/manifest.jsonl"].decode("utf-8")
+        for line in manifest.splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            body = b""
+            if row.get("body_file"):
+                body = files[f"{name}/{row['body_file']}"]
+            saved = Saved(name, row, body)
+            self.saved.append(saved)
+            self.by_id[(name, saved.id)] = saved
+            # an address saved in two batches is served from the newest one
+            self.by_address[(saved.host, saved.target)] = saved
+            self.by_loose[(saved.host, unquote(saved.target))] = saved
 
     def find(self, request):
         if request.host == SUFFIX[1:]:
