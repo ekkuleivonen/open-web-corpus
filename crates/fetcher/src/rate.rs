@@ -41,7 +41,7 @@ pub(crate) struct Sites {
 pub(crate) struct Slot {
     site: OwnedMutexGuard<Site>,
     pace: Pace,
-    before: Option<Instant>,
+    settled: bool,
 }
 
 struct Site {
@@ -75,17 +75,14 @@ impl Sites {
                 })
                 .clone()
         };
-        let mut site = lock.lock_owned().await;
+        let site = lock.lock_owned().await;
         if let Some(next) = site.next {
             tokio::time::sleep_until(next).await;
         }
-        let started = Instant::now();
-        let held_until = started + site.interval;
-        let before = site.next.replace(held_until);
         Slot {
             site,
             pace: self.pace,
-            before,
+            settled: false,
         }
     }
 }
@@ -93,10 +90,19 @@ impl Sites {
 impl Slot {
     pub(crate) fn finish(mut self, outcome: Outcome) {
         self.site.record(self.pace, Instant::now(), outcome);
+        self.settled = true;
     }
 
     pub(crate) fn unused(mut self) {
-        self.site.next = self.before;
+        self.settled = true;
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.site.next = Some(Instant::now() + self.site.interval);
+        }
     }
 }
 
@@ -209,17 +215,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_fetch_given_up_midway_still_holds_the_next_one_back() {
+    async fn a_fetch_given_up_midway_holds_the_next_one_back_from_that_moment() {
         let sites = Sites::new(pace());
         let start = Instant::now();
         let abandoned = sites.slot("example.com").await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         drop(abandoned);
         sites
             .slot("example.com")
             .await
             .finish(Outcome::Answered(Duration::ZERO));
-        assert_eq!(start.elapsed(), SECOND);
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
     }
 
     #[tokio::test(start_paused = true)]
