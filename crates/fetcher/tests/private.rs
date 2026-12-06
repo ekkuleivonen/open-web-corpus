@@ -1,11 +1,13 @@
 mod common;
 
-use std::net::{IpAddr, Ipv4Addr};
-use std::time::{Duration, Instant};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
+use tokio::net::TcpListener;
 
 use common::fast_pace;
 use common::{LOOPBACK, OnlyThis, TestLookup, TestServer, hrefs, short_limits};
-use owc_fetcher::{CaptureError, Fetcher, Limits, PublicOnly};
+use owc_fetcher::{CaptureError, Fetcher, PublicOnly};
 use url::Url;
 
 async fn private_links(server: &TestServer) -> Vec<Url> {
@@ -114,19 +116,21 @@ async fn a_name_that_resolves_to_a_private_address_is_refused() {
 #[tokio::test]
 async fn a_name_with_private_and_allowed_answers_connects_only_to_the_allowed_one() {
     let server = TestServer::start().await;
-    let lookup = TestLookup::new().and(
-        "formats.test",
-        &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), LOOPBACK],
+    let decoy = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let trap = TcpListener::bind(SocketAddr::new(decoy, server.main))
+        .await
+        .expect("a listener on [::1] at the test server's port");
+    let lookup = TestLookup::new().and("formats.test", &[decoy, LOOPBACK]);
+    let fetcher = Fetcher::with(
+        lookup,
+        OnlyThis(server.address()),
+        short_limits(),
+        fast_pace(),
     );
-    let limits = Limits {
-        connect: Duration::from_secs(5),
-        ..Limits::default()
-    };
-    let fetcher = Fetcher::with(lookup, OnlyThis(server.address()), limits, fast_pace());
-    let started = Instant::now();
     let capture = fetcher.fetch(&server.url("formats.test", "/")).await;
     assert!(capture.is_complete(), "{capture:?}");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    let dialled = tokio::time::timeout(Duration::from_millis(200), trap.accept()).await;
+    assert!(dialled.is_err(), "the disallowed answer was dialled");
 }
 
 #[tokio::test]

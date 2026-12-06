@@ -112,14 +112,24 @@ async fn a_jump_in_response_time_makes_the_fetcher_wait_longer() {
 }
 
 #[tokio::test]
-async fn a_site_that_slows_under_load_is_never_pushed_far() {
+async fn server_errors_and_failed_connections_double_the_wait() {
     let server = TestServer::start().await;
-    crawl(&server, "load.rate.test", 80, Duration::from_millis(5)).await;
-    let slowest = server
-        .log()
-        .await
-        .iter()
-        .map(|line| line["duration_ms"].as_f64().unwrap())
-        .fold(0.0, f64::max);
-    assert!(slowest < 500.0, "{slowest}");
+    let interval = Duration::from_millis(100);
+    for (host, path) in [
+        ("status.test", "/code/500"),
+        ("slow.test", "/reset-at-once"),
+    ] {
+        let fetcher = fetcher(&server, interval);
+        let url = server.url(host, path);
+        let mut captures = Vec::new();
+        for _ in 0..3 {
+            captures.push(fetcher.fetch(&url).await);
+        }
+        assert!(
+            captures.iter().all(|capture| !capture.is_complete()),
+            "{path}"
+        );
+        assert!(gap(&captures[0], &captures[1]) >= interval * 2, "{path}");
+        assert!(gap(&captures[1], &captures[2]) >= interval * 4, "{path}");
+    }
 }
