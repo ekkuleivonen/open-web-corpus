@@ -2,7 +2,7 @@
 id: 15
 title: "Policy is not in the program"
 status: decided
-topics: [removal]
+topics: [flags]
 summary: "Members flag, published principles vote, the majority decides, and a flag acts at once."
 ---
 

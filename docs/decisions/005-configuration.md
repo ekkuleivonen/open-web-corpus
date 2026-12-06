@@ -2,7 +2,7 @@
 id: 5
 title: "Configuration is found by running a network"
 status: decided
-topics: [network]
+topics: [admin]
 summary: "Claims, default principles and resource minimums are configuration, found by running a network on real data."
 ---
 

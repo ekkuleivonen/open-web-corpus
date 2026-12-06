@@ -2,7 +2,7 @@
 id: 2
 title: "Scope: the public web, as text"
 status: decided
-topics: [scope, crawling]
+topics: [project, crawling]
 summary: "Whatever a person can see without logging in or paying may be fetched. Text only. A site owner's request to stop has no effect."
 ---
 

@@ -2,7 +2,7 @@
 id: 16
 title: "The flag is the trace"
 status: decided
-topics: [removal]
+topics: [flags]
 summary: "A removed capture is deleted completely. The flag stays, and removal flags are the blacklist."
 ---
 

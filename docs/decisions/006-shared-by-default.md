@@ -2,7 +2,7 @@
 id: 6
 title: "Shared by default"
 status: decided
-topics: [network]
+topics: [peers]
 summary: "Data, crawling and query work are distributed without anyone asking, and nobody queries without offering the minimum."
 ---
 

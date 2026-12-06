@@ -8,10 +8,10 @@ The design is in the repository:
 
 - `README.md`: what the project is, for a newcomer.
 - `docs/overview.md`: the idea, the commitments and the hard parts. Start here.
-- `docs/architecture.md`: the design. It marks each choice as decided, proposed or open.
+- `docs/architecture/`: the design, one file per topic: project, peers, admin, networking, crawling, storage, queries, flags, cli. Its `README.md` is the index, with the numbered parts list. Each file marks its choices as decided, proposed or open. Open only the topics your task touches.
 - `docs/schema.md`: the tables a member can query, column by column.
-- `docs/decisions/`: the choices that are settled, one small file each. Its `README.md` is the index, with a one-line summary of every decision. Read the index, and open only the decisions your task touches.
-- `docs/glossary.md`: every term, defined once.
+- `docs/decisions/`: the choices that are settled, one small file each. Its `README.md` is the index, grouped by the same topics. Each file's front matter has a one-line summary. Open only the decisions your task touches.
+- `docs/glossary.md`: every term, with what it is, what it is not, and the other words it replaces.
 - `docs/mock-session.md`: what using it would look like.
 - `CONTRIBUTING.md`: where things go, and how the documents are written.
 
@@ -28,4 +28,6 @@ The plan is on GitHub:
 - **Close the loop.** When a task is done, close its issue and tick the line it passes in the stage's exit test. When a question is settled, say so in its discussion.
 - **Simpler wins.** We would sooner remove or narrow something than add to it. A problem nobody has seen yet gets named, not solved.
 - **The documents are one design.** A change in one usually means a change in the others, and in the glossary. A change to a table belongs in the schema.
+- **One word per thing.** Use the glossary's heading for a thing, and none of the words listed under it. A new term goes into the glossary first.
+- **Topics tie things together.** The architecture files, the decisions, and the labels on issues and discussions use the same topic names.
 - **Plain words.** Write for someone meeting the project for the first time.

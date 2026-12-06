@@ -8,7 +8,7 @@ title: ""
 In a sentence or two. For a problem in the design, say which document and section, and what is wrong.
 
 **Where it belongs**
-The stage it belongs to (its milestone, such as S1 or N1a), and the part number from docs/architecture.md, section 8, if it has one.
+The stage it belongs to (its milestone, such as S1 or N1a), and the part number from the parts list in docs/architecture/README.md, if it has one. Add the label of its topic, such as `crawling` or `storage`.
 
 **Done when**
 What can be checked to say this is finished. If it helps pass a stage's exit test, say which line.

@@ -2,7 +2,7 @@
 id: 25
 title: "Two kinds of peer"
 status: decided
-topics: [network]
+topics: [peers]
 summary: "Reliable and not. Keeping a site's books is a chore of reliable peers, not a third kind."
 ---
 

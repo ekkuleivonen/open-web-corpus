@@ -2,7 +2,7 @@
 id: 26
 title: "Bookkeepers need a quorum"
 status: decided
-topics: [crawling, network]
+topics: [crawling, peers]
 summary: "A site's active bookkeeper hands out work only while it can reach another of the three."
 ---
 

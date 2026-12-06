@@ -1,6 +1,6 @@
 # Open Web Corpus: Overview and Vision
 
-*See also the [architecture](architecture.md), the [schema](schema.md), the [decisions](decisions/README.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
+*See also the [architecture](architecture/README.md), the [schema](schema.md), the [decisions](decisions/README.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
 
 ## 1. What Open Web Corpus is
 
@@ -76,7 +76,7 @@ Zero rows describes the corpus, not the web. Checking coverage is one query away
 
 Researchers, journalists, analysts and developers who need web evidence, and the AI agents working for them. Beyond that the project has no view on who uses it or why.
 
-The typical user joins a network that already holds what they need, and starts with a query. Today that person would use a hosted scraper, an archiving tool, or a script and a local database, and would spend most of their effort collecting.
+The typical member joins a network that already holds what they need, and starts with a query. Today that person would use a hosted scraper, an archiving tool, or a script and a local database, and would spend most of their effort collecting.
 
 A network is worth joining for what it holds, and filling it is the job of whoever starts it. The first network grows in steps: machines in one lab, then machines in several places far apart, then developers who run their own peers, then universities.
 
@@ -90,7 +90,7 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 
 **4. Observation, not judgment.** A capture is evidence of what a site said at a moment. It is not a claim that what the site said is true. Nobody judges what members ask, or what they do with the answers.
 
-**5. SQL in, results out.** A query returns what it asked for. Coverage, origin and votes are all there to be queried, and nothing is hidden. But nothing is attached that the user did not ask for.
+**5. SQL in, results out.** A query returns what it asked for. Coverage, origin and votes are all there to be queried, and nothing is hidden. But nothing is attached that the member did not ask for.
 
 **6. In or out.** A network has one set of rules and capabilities, set by its admins: whether robots.txt is honoured, what the rate limits are, what each peer must contribute. A member does all of it, including fetching, or does not join. Data and work are shared without anyone asking. A peer that offers the minimum can query as soon as it is approved. There is no limit on requests yet. One tied to what your peer gives comes when someone abuses that. A laptop that sleeps and a server that never does are both welcome.
 

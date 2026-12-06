@@ -4,7 +4,7 @@ Thank you for looking. OWC is at the design stage: there is no code yet, only th
 
 ## What helps most right now
 
-- **Poke holes in the design.** Read the [overview](docs/overview.md) and the [architecture](docs/architecture.md), and open an issue for anything that is wrong, contradictory, or would not work.
+- **Poke holes in the design.** Read the [overview](docs/overview.md) and the [architecture](docs/architecture/README.md), and open an issue for anything that is wrong, contradictory, or would not work.
 - **Take on an open question.** They are in [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a), and each stage's "scope and exit test" issue lists the ones it needs settled.
 - **Tell us about prior work.** If something here has been tried before, say where, and how it went.
 
@@ -19,7 +19,7 @@ Small fixes to wording are welcome as pull requests. Keep the other documents in
 
 ## How decisions are made
 
-The [architecture](docs/architecture.md) marks each choice as **Decided**, **Proposed** or **Open**.
+The [architecture](docs/architecture/README.md) marks each choice as **Decided**, **Proposed** or **Open**.
 
 - **Decided** choices are settled, and [decisions](docs/decisions/README.md) lists them. You are welcome to argue with one, but expect it to need a strong case.
 - **Proposed** choices are the current best guess. Better ideas are wanted.
@@ -29,7 +29,7 @@ Today the maintainer has the final say. That is meant to fade as contributors jo
 
 ## How the documents are written
 
-In plain words, for a reader meeting the project for the first time. Short sentences, defined terms, no jargon where an ordinary word will do. New terms go in the [glossary](docs/glossary.md).
+In plain words, for a reader meeting the project for the first time. Short sentences, defined terms, no jargon where an ordinary word will do. Each thing has one word, the heading it has in the [glossary](docs/glossary.md). New terms go there first.
 
 One habit worth knowing: a mechanism that guards against a misuse nobody has seen yet is named in the documents and not built. Proposals that remove or simplify something are valued over ones that add.
 

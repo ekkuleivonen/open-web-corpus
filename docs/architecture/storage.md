@@ -1,0 +1,58 @@
+---
+topic: storage
+summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
+decisions: [8, 11, 12, 24]
+---
+
+# Storage
+
+What is kept of each fetch, and how it is spread over peers so that it survives and can be queried.
+
+## What is stored
+
+| Thing | Meaning |
+|---|---|
+| Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
+| Document | The text that came back. |
+| Note | A signed statement made later: a request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
+| Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV. Each row carries the version of the parser that made it. |
+
+A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that observed it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. *(Proposed)* When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
+
+**Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. Whether it is text is decided by checking the bytes. For anything else, the capture is recorded with its type and size and the body is not kept. *(Decided)*
+
+**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is recorded with where it led. A site that answers with an error or a "prove you are human" page is captured exactly as served.
+
+**Time** comes from the observing peer's clock. A peer whose operating system reports an unsynchronized clock does not crawl.
+
+## How it is kept
+
+**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every round, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same group of peers, as many as the network record asks for. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
+
+Keeping a page's history together is what makes several things cheap: finding the latest version of a page, comparing it with the one before, and storing an unchanged page only once.
+
+**Rows.** The peer that fetches a page parses it there and then, to find its links. The rows that are stored are built by each holder from the text, with the same fixed parser, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. A holder builds rows once per distinct text, however many captures point to it. When the parser changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
+
+**An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. *(Proposed)*
+
+**Segments never change, except by removal.** A segment is named by its fingerprint, so any copy is as good as any other, and a query can use whichever holder answers. A removal by vote rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
+
+**Where copies go.** *(Proposed)*
+
+- A peer is given no more data than it can compute on. Each network sets how much computing a peer needs per amount of data held. *(Decided)*
+- The copies that must survive sit on peers that are reliably online, and are repaired when lost. Copies on peers that come and go are extras that make queries faster. They are never repaired.
+- Copies are spread across different places and regions where possible.
+- A new copy is pulled in small pieces from every other holder at once, as BitTorrent does, so repair speeds up as holders are added and no single peer carries it. Where traffic goes through relays, their bandwidth is the ceiling.
+- How soon a missing copy is replaced depends on how many are left. With most copies still there, the network waits, because the holder is probably asleep. With one lasting copy left, it repairs at once. The waiting times are found in practice, in N1a. *(Decided: be careful not to lose data. Proposed: the rule.)*
+
+There are no private copies and no private data. Nothing is dropped to make room.
+
+**When the network is full, it stops.** Full means the reliable peers' storage, where the lasting copies live. Spare disk on laptops does not help. Some of it is always kept free for making new copies when a peer leaves. When the rest is used up, new rounds do not start and running rounds pause, keeping their unfinished work, until space returns. A member's status says which resource the network is short of, and anyone can see it in `peers`. That is the signal to bring in more members. This is a community effort, and a network grows by its members growing it. *(Decided: stop when full. Proposed: the rest.)*
+
+## Weaknesses accepted on purpose
+
+Named, and not built against until they are seen. *(Decided)*
+
+| Weakness | What we would do if it is misused |
+|---|---|
+| A peer can claim storage it does not provide. | Ask for random stored items and compare. |

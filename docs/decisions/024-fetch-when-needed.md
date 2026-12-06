@@ -2,7 +2,7 @@
 id: 24
 title: "Fetch when needed"
 status: decided
-topics: [network, storage]
+topics: [peers, storage]
 summary: "Nothing is copied to every peer just in case. Reliable peers hold the shared state."
 ---
 

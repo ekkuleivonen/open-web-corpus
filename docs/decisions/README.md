@@ -1,33 +1,37 @@
 # Open Web Corpus: Decisions
 
-*The choices that are settled, one small file each. The [architecture](../architecture.md) marks them as Decided where they apply. Open questions are in the project's discussions.*
+*The choices that are settled, one small file each. The [architecture](../architecture/README.md) marks them as Decided where they apply. Open questions are in the project's discussions.*
 
-Find the decisions that matter to your task below and open only those. Each file starts with front matter: its number, title, status, topics and a one-line summary.
+Decisions are grouped by the same topics as the architecture. Find the ones that matter to your task below and open only those. Each file starts with front matter: its number, title, status, topics and a one-line summary. A decision is listed under its first topic.
 
-**The project**
+**[project](../architecture/project.md)**: the rules the whole design follows, and what is left out
 
 - [1. What Open Web Corpus is](001-what-it-is.md)
+- [2. Scope: the public web, as text](002-scope.md)
 - [18. Accepted weaknesses](018-accepted-weaknesses.md)
 - [21. Success is adoption](021-success-is-adoption.md)
 - [22. The project](022-the-project.md)
 - [23. No AI in the tables, the corpus or the votes](023-no-ai.md)
 
-**Scope**
-
-- [2. Scope: the public web, as text](002-scope.md)
-
-**The network**
+**[peers](../architecture/peers.md)**: what a peer is, and what it holds
 
 - [3. One product: the network](003-one-product-the-network.md)
-- [4. In or out](004-in-or-out.md)
-- [5. Configuration is found by running a network](005-configuration.md)
 - [6. Shared by default](006-shared-by-default.md)
-- [14. How peers connect is benchmarked first](014-connecting-peers.md)
-- [20. The main network is the default](020-main-network.md)
 - [24. Fetch when needed](024-fetch-when-needed.md)
 - [25. Two kinds of peer](025-two-kinds-of-peer.md)
 
-**Crawling**
+**[admin](../architecture/admin.md)**: a network's configuration, admins and membership
+
+- [4. In or out](004-in-or-out.md)
+- [5. Configuration is found by running a network](005-configuration.md)
+- [17. Admins](017-admins.md)
+- [20. The main network is the default](020-main-network.md)
+
+**[networking](../architecture/networking.md)**: how peers connect
+
+- [14. How peers connect is benchmarked first](014-connecting-peers.md)
+
+**[crawling](../architecture/crawling.md)**: requests, rounds, bookkeepers and rate limits
 
 - [7. No request budget yet](007-no-request-budget.md)
 - [8. The site is the unit](008-the-site-is-the-unit.md)
@@ -35,29 +39,27 @@ Find the decisions that matter to your task below and open only those. Each file
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Bookkeepers need a quorum](026-bookkeeper-quorum.md)
 
-**Storing**
+**[storage](../architecture/storage.md)**: what is kept, and how
 
 - [11. Parsing happens at capture](011-parsing-at-capture.md)
 - [12. When full, stop](012-when-full-stop.md)
 
-**Querying**
+**[queries](../architecture/queries.md)**: the tables and how a query runs
 
 - [13. SQL in, results out](013-sql-in-results-out.md)
 - [19. No judgment of use](019-no-judgment-of-use.md)
 - [27. Seven corpus tables](027-seven-corpus-tables.md)
 
-**Removing content**
+**[flags](../architecture/flags.md)**: how content is removed
 
 - [15. Policy is not in the program](015-policy-not-in-program.md)
 - [16. The flag is the trace](016-flag-is-the-trace.md)
 
-**Admins**
-
-- [17. Admins](017-admins.md)
+The topics `cli` and `gui` have no decisions of their own yet.
 
 ## Changing the list
 
-- **A new decision** gets the next number and its own file, with the same front matter, and a line here.
+- **A new decision** gets the next number and its own file, with the same front matter, and a line here under its topic.
 - **A changed decision** is edited in place.
 - **A reversed decision** keeps its file. Its status becomes `reversed`, with a sentence saying what replaced it, so the trace is not lost.
 

@@ -1,0 +1,45 @@
+---
+topic: project
+summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
+decisions: [1, 2, 18, 21, 22, 23]
+---
+
+# Project
+
+The rules the whole design follows, and what is deliberately not part of it.
+
+## Design rules
+
+1. **Raw text is the record. Tables can be rebuilt.** We keep what the server sent. Tables are computed from it by a fixed parser, so they can be thrown away and rebuilt. No AI is involved. *(Decided)*
+2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. *(Decided)*
+3. **In or out.** A network has one set of rules and capabilities, written by whoever starts it. A member does everything the network does, or does not join. There are no per-peer options about what kind of work to do, and no opting out of fetching. This is what keeps the rules simple. *(Decided)*
+4. **Everything is shared and distributed by default.** Data, crawling and query computation are spread across the members without anyone asking. Each peer announces how much it offers, and a minimum is required. *(Decided)*
+5. **SQL in, results out.** A query returns the rows it asked for and nothing else. Coverage, verification, votes and membership are all tables, there for anyone who asks. Nothing is attached to a result that the member did not ask for. *(Decided)*
+6. **The program carries mechanisms. Each network carries its own policy.** Nothing about law or morals is built in. The only limits the program enforces by itself are technical. *(Decided)*
+7. **Build the simplest thing each stage needs.** A mechanism that guards against a misuse nobody has seen yet is named, and not built. *(Decided)*
+8. **The tables you query are not how data is stored.** The tables in the [schema](../schema.md) are what members see and write SQL against. Underneath, storage is arranged for crawling, copying and answering: parts, segments, text stored once, rows rebuilt by each holder, summaries made at capture. Either side can change without the other. *(Decided)*
+
+## Licence and language
+
+**Licence:** MIT. Anyone may use, change and sell OWC, and copies must keep the copyright notice. *(Decided)*
+
+Implementation language: Rust, because the main candidate components are Rust libraries and it produces a single program. *(Proposed)*
+
+## Left out on purpose
+
+| Not included | Why |
+|---|---|
+| Per-peer choices about what work to do | In or out (rule 3). |
+| Coverage or verification attached to results | Ask for them in SQL (rule 5). |
+| Saved results, identical reruns and evidence bundles | SQL in, results out. Nothing is stored back into the network. |
+| Private lists of pages, and automatic re-crawling on a timer | One way in: a request, scheduled at once. A new crawl is a new request. |
+| Request budgets | Everyone gets what the network can carry, until someone abuses it (see [crawling](crawling.md)). |
+| Email | Newcomers check `owc status`. Admins work through `owc peers`. |
+| Private data | Everything belongs to the network. |
+| Legal or moral rules, and lists of forbidden content | Each network's policy, and its members' votes. |
+| AI in the tables or in voting | Fixed code only. |
+| Images and other media | Text only. |
+| Logging in or paying to reach a page | Outside the public web. |
+| Tokens or a blockchain | Not needed. |
+| User-defined code on other peers | A safety boundary. |
+| Inspecting or judging queries | The network has no opinion on what people ask. |

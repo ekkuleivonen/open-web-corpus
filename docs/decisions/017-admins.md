@@ -2,7 +2,7 @@
 id: 17
 title: "Admins"
 status: decided
-topics: [admins]
+topics: [admin]
 summary: "Whoever starts a network is its first admin. Admins approve and remove peers and can share the role. There is no email."
 ---
 

@@ -2,7 +2,7 @@
 id: 3
 title: "One product: the network"
 status: decided
-topics: [network]
+topics: [peers]
 summary: "A single peer is a network of one. A peer belongs to one network, and its data stays behind when it leaves."
 ---
 

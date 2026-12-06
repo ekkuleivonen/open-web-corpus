@@ -1,97 +1,341 @@
 # Open Web Corpus: Glossary
 
-*One list of terms for the [overview](overview.md), the [architecture](architecture.md), the [schema](schema.md) and the [decisions](decisions/README.md). Nothing here is built yet.*
+*One list of terms for the [overview](overview.md), the [architecture](architecture/README.md), the [schema](schema.md) and the [decisions](decisions/README.md). Nothing here is built yet.*
 
-**Access request.** What a new peer sends to a network's admins in order to join, with the resources it offers.
+Each term has up to three things under it:
 
-**Admin.** A member who can approve requests to join, remove peers, change the network record and make other members admins. Whoever starts a network is its first admin.
+- what it is
+- **It is not**: what it gets confused with
+- **Use instead of**: other words for the same thing. The heading is the one word we use. If a word you are about to write appears on one of these lines, write the heading instead.
 
-**Blacklist.** The pages and hosts a network has removed by vote. They are never fetched again.
+Terms are in alphabetical order.
 
-**Bookkeeper.** A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, counting flags on its content, and knowing which peers hold which part. Each site has about three, one active and the others standing by, worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum. Every reliable peer is a bookkeeper for some sites.
+## Access request
 
-**Capability.** Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
+What a new peer sends to a network's admins in order to join, with the resources it offers.
 
-**Capture.** One fetch of one page at one moment: the time, how it was requested, what came back and which peer fetched it. It is complete, or it carries an error saying why not. A page has many captures over time.
+- **It is not** a request. A request asks for a crawl.
+- **Use instead of:** application, sign-up, join request.
 
-**Claim.** One of the numbered things a network lets its members say about content when flagging it, such as "personal information about the private person asking". A network's claims are in its network record.
+## Address
 
-**Complete.** Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
+What the documents call a URL: where one page is found, such as `https://example.com/docs/intro`. Column names in the tables keep `url`.
 
-**Contribution.** The work a peer has done for the network: crawling, storing, answering queries, and for reliable peers also keeping books, holding the shared state and relaying. It is recorded, and may later limit what a member can request. It never buys votes.
+- **It is not** a network address, which is the internet address of a computer.
+- **Use instead of:** URL and URI in prose, link.
 
-**Corpus.** Everything the members of one network hold between them. Only observing the web adds to it.
+## Admin
 
-**Deterministic.** Giving the same output for the same input, every time, on every machine.
+A member who can approve requests to join, remove peers, change the network record and make other members admins. Whoever starts a network is its first admin.
 
-**Document.** The text a page returned, or for a rendered page the finished page.
+- **It is not** someone who removes content. Content leaves only by a vote. An admin does not own the corpus either.
+- **Use instead of:** founder, owner, moderator.
 
-**Element.** One piece of a page's structure, such as a heading, a paragraph or a table cell. Elements are one kind of node in the `dom` table.
+## Blacklist
 
-**Fingerprint.** A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Segments and texts are named by their fingerprints.
+The pages and hosts a network has removed by vote. They are never fetched again.
 
-**Flag.** A member's signed statement that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most peers' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
+- **It is not** written in advance. Nothing is on it until a flag has removed it. It is not the removed list either, which holds peers.
+- **Use instead of:** blocklist, denylist, forbidden list.
 
-**Frontier.** For one site and one round, the pages found and not yet fetched: the bookkeepers' to-do list.
+## Bookkeeper
 
-**Host.** One host name under a site, such as `shop.example.com` under `example.com`. Hosts are found by following links, and listed in the `hosts` table.
+A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, counting flags on its content, and knowing which peers hold which part. Each site has about three, one active and the others standing by, worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum.
 
-**Lease.** A short-lived permission to fetch a few pages of one site.
+- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites. It has no say over content, votes or membership.
+- **Use instead of:** coordinator, leader, tracker, scheduler, master.
 
-**Main network.** The first network, started by this project. A new installation asks to join it by default.
+## Capability
 
-**Member.** A person in a network, identified by the key of the peer they run. Votes are counted per peer, so someone who runs several peers has several votes.
+Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
 
-**Membership pass.** An admin's signature on a peer's key. A peer shows it to prove it belongs, and anyone can check it knowing only the admins' keys.
+- **It is not** a choice a peer makes. A member does everything its network does, or does not join.
+- **Use instead of:** feature, option, mode, per-peer setting.
 
-**Minimum resources.** The least storage, bandwidth, cores, memory and time online a peer must offer to belong to a network and to query it. Each network also sets defaults, which setup proposes.
+## Capture
 
-**Network.** A group of peers that share one corpus and all the work of keeping it, under the configuration its admins set and the votes its members cast.
+One fetch of one page at one moment: the time, how it was requested, what came back and which peer fetched it. It is complete, or it carries an error saying why not.
 
-**Network record.** The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, claims, default principles, member list and admins.
+- **It is not** a page. A page is an address, and it has many captures over time. A failed fetch is a capture too.
+- **Use instead of:** snapshot, crawl result, observation, fetch record.
 
-**Node.** One row of the `dom` table: an element, a run of text or a comment in a parsed page, with its place in the page's tree.
+## Claim
 
-**Note.** A signed statement other than a capture: a request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.
+One of the numbered things a network lets its members say about content when flagging it, such as "personal information about the private person asking". A network's claims are in its network record, and a claim is referred to by its number.
 
-**Page.** One address on the web with at least one complete capture. Its row in `pages` points at the latest one, and each round that reaches it adds a capture.
+- **It is not** checked by anyone, and it is not a vote. The flagger says it, and the peers' principles answer it.
+- **Use instead of:** category, reason, label.
 
-**Part.** A share of one site, by address. Every capture of a page goes to the same part, so a page's history stays together.
+## Complete
 
-**Pattern.** An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. It decides both what a round captures and which links it follows.
+Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
 
-**Peer.** One running copy of OWC. It always belongs to exactly one network, which may have no other members.
+- **It is not** a promise that the server sent the real page. A "prove you are human" page that came back whole is complete. Telling the two apart by fixed rules is an open question.
+- **Use instead of:** successful, ok, valid.
 
-**Peer key.** The cryptographic identity a copy of OWC creates on first run. It signs that copy's captures and notes. It is not a name.
+## Contribution
 
-**Principles.** A peer's standing verdicts, for or against removal, one per claim. They are published, and they vote on the owner's behalf.
+The work a peer has done for the network: crawling, storing, answering queries, and for reliable peers also keeping books, holding the shared state and relaying. It is recorded, and may later limit what a member can request.
 
-**Quorum.** More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or counts a flag. Two separate groups cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
+- **It is not** money, and it never buys votes.
+- **Use instead of:** credit, reputation, score, karma, stake.
 
-**Rate limit.** The most requests per second sent to one site, by one peer and by the whole network. Both are ceilings, and the network slows below them when a site shows strain.
+## Corpus
 
-**Registered domain.** The part of a host name that its owner registered, such as `example.com` for `shop.example.com`, worked out with the public list of domain suffixes. It is what a site is.
+Everything the members of one network hold between them. Only observing the web adds to it.
 
-**Relay.** A peer that passes traffic between other peers, so they do not see each other's addresses. It sees the addresses of the peers that use it, but cannot read what passes. It is an ordinary peer, started with `owc relay`.
+- **It is not** the whole web, and it is not one member's data. Nobody has a private share of it.
+- **Use instead of:** dataset, index, archive, database.
 
-**Reliable peer.** A peer measured as online nearly all the time. There are two kinds of peer, reliable and not. Reliable peers keep sites' books, hold the shared state, count votes, and hold the copies that must survive. One that is reachable from outside can also relay.
+## Deterministic
 
-**Removed list.** The short signed list of peers that admins have removed from a network.
+Giving the same output for the same input, every time, on every machine.
 
-**Request.** A member's signed note asking for one crawl of an address pattern, such as `*.example.com/*` or a single address, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled. It is scheduled at once. Crawling again takes a new request.
+## Document
 
-**Round.** One crawl serving one or more requests, in which each page reached is captured once.
+The text a page returned, or for a rendered page the finished page.
 
-**Sealing peer.** The one reliable holder of a part that packs incoming captures into segments. The other holders copy what it seals, so all copies are identical.
+- **It is not** an image or other media, and it is not one of this project's own documents.
+- **Use instead of:** payload, raw page, blob.
 
-**Segment.** A sealed batch of capture records and their text, within one part of a site. It is the unit that is copied between peers. Each holder builds the rows from the text itself.
+## Element
 
-**Shared state.** What the reliable peers hold for everyone: the network record with its member list, the list of reliable peers, everyone's principles, the flags and what they removed, and a short summary of every site.
+One piece of a page's structure, such as a heading, a paragraph or a table cell.
 
-**Site.** A registered domain, such as `example.com`, with every host under it. Requests, rounds, rate limits and storage are organised by site.
+- **It is not** every row of `dom`. Runs of text and comments are rows too. The word for any row of `dom` is node.
+- **Use instead of:** tag.
 
-**Site summary.** The rows of `hosts` for one site, published by its bookkeepers to the reliable peers when a round finishes.
+## Fingerprint
 
-**Suffix.** The part of a host name that anyone can register under, such as `com` or `co.uk`.
+A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Segments and texts are named by their fingerprints.
 
-**Vote.** A peer's verdict on a flag, for or against removal: its published principle for the flag's claim, as it stands when the flag is counted. Votes are computed, not sent.
+- **It is not** a way to recognise a browser or a person.
+- **Use instead of:** hash, checksum, digest.
+
+## Flag
+
+A member's signed statement that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most peers' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
+
+- **It is not** a vote, and it is not a message to the admins. Nobody reviews it.
+- **Use instead of:** report, complaint, takedown request, removal request.
+
+## Frontier
+
+For one site and one round, the pages found and not yet fetched: the bookkeepers' to-do list.
+
+- **It is not** a table. Its size is the `pending` column of `requests`.
+- **Use instead of:** queue, backlog, crawl list.
+
+## Host
+
+One host name under a site, such as `shop.example.com` under `example.com`. Hosts are found by following links, and listed in the `hosts` table.
+
+- **It is not** a site, and it is not a computer. A peer that holds data is a holder, not a host.
+- **Use instead of:** subdomain, hostname.
+
+## Lease
+
+A short-lived permission to fetch a few pages of one site, at a set pace.
+
+- **It is not** a standing assignment. A lease not returned in time goes to another peer.
+- **Use instead of:** ticket, task, assignment, work order.
+
+## Main network
+
+The first network, started by this project. A new installation asks to join it by default.
+
+- **It is not** the only network. Anyone can start another with the same program.
+- **Use instead of:** official network, default network, global network, mainnet.
+
+## Member
+
+A person in a network, identified by the key of the peer they run. Votes are counted per peer, so someone who runs several peers has several votes.
+
+- **It is not** a peer. The member is the person, and the peer is the program. A member has no account, name or email.
+- **Use instead of:** user, participant, operator, account.
+
+## Membership pass
+
+An admin's signature on a peer's key. A peer shows it to prove it belongs, and anyone can check it knowing only the admins' keys.
+
+- **It is not** a password or a secret. It can be shown to anyone.
+- **Use instead of:** certificate, token, invite, credential, licence.
+
+## Minimum resources
+
+The least storage, bandwidth, cores, memory and time online a peer must offer to belong to a network and to query it. Each network also sets defaults, which setup proposes.
+
+- **It is not** checked, at first, against what a peer actually delivers. It is not a budget either: it limits what you must give, not what you may ask.
+- **Use instead of:** quota, entry fee, requirement.
+
+## Network
+
+A group of peers that share one corpus and all the work of keeping it, under the configuration its admins set and the votes its members cast.
+
+- **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
+- **Use instead of:** cluster, swarm, community, federation.
+
+## Network record
+
+The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, claims, default principles, member list and admins.
+
+- **It is not** part of the program. Each network writes its own.
+- **Use instead of:** config, manifest, charter, constitution, genesis file.
+
+## Node
+
+One row of the `dom` table: an element, a run of text or a comment in a parsed page, with its place in the page's tree.
+
+- **It is not** a computer in the network. That is a peer.
+
+## Note
+
+A signed statement other than a capture: a request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.
+
+- **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
+- **Use instead of:** message, event, transaction.
+
+## Page
+
+One address on the web with at least one complete capture. Its row in `pages` points at the latest one, and each round that reaches it adds a capture.
+
+- **It is not** a capture, and it is not a site. An address that has only ever failed has captures and no page.
+- **Use instead of:** resource, entry, URL record.
+
+## Part
+
+A share of one site, by address. Every capture of a page goes to the same part, so a page's history stays together.
+
+- **It is not** a segment. A part is made of many segments. It is not a component of the program either, which the parts list numbers.
+- **Use instead of:** shard, partition, bucket.
+
+## Pattern
+
+An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. It decides both what a round captures and which links it follows.
+
+- **It is not** a regular expression, and there is no separate way to name a host, a path or a single page.
+- **Use instead of:** filter, glob, scope, seed list.
+
+## Peer
+
+One running copy of OWC. It always belongs to exactly one network, which may have no other members.
+
+- **It is not** a person. That is a member. It is not a server with special standing either: every peer runs the same program.
+- **Use instead of:** node, client, instance, machine, worker.
+
+## Peer key
+
+The cryptographic identity a copy of OWC creates on first run. It signs that copy's captures and notes.
+
+- **It is not** a name, and it says nothing about who runs the peer.
+- **Use instead of:** peer id, node id, username.
+
+## Principles
+
+A peer's standing verdicts, for or against removal, one per claim. They are published, and they vote on the owner's behalf.
+
+- **It is not** the network's rules, which are plain words in the network record that the program does not read. A peer does not decide flag by flag either: its principles are set in advance.
+- **Use instead of:** preferences, stance, voting profile.
+
+## Quorum
+
+More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or counts a flag. Two separate groups cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
+
+- **It is not** about members' votes. It concerns only a site's bookkeepers.
+- **Use instead of:** majority, consensus.
+
+## Rate limit
+
+The most requests per second sent to one site, by one peer and by the whole network. Both are ceilings, and the network slows below them when a site shows strain.
+
+- **It is not** a limit on members. Nothing limits how much a member requests or queries yet.
+- **Use instead of:** throttle, politeness delay, crawl delay.
+
+## Registered domain
+
+The part of a host name that its owner registered, such as `example.com` for `shop.example.com`, worked out with the public list of domain suffixes. It is what a site is.
+
+- **Use instead of:** root domain, apex domain, base domain.
+
+## Relay
+
+A peer that passes traffic between other peers, so they do not see each other's addresses. It sees the network addresses of the peers that use it, but cannot read what passes. It is started with `owc relay`.
+
+- **It is not** a separate program or a separate kind of machine. It is an ordinary peer with one more job. Whether OWC uses relays at all is not settled.
+- **Use instead of:** proxy, tunnel server, gateway, bootstrap server.
+
+## Reliable peer
+
+A peer measured as online nearly all the time. Reliable peers keep sites' books, hold the shared state, count votes, and hold the copies that must survive. One that is reachable from outside can also relay.
+
+- **It is not** a rank that admins hand out. It is measured, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others.
+- **Use instead of:** server, supernode, full node, core peer, validator.
+
+## Removed list
+
+The short signed list of peers that admins have removed from a network.
+
+- **It is not** the blacklist, which holds pages and hosts removed by vote.
+- **Use instead of:** ban list, kick list, revocation list.
+
+## Request
+
+A member's signed note asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once.
+
+- **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new request.
+- **Use instead of:** job, crawl job, order, subscription, collection.
+
+## Round
+
+One crawl serving one or more requests, in which each page reached is captured once.
+
+- **It is not** on a timer, and it does not repeat. Rounds for many sites run at the same time.
+- **Use instead of:** run, pass, cycle, sweep.
+
+## Sealing peer
+
+The one reliable holder of a part that packs incoming captures into segments. The other holders copy what it seals, so all copies are identical.
+
+- **It is not** a bookkeeper, and it holds no more of the data than the other holders do.
+- **Use instead of:** writer, primary, packer.
+
+## Segment
+
+A sealed batch of capture records and their text, within one part of a site. It is the unit that is copied between peers. Each holder builds the rows from the text itself. Once sealed it never changes, except when a vote removes something from it.
+
+- **It is not** a part. A part is a series of segments.
+- **Use instead of:** chunk, block, file, batch.
+
+## Shared state
+
+What the reliable peers hold for everyone: the network record with its member list, the list of reliable peers, everyone's principles, the flags and what they removed, and a short summary of every site.
+
+- **It is not** the corpus, and it is not copied to every peer. An ordinary peer fetches what it needs from it.
+- **Use instead of:** metadata, control plane, ledger, global state.
+
+## Site
+
+A registered domain, such as `example.com`, with every host under it. Requests, rounds, rate limits and storage are organised by site.
+
+- **It is not** a host. `shop.example.com` is a host of the site `example.com`. It is not always one publisher's website either: a domain that hosts many people's pages, such as `wordpress.com`, is one site.
+- **Use instead of:** domain, website.
+
+## Site summary
+
+The rows of `hosts` for one site, published by its bookkeepers to the reliable peers when a round finishes.
+
+- **It is not** updated while a round is running. Progress is in `requests`.
+- **Use instead of:** site stats, site index, host metadata.
+
+## Suffix
+
+The part of a host name that anyone can register under, such as `com` or `co.uk`.
+
+- **Use instead of:** TLD, top-level domain, extension.
+
+## Vote
+
+A peer's verdict on a flag, for or against removal: its published principle for the flag's claim, as it stands when the flag is counted.
+
+- **It is not** cast, sent or stored. It is worked out from principles. It is counted per peer, not per person.
+- **Use instead of:** ballot, poll.

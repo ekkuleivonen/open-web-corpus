@@ -1,6 +1,6 @@
 # Open Web Corpus: Schema
 
-*The tables a member can query. Nothing here is built yet. Read the [overview](overview.md) first. The [architecture](architecture.md) says where each table's rows live and how a query reaches them. Terms are defined in the [glossary](glossary.md).*
+*The tables a member can query. Nothing here is built yet. Read the [overview](overview.md) first. The architecture says where each table's rows live ([storage](architecture/storage.md)) and how a query reaches them ([queries](architecture/queries.md)). Terms are defined in the [glossary](glossary.md).*
 
 Everything a member can ask is asked in SQL against these tables. They are read-only. A query returns the rows it asked for and nothing else.
 

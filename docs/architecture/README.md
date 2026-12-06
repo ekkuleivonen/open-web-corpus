@@ -1,0 +1,56 @@
+# Open Web Corpus: Architecture
+
+*Status: design stage. Nothing here is built yet. Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
+
+The design is split by area of work. Each file starts with a one-line summary and the decisions it rests on, so you can open only the areas your task touches.
+
+| Topic | What it covers |
+|---|---|
+| [project](project.md) | The design rules, the licence, and what is left out on purpose |
+| [peers](peers.md) | What a peer is, the two kinds of peer, and what each one holds |
+| [admin](admin.md) | A network's configuration, its admins, and how peers join and are removed |
+| [networking](networking.md) | How peers connect, relays, and what others can see of you |
+| [crawling](crawling.md) | Requests, patterns, rounds, bookkeepers, leases, rate limits and quorum |
+| [storage](storage.md) | Captures, text only, parts, segments, copies, repair, and running full |
+| [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
+| [flags](flags.md) | Claims, principles, flags, votes, removal and the blacklist |
+| [cli](cli.md) | The commands a member and an admin type |
+
+The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions. A graphical interface is not designed yet, so it has no file.
+
+## How choices are marked
+
+- **Decided**: a settled choice of the project.
+- **Proposed**: our current design choice. Change it if testing finds something better.
+- **Open**: not yet solved. Open questions are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a), and each stage's "scope and exit test" issue lists the ones it needs settled.
+
+Named technologies are proposed starting points, not commitments.
+
+## Parts list
+
+What has to be built, in the order it is first needed. "Reuse" means an existing open-source component. "Build" means OWC-specific work. Stage names are the project's [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones).
+
+| # | Part | Topic | Reuse or build | First needed |
+|---:|---|---|---|---|
+| 1 | Test fixture corpus of saved pages, and a test server that imitates slow, broken and hostile sites | [crawling](crawling.md) | Build | S1 |
+| 2 | Fetcher with rate limits, refusals and the text check | [crawling](crawling.md) | Build on an HTTP library | S1 |
+| 3 | Crawl of address patterns, in rounds, with limits | [crawling](crawling.md) | Build | S1 |
+| 4 | Store: segments of capture records and text (rows from S2) | [storage](storage.md) | Build on Parquet | S1 |
+| 5 | Peer key and signing | [peers](peers.md) | Build | S1 |
+| 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
+| 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
+| 8 | Command line: SQL, requests, settings | [cli](cli.md) | Build | S2 |
+| 9 | Connection between peers, and `owc relay` able to carry bulk data; the connection mode chosen by benchmark | [networking](networking.md) | Build on libp2p | N1a |
+| 10 | Network record, member list and membership passes | [admin](admin.md) | Build | N1a |
+| 11 | Request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
+| 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
+| 13 | Parts and segments, placement, copies in pieces, repair, storing unchanged pages once | [storage](storage.md) | Build | N1a |
+| 14 | Distributed queries: work at holders, merging at the asking peer, join filters; host summaries with `links_to` | [queries](queries.md) | Build on DataFusion | N1b |
+| 15 | Network tables: members, peers, requests | [queries](queries.md) | Build | N1a |
+| 16 | Resource announcement and limits; measuring time online, the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
+| 17 | Claims, published principles, flags, computed votes, removal | [flags](flags.md) | Build | N3 |
+| 18 | Installers and update notice | [cli](cli.md) | Build | N3 |
+| 19 | Access requests and the `owc peers` admin commands | [admin](admin.md) | Build | N3 |
+| 20 | Browser rendering, then getting past bot blockers, as network capabilities | [crawling](crawling.md) | Reuse an installed browser | SX |
+| 21 | Handing the member list to a rule, and starting a network as an ordinary feature | [admin](admin.md) | Build | N4 |
+| 22 | Later, by demand: helper functions, search, an agent interface, an app. See the project's discussions. | [project](project.md) | Build | Later |

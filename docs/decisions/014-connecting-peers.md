@@ -2,7 +2,7 @@
 id: 14
 title: "How peers connect is benchmarked first"
 status: decided
-topics: [network]
+topics: [networking]
 summary: "Relays, direct connections and routing through several peers are measured in the lab before one is chosen."
 ---
 
