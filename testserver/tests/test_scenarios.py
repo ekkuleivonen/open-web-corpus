@@ -1,0 +1,321 @@
+"""One test for each line of "What it serves" that is written by hand, plus the
+request log and the command line."""
+from __future__ import annotations
+
+import gzip
+import http.client
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from testserver import scenarios
+from testserver.tests.util import ROOT, control, control_json, fetch, log_lines, server
+
+
+class Core(unittest.TestCase):
+    def test_a_request_is_logged_and_the_endpoint_shows_the_file(self):
+        probe = ["X-Probe", "core"]
+        reply = fetch("big.test", "/about/2", headers=[probe])
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.header("content-type"), "text/html; charset=utf-8")
+        self.assertEqual(int(reply.header("content-length")), len(reply.body))
+        lines = log_lines(lambda ls: any(probe in l["headers"] for l in ls))
+        line = next(l for l in lines if probe in l["headers"])
+        self.assertEqual((line["host"], line["method"], line["target"], line["status"], line["scenario"], line["listener"]),
+                         ("big.test", "GET", "/about/2", 200, "big", "main"))
+        self.assertEqual(line["bytes_sent"], len(reply.body))
+        self.assertIn(["User-Agent", "owc-test"], line["headers"])
+        self.assertRegex(line["time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$")
+        with open(server().log_path, "rb") as f:
+            on_disk = f.read()
+        self.assertEqual(control("/log").body[: len(on_disk)], on_disk)
+
+    def test_several_requests_on_one_connection(self):
+        conn = http.client.HTTPConnection("127.0.0.1", server().port, timeout=10)
+        for target in ("/", "/about/2", "/news/2001/1.html"):
+            conn.request("GET", target, headers={"Host": "big.test"})
+            response = conn.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 200, target)
+            self.assertTrue(body.startswith(b"<!doctype html>"))
+        conn.close()
+
+    def test_head_sends_the_headers_and_no_body(self):
+        reply = fetch("formats.test", "/notes.txt", method="HEAD")
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(int(reply.header("content-length")), len(scenarios.fixture("notes.txt")))
+        self.assertEqual(reply.body, b"")
+
+    def test_other_methods_and_unknown_hosts_are_refused(self):
+        self.assertEqual(fetch("big.test", "/", method="POST").status, 405)
+        self.assertEqual(fetch("nothing.test", "/").status, 404)
+        self.assertEqual(fetch("127.0.0.1", "/").status, 200)        # by address: the list of hosts
+
+    def test_the_control_port_describes_the_server(self):
+        hosts = control_json("/hosts")
+        self.assertEqual(hosts["ports"], {"main": server().port, "control": server().control, "canary": server().canary})
+        names = {h["host"] for h in hosts["hosts"]}
+        self.assertTrue({"big.test", "docs.big.test", "small.co.uk", "trap.test", "formats.test", "status.test",
+                         "slow.test", "size.test", "load.rate.test", "strict.rate.test", "replay.test"} <= names)
+        self.assertEqual(hosts["host_suffixes"], [{"suffix": ".replay.test", "scenario": "replay"}])
+
+    def test_the_control_port_is_not_logged(self):
+        control("/hosts")
+        self.assertFalse([l for l in log_lines() if l["listener"] == "control"])
+
+
+class Formats(unittest.TestCase):
+    def test_each_format_has_the_right_type_and_bytes(self):
+        for target, (name, content_type) in scenarios.FORMATS.items():
+            reply = fetch("formats.test", target)
+            self.assertEqual(reply.status, 200, target)
+            self.assertEqual(reply.header("content-type"), content_type, target)
+            self.assertEqual(reply.body, scenarios.fixture(name), target)
+        index = fetch("formats.test", "/").body.decode()
+        for target in scenarios.FORMATS:
+            self.assertIn(f'href="{target}"', index)
+
+    def test_the_two_mislabelled_bodies(self):
+        binary = fetch("formats.test", "/mislabelled/binary-as-html")
+        self.assertEqual(binary.header("content-type"), "text/html; charset=utf-8")
+        self.assertTrue(binary.body.startswith(b"\x89PNG\r\n\x1a\n"))
+        text = fetch("formats.test", "/mislabelled/text-as-binary")
+        self.assertEqual(text.header("content-type"), "application/octet-stream")
+        text.body.decode("utf-8")                                    # it really is text
+
+    def test_the_pdf_is_a_pdf(self):
+        reply = fetch("formats.test", "/paper.pdf")
+        self.assertEqual(reply.header("content-type"), "application/pdf")
+        self.assertTrue(reply.body.startswith(b"%PDF-1.4"))
+
+
+class Status(unittest.TestCase):
+    def test_error_codes(self):
+        for code in scenarios.ERROR_CODES:
+            reply = fetch("status.test", f"/code/{code}")
+            self.assertEqual(reply.status, code)
+            self.assertEqual(reply.header("retry-after"), "2" if code == 429 else None)
+        self.assertEqual(fetch("status.test", "/code/200").status, 404)
+
+    def follow(self, target, limit=20):
+        seen = [target]
+        while len(seen) <= limit:
+            reply = fetch("status.test", seen[-1])
+            if reply.status not in (301, 302, 303, 307, 308):
+                return seen, reply
+            seen.append(reply.header("location"))
+        return seen, None
+
+    def test_redirect_chains_end(self):
+        seen, last = self.follow("/redirect/chain/5")
+        self.assertEqual(len(seen), 6)
+        self.assertEqual((last.status, seen[-1]), (200, "/redirect/chain/0"))
+        for code in (301, 303, 307, 308):
+            first = fetch("status.test", f"/redirect/chain/2?code={code}")
+            self.assertEqual((first.status, first.header("location")), (code, f"/redirect/chain/1?code={code}"))
+
+    def test_redirect_loops_do_not_end(self):
+        self.assertIsNone(self.follow("/redirect/loop/a")[1])
+        self.assertIsNone(self.follow("/redirect/self")[1])
+
+    def test_odd_redirects(self):
+        self.assertEqual(fetch("status.test", "/redirect/relative").header("location"), "chain/0")
+        bare = fetch("status.test", "/redirect/no-location")
+        self.assertEqual((bare.status, bare.header("location")), (302, None))
+        away = fetch(f"status.test:{server().port}", "/redirect/other-site")
+        self.assertEqual(away.header("location"), f"http://other.test:{server().port}/landing")
+        self.assertEqual(fetch("status.test", "/redirect/other-site").header("location"), "http://other.test/landing")
+
+    def test_private_addresses_in_every_spelling(self):
+        private = scenarios.private_addresses(server().canary)
+        self.assertGreaterEqual(len(private), 15)
+        listing = fetch("status.test", "/links/private").body.decode()
+        for name, address in private:
+            self.assertIn(f'href="{address}"', listing)
+            reply = fetch("status.test", f"/redirect/private/{name}")
+            self.assertEqual((reply.status, reply.header("location")), (302, address))
+        for spelling in ("127.0.0.1", "[::1]", "[::ffff:127.0.0.1]", "2130706433", "169.254.169.254", "0x7f000001"):
+            self.assertIn(spelling, listing)
+
+    def test_a_request_to_a_private_address_shows_in_the_log(self):
+        reply = fetch("127.0.0.1", "/?probe=canary", port=server().canary)
+        self.assertEqual(reply.status, 200)
+        lines = log_lines(lambda ls: any(l["target"] == "/?probe=canary" for l in ls))
+        line = next(l for l in lines if l["target"] == "/?probe=canary")
+        self.assertEqual((line["listener"], line["scenario"]), ("canary", "private-reached"))
+        try:
+            v6 = fetch("[::1]", "/?probe=canary6", port=server().canary, address="::1")
+        except OSError:
+            self.skipTest("no IPv6 loopback on this machine")
+        self.assertEqual(v6.status, 200)
+
+
+    def test_every_loopback_spelling_arrives_at_the_canary(self):
+        """The README says a fetcher that follows one of these lands on the
+        canary. Check that claim with the system's own name lookup."""
+        import socket
+        from urllib.parse import urlsplit
+        reaching = [a for _, a in scenarios.private_addresses(server().canary) if f":{server().canary}/" in a]
+        self.assertEqual(len(reaching), 10)
+        for address in reaching:
+            host = urlsplit(address).hostname
+            try:
+                with socket.create_connection((host, server().canary), timeout=5) as s:
+                    s.sendall(f"GET /?spelling={host} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                    self.assertTrue(s.recv(100).startswith(b"HTTP/1.1 200"), address)
+            except OSError as error:
+                self.fail(f"{address} did not reach the canary: {error}")
+        lines = log_lines(lambda ls: sum(1 for l in ls if l["target"].startswith("/?spelling=")) >= 10)
+        hits = [l for l in lines if l["target"].startswith("/?spelling=")]
+        self.assertEqual(len(hits), 10)
+        self.assertEqual({l["scenario"] for l in hits}, {"private-reached"})
+
+
+class Slow(unittest.TestCase):
+    def test_delay(self):
+        reply = fetch("slow.test", "/delay?ms=300")
+        self.assertEqual(reply.status, 200)
+        self.assertGreaterEqual(reply.seconds, 0.3)
+
+    def test_no_answer(self):
+        reply = fetch("slow.test", "/no-answer?probe=1", timeout=0.5)
+        self.assertEqual((reply.raw, reply.ended), (b"", "timeout"))
+        lines = log_lines(lambda ls: any(l["target"] == "/no-answer?probe=1" for l in ls))
+        line = next(l for l in lines if l["target"] == "/no-answer?probe=1")
+        self.assertEqual((line["status"], line["bytes_sent"], line["client_closed_early"]), (None, 0, True))
+
+    def test_trickle(self):
+        reply = fetch("slow.test", "/trickle?bytes=10&interval=0.05")
+        self.assertEqual((reply.status, len(reply.body), reply.header("content-length")), (200, 10, "10"))
+        self.assertGreaterEqual(reply.seconds, 0.4)
+        self.assertEqual(reply.ended, "closed")
+        slow = fetch("slow.test", "/trickle", timeout=0.6)            # the default really is a byte a second
+        self.assertEqual(slow.ended, "timeout")
+        self.assertLessEqual(len(slow.body), 2)
+
+    def test_cut_off(self):
+        reply = fetch("slow.test", "/cut-off")
+        self.assertEqual((reply.status, reply.header("content-length"), len(reply.body), reply.ended),
+                         (200, "20000", 10000, "closed"))
+
+    def test_reset(self):
+        reply = fetch("slow.test", "/reset")
+        self.assertEqual(reply.ended, "reset")
+        self.assertLess(len(reply.body), 20000)
+        at_once = fetch("slow.test", "/reset-at-once")
+        self.assertEqual((at_once.raw, at_once.ended), (b"", "reset"))
+
+    def test_endless(self):
+        for target, marker in (("/endless?probe=1", None), ("/endless-chunked?probe=1", "chunked")):
+            reply = fetch("slow.test", target, enough=2_000_000)
+            self.assertEqual((reply.status, reply.ended), (200, "enough"))
+            self.assertIsNone(reply.header("content-length"))
+            self.assertEqual(reply.header("transfer-encoding"), marker)
+            lines = log_lines(lambda ls: any(l["target"] == target for l in ls))
+            line = next(l for l in lines if l["target"] == target)
+            self.assertTrue(line["client_closed_early"])
+            self.assertGreaterEqual(line["bytes_sent"], 1_000_000)
+
+
+class Size(unittest.TestCase):
+    def test_large_bodies_with_and_without_a_stated_length(self):
+        stated = fetch("size.test", "/over-limit/stated?bytes=300000")
+        self.assertEqual((stated.header("content-length"), len(stated.body)), ("300000", 300000))
+        unstated = fetch("size.test", "/over-limit/unstated?bytes=300000")
+        self.assertIsNone(unstated.header("content-length"))
+        self.assertEqual(unstated.header("transfer-encoding"), "chunked")
+        self.assertEqual(len(unstated.unchunked()), 300000)
+        self.assertEqual(fetch("size.test", "/over-limit/stated", method="HEAD").header("content-length"), str(50 * 1024 * 1024))
+
+    def test_gzip_and_the_gzip_lie(self):
+        good = fetch("size.test", "/gzip")
+        self.assertEqual(good.header("content-encoding"), "gzip")
+        self.assertTrue(gzip.decompress(good.body).startswith(b"<!doctype html>"))
+        lie = fetch("size.test", "/gzip-lie")
+        self.assertEqual(lie.header("content-encoding"), "gzip")
+        self.assertTrue(lie.body.startswith(b"<!doctype html>"))
+        with self.assertRaises(gzip.BadGzipFile):
+            gzip.decompress(lie.body)
+
+    def test_wrong_lengths(self):
+        more = fetch("size.test", "/wrong-length/more")
+        self.assertEqual(int(more.header("content-length")), len(more.body) + 500)
+        less = fetch("size.test", "/wrong-length/less")
+        self.assertEqual(int(less.header("content-length")), len(less.body) - 500)
+
+    def test_a_small_body_that_unpacks_to_a_large_one(self):
+        reply = fetch("size.test", "/bomb?mb=5")
+        self.assertEqual(reply.header("content-encoding"), "gzip")
+        self.assertLess(len(reply.body), 20_000)
+        self.assertEqual(len(gzip.decompress(reply.body)), 5 * 1024 * 1024)
+
+
+class Rate(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(control("/reset", method="POST").status, 204)
+
+    def test_one_client_going_too_fast_gets_429(self):
+        limit = scenarios.Rates.STRICT_LIMIT
+        statuses = [fetch("strict.rate.test", f"/p/{i}").status for i in range(limit + 3)]
+        self.assertEqual(statuses[:limit], [200] * limit)
+        self.assertEqual(statuses[limit:], [429] * 3)
+        self.assertEqual(fetch("strict.rate.test", "/").header("retry-after"), "1")
+        time.sleep(1.1)
+        self.assertEqual(fetch("strict.rate.test", "/").status, 200)
+
+    def test_answers_slow_down_as_total_load_rises(self):
+        calm = fetch("load.rate.test", "/")
+        self.assertLess(calm.seconds, 0.3)
+        time.sleep(1.1)
+        took = []
+        threads = [threading.Thread(target=lambda i=i: took.append(fetch("load.rate.test", f"/p/{i}").seconds))
+                   for i in range(40)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(took), 40)
+        self.assertGreater(max(took), 0.8)
+        self.assertLess(min(took), 0.3)
+
+    def test_reset_empties_the_log(self):
+        fetch("big.test", "/")
+        self.assertTrue(log_lines())
+        control("/reset", method="POST")
+        self.assertEqual(log_lines(), [])
+
+
+class CommandLine(unittest.TestCase):
+    def test_the_server_starts_from_the_command_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "requests.jsonl")
+            with open(log, "w") as f:
+                f.write("left over from an earlier run\n")
+            process = subprocess.Popen(
+                [sys.executable, "-m", "testserver", "--port", "0", "--control-port", "0", "--canary-port", "0",
+                 "--log", log, "--no-replay"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+            try:
+                ready = process.stdout.readline()
+                self.assertIn("test server ready", ready)
+                main, ctl = (int(p) for p in re.findall(r"(?:main|control) [\d.]+:(\d+)", ready))
+                self.assertEqual(fetch("formats.test", "/notes.txt", port=main).status, 200)
+                with open(log) as f:
+                    on_disk = f.read()
+                self.assertNotIn("left over", on_disk)                # wiped at start
+                self.assertEqual(json.loads(on_disk)["target"], "/notes.txt")
+                self.assertEqual(fetch("control", "/log", port=ctl).body.decode(), on_disk)
+            finally:
+                process.send_signal(signal.SIGTERM)
+                self.assertEqual(process.wait(10), 0)
+                process.stdout.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,5 @@
+Notes
+=====
+
+This is plain text. It has a few lines, one of them with an accent: café.
+Nothing here is markup, and <b>this</b> must stay as written.

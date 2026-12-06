@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Open Web Corpus is at the design stage. The repository holds documents, and no code yet.
+Open Web Corpus is at the design stage. The repository holds the design documents and the first test tooling. The program itself is not started.
 
 ## Where things are
 
@@ -14,6 +14,11 @@ The design is in the repository:
 - `docs/glossary.md`: every term, with what it is, what it is not, and the other words it replaces.
 - `docs/mock-session.md`: what using it would look like.
 - `CONTRIBUTING.md`: where things go, and how the documents are written.
+
+The test tooling is next to it:
+
+- `testserver/`: a test server that imitates slow, broken and hostile sites and replays saved real responses. Its `README.md` lists every host and path. `make test` runs its tests.
+- `testdata/`: real responses from the public web, one compressed batch at a time. Its `README.md` describes the layout.
 
 The plan is on GitHub:
 

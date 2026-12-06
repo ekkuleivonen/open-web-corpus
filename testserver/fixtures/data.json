@@ -1,0 +1,8 @@
+{
+  "stations": [
+    {"id": 1, "name": "Harbour", "platforms": 4, "open": true, "lines": ["red", "blue"]},
+    {"id": 2, "name": "Orchard", "platforms": 2, "open": false, "lines": []},
+    {"id": 3, "name": "Café Square", "platforms": 1, "open": true, "lines": ["red"], "note": null}
+  ],
+  "updated": "2026-12-06T12:00:00Z"
+}

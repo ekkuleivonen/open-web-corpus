@@ -1,0 +1,4 @@
+# scratch output of the test server and, later, the build
+/target/
+__pycache__/
+*.pyc

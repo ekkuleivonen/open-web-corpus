@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<stations>
+  <station id="1" open="true"><name>Harbour</name><platforms>4</platforms></station>
+  <station id="2" open="false"><name>Orchard</name><platforms>2</platforms></station>
+  <station id="3" open="true"><name>Café Square</name><platforms>1</platforms></station>
+</stations>

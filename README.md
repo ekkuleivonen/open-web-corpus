@@ -4,7 +4,7 @@
 
 Open Web Corpus (OWC) is open-source software for networks that hold the public web as data. Join one, and you can ask questions across millions of pages in SQL, without building a crawler first. People and AI agents go straight to the questions.
 
-> **Status: design stage.** Nothing is built yet. This repository holds the design, and it is open for comment.
+> **Status: design stage.** The program is not built yet. This repository holds the design, which is open for comment, and the first test tooling.
 
 ## Why
 

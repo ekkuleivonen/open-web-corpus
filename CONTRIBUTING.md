@@ -1,6 +1,6 @@
 # Contributing to Open Web Corpus
 
-Thank you for looking. OWC is at the design stage: there is no code yet, only the [README](README.md) and the documents in [`docs/`](docs/).
+Thank you for looking. OWC is at the design stage: the program itself is not started. There is the [README](README.md), the documents in [`docs/`](docs/), and a [test server](testserver/README.md) to build against.
 
 ## What helps most right now
 
@@ -35,7 +35,9 @@ One habit worth knowing: a mechanism that guards against a misuse nobody has see
 
 ## Code
 
-Code will follow the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. The proposed language is Rust. This section will grow when there is something to build against.
+Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. The proposed language is Rust.
+
+The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. `make test` runs its tests, and they should pass before and after any change to it.
 
 ## Licence
 
