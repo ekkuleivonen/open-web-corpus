@@ -43,11 +43,12 @@ impl Pattern {
         if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) {
             return Err(bad("it has no host"));
         }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.contains(['@', '\\']) {
+            return Err(bad("its host is not a host name"));
+        }
         let address =
             Url::parse(&format!("{scheme}://{rest}")).map_err(|_| bad("it is not an address"))?;
-        if !address.username().is_empty() || address.password().is_some() {
-            return Err(bad("a pattern cannot hold a user name or password"));
-        }
         let name = address
             .host_str()
             .unwrap_or_default()
@@ -293,6 +294,9 @@ mod tests {
             "ftp://example.com/",
             "example.com:port/",
             "user@example.com/*",
+            "@example.com/*",
+            "\\example.com/*",
+            "example.com\\foo/*",
             "/*",
             "",
         ] {

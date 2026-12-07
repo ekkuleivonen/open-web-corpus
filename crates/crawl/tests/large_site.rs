@@ -42,15 +42,19 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
         .await
         .unwrap();
     assert_eq!(stopped.ending, Ending::Capped);
-    carry_on_with_limit(data.path(), first_part.limit);
+    let one_more = CrawlRequest {
+        limit: first_part.limit + 1,
+        ..request.clone()
+    };
+    carry_on_with_limit(data.path(), one_more.limit);
     let before = memory("VmRSS");
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
-    let read_back = crawl(&fetcher, &mut store, data.path(), &first_part, |_| {})
+    let read_back = crawl(&fetcher, &mut store, data.path(), &one_more, |_| {})
         .await
         .unwrap();
     let grew = memory("VmHWM").saturating_sub(before);
     assert!(read_back.carried_on);
-    assert_eq!(read_back.captured, first_part.limit);
+    assert_eq!(read_back.captured, one_more.limit);
     let document_bytes: u64 = store
         .records(&Part::whole_site("big.test"))
         .unwrap()

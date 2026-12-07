@@ -57,6 +57,7 @@ struct Crawl<'a> {
     seen: HashSet<String>,
     queue: VecDeque<Queued>,
     kept: u64,
+    left_out: bool,
 }
 
 fn other_scheme(address: &Url) -> Option<Url> {
@@ -96,16 +97,21 @@ impl Crawl<'_> {
     }
 
     fn queue(&mut self, address: Url, linked: Url, follows: Option<[u8; 32]>) {
-        if self.request.pattern.matches(&address) {
-            self.seen.insert(address.to_string());
-            self.queue.push_back(Queued {
-                address,
-                linked,
-                follows,
-                keep: true,
-                role: Role::Link,
-            });
+        if !self.request.pattern.matches(&address) {
+            return;
         }
+        if self.kept + (self.queue.len() as u64) >= self.request.limit {
+            self.left_out = true;
+            return;
+        }
+        self.seen.insert(address.to_string());
+        self.queue.push_back(Queued {
+            address,
+            linked,
+            follows,
+            keep: true,
+            role: Role::Link,
+        });
     }
 
     fn queue_found(&mut self, found: Found, capture_id: Option<[u8; 32]>) {
@@ -291,6 +297,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         seen: HashSet::new(),
         queue: VecDeque::new(),
         kept: 0,
+        left_out: false,
     };
     if carried_on {
         crawl.carry_on(store, &part, &file.id)?;
@@ -299,7 +306,11 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
     }
     let ending = loop {
         if crawl.queue.is_empty() {
-            break Ending::Finished;
+            break if crawl.left_out {
+                Ending::Capped
+            } else {
+                Ending::Finished
+            };
         }
         if crawl.kept >= request.limit {
             break Ending::Capped;
@@ -339,6 +350,32 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
 mod tests {
     use super::*;
 
+    fn crawl_of<'a>(request: &'a CrawlRequest, start: &str) -> Crawl<'a> {
+        Crawl {
+            request,
+            start: Url::parse(start).unwrap(),
+            seen: HashSet::new(),
+            queue: VecDeque::new(),
+            kept: 0,
+            left_out: false,
+        }
+    }
+
+    #[test]
+    fn nothing_is_queued_beyond_the_limit() {
+        let request = CrawlRequest {
+            pattern: Pattern::parse("example.com/*").unwrap(),
+            from: None,
+            limit: 3,
+        };
+        let mut crawl = crawl_of(&request, "https://example.com/");
+        crawl.kept = 1;
+        for page in ["a", "b", "c", "d"] {
+            crawl.queue_link(Url::parse(&format!("https://example.com/{page}")).unwrap());
+        }
+        assert_eq!(crawl.queue.len(), 2);
+    }
+
     #[test]
     fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
         let data = tempfile::tempdir().unwrap();
@@ -357,13 +394,7 @@ mod tests {
             from: None,
             limit: 10,
         };
-        let mut crawl = Crawl {
-            request: &request,
-            start: Url::parse("http://example.com/a").unwrap(),
-            seen: HashSet::new(),
-            queue: VecDeque::new(),
-            kept: 0,
-        };
+        let mut crawl = crawl_of(&request, "http://example.com/a");
         crawl.carry_on(&store, &part, "c").unwrap();
         crawl.queue_link(Url::parse("http://example.com/b").unwrap());
         crawl.queue_jump(Url::parse("http://example.com/c").unwrap(), None);
