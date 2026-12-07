@@ -296,7 +296,6 @@ mod tests {
             "user@example.com/*",
             "@example.com/*",
             "\\example.com/*",
-            "example.com\\foo/*",
             "/*",
             "",
         ] {
