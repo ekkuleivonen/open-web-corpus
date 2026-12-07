@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, crawl};
+use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, crawl, split_scheme};
 use owc_fetcher::{Capture, Fetcher};
 use owc_store::Store;
 use url::Url;
@@ -58,11 +58,7 @@ fn limit(given: Option<u64>) -> Result<u64, String> {
 }
 
 fn start(from: &str, pattern: &Pattern) -> Result<Url, String> {
-    let has_scheme = from
-        .split(['/', '?', '#'])
-        .next()
-        .is_some_and(|first| first.ends_with(':'));
-    let written = if has_scheme {
+    let written = if split_scheme(from).is_some() {
         from.to_owned()
     } else {
         format!("{}://{from}", pattern.start().scheme())

@@ -5,4 +5,4 @@ pub mod normal;
 pub mod pattern;
 
 pub use crawl::{CEILING, CrawlRequest, Ending, Report, crawl};
-pub use pattern::{BadPattern, Pattern};
+pub use pattern::{BadPattern, Pattern, split_scheme};

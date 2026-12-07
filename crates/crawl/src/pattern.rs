@@ -27,10 +27,7 @@ impl Pattern {
     pub fn parse(written: &str) -> Result<Pattern, BadPattern> {
         let bad = |why: &str| BadPattern(format!("{written}: {why}"));
         let trimmed = written.trim();
-        let (scheme, rest) = match trimmed
-            .split_once("://")
-            .filter(|(scheme, _)| !scheme.contains(['/', '?', '#']))
-        {
+        let (scheme, rest) = match split_scheme(trimmed) {
             Some((scheme, rest))
                 if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
             {
@@ -144,6 +141,12 @@ impl fmt::Display for Pattern {
         let (name, path) = self.text.split_once('/').unwrap_or((&self.text, ""));
         write!(f, "{}://{star}{name}{port}/{path}", self.scheme)
     }
+}
+
+pub fn split_scheme(written: &str) -> Option<(&str, &str)> {
+    written
+        .split_once("://")
+        .filter(|(scheme, _)| !scheme.contains(['/', '?', '#']))
 }
 
 fn wildcard_match(pattern: &str, subject: &str) -> bool {

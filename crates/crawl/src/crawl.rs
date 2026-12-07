@@ -78,28 +78,44 @@ impl Crawl<'_> {
         }
     }
 
-    fn discover(
-        &mut self,
-        page: &Url,
-        html: Option<&[u8]>,
-        redirect: Option<Url>,
-        refresh: Option<&str>,
-        capture_id: Option<[u8; 32]>,
-    ) {
-        for link in html
-            .map(|document| html_links(document, page))
-            .unwrap_or_default()
-        {
+    fn queue_found(&mut self, found: Found, capture_id: Option<[u8; 32]>) {
+        for link in found.links {
             self.queue_link(link, None);
         }
-        let jumps = redirect.into_iter().chain(
-            refresh
-                .and_then(refresh_target)
-                .and_then(|target| resolve(page, target)),
-        );
-        for target in jumps {
+        for target in found.jumps {
             self.queue_link(target, capture_id);
         }
+    }
+
+    fn carry_on(&mut self, store: &Store, part: &Part, crawl_id: &str) -> io::Result<()> {
+        let stored: Vec<_> = if store.parts().contains(part) {
+            store
+                .captures(part)?
+                .into_iter()
+                .filter(|stored| stored.record.crawl == crawl_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for stored in &stored {
+            self.kept += 1;
+            self.seen.insert(stored.record.url.clone());
+        }
+        for stored in &stored {
+            let found = found_on(&stored.record, stored.document.as_deref())?;
+            self.queue_found(found, Some(stored.capture_id));
+        }
+        let start_address = normal_form(&self.start);
+        let start_stored = stored
+            .iter()
+            .find(|stored| stored.record.url == start_address.as_str());
+        match start_stored {
+            Some(stored) if stored.record.error.is_none() => {}
+            Some(_) if self.request.pattern.has_wildcard() => self.queue_front_page(),
+            Some(_) => {}
+            None => self.queue_start(),
+        }
+        Ok(())
     }
 
     fn queue_front_page(&mut self) {
@@ -167,12 +183,36 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record
 }
 
-fn refresh_header(record: &CaptureRecord) -> Option<String> {
-    record
+struct Found {
+    links: Vec<Url>,
+    jumps: Vec<Url>,
+}
+
+fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found> {
+    let page = Url::parse(&record.url).map_err(io::Error::other)?;
+    let links = match document {
+        Some(document) if record.format.as_deref() == Some(Format::Html.as_str()) => {
+            html_links(document, &page)
+        }
+        _ => Vec::new(),
+    };
+    let redirect = record
+        .redirect_url
+        .as_deref()
+        .and_then(|target| Url::parse(target).ok());
+    let refresh = record
         .response_headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(b"refresh"))
-        .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+        .map(|(_, value)| String::from_utf8_lossy(value).into_owned());
+    let refreshed = refresh
+        .as_deref()
+        .and_then(refresh_target)
+        .and_then(|target| resolve(&page, target));
+    Ok(Found {
+        links,
+        jumps: redirect.into_iter().chain(refreshed).collect(),
+    })
 }
 
 pub async fn crawl<L: Lookup, C: AddressCheck>(
@@ -223,48 +263,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         kept: 0,
     };
     if carried_on {
-        let stored: Vec<_> = if store.parts().contains(&part) {
-            store
-                .captures(&part)?
-                .into_iter()
-                .filter(|stored| stored.record.crawl == file.id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for stored in &stored {
-            crawl.kept += 1;
-            crawl.seen.insert(stored.record.url.clone());
-        }
-        for stored in &stored {
-            let page = Url::parse(&stored.record.url).map_err(io::Error::other)?;
-            let html = (stored.record.format.as_deref() == Some(Format::Html.as_str()))
-                .then_some(stored.document.as_deref())
-                .flatten();
-            let redirect = stored
-                .record
-                .redirect_url
-                .as_deref()
-                .and_then(|target| Url::parse(target).ok());
-            let refresh = refresh_header(&stored.record);
-            crawl.discover(
-                &page,
-                html,
-                redirect,
-                refresh.as_deref(),
-                Some(stored.capture_id),
-            );
-        }
-        let start_address = normal_form(&crawl.start);
-        let start_stored = stored
-            .iter()
-            .find(|stored| stored.record.url == start_address.as_str());
-        match start_stored {
-            Some(stored) if stored.record.error.is_none() => {}
-            Some(_) if request.pattern.has_wildcard() => crawl.queue_front_page(),
-            Some(_) => {}
-            None => crawl.queue_start(),
-        }
+        crawl.carry_on(store, &part, &file.id)?;
     } else {
         crawl.queue_start();
     }
@@ -278,28 +277,16 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         let item = crawl.queue.pop_front().expect("the queue is not empty");
         let capture = fetcher.fetch(&item.address).await;
         log(&capture);
+        let record = record_of(&capture, &item, &file.id);
+        let found = found_on(&record, capture.document.as_deref())?;
         let capture_id = if item.keep {
-            let record = record_of(&capture, &item, &file.id);
             let kept = store.record(&part, record, capture.document.as_deref())?;
             crawl.kept += 1;
             Some(kept.capture_id)
         } else {
             None
         };
-        let html = (capture.format == Some(Format::Html))
-            .then_some(capture.document.as_deref())
-            .flatten();
-        let refresh = capture
-            .response_headers
-            .get("refresh")
-            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
-        crawl.discover(
-            &item.address,
-            html,
-            capture.redirect_url.clone(),
-            refresh.as_deref(),
-            capture_id,
-        );
+        crawl.queue_found(found, capture_id);
         if item.role == Role::Start && !capture.is_complete() && request.pattern.has_wildcard() {
             crawl.queue_front_page();
         }
