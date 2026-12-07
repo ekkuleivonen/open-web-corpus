@@ -394,3 +394,29 @@ fn a_carried_batch_whose_length_now_runs_past_the_end_is_damage_not_a_cut() {
     assert!(Store::open(dir.path()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }
+
+const END_OF_STREAM: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+
+#[test]
+fn a_finished_open_file_is_never_taken_for_a_cut_off_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/first", 3), ("/last", 3)]);
+    drop(store);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let mut finished = fs::read(&open).unwrap();
+    finished.extend_from_slice(&END_OF_STREAM);
+    let mut damaged_last = finished.clone();
+    let at = damaged_last
+        .windows(9)
+        .position(|window| window == b"<p>/last<")
+        .unwrap();
+    damaged_last[at + 4] = b'L';
+    let mut trailing = finished.clone();
+    trailing.extend_from_slice(b"more");
+    for bytes in [damaged_last, trailing] {
+        fs::write(&open, &bytes).unwrap();
+        assert!(Store::open(dir.path()).is_err());
+        assert_eq!(fs::read(&open).unwrap(), bytes);
+    }
+}

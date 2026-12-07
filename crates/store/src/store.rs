@@ -442,7 +442,7 @@ impl Store {
         };
         open.finish()?;
         let contents = read_open_file(&path)?;
-        if contents.ending != Ending::Whole {
+        if contents.ending != Ending::Finished {
             return Err(corrupt(format!("{} cannot be read back", path.display())));
         }
         let rows = contents.rows();
@@ -468,7 +468,7 @@ impl Store {
         }
         for path in open_files_in(&dir)? {
             let contents = read_open_file(&path)?;
-            if contents.ending != Ending::Whole {
+            if !matches!(contents.ending, Ending::Whole | Ending::Finished) {
                 return Err(corrupt(format!(
                     "{} does not read back whole",
                     path.display()

@@ -63,6 +63,7 @@ impl<W: Durable> OpenFile<W> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ending {
     Whole,
+    Finished,
     CutShort,
     Damaged(String),
 }
@@ -176,8 +177,12 @@ pub fn read_open_file(path: &Path) -> io::Result<Contents> {
         ))
     } else {
         let rest = &bytes[written.len()..];
-        if rest.is_empty() || rest == END_OF_STREAM {
+        if rest.is_empty() {
             Ending::Whole
+        } else if rest == END_OF_STREAM {
+            Ending::Finished
+        } else if rest.starts_with(&END_OF_STREAM) {
+            Ending::Damaged(format!("{} has bytes after its end", path.display()))
         } else {
             cut_or_damaged(&bytes, written.len())
         }
