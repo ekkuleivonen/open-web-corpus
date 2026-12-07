@@ -41,6 +41,8 @@ The first thing built is the [test server](testserver/README.md), which the fetc
 
 Code has no comments and no docstrings. A comment often puts off work that should be done now, and it goes stale when the code changes. Code that needs one to be understood should be made easier to read, or the missing explanation belongs in the documents. The exception is a docstring the program uses, such as the one the test server's `--help` prints.
 
+Tests follow the same thinking. Each one must be able to catch a mistake that no other test catches: name the mistake before writing the test. A test that only repeats a setting, tests a library rather than our code, or checks again what a faster test already checks is removed.
+
 ## Licence
 
 OWC is released under the [MIT licence](LICENSE). By contributing, you agree that your contributions are released under it too.
