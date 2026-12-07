@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use owc_store::{CaptureRecord, Part, Store};
+use parquet::file::reader::{FileReader, SerializedFileReader};
 
 fn part() -> Part {
     Part::whole_site("example.com")
@@ -154,4 +155,48 @@ fn a_segment_whose_name_does_not_match_its_captures_is_found() {
     )
     .unwrap();
     assert!(store.verify().is_err());
+}
+
+#[test]
+fn damaged_framing_with_a_capture_after_it_is_found_and_nothing_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/first", 3)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let second_starts = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/second", 3), ("/third", 3)]);
+    let mut bytes = fs::read(&open).unwrap();
+    for byte in &mut bytes[second_starts + 12..second_starts + 16] {
+        *byte ^= 0x5a;
+    }
+    fs::write(&open, &bytes).unwrap();
+    assert!(store.verify().is_err());
+    drop(store);
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), bytes);
+}
+
+#[test]
+fn a_damaged_segment_is_not_trusted_over_the_open_file_it_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 40), ("/b", 40)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let left_behind = fs::read(&open).unwrap();
+    store.seal(&part()).unwrap();
+    drop(store);
+    let segment = files(dir.path(), "segment-").pop().unwrap();
+    let (documents_start, documents_length) =
+        SerializedFileReader::new(fs::File::open(&segment).unwrap())
+            .unwrap()
+            .metadata()
+            .row_group(0)
+            .column(5)
+            .byte_range();
+    let mut sealed = fs::read(&segment).unwrap();
+    sealed[(documents_start + documents_length / 2) as usize] ^= 0xff;
+    fs::write(&segment, sealed).unwrap();
+    fs::write(&open, &left_behind).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), left_behind);
 }

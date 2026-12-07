@@ -2,7 +2,8 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-use arrow_ipc::reader::StreamReader;
+use arrow_buffer::Buffer;
+use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
 
 use crate::rows::{Row, SCHEMA, from_batch, to_batch};
@@ -59,19 +60,106 @@ impl<W: Durable> OpenFile<W> {
     }
 }
 
-pub fn read_open_file(path: &Path, with_documents: bool) -> io::Result<(Vec<Row>, bool)> {
-    let projection = (!with_documents).then(|| crate::rows::WITHOUT_DOCUMENT.to_vec());
-    let Ok(reader) = StreamReader::try_new(File::open(path)?, projection) else {
-        return Ok((Vec::new(), false));
-    };
-    let mut rows = Vec::new();
-    for batch in reader {
-        match batch.ok().as_ref().and_then(from_batch) {
-            Some(batch_rows) => rows.extend(batch_rows),
-            None => return Ok((rows, false)),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Whole,
+    CutShort,
+    Damaged(String),
+}
+
+pub struct Contents {
+    pub batches: Vec<Vec<Row>>,
+    pub ending: Ending,
+}
+
+impl Contents {
+    pub fn rows(self) -> Vec<Row> {
+        self.batches.into_iter().flatten().collect()
+    }
+}
+
+const CONTINUATION: [u8; 4] = [0xff; 4];
+
+fn complete_message_at(bytes: &[u8], at: usize) -> Option<usize> {
+    let rest = bytes.get(at..)?;
+    if rest.get(..4)? != CONTINUATION {
+        return None;
+    }
+    let size = u32::from_le_bytes(rest.get(4..8)?.try_into().ok()?) as usize;
+    let message = arrow_ipc::root_as_message(rest.get(8..8 + size)?).ok()?;
+    let length = usize::try_from(message.bodyLength())
+        .ok()?
+        .checked_add(8 + size)?;
+    (size > 0 && length <= rest.len()).then_some(length)
+}
+
+fn cut_or_damaged(bytes: &[u8], at: usize) -> Ending {
+    let later = (at + 8..bytes.len())
+        .step_by(8)
+        .find(|&start| complete_message_at(bytes, start).is_some());
+    match later {
+        Some(start) => Ending::Damaged(format!(
+            "the message at byte {at} is broken, and another follows at byte {start}"
+        )),
+        None => Ending::CutShort,
+    }
+}
+
+fn split_messages(bytes: &[u8]) -> (Vec<&[u8]>, Ending) {
+    let mut messages = Vec::new();
+    let mut at = 0;
+    loop {
+        let rest = &bytes[at..];
+        if rest.is_empty() {
+            return (messages, Ending::Whole);
+        }
+        if rest.len() >= 8 && rest[..4] == CONTINUATION && rest[4..8] == [0; 4] {
+            let after_end = (rest[8..].is_empty()).then_some(Ending::Whole);
+            return (
+                messages,
+                after_end.unwrap_or_else(|| {
+                    Ending::Damaged(format!("bytes follow the end of the stream at byte {at}"))
+                }),
+            );
+        }
+        match complete_message_at(bytes, at) {
+            Some(length) => {
+                messages.push(&rest[..length]);
+                at += length;
+            }
+            None => return (messages, cut_or_damaged(bytes, at)),
         }
     }
-    Ok((rows, true))
+}
+
+pub fn read_open_file(path: &Path) -> io::Result<Contents> {
+    let bytes = std::fs::read(path)?;
+    let (messages, mut ending) = split_messages(&bytes);
+    let last = messages.len().saturating_sub(1);
+    let mut decoder = StreamDecoder::new();
+    let mut batches = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        let mut buffer = Buffer::from(message.to_vec());
+        match decoder
+            .decode(&mut buffer)
+            .map(|batch| batch.as_ref().map(from_batch))
+        {
+            Ok(None) if index == 0 => {}
+            Ok(Some(Some(rows))) if index > 0 => batches.push(rows),
+            _ if index == last && ending == Ending::Whole => {
+                ending = Ending::CutShort;
+                break;
+            }
+            _ => {
+                ending = Ending::Damaged(format!(
+                    "message {index} of {} cannot be decoded",
+                    path.display()
+                ));
+                break;
+            }
+        }
+    }
+    Ok(Contents { batches, ending })
 }
 
 #[cfg(test)]

@@ -1132,6 +1132,7 @@ name = "owc-store"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-ipc",
  "arrow-schema",
  "ed25519-dalek",

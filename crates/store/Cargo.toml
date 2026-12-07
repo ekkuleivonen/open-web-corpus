@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 arrow-array = "60.2"
+arrow-buffer = "60.2"
 arrow-ipc = "60.2"
 arrow-schema = "60.2"
 ed25519-dalek = "3"

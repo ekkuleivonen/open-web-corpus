@@ -8,7 +8,7 @@ use minicbor::bytes::ByteArray;
 
 use crate::disk::{make_dirs, sync_dir};
 use crate::key::{PeerKey, signature_holds};
-use crate::open::{OpenFile, read_open_file};
+use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::rows::Row;
@@ -191,44 +191,49 @@ impl Store {
             }
             sealed_through = name.last;
         }
-        let mut sealed_ids: HashMap<u64, [u8; 32]> = HashMap::new();
+        let mut sealed_ids: Option<HashMap<u64, [u8; 32]>> = None;
         let mut kept: Vec<Row> = Vec::new();
         let leftovers = open_files_in(&dir)?;
         for path in &leftovers {
-            let (rows, _) = read_open_file(path, true)?;
-            let mut failed_at = None;
-            for (index, row) in rows.iter().enumerate() {
-                if let Some(failed) = failed_at {
-                    return Err(corrupt(format!(
-                        "{} has a damaged capture at row {failed} with more after it",
-                        path.display()
-                    )));
-                }
-                let expected = sealed_through + kept.len() as u64 + 1;
-                if row.sequence < expected {
-                    let known = if row.sequence <= sealed_through {
-                        if sealed_ids.is_empty() {
-                            for (_, segment) in &segments {
-                                for sealed in read_segment(segment, false)? {
-                                    sealed_ids.insert(sealed.sequence, sealed.capture_id);
+            let contents = read_open_file(path)?;
+            if let Ending::Damaged(what) = &contents.ending {
+                return Err(corrupt(format!("{}: {what}", path.display())));
+            }
+            let nothing_after_last = contents.ending == Ending::Whole;
+            let last_batch = contents.batches.len().saturating_sub(1);
+            'batches: for (batch_index, batch) in contents.batches.iter().enumerate() {
+                for row in batch {
+                    let expected = sealed_through + kept.len() as u64 + 1;
+                    if row.sequence < expected {
+                        let known = if row.sequence <= sealed_through {
+                            let ids = match &mut sealed_ids {
+                                Some(ids) => ids,
+                                None => {
+                                    sealed_ids.insert(Store::checked_sealed_ids(part, &segments)?)
                                 }
-                            }
+                            };
+                            ids.get(&row.sequence).copied()
+                        } else {
+                            kept.get((row.sequence - sealed_through - 1) as usize)
+                                .map(|kept| kept.capture_id)
+                        };
+                        if known != Some(row.capture_id) {
+                            return Err(corrupt(format!(
+                                "{part} has two different captures {}",
+                                row.sequence
+                            )));
                         }
-                        sealed_ids.get(&row.sequence).copied()
+                    } else if check_row(row, part, expected, true).is_ok() {
+                        kept.push(row.clone());
+                    } else if batch_index == last_batch && nothing_after_last {
+                        break 'batches;
                     } else {
-                        kept.get((row.sequence - sealed_through - 1) as usize)
-                            .map(|kept| kept.capture_id)
-                    };
-                    if known != Some(row.capture_id) {
                         return Err(corrupt(format!(
-                            "{part} has two different captures {}",
+                            "{} has a damaged capture {} with more written after it",
+                            path.display(),
                             row.sequence
                         )));
                     }
-                } else if check_row(row, part, expected, true).is_ok() {
-                    kept.push(row.clone());
-                } else {
-                    failed_at = Some(index);
                 }
             }
         }
@@ -257,6 +262,27 @@ impl Store {
         }
         sync_dir(&dir)?;
         Ok(state)
+    }
+
+    fn checked_sealed_ids(
+        part: &Part,
+        segments: &[(SegmentName, PathBuf)],
+    ) -> io::Result<HashMap<u64, [u8; 32]>> {
+        let mut ids = HashMap::new();
+        for (name, path) in segments {
+            let rows = read_segment(path, true)?;
+            if SegmentName::of(&rows).as_ref() != Some(name) {
+                return Err(corrupt(format!(
+                    "{} does not hold the captures its name says",
+                    path.display()
+                )));
+            }
+            for (offset, row) in rows.iter().enumerate() {
+                check_row(row, part, name.first + offset as u64, true).map_err(corrupt)?;
+                ids.insert(row.sequence, row.capture_id);
+            }
+        }
+        Ok(ids)
     }
 
     pub fn record(
@@ -355,10 +381,11 @@ impl Store {
             return Ok(None);
         };
         open.finish()?;
-        let (rows, whole) = read_open_file(&path, true)?;
-        if !whole {
+        let contents = read_open_file(&path)?;
+        if contents.ending != Ending::Whole {
             return Err(corrupt(format!("{} cannot be read back", path.display())));
         }
+        let rows = contents.rows();
         let name = write_segment(&dir, &rows, default_compression())?;
         fs::remove_file(&path)?;
         sync_dir(&dir)?;
@@ -380,7 +407,19 @@ impl Store {
             rows.extend(sealed);
         }
         for path in open_files_in(&dir)? {
-            rows.extend(read_open_file(&path, with_documents)?.0);
+            let contents = read_open_file(&path)?;
+            if contents.ending != Ending::Whole {
+                return Err(corrupt(format!(
+                    "{} does not read back whole",
+                    path.display()
+                )));
+            }
+            rows.extend(contents.rows().into_iter().map(|mut row| {
+                if !with_documents {
+                    row.document = None;
+                }
+                row
+            }));
         }
         Ok(rows)
     }
