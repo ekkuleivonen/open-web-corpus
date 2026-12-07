@@ -41,7 +41,7 @@ impl Pattern {
             None => (rest, "/"),
         };
         let (host, port) = match host_and_port.rsplit_once(':') {
-            Some((host, port)) if !host.contains(']') || host.ends_with(']') => (
+            Some((host, port)) if !host.starts_with('[') || host.ends_with(']') => (
                 host,
                 Some(
                     port.parse::<u16>()
@@ -55,6 +55,7 @@ impl Pattern {
             Some(name) => (true, name.to_owned()),
             None => (false, host.clone()),
         };
+        let name = name.trim_end_matches('.').to_owned();
         if name.is_empty() || name.contains('*') || name.contains('/') {
             return Err(bad("a host can only have * as its first label, written *."));
         }
@@ -112,6 +113,9 @@ impl Pattern {
         let Some(host) = address.host_str() else {
             return false;
         };
+        if !matches!(address.scheme(), "http" | "https") {
+            return false;
+        }
         let query = address
             .query()
             .map(|query| format!("?{query}"))
@@ -212,6 +216,8 @@ mod tests {
             "http://other.test/",
             "http://notbig.test/",
             "http://big.test.evil/x",
+            "ftp://big.test/x",
+            "ws://big.test/x",
         ] {
             assert!(!site.matches(&address(text)), "{text}");
         }
@@ -255,10 +261,24 @@ mod tests {
 
     #[test]
     fn international_host_names_match_their_ascii_form() {
+        assert!(pattern("example.com./*").matches(&address("https://example.com/x")));
         let site = pattern("*.bücher.de/*");
         assert_eq!(site.start().as_str(), "https://xn--bcher-kva.de/");
         assert!(site.matches(&site.start()));
         assert!(site.matches(&address("https://shop.xn--bcher-kva.de/x")));
+    }
+
+    #[test]
+    fn ip_addresses_can_be_patterns_with_or_without_a_port() {
+        assert_eq!(
+            pattern("http://[2606:4700::1]/*").start().as_str(),
+            "http://[2606:4700::1]/"
+        );
+        assert_eq!(
+            pattern("http://[2606:4700::1]:8080/*").start().as_str(),
+            "http://[2606:4700::1]:8080/"
+        );
+        assert!(pattern("93.184.215.14/*").matches(&address("https://93.184.215.14/x")));
     }
 
     #[test]

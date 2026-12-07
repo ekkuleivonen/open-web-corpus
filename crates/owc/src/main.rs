@@ -58,12 +58,20 @@ fn limit(given: Option<u64>) -> Result<u64, String> {
 }
 
 fn start(from: &str, pattern: &Pattern) -> Result<Url, String> {
-    let written = if from.contains("://") {
+    let has_scheme = from
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|first| first.ends_with(':'));
+    let written = if has_scheme {
         from.to_owned()
     } else {
         format!("{}://{from}", pattern.start().scheme())
     };
-    Url::parse(&written).map_err(|error| format!("--from {from}: {error}"))
+    let address = Url::parse(&written).map_err(|error| format!("--from {from}: {error}"))?;
+    if !matches!(address.scheme(), "http" | "https") {
+        return Err(format!("--from {from}: only http and https can be crawled"));
+    }
+    Ok(address)
 }
 
 fn utc(time: SystemTime) -> String {
@@ -209,6 +217,13 @@ mod tests {
             start("https://example.com/x", &pattern).unwrap().as_str(),
             "https://example.com/x"
         );
+        assert_eq!(
+            start("example.com/a?next=https://other", &pattern)
+                .unwrap()
+                .as_str(),
+            "http://example.com/a?next=https://other"
+        );
+        assert!(start("ftp://example.com/", &pattern).is_err());
     }
 
     #[test]

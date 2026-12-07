@@ -108,7 +108,20 @@ impl CrawlFile {
             if path.extension().is_some_and(|extension| extension == "tmp") {
                 fs::remove_file(path)?;
             } else {
-                files.push(CrawlFile::read(&path)?);
+                let looks_like_a_crawl = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.split_once('p').is_some_and(|(time, process)| {
+                            !time.is_empty()
+                                && time.bytes().all(|byte| byte.is_ascii_hexdigit())
+                                && !process.is_empty()
+                                && process.bytes().all(|byte| byte.is_ascii_digit())
+                        })
+                    });
+                if looks_like_a_crawl {
+                    files.push(CrawlFile::read(&path)?);
+                }
             }
         }
         files.sort_by(|a, b| a.id.cmp(&b.id));

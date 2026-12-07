@@ -188,3 +188,121 @@ async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
         .count();
     assert_eq!(loop_hops, 2);
 }
+
+fn reopen_with_limit(data: &std::path::Path, limit: u64) {
+    let mut file = owc_crawl::file::CrawlFile::all(data)
+        .unwrap()
+        .pop()
+        .unwrap();
+    file.state = owc_crawl::file::State::Running;
+    file.limit = limit;
+    file.write(data).unwrap();
+}
+
+#[tokio::test]
+async fn carrying_on_counts_what_was_already_captured_toward_the_limit() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let from = Some("news.small.co.uk/");
+    let first = server
+        .crawl(data.path(), "news.small.co.uk/item*", from, 5)
+        .await
+        .unwrap();
+    assert_eq!((first.ending, first.captured), (Ending::Capped, 5));
+    reopen_with_limit(data.path(), 12);
+    let second = server
+        .crawl(data.path(), "news.small.co.uk/item*", from, 12)
+        .await
+        .unwrap();
+    assert!(second.carried_on);
+    assert_eq!((second.ending, second.captured), (Ending::Capped, 12));
+    assert_eq!(stored(data.path(), "small.co.uk").len(), 12);
+}
+
+#[tokio::test]
+async fn carrying_on_reads_a_start_outside_the_pattern_again() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let from = Some("news.small.co.uk/");
+    server
+        .crawl(data.path(), "news.small.co.uk/item*", from, 1)
+        .await
+        .unwrap();
+    reopen_with_limit(data.path(), CEILING);
+    server
+        .crawl(data.path(), "news.small.co.uk/item*", from, CEILING)
+        .await
+        .unwrap();
+    let expected = server.expected("news.small.co.uk/item*", from).await;
+    let captures = stored(data.path(), "small.co.uk");
+    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(captures.len(), addresses(&expected).len());
+    let start_reads = requested(&server.log().await)
+        .iter()
+        .filter(|request| **request == format!("news.small.co.uk:{}/", server.main))
+        .count();
+    assert_eq!(start_reads, 2);
+}
+
+#[tokio::test]
+async fn carrying_on_after_a_failed_start_falls_back_to_the_front_page_again() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    server
+        .crawl(data.path(), "news.small.co.uk/story/*", None, 1)
+        .await
+        .unwrap();
+    reopen_with_limit(data.path(), CEILING);
+    server
+        .crawl(data.path(), "news.small.co.uk/story/*", None, CEILING)
+        .await
+        .unwrap();
+    let expected = server.expected("news.small.co.uk/story/*", None).await;
+    let captures = stored(data.path(), "small.co.uk");
+    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(captures.len(), addresses(&expected).len() + 1);
+}
+
+#[tokio::test]
+async fn captures_go_to_the_patterns_site_whatever_the_start() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    server
+        .crawl(
+            data.path(),
+            "other.test/*",
+            Some("status.test/redirect/other-site"),
+            CEILING,
+        )
+        .await
+        .unwrap();
+    let store = owc_store::Store::open(data.path()).unwrap();
+    assert_eq!(store.parts(), [owc_store::Part::whole_site("other.test")]);
+}
+
+#[tokio::test]
+async fn crawling_a_pattern_again_after_it_finished_is_a_new_crawl_that_fetches_everything_again() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let from = Some("news.small.co.uk/");
+    let first = server
+        .crawl(data.path(), "news.small.co.uk/item*", from, CEILING)
+        .await
+        .unwrap();
+    let second = server
+        .crawl(data.path(), "news.small.co.uk/item*", from, CEILING)
+        .await
+        .unwrap();
+    assert!(!second.carried_on);
+    assert_ne!(first.crawl, second.crawl);
+    assert_eq!(first.captured, second.captured);
+    let captures = stored(data.path(), "small.co.uk");
+    for crawl in [&first.crawl, &second.crawl] {
+        let urls: BTreeSet<&str> = captures
+            .iter()
+            .filter(|stored| &stored.record.crawl == crawl)
+            .map(|stored| stored.record.url.as_str())
+            .collect();
+        assert_eq!(urls.len() as u64, first.captured);
+    }
+}

@@ -16,15 +16,26 @@ fn inside_a_template(element: &ElementRef) -> bool {
 }
 
 pub fn refresh_target(value: &str) -> Option<&str> {
-    let (_, rest) = value.split_once([';', ','])?;
-    let rest = rest.trim_start();
-    let rest = match rest.get(..3) {
-        Some(url) if url.eq_ignore_ascii_case("url") => {
-            rest[3..].trim_start().strip_prefix('=')?.trim_start()
-        }
-        _ => rest,
+    let rest = value
+        .trim_start()
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !rest.starts_with([';', ',']) && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest
+        .trim_start()
+        .trim_start_matches([';', ','])
+        .trim_start();
+    let after_url = rest
+        .get(..3)
+        .filter(|url| url.eq_ignore_ascii_case("url"))
+        .and_then(|_| rest[3..].trim_start().strip_prefix('='))
+        .map(str::trim_start);
+    let rest = after_url.unwrap_or(rest);
+    let target = match rest.chars().next() {
+        Some(quote @ ('\'' | '"')) => rest[1..].split(quote).next().unwrap_or_default(),
+        _ => rest.trim_end(),
     };
-    let target = rest.trim_matches(|c: char| c == '\'' || c == '"' || c.is_whitespace());
     (!target.is_empty()).then_some(target)
 }
 
@@ -43,13 +54,16 @@ pub fn html_links(document: &[u8], page: &Url) -> Vec<Url> {
     {
         let tag = element.value();
         match tag.name() {
-            "base" => {
+            "base" if &*tag.name.ns == "http://www.w3.org/1999/xhtml" => {
                 if base.is_none() {
-                    base = tag
-                        .attr("href")
-                        .and_then(|href| page.join(href.trim()).ok());
+                    base = Some(
+                        tag.attr("href")
+                            .and_then(|href| resolve(page, href))
+                            .unwrap_or_else(|| page.clone()),
+                    );
                 }
             }
+            "base" => {}
             "meta" => {
                 if tag
                     .attr("http-equiv")
@@ -160,6 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_html_base_counts_and_only_if_it_is_a_web_address() {
+        assert_eq!(
+            links(r#"<svg><base href="http://svg.example/"></svg><a href="x">x</a>"#),
+            ["http://example.com/dir/x"]
+        );
+        assert_eq!(
+            links(
+                r#"<base href="javascript:void(0)"><base href="http://second.example/"><a href="/real">r</a>"#
+            ),
+            ["http://example.com/real"]
+        );
+    }
+
+    #[test]
     fn links_inside_svg_are_read_as_a_browser_reads_them() {
         assert_eq!(
             links(
@@ -181,5 +209,8 @@ mod tests {
         assert_eq!(refresh_target("5;URL='/a b'"), Some("/a b"));
         assert_eq!(refresh_target("0;/plain"), Some("/plain"));
         assert_eq!(refresh_target("30"), None);
+        assert_eq!(refresh_target("0; urlshortener/x"), Some("urlshortener/x"));
+        assert_eq!(refresh_target("0 url=/x"), Some("/x"));
+        assert_eq!(refresh_target("0;url='/a'b'"), Some("/a"));
     }
 }

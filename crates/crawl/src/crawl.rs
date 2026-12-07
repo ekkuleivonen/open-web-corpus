@@ -106,6 +106,7 @@ impl Crawl<'_> {
         let mut front = self.start.clone();
         front.set_path("/");
         front.set_query(None);
+        front.set_fragment(None);
         let address = normal_form(&front);
         if address == normal_form(&self.start) || self.seen.contains(address.as_str()) {
             return;
@@ -185,7 +186,8 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         .from
         .clone()
         .unwrap_or_else(|| request.pattern.start());
-    let site = site(&start).ok_or_else(|| io::Error::other("the start has no host"))?;
+    let site = site(&request.pattern.start())
+        .ok_or_else(|| io::Error::other("the pattern has no host"))?;
     let part = Part::whole_site(&site);
     let wanted = CrawlFile {
         id: String::new(),

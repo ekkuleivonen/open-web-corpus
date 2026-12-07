@@ -6,7 +6,7 @@ const SESSION: [&str; 4] = ["phpsessid", "jsessionid", "cfid", "cftoken"];
 pub fn normal_form(address: &Url) -> Url {
     let mut normal = address.clone();
     normal.set_fragment(None);
-    let path = consistent_percent(&without_jsessionid(normal.path()));
+    let path = without_jsessionid(&consistent_percent(normal.path()));
     normal.set_path(&path);
     let query = normal
         .query()
@@ -18,12 +18,16 @@ pub fn normal_form(address: &Url) -> Url {
 
 fn without_jsessionid(path: &str) -> String {
     path.split('/')
-        .map(
-            |segment| match segment.to_ascii_lowercase().find(";jsessionid=") {
-                Some(at) => &segment[..at],
-                None => segment,
-            },
-        )
+        .map(|segment| {
+            let mut kept = segment.split(';').take(1).collect::<Vec<_>>();
+            kept.extend(
+                segment
+                    .split(';')
+                    .skip(1)
+                    .filter(|parameter| !parameter.to_ascii_lowercase().starts_with("jsessionid=")),
+            );
+            kept.join(";")
+        })
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -58,6 +62,7 @@ pub fn consistent_percent(text: &str) -> String {
         let escaped = (bytes[at] == b'%')
             .then(|| text.get(at + 1..at + 3))
             .flatten()
+            .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .and_then(|hex| u8::from_str_radix(hex, 16).ok());
         match escaped {
             Some(byte) if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) => {
@@ -149,6 +154,22 @@ mod tests {
         assert_eq!(
             normal("https://example.com/café"),
             "https://example.com/caf%C3%A9"
+        );
+        assert_eq!(
+            normal("https://example.com/?q=50%+1"),
+            "https://example.com/?q=50%+1"
+        );
+        assert_eq!(
+            normal("https://example.com/a%+fb"),
+            "https://example.com/a%+fb"
+        );
+        assert_eq!(
+            normal("https://example.com/shoes;%6asessionid=ABC"),
+            "https://example.com/shoes"
+        );
+        assert_eq!(
+            normal("https://example.com/a;jsessionid=1;keep=2"),
+            "https://example.com/a;keep=2"
         );
     }
 
