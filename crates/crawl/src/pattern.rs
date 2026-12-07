@@ -1,8 +1,8 @@
 use std::fmt;
 
-use url::Url;
+use url::{Host, Url};
 
-use crate::normal::consistent_percent;
+use crate::normal::{consistent_percent, normal_form};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
@@ -58,16 +58,23 @@ impl Pattern {
         if name.is_empty() || name.contains('*') || name.contains('/') {
             return Err(bad("a host can only have * as its first label, written *."));
         }
-        let encoded = Url::parse(&format!("https://pattern.invalid{path}"))
+        let name = Host::parse(&name)
+            .map_err(|_| bad("its host is not a host name"))?
+            .to_string();
+        let path_and_query = |address: &Url| {
+            let query = address
+                .query()
+                .map(|query| format!("?{query}"))
+                .unwrap_or_default();
+            format!("{}{query}", address.path())
+        };
+        let address = Url::parse(&format!("https://{name}{path}"))
             .map_err(|_| bad("its path is not part of an address"))?;
-        let query = encoded
-            .query()
-            .map(|query| format!("?{query}"))
-            .unwrap_or_default();
-        let text = format!(
-            "{name}{}",
-            consistent_percent(&format!("{}{query}", encoded.path()))
-        );
+        let text = if path.contains('*') {
+            format!("{name}{}", consistent_percent(&path_and_query(&address)))
+        } else {
+            format!("{name}{}", path_and_query(&normal_form(&address)))
+        };
         let pattern = Pattern {
             text,
             scheme,
@@ -229,6 +236,29 @@ mod tests {
         assert!(accented.matches(&address("https://example.com/caf%C3%A9/x")));
         let escaped = pattern("example.com/%7euser/*");
         assert!(escaped.matches(&address("https://example.com/~user/x")));
+    }
+
+    #[test]
+    fn a_single_address_pattern_always_matches_its_own_start() {
+        for text in [
+            "example.com/?b=2&a=1",
+            "example.com/shoes?utm_source=mail",
+            "example.com/shoes;jsessionid=ABC",
+            "example.com/%7euser",
+            "Example.COM/Path",
+        ] {
+            let single = pattern(text);
+            let start = normal_form(&single.start());
+            assert!(single.matches(&start), "{text} starts at {start}");
+        }
+    }
+
+    #[test]
+    fn international_host_names_match_their_ascii_form() {
+        let site = pattern("*.bücher.de/*");
+        assert_eq!(site.start().as_str(), "https://xn--bcher-kva.de/");
+        assert!(site.matches(&site.start()));
+        assert!(site.matches(&address("https://shop.xn--bcher-kva.de/x")));
     }
 
     #[test]

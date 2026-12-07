@@ -11,10 +11,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-html5ever = "0.40.1"
 minicbor = { version = "2", features = ["alloc"] }
 owc-fetcher = { version = "0.1.0", path = "../fetcher" }
 owc-store = { version = "0.1.0", path = "../store" }
+scraper = "0.29"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
 url = "2.5.9"
 

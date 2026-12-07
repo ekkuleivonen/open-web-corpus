@@ -1,74 +1,18 @@
-use std::cell::RefCell;
+use std::sync::LazyLock;
 
-use html5ever::tendril::StrTendril;
-use html5ever::tokenizer::states::RawKind;
-use html5ever::tokenizer::{
-    BufferQueue, StartTag, Tag, TagToken, Token, TokenSink, TokenSinkResult, Tokenizer,
-    TokenizerOpts,
-};
+use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
-#[derive(Default)]
-struct Found {
-    base: Option<String>,
-    links: Vec<String>,
-}
+static NAVIGABLE: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse("a[href], area[href], iframe[src], frame[src], meta[http-equiv], base[href]")
+        .expect("the selector is valid")
+});
 
-#[derive(Default)]
-struct Sink {
-    found: RefCell<Found>,
-}
-
-fn attribute<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
-    tag.attrs
-        .iter()
-        .find(|attribute| &*attribute.name.local == name)
-        .map(|attribute| &*attribute.value)
-}
-
-impl TokenSink for Sink {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
-        let TagToken(tag) = token else {
-            return TokenSinkResult::Continue;
-        };
-        if tag.kind != StartTag {
-            return TokenSinkResult::Continue;
-        }
-        let mut found = self.found.borrow_mut();
-        match &*tag.name {
-            "a" | "area" => found
-                .links
-                .extend(attribute(&tag, "href").map(str::to_owned)),
-            "frame" | "iframe" => found
-                .links
-                .extend(attribute(&tag, "src").map(str::to_owned)),
-            "base" if found.base.is_none() => {
-                found.base = attribute(&tag, "href").map(str::to_owned)
-            }
-            "meta"
-                if attribute(&tag, "http-equiv")
-                    .is_some_and(|value| value.eq_ignore_ascii_case("refresh")) =>
-            {
-                found.links.extend(
-                    attribute(&tag, "content")
-                        .and_then(refresh_target)
-                        .map(str::to_owned),
-                )
-            }
-            _ => {}
-        }
-        match &*tag.name {
-            "script" => TokenSinkResult::RawData(RawKind::ScriptData),
-            "style" | "xmp" | "iframe" | "noembed" | "noframes" => {
-                TokenSinkResult::RawData(RawKind::Rawtext)
-            }
-            "title" | "textarea" => TokenSinkResult::RawData(RawKind::Rcdata),
-            "plaintext" => TokenSinkResult::Plaintext,
-            _ => TokenSinkResult::Continue,
-        }
-    }
+fn inside_a_template(element: &ElementRef) -> bool {
+    element
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .any(|ancestor| ancestor.value().name() == "template")
 }
 
 pub fn refresh_target(value: &str) -> Option<&str> {
@@ -90,20 +34,36 @@ pub fn resolve(page: &Url, written: &str) -> Option<Url> {
 }
 
 pub fn html_links(document: &[u8], page: &Url) -> Vec<Url> {
-    let text = String::from_utf8_lossy(document);
-    let tokenizer = Tokenizer::new(Sink::default(), TokenizerOpts::default());
-    let input = BufferQueue::default();
-    input.push_back(StrTendril::from_slice(&text));
-    let _ = tokenizer.feed(&input);
-    tokenizer.end();
-    let found = tokenizer.sink.found.take();
-    let base = found
-        .base
-        .as_deref()
-        .and_then(|base| page.join(base.trim()).ok())
-        .unwrap_or_else(|| page.clone());
-    found
-        .links
+    let html = Html::parse_document(&String::from_utf8_lossy(document));
+    let mut base = None;
+    let mut written = Vec::new();
+    for element in html
+        .select(&NAVIGABLE)
+        .filter(|element| !inside_a_template(element))
+    {
+        let tag = element.value();
+        match tag.name() {
+            "base" => {
+                if base.is_none() {
+                    base = tag
+                        .attr("href")
+                        .and_then(|href| page.join(href.trim()).ok());
+                }
+            }
+            "meta" => {
+                if tag
+                    .attr("http-equiv")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("refresh"))
+                {
+                    written.extend(tag.attr("content").and_then(refresh_target));
+                }
+            }
+            "iframe" | "frame" => written.extend(tag.attr("src")),
+            _ => written.extend(tag.attr("href")),
+        }
+    }
+    let base = base.unwrap_or_else(|| page.clone());
+    written
         .iter()
         .filter_map(|written| resolve(&base, written))
         .collect()
@@ -127,7 +87,7 @@ mod tests {
             links(concat!(
                 r#"<a href="/root">x</a><a href="rel">x</a><a href="//other.example/s">x</a>"#,
                 r#"<map><area href="https://example.com/area"></map>"#,
-                r#"<iframe src="/frame"></iframe><frameset><frame src="f2"></frameset>"#,
+                r#"<iframe src="/frame"></iframe>"#,
                 r#"<meta http-equiv="Refresh" content="0; URL='/moved'">"#,
                 r#"<a href="?q=1&amp;r=2">x</a>"#,
             )),
@@ -137,10 +97,17 @@ mod tests {
                 "http://other.example/s",
                 "https://example.com/area",
                 "http://example.com/frame",
-                "http://example.com/dir/f2",
                 "http://example.com/moved",
                 "http://example.com/dir/page.html?q=1&r=2",
             ]
+        );
+    }
+
+    #[test]
+    fn the_frames_of_a_frameset_page_are_found() {
+        assert_eq!(
+            links(r#"<frameset><frame src="left"><frame src="/right"></frameset>"#),
+            ["http://example.com/dir/left", "http://example.com/right"]
         );
     }
 
@@ -177,6 +144,31 @@ mod tests {
                 r#"<a href="a">x</a><base href="http://base.example/b/"><base href="/ignored/"><a href="c">x</a>"#
             ),
             ["http://base.example/b/a", "http://base.example/b/c"]
+        );
+    }
+
+    #[test]
+    fn what_sits_in_a_template_is_neither_a_link_nor_a_base() {
+        assert_eq!(
+            links(concat!(
+                r#"<template><a href="/fake">f</a><base href="http://elsewhere.example/"></template>"#,
+                r#"<template><template><a href="/deeper">d</a></template></template>"#,
+                r#"<a href="real">r</a>"#,
+            )),
+            ["http://example.com/dir/real"]
+        );
+    }
+
+    #[test]
+    fn links_inside_svg_are_read_as_a_browser_reads_them() {
+        assert_eq!(
+            links(
+                r#"<svg><title><a href="/in-svg-title">t</a></title></svg><a href="/after">a</a>"#
+            ),
+            [
+                "http://example.com/in-svg-title",
+                "http://example.com/after"
+            ]
         );
     }
 

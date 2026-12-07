@@ -74,7 +74,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let verified = store.verify().unwrap();
     assert_eq!(verified, urls.len() as u64);
     println!(
-        "exit test: {} pages captured once each, every fingerprint and signature checked, in {took:.0?}",
+        "large site: {} pages captured once each, every fingerprint and signature checked, in {took:.0?}",
         urls.len()
     );
 }

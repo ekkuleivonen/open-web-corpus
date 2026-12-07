@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  exit-test:
+  slow-test:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -25,4 +25,4 @@ jobs:
       - if: steps.changed.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.changed.outputs.run == 'true'
-        run: make exit-test
+        run: make slow-test
