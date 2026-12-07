@@ -14,7 +14,7 @@ Terms are in alphabetical order.
 
 What a new peer sends to a network's admins in order to join, with the resources it offers.
 
-- **It is not** a request. A request asks for a crawl.
+- **It is not** a crawl request, which asks for a crawl.
 - **Use instead of:** application, sign-up, join request.
 
 ## Address
@@ -87,6 +87,20 @@ Everything the members of one network hold between them. Only observing the web 
 - **It is not** the whole web, and it is not one member's data. Nobody has a private share of it.
 - **Use instead of:** dataset, index, archive, database.
 
+## Crawl
+
+The work of serving one or more crawl requests for a site: it starts from a page, follows links that match the pattern, and captures each page it reaches once. A page crawled three times was part of three crawls.
+
+- **It is not** on a timer, and it does not repeat. Crawls of many sites run at the same time.
+- **Use instead of:** round, run, pass, cycle, sweep.
+
+## Crawl request
+
+A member's signed note asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
+
+- **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new crawl request. It is not an HTTP request, which a peer sends to a site when it fetches a page.
+- **Use instead of:** request, job, crawl job, order, subscription, collection.
+
 ## Deterministic
 
 Giving the same output for the same input, every time, on every machine.
@@ -128,9 +142,9 @@ How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. 
 
 ## Frontier
 
-For one site and one round, the pages found and not yet fetched: the bookkeepers' to-do list.
+For one site and one crawl, the pages found and not yet fetched: the bookkeepers' to-do list.
 
-- **It is not** a table. Its size is the `pending` column of `requests`.
+- **It is not** a table. Its size is the `pending` column of `crawl_requests`.
 - **Use instead of:** queue, backlog, crawl list.
 
 ## Host
@@ -204,14 +218,14 @@ One row of the `dom` table: an element, a run of text or a comment in a parsed p
 
 ## Normal form
 
-The one spelling an address is given before a round checks whether it has seen it: host name in lowercase, no default port, no `#fragment`, query settings sorted, tracking settings and session ids removed. The rules are in [crawling](architecture/crawling.md). Two addresses with the same normal form are the same page.
+The one spelling an address is given before a crawl checks whether it has seen it: host name in lowercase, no default port, no `#fragment`, query settings sorted, tracking settings and session ids removed. The rules are in [crawling](architecture/crawling.md). Two addresses with the same normal form are the same page.
 
 - **It is not** a guess that two pages have the same content. Case in the path, a trailing slash and `www.` are left as written.
 - **Use instead of:** canonical URL, normalized URL, cleaned URL.
 
 ## Note
 
-A signed statement other than a capture: a request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.
+A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.
 
 - **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
 - **Use instead of:** message, event, transaction.
@@ -225,7 +239,7 @@ The file a part's newest captures are written to before they are sealed into a s
 
 ## Page
 
-One address on the web with at least one complete capture, whose latest complete capture is not a redirect. Its row in `pages` points at that capture, and each round that reaches it adds a capture.
+One address on the web with at least one complete capture, whose latest complete capture is not a redirect. Its row in `pages` points at that capture, and each crawl that reaches it adds a capture.
 
 - **It is not** a capture, and it is not a site. An address that has only ever failed, or that now redirects, has captures and no page.
 - **Use instead of:** resource, entry, URL record.
@@ -239,7 +253,7 @@ A share of one site, by address. Every capture of a page goes to the same part, 
 
 ## Pattern
 
-An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. It decides both what a round captures and which links it follows.
+An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. It decides both what a crawl captures and which links it follows.
 
 - **It is not** a regular expression, and there is no separate way to name a host, a path or a single page.
 - **Use instead of:** filter, glob, scope, seed list.
@@ -306,20 +320,6 @@ The short signed list of peers that admins have removed from a network.
 - **It is not** the blacklist, which holds pages and hosts removed by vote.
 - **Use instead of:** ban list, kick list, revocation list.
 
-## Request
-
-A member's signed note asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once.
-
-- **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new request.
-- **Use instead of:** job, crawl job, order, subscription, collection.
-
-## Round
-
-One crawl serving one or more requests, in which each page reached is captured once.
-
-- **It is not** on a timer, and it does not repeat. Rounds for many sites run at the same time.
-- **Use instead of:** run, pass, cycle, sweep.
-
 ## Sealing peer
 
 The one reliable holder of a part that packs incoming captures into segments. The other holders copy what it seals, so all copies are identical.
@@ -350,16 +350,16 @@ What the reliable peers hold for everyone: the network record with its member li
 
 ## Site
 
-A registered domain, such as `example.com`, with every host under it. Requests, rounds, rate limits and storage are organised by site.
+A registered domain, such as `example.com`, with every host under it. Crawl requests, crawls, rate limits and storage are organised by site.
 
 - **It is not** a host. `shop.example.com` is a host of the site `example.com`. It is not always one publisher's website either: a domain that hosts many people's pages, such as `wordpress.com`, is one site.
 - **Use instead of:** domain, website.
 
 ## Site summary
 
-The rows of `hosts` for one site, published by its bookkeepers to the reliable peers when a round finishes.
+The rows of `hosts` for one site, published by its bookkeepers to the reliable peers when a crawl finishes.
 
-- **It is not** updated while a round is running. Progress is in `requests`.
+- **It is not** updated while a crawl is running. Progress is in `crawl_requests`.
 - **Use instead of:** site stats, site index, host metadata.
 
 ## Suffix

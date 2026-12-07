@@ -1,18 +1,18 @@
 ---
 topic: crawling
-summary: "Requests, patterns, rounds, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32]
+summary: "Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum."
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35]
 ---
 
 # Crawling
 
-How a member's request becomes captures: what can be asked for, who hands out the work, and how fast a site is fetched.
+How a member's crawl request becomes captures: what can be asked for, who hands out the work, and how fast a site is fetched.
 
-**A site is the unit.** A site is a registered domain, such as `example.com` or `wikipedia.org`, worked out with the public list of domain suffixes, using its registry entries such as `com` and `co.uk` and not the ones added by hosting companies. Every host name under it, such as `shop.example.com` or `en.wikipedia.org`, belongs to that site and appears in `hosts`. Requests, rounds, bookkeepers, rate limits and storage are all organised by site. *(Decided: one concept. Proposed: the details.)*
+**A site is the unit.** A site is a registered domain, such as `example.com` or `wikipedia.org`, worked out with the public list of domain suffixes, using its registry entries such as `com` and `co.uk` and not the ones added by hosting companies. Every host name under it, such as `shop.example.com` or `en.wikipedia.org`, belongs to that site and appears in `hosts`. Crawl requests, crawls, bookkeepers, rate limits and storage are all organised by site. *(Decided: one concept. Proposed: the details.)*
 
-One consequence: a request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
+One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
-**A request.** A member requests an address pattern, and their peer sends a signed request note to the bookkeepers of the site it names. It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
+**A crawl request.** A member requests an address pattern, and their peer sends a signed crawl request note to the bookkeepers of the site it names. It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
 
 - `*.example.com/*`: every page on every host of the site, including `example.com` itself.
 - `example.com/*`: every page on that one host.
@@ -20,9 +20,9 @@ One consequence: a request for a domain that hosts many people's sites, such as 
 - `en.wikipedia.org/wiki/*/world`: a wildcard in the middle.
 - `example.com/foo/bar/12`: a pattern with no `*` matches only itself, so it is one page, fetched once.
 
-The site is worked out from the pattern. `--from` names a page to start from. `--limit` caps how many pages a request captures, and the network record sets a ceiling no request can exceed. A member can also request a file of patterns, one per line, each with its own limit if needed, up to 10,000 lines at a time. Single addresses are just patterns without a `*`, so there is only one kind of request. Requests are the only way anything enters the corpus. Every request is scheduled at once; how soon it comes back depends on how busy the network is. *(Decided)*
+The site is worked out from the pattern. `--from` names a page to start from. `--limit` caps how many pages a crawl request captures, and the network record sets a ceiling no crawl request can exceed. A member can also request a file of patterns, one per line, each with its own limit if needed, up to 10,000 lines at a time. Single addresses are just patterns without a `*`, so there is only one kind of crawl request. Crawl requests are the only way anything enters the corpus. Every crawl request is scheduled at once; how soon it comes back depends on how busy the network is. *(Decided)*
 
-**A round.** Each request is served by one round. Where it starts: *(Decided)*
+**A crawl.** Each crawl request is served by one crawl. Where it starts: *(Decided)*
 
 - A pattern that begins with `*.`, such as `*.example.com/*`, starts at the front page of the name that follows.
 - Any other pattern starts at its fixed part, before the first `*`.
@@ -30,33 +30,33 @@ The site is worked out from the pattern. `--from` names a page to start from. `-
 - `--from` names a starting page instead.
 - A starting page that does not match the pattern is fetched only to find links. It is not kept.
 
-From there the round follows only links that match the pattern and captures each page once. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The round ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A request whose scope is already covered by a running round joins that round, and the round records every request it serves. *(Decided: crawl by links, each page once per round, no intervals, patterns and limits. Proposed: the rest.)*
+From there the crawl follows only links that match the pattern and captures each page once. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, each page once per crawl, no intervals, patterns and limits. Proposed: the rest.)*
 
-**One spelling per address.** The same page can be written many ways: `https://EXAMPLE.com:443/shoes?utm_source=mail#reviews` and `https://example.com/shoes` are one page. So every address is put into its **normal form** before the round checks whether it has seen it, and the round fetches the normal form, once. Patterns are matched against it too. *(Decided)*
+**One spelling per address.** The same page can be written many ways: `https://EXAMPLE.com:443/shoes?utm_source=mail#reviews` and `https://example.com/shoes` are one page. So every address is put into its **normal form** before the crawl checks whether it has seen it, and the crawl fetches the normal form, once. Patterns are matched against it too. *(Decided)*
 
 - Always: the scheme and host name are lowercased, the default port and the `#fragment` are removed, `.` and `..` are resolved, percent-encoding is made consistent, and an empty path becomes `/`.
 - Also: query settings are sorted by name, keeping the order of settings with the same name; tracking settings (`utm_…`, `gclid`, `fbclid`, `msclkid`, `mc_eid`, `mc_cid`) and session ids (`PHPSESSID`, `JSESSIONID`, `ASPSESSIONID…`, `CFID`, `CFTOKEN`) are removed; and an empty query is removed.
-- Left as written: upper and lower case in the path and query, which often name different pages, such as `/wiki/Red_Dwarf` and `/wiki/Red_dwarf`. A trailing slash and `www.` are left too: a site that treats them as the same nearly always redirects, and the round follows the redirect.
+- Left as written: upper and lower case in the path and query, which often name different pages, such as `/wiki/Red_Dwarf` and `/wiki/Red_dwarf`. A trailing slash and `www.` are left too: a site that treats them as the same nearly always redirects, and the crawl follows the redirect.
 
-The address as it was linked is kept beside the normal form, so a wrong rule shows in the data. A site that adds other session ids to every link makes new addresses without end, and the page cap ends that round.
+The address as it was linked is kept beside the normal form, so a wrong rule shows in the data. A site that adds other session ids to every link makes new addresses without end, and the page cap ends that crawl.
 
-**Many sites at once.** Rounds for different sites run in parallel. How much capacity each gets depends on how many members requested it and on the rate limits, since a site can never be crawled faster than its limit however much capacity is free. *(Decided)*
+**Many sites at once.** Crawls of different sites run in parallel. How much capacity each gets depends on how many members requested it and on the rate limits, since a site can never be crawled faster than its limit however much capacity is free. *(Decided)*
 
 **Who does what.** Every member crawls. *(Decided)* How the work is handed out is proposed:
 
 - Each site has a small group of **bookkeepers**, about three: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network.
-- A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched this round), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part. It has no say over content, votes or membership.
-- **How a round starts.** The to-do list begins with the round's starting address. The first batch is that one page. The peer that fetches it returns the links it found. The bookkeeper keeps the ones that match the pattern, drops the ones already seen, and adds the rest to the list. Batches grow as the list grows.
+- A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part. It has no say over content, votes or membership.
+- **How a crawl starts.** The to-do list begins with the crawl's starting address. The first batch is that one page. The peer that fetches it returns the links it found. The bookkeeper keeps the ones that match the pattern, drops the ones already seen, and adds the rest to the list. Batches grow as the list grows.
 - Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper, and its captures to the part's **sealing peer**: one reliable holder of that part of the site. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, checks for unchanged text, and seals segments. The other holders copy the sealed segments, so every copy is identical. A lease is done when both its captures and its links have been accepted.
-- A lease not returned in time goes to another peer. If the first peer returns late, its captures are dropped. So each page has one capture per round, but a site may occasionally see a page fetched twice.
+- A lease not returned in time goes to another peer. If the first peer returns late, its captures are dropped. So each page has one capture per crawl, but a site may occasionally see a page fetched twice.
 - Peers do not pass found links straight to each other, because two things need one place that sees everything: the list of pages already seen, so that nothing is fetched twice, and the rate at which the whole network is hitting the site.
 - Work goes to peers by suitability: spare capacity, a connection not already fetching that site, and whether the peer already holds that site's data. A peer that fails its share of a site is probably not the right peer for it, and its work goes to another. *(Decided)*
 
-**Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
+**Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
 
 **Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. Two separate groups cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. If the two standbys can reach each other and not the active bookkeeper, the next in line takes over. *(Decided)*
 
-**Losing all three.** If all of a site's bookkeepers are lost at once, its running round ends and has to be requested again, and the peers holding its parts report them to the new bookkeepers. *(Proposed)*
+**Losing all three.** If all of a site's bookkeepers are lost at once, its running crawl ends and has to be requested again, and the peers holding its parts report them to the new bookkeepers. *(Proposed)*
 
 **Rate limits.** Two apply to every fetch. *(Decided)*
 
@@ -84,7 +84,7 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, every member does it. Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text.
 
-**No request budget, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's peer has contributed (see the weaknesses below). Nothing has to be prepared for it now: every request names who asked, and every capture names the peer that fetched it, so the numbers will be there when they are needed. *(Decided)*
+**No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's peer has contributed (see the weaknesses below). Nothing has to be prepared for it now: every crawl request names who asked, and every capture names the peer that fetched it, so the numbers will be there when they are needed. *(Decided)*
 
 ## Weaknesses accepted on purpose
 

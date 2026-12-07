@@ -33,15 +33,16 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [14. How peers connect is benchmarked first](014-connecting-peers.md)
 
-**[crawling](../architecture/crawling.md)**: requests, rounds, bookkeepers and rate limits
+**[crawling](../architecture/crawling.md)**: crawl requests, crawls, bookkeepers and rate limits
 
-- [7. No request budget yet](007-no-request-budget.md)
+- [7. No budget for crawl requests yet](007-no-request-budget.md)
 - [8. The site is the unit](008-the-site-is-the-unit.md)
-- [9. A request is the one way in](009-requests.md)
+- [9. A crawl request is the one way in](009-requests.md)
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Bookkeepers need a quorum](026-bookkeeper-quorum.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
+- [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 

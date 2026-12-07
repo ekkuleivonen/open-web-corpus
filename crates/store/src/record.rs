@@ -18,7 +18,7 @@ pub struct CaptureRecord {
     #[n(3)]
     pub observed_at: i64,
     #[n(4)]
-    pub round: String,
+    pub crawl: String,
     #[n(5)]
     pub fetch_method: String,
     #[n(6)]
@@ -46,13 +46,13 @@ pub struct CaptureRecord {
 }
 
 impl CaptureRecord {
-    pub fn new(url: &str, observed_at: i64, round: &str) -> CaptureRecord {
+    pub fn new(url: &str, observed_at: i64, crawl: &str) -> CaptureRecord {
         CaptureRecord {
             version: 1,
             url: url.to_owned(),
             requested_url: url.to_owned(),
             observed_at,
-            round: round.to_owned(),
+            crawl: crawl.to_owned(),
             fetch_method: "http".to_owned(),
             http_status: None,
             error: None,

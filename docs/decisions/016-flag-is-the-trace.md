@@ -8,4 +8,4 @@ summary: "A removed capture is deleted completely. The flag stays, and removal f
 
 # 16. The flag is the trace
 
-A removed capture is deleted completely. The flag stays, with the requests behind it. Removal flags are the blacklist.
+A removed capture is deleted completely. The flag stays, with the crawl requests behind it. Removal flags are the blacklist.
