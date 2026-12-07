@@ -107,7 +107,7 @@ One piece of a page's structure, such as a heading, a paragraph or a table cell.
 
 ## Fingerprint
 
-A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Segments and texts are named by their fingerprints.
+A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Texts are named by their fingerprints, and segments by the fingerprint of their capture ids.
 
 - **It is not** a way to recognise a browser or a person.
 - **Use instead of:** hash, checksum, digest.
@@ -216,6 +216,13 @@ A signed statement other than a capture: a request, a flag, a change of principl
 - **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
 - **Use instead of:** message, event, transaction.
 
+## Open file
+
+The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there. Queries can read it at once.
+
+- **It is not** a segment: it grows, and a segment never changes.
+- **Use instead of:** log, journal, write-ahead log, buffer.
+
 ## Page
 
 One address on the web with at least one complete capture, whose latest complete capture is not a redirect. Its row in `pages` points at that capture, and each round that reaches it adds a capture.
@@ -322,10 +329,17 @@ The one reliable holder of a part that packs incoming captures into segments. Th
 
 ## Segment
 
-A sealed batch of capture records and their text, within one part of a site. It is the unit that is copied between peers. Each holder builds the rows from the text itself. Once sealed it never changes, except when a vote removes something from it.
+A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. It is the unit that is copied between peers. Each holder builds the rows from the text itself. Once sealed it never changes, except when a vote removes something from it.
 
 - **It is not** a part. A part is a series of segments.
 - **Use instead of:** chunk, block, file, batch.
+
+## Sequence number
+
+A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept beside the signed record, not inside it.
+
+- **It is not** part of the capture's identity. The capture id does not depend on it.
+- **Use instead of:** offset, index, position.
 
 ## Shared state
 
