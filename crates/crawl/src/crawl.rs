@@ -9,7 +9,7 @@ use owc_store::{CaptureRecord, Part, Store, header};
 use url::Url;
 
 use crate::file::{CrawlFile, State};
-use crate::links::{html_links, refresh_target, resolve};
+use crate::links::{Found, html_links, refresh_target, resolve};
 use crate::normal::normal_form;
 use crate::pattern::Pattern;
 
@@ -57,6 +57,18 @@ struct Crawl<'a> {
     seen: HashSet<String>,
     queue: VecDeque<Queued>,
     kept: u64,
+    left_out: bool,
+}
+
+fn other_scheme(address: &Url) -> Option<Url> {
+    let mut other = address.clone();
+    let scheme = if address.scheme() == "http" {
+        "https"
+    } else {
+        "http"
+    };
+    other.set_scheme(scheme).ok()?;
+    Some(other)
 }
 
 fn nanoseconds(time: SystemTime) -> i64 {
@@ -65,54 +77,78 @@ fn nanoseconds(time: SystemTime) -> i64 {
 }
 
 impl Crawl<'_> {
-    fn queue_link(&mut self, linked: Url, follows: Option<[u8; 32]>) {
+    fn known(&self, address: &Url) -> bool {
+        self.seen.contains(address.as_str())
+            || other_scheme(address).is_some_and(|other| self.seen.contains(other.as_str()))
+    }
+
+    fn queue_link(&mut self, linked: Url) {
         let address = normal_form(&linked);
-        if self.request.pattern.matches(&address) && self.seen.insert(address.to_string()) {
-            self.queue.push_back(Queued {
-                address,
-                linked,
-                follows,
-                keep: true,
-                role: Role::Link,
-            });
+        if !self.known(&address) {
+            self.queue(address, linked, None);
         }
+    }
+
+    fn queue_jump(&mut self, target: Url, follows: Option<[u8; 32]>) {
+        let address = normal_form(&target);
+        if !self.seen.contains(address.as_str()) {
+            self.queue(address, target, follows);
+        }
+    }
+
+    fn queue(&mut self, address: Url, linked: Url, follows: Option<[u8; 32]>) {
+        if !self.request.pattern.matches(&address) {
+            return;
+        }
+        if self.kept + (self.queue.len() as u64) >= self.request.limit {
+            self.left_out = true;
+            return;
+        }
+        self.seen.insert(address.to_string());
+        self.queue.push_back(Queued {
+            address,
+            linked,
+            follows,
+            keep: true,
+            role: Role::Link,
+        });
     }
 
     fn queue_found(&mut self, found: Found, capture_id: Option<[u8; 32]>) {
         for link in found.links {
-            self.queue_link(link, None);
+            self.queue_link(link);
         }
         for target in found.jumps {
-            self.queue_link(target, capture_id);
+            self.queue_jump(target, capture_id);
         }
     }
 
     fn carry_on(&mut self, store: &Store, part: &Part, crawl_id: &str) -> io::Result<()> {
-        let stored: Vec<_> = if store.parts().contains(part) {
-            store
-                .captures(part)?
-                .into_iter()
-                .filter(|stored| stored.record.crawl == crawl_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for stored in &stored {
-            self.kept += 1;
-            self.seen.insert(stored.record.url.clone());
-        }
-        for stored in &stored {
-            let found = found_on(&stored.record, stored.document.as_deref())?;
-            self.queue_found(found, Some(stored.capture_id));
-        }
         let start_address = normal_form(&self.start);
-        let start_stored = stored
-            .iter()
-            .find(|stored| stored.record.url == start_address.as_str());
-        match start_stored {
-            Some(stored) if stored.record.error.is_none() => {}
-            Some(_) if self.request.pattern.has_wildcard() => self.queue_front_page(),
-            Some(_) => {}
+        let mut start_complete = None;
+        if store.parts().contains(part) {
+            store.each_record(part, |stored| {
+                if stored.record.crawl == crawl_id {
+                    self.kept += 1;
+                    if stored.record.url == start_address.as_str() {
+                        start_complete = Some(stored.record.error.is_none());
+                    }
+                    self.seen.insert(stored.record.url);
+                }
+                Ok(())
+            })?;
+            store.each_capture(part, |stored| {
+                if stored.record.crawl == crawl_id {
+                    let found = found_on(&stored.record, stored.document.as_deref())?;
+                    self.queue_found(found, Some(stored.capture_id));
+                }
+                Ok(())
+            })?;
+        }
+        match start_complete {
+            Some(true) => {}
+            Some(false) if self.request.pattern.has_wildcard() => self.queue_front_page(),
+            Some(false) => {}
             None => self.queue_start(),
         }
         Ok(())
@@ -124,7 +160,7 @@ impl Crawl<'_> {
         front.set_query(None);
         front.set_fragment(None);
         let address = normal_form(&front);
-        if address == normal_form(&self.start) || self.seen.contains(address.as_str()) {
+        if address == normal_form(&self.start) || self.known(&address) {
             return;
         }
         let keep = self.request.pattern.matches(&address);
@@ -183,18 +219,16 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record
 }
 
-struct Found {
-    links: Vec<Url>,
-    jumps: Vec<Url>,
-}
-
 fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found> {
     let page = Url::parse(&record.url).map_err(io::Error::other)?;
-    let links = match document {
+    let mut found = match document {
         Some(document) if record.format.as_deref() == Some(Format::Html.as_str()) => {
             html_links(document, &page)
         }
-        _ => Vec::new(),
+        _ => Found {
+            links: Vec::new(),
+            jumps: Vec::new(),
+        },
     };
     let redirect = record
         .redirect_url
@@ -209,10 +243,8 @@ fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found
         .as_deref()
         .and_then(refresh_target)
         .and_then(|target| resolve(&page, target));
-    Ok(Found {
-        links,
-        jumps: redirect.into_iter().chain(refreshed).collect(),
-    })
+    found.jumps.extend(redirect.into_iter().chain(refreshed));
+    Ok(found)
 }
 
 pub async fn crawl<L: Lookup, C: AddressCheck>(
@@ -261,6 +293,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         seen: HashSet::new(),
         queue: VecDeque::new(),
         kept: 0,
+        left_out: false,
     };
     if carried_on {
         crawl.carry_on(store, &part, &file.id)?;
@@ -269,7 +302,11 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
     }
     let ending = loop {
         if crawl.queue.is_empty() {
-            break Ending::Finished;
+            break if crawl.left_out {
+                Ending::Capped
+            } else {
+                Ending::Finished
+            };
         }
         if crawl.kept >= request.limit {
             break Ending::Capped;
@@ -303,4 +340,76 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         ending,
         carried_on,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crawl_of<'a>(request: &'a CrawlRequest, start: &str) -> Crawl<'a> {
+        Crawl {
+            request,
+            start: Url::parse(start).unwrap(),
+            seen: HashSet::new(),
+            queue: VecDeque::new(),
+            kept: 0,
+            left_out: false,
+        }
+    }
+
+    #[test]
+    fn nothing_is_queued_beyond_the_limit() {
+        let request = CrawlRequest {
+            pattern: Pattern::parse("example.com/*").unwrap(),
+            from: None,
+            limit: 3,
+        };
+        let mut crawl = crawl_of(&request, "https://example.com/");
+        crawl.kept = 1;
+        for page in ["a", "b", "c", "d"] {
+            crawl.queue_link(Url::parse(&format!("https://example.com/{page}")).unwrap());
+        }
+        assert_eq!(crawl.queue.len(), 2);
+    }
+
+    #[test]
+    fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
+        let data = tempfile::tempdir().unwrap();
+        let mut store = Store::open(data.path()).unwrap();
+        let part = Part::whole_site("example.com");
+        let mut page = CaptureRecord::new("http://example.com/a", 1, "c");
+        page.format = Some(Format::Html.as_str().to_owned());
+        let links =
+            br#"<a href="https://example.com/a">a</a> <a href="https://example.com/b">b</a>"#;
+        store.record(&part, page, Some(links)).unwrap();
+        let mut upgrade = CaptureRecord::new("http://example.com/c", 2, "c");
+        upgrade.redirect_url = Some("https://example.com/c".to_owned());
+        store.record(&part, upgrade, None).unwrap();
+        let mut moved = CaptureRecord::new("http://example.com/d", 3, "c");
+        moved.format = Some(Format::Html.as_str().to_owned());
+        let refresh = br#"<meta http-equiv="refresh" content="0; url=https://example.com/d">"#;
+        store.record(&part, moved, Some(refresh)).unwrap();
+        let request = CrawlRequest {
+            pattern: Pattern::parse("example.com/*").unwrap(),
+            from: None,
+            limit: 10,
+        };
+        let mut crawl = crawl_of(&request, "http://example.com/a");
+        crawl.carry_on(&store, &part, "c").unwrap();
+        crawl.queue_link(Url::parse("http://example.com/b").unwrap());
+        crawl.queue_jump(Url::parse("http://example.com/c").unwrap(), None);
+        let queued: Vec<&str> = crawl
+            .queue
+            .iter()
+            .map(|item| item.address.as_str())
+            .collect();
+        assert_eq!(
+            queued,
+            [
+                "https://example.com/b",
+                "https://example.com/c",
+                "https://example.com/d"
+            ]
+        );
+    }
 }

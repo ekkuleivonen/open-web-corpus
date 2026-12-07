@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use common::{OnlyThis, TestLookup, TestServer, addresses};
+use owc_crawl::file::{CrawlFile, State};
 use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, crawl};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_store::{Part, Store};
@@ -26,17 +27,50 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             longest_wait: Duration::from_secs(5),
         },
     );
-    let mut store = Store::open(data.path()).unwrap();
+    let mut store = Store::open_with(data.path(), 4 * 1024 * 1024).unwrap();
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("*.big.test/*")).unwrap(),
         from: None,
         limit: CEILING,
     };
     let started = Instant::now();
+    let first_part = CrawlRequest {
+        limit: 60_000,
+        ..request.clone()
+    };
+    let stopped = crawl(&fetcher, &mut store, data.path(), &first_part, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(stopped.ending, Ending::Capped);
+    let one_more = CrawlRequest {
+        limit: first_part.limit + 1,
+        ..request.clone()
+    };
+    carry_on_with_limit(data.path(), one_more.limit);
+    let before = memory("VmRSS");
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let read_back = crawl(&fetcher, &mut store, data.path(), &one_more, |_| {})
+        .await
+        .unwrap();
+    let grew = memory("VmHWM").saturating_sub(before);
+    assert!(read_back.carried_on);
+    assert_eq!(read_back.captured, one_more.limit);
+    let document_bytes: u64 = store
+        .records(&Part::whole_site("big.test"))
+        .unwrap()
+        .iter()
+        .filter_map(|stored| stored.record.byte_length)
+        .sum();
+    assert!(
+        grew < document_bytes / 2,
+        "carrying on grew memory by {grew} bytes, with {document_bytes} bytes of pages stored"
+    );
+    carry_on_with_limit(data.path(), CEILING);
     let report = crawl(&fetcher, &mut store, data.path(), &request, |_| {})
         .await
         .unwrap();
     let took = started.elapsed();
+    assert!(report.carried_on);
     assert_eq!(report.ending, Ending::Finished);
     let expected = server.expected("*.big.test/*", None).await;
     let captures = store.captures(&Part::whole_site("big.test")).unwrap();
@@ -74,7 +108,21 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let verified = store.verify().unwrap();
     assert_eq!(verified, urls.len() as u64);
     println!(
-        "large site: {} pages captured once each, every fingerprint and signature checked, in {took:.0?}",
+        "large site: {} pages captured once each, every fingerprint and signature checked, in {took:.0?}; carrying on after 60,000 pages ({document_bytes} bytes) grew memory by {grew} bytes",
         urls.len()
     );
+}
+
+fn carry_on_with_limit(data: &std::path::Path, limit: u64) {
+    let mut file = CrawlFile::all(data).unwrap().pop().unwrap();
+    file.state = State::Running;
+    file.limit = limit;
+    file.write(data).unwrap();
+}
+
+fn memory(field: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|line| line.starts_with(field)).unwrap();
+    let kilobytes: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    kilobytes * 1024
 }

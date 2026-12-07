@@ -472,9 +472,31 @@ impl Store {
         Ok(Some(name.file_name()))
     }
 
-    fn rows(&self, part: &Part, with_documents: bool) -> io::Result<Vec<Row>> {
+    fn each_stored(
+        &self,
+        part: &Part,
+        with_documents: bool,
+        mut take: impl FnMut(Stored) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        let mut seen = HashSet::new();
+        let mut count = 0;
+        let mut check = |row: Row| {
+            count += 1;
+            let record = check_row(&row, part, count, with_documents).map_err(corrupt)?;
+            if !seen.insert(row.capture_id) {
+                return Err(corrupt(format!(
+                    "{part} holds capture {} twice",
+                    hex(&row.capture_id)
+                )));
+            }
+            take(Stored {
+                sequence: row.sequence,
+                capture_id: row.capture_id,
+                record,
+                document: row.document,
+            })
+        };
         let dir = self.part_dir(part);
-        let mut rows = Vec::new();
         for (name, path) in segments_in(&dir)? {
             let sealed = read_segment(&path, with_documents)?;
             if SegmentName::of(&sealed).as_ref() != Some(&name) {
@@ -483,7 +505,7 @@ impl Store {
                     path.display()
                 )));
             }
-            rows.extend(sealed);
+            sealed.into_iter().try_for_each(&mut check)?;
         }
         for path in open_files_in(&dir)? {
             let contents = read_open_file(&path)?;
@@ -493,52 +515,54 @@ impl Store {
                     path.display()
                 )));
             }
-            rows.extend(contents.rows().into_iter().map(|mut row| {
+            for mut row in contents.rows() {
                 if !with_documents {
                     row.document = None;
                 }
-                row
-            }));
+                check(row)?;
+            }
         }
-        Ok(rows)
+        Ok(count)
     }
 
-    fn stored(&self, part: &Part, with_documents: bool) -> io::Result<Vec<Stored>> {
-        let mut seen = HashSet::new();
-        self.rows(part, with_documents)?
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let record =
-                    check_row(&row, part, index as u64 + 1, with_documents).map_err(corrupt)?;
-                if !seen.insert(row.capture_id) {
-                    return Err(corrupt(format!(
-                        "{part} holds capture {} twice",
-                        hex(&row.capture_id)
-                    )));
-                }
-                Ok(Stored {
-                    sequence: row.sequence,
-                    capture_id: row.capture_id,
-                    record,
-                    document: row.document,
-                })
-            })
-            .collect()
+    pub fn each_record(
+        &self,
+        part: &Part,
+        take: impl FnMut(Stored) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        self.each_stored(part, false, take)
+    }
+
+    pub fn each_capture(
+        &self,
+        part: &Part,
+        take: impl FnMut(Stored) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        self.each_stored(part, true, take)
     }
 
     pub fn records(&self, part: &Part) -> io::Result<Vec<Stored>> {
-        self.stored(part, false)
+        let mut all = Vec::new();
+        self.each_record(part, |stored| {
+            all.push(stored);
+            Ok(())
+        })?;
+        Ok(all)
     }
 
     pub fn captures(&self, part: &Part) -> io::Result<Vec<Stored>> {
-        self.stored(part, true)
+        let mut all = Vec::new();
+        self.each_capture(part, |stored| {
+            all.push(stored);
+            Ok(())
+        })?;
+        Ok(all)
     }
 
     pub fn verify(&self) -> io::Result<u64> {
         let mut count = 0;
         for (part, state) in &self.parts {
-            let held = self.captures(part)?.len() as u64;
+            let held = self.each_capture(part, |_| Ok(()))?;
             if held != state.next - 1 {
                 return Err(corrupt(format!(
                     "{part} holds {held} captures, but {} were recorded",

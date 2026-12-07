@@ -44,10 +44,16 @@ pub fn resolve(page: &Url, written: &str) -> Option<Url> {
     matches!(address.scheme(), "http" | "https").then_some(address)
 }
 
-pub fn html_links(document: &[u8], page: &Url) -> Vec<Url> {
+pub struct Found {
+    pub links: Vec<Url>,
+    pub jumps: Vec<Url>,
+}
+
+pub fn html_links(document: &[u8], page: &Url) -> Found {
     let html = Html::parse_document(&String::from_utf8_lossy(document));
     let mut base = None;
     let mut written = Vec::new();
+    let mut refreshes = Vec::new();
     for element in html
         .select(&NAVIGABLE)
         .filter(|element| !inside_a_template(element))
@@ -69,7 +75,7 @@ pub fn html_links(document: &[u8], page: &Url) -> Vec<Url> {
                     .attr("http-equiv")
                     .is_some_and(|value| value.eq_ignore_ascii_case("refresh"))
                 {
-                    written.extend(tag.attr("content").and_then(refresh_target));
+                    refreshes.extend(tag.attr("content").and_then(refresh_target));
                 }
             }
             "iframe" | "frame" => written.extend(tag.attr("src")),
@@ -77,10 +83,16 @@ pub fn html_links(document: &[u8], page: &Url) -> Vec<Url> {
         }
     }
     let base = base.unwrap_or_else(|| page.clone());
-    written
-        .iter()
-        .filter_map(|written| resolve(&base, written))
-        .collect()
+    let resolved = |written: Vec<&str>| {
+        written
+            .into_iter()
+            .filter_map(|written| resolve(&base, written))
+            .collect()
+    };
+    Found {
+        links: resolved(written),
+        jumps: resolved(refreshes),
+    }
 }
 
 #[cfg(test)]
@@ -89,8 +101,11 @@ mod tests {
 
     fn links(html: &str) -> Vec<String> {
         let page = Url::parse("http://example.com/dir/page.html").unwrap();
-        html_links(html.as_bytes(), &page)
+        let found = html_links(html.as_bytes(), &page);
+        found
+            .links
             .iter()
+            .chain(&found.jumps)
             .map(Url::to_string)
             .collect()
     }
@@ -111,8 +126,8 @@ mod tests {
                 "http://other.example/s",
                 "https://example.com/area",
                 "http://example.com/frame",
-                "http://example.com/moved",
                 "http://example.com/dir/page.html?q=1&r=2",
+                "http://example.com/moved",
             ]
         );
     }
