@@ -41,11 +41,17 @@ struct PartState {
 pub struct Store {
     dir: PathBuf,
     key: PeerKey,
-    _lock: File,
+    lock: File,
     run: String,
     segment_bytes: u64,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 fn corrupt(what: String) -> io::Error {
@@ -146,7 +152,7 @@ impl Store {
         let mut store = Store {
             dir: dir.to_owned(),
             key,
-            _lock: lock,
+            lock,
             run: format!("{:x}p{}", started.as_nanos(), std::process::id()),
             segment_bytes,
             parts: BTreeMap::new(),

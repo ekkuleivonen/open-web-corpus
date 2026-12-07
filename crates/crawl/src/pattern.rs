@@ -27,7 +27,10 @@ impl Pattern {
     pub fn parse(written: &str) -> Result<Pattern, BadPattern> {
         let bad = |why: &str| BadPattern(format!("{written}: {why}"));
         let trimmed = written.trim();
-        let (scheme, rest) = match trimmed.split_once("://") {
+        let (scheme, rest) = match trimmed
+            .split_once("://")
+            .filter(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+        {
             Some((scheme, rest))
                 if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
             {
@@ -191,6 +194,10 @@ mod tests {
             ),
             ("example.com/foo/bar/12", "https://example.com/foo/bar/12"),
             ("small.co.uk/item?id=*", "https://small.co.uk/item?id="),
+            (
+                "example.com/go?to=https://other.test/*",
+                "https://example.com/go?to=https://other.test/",
+            ),
             ("http://*.big.test:8080/*", "http://big.test:8080/"),
             (
                 "HTTP://Docs.Big.Test:8080/guide/*",
