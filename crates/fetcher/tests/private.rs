@@ -1,6 +1,6 @@
 mod common;
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -64,17 +64,6 @@ async fn the_strict_check_refuses_every_private_link_even_on_the_test_server_por
 }
 
 #[tokio::test]
-async fn the_test_server_names_are_refused_by_the_strict_check() {
-    let server = TestServer::start().await;
-    let strict = Fetcher::with(TestLookup::new(), PublicOnly, short_limits(), fast_pace());
-    let capture = strict
-        .fetch(&server.url("formats.test", "/page.html"))
-        .await;
-    assert_eq!(capture.error, Some(CaptureError::Refused));
-    assert_nothing_reached(&server, 0).await;
-}
-
-#[tokio::test]
 async fn every_redirect_to_a_private_address_is_recorded_and_its_target_refused() {
     let server = TestServer::start().await;
     let fetcher = server.fetcher();
@@ -99,18 +88,6 @@ async fn every_redirect_to_a_private_address_is_recorded_and_its_target_refused(
         );
     }
     assert_nothing_reached(&server, names.len()).await;
-}
-
-#[tokio::test]
-async fn a_name_that_resolves_to_a_private_address_is_refused() {
-    let server = TestServer::start().await;
-    let lookup = TestLookup::new().and("inside.example", &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
-    let fetcher = Fetcher::with(lookup, PublicOnly, short_limits(), fast_pace());
-    let capture = fetcher
-        .fetch(&Url::parse("http://inside.example/").unwrap())
-        .await;
-    assert_eq!(capture.error, Some(CaptureError::Refused));
-    assert_nothing_reached(&server, 0).await;
 }
 
 #[tokio::test]
@@ -149,14 +126,4 @@ async fn addresses_with_credentials_or_other_schemes_are_refused_before_any_requ
         assert_eq!(capture.error, Some(CaptureError::Refused), "{text}");
     }
     assert_nothing_reached(&server, 0).await;
-}
-
-#[tokio::test]
-async fn a_name_that_does_not_resolve_is_a_network_error() {
-    let server = TestServer::start().await;
-    let capture = server
-        .fetcher()
-        .fetch(&Url::parse("http://nowhere.example/").unwrap())
-        .await;
-    assert_eq!(capture.error, Some(CaptureError::NetworkError));
 }

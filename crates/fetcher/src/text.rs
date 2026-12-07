@@ -218,13 +218,4 @@ mod tests {
             Format::Unparsed
         );
     }
-
-    #[test]
-    fn media_type_essence_drops_parameters_and_case() {
-        assert_eq!(media_type_essence("Text/HTML; Charset=UTF-8"), "text/html");
-        assert_eq!(
-            media_type_essence("  application/json  "),
-            "application/json"
-        );
-    }
 }

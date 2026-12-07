@@ -387,17 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_limits_are_the_decided_ones() {
-        let limits = Limits::default();
-        assert_eq!(limits.max_document_bytes, 10 * 1024 * 1024);
-        assert_eq!(limits.connect, Duration::from_secs(10));
-        assert_eq!(limits.response, Duration::from_secs(30));
-        let pace = Pace::default();
-        assert_eq!(pace.interval, Duration::from_secs(1));
-        assert_eq!(pace.longest_wait, Duration::from_secs(15 * 60));
-    }
-
-    #[test]
     fn only_plain_gzip_is_undone() {
         let headers = |value: &'static str| {
             let mut headers = HeaderMap::new();

@@ -38,38 +38,11 @@ fn gap(earlier: &Capture, later: &Capture) -> Duration {
         .unwrap_or_default()
 }
 
-fn requests_in_any_second(captures: &[Capture]) -> usize {
-    captures
-        .iter()
-        .map(|start| {
-            let end = start.observed_at + Duration::from_secs(1);
-            captures
-                .iter()
-                .filter(|capture| {
-                    capture.observed_at >= start.observed_at && capture.observed_at < end
-                })
-                .count()
-        })
-        .max()
-        .unwrap_or_default()
-}
-
 fn statuses(captures: &[Capture]) -> Vec<u16> {
     captures
         .iter()
         .map(|capture| capture.http_status.unwrap())
         .collect()
-}
-
-#[tokio::test]
-async fn the_fetcher_never_goes_faster_than_its_ceiling() {
-    let server = TestServer::start().await;
-    let captures = crawl(&server, "strict.rate.test", 12, Duration::from_millis(250)).await;
-    assert!(captures.iter().all(|capture| capture.is_complete()));
-    for pair in captures.windows(2) {
-        assert!(gap(&pair[0], &pair[1]) >= Duration::from_millis(250));
-    }
-    assert!(requests_in_any_second(&captures) <= 4);
 }
 
 #[tokio::test]

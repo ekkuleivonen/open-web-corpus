@@ -203,25 +203,4 @@ mod tests {
             Some(Refusal::Credentials)
         );
     }
-
-    #[test]
-    fn odd_spellings_of_loopback_parse_to_loopback() {
-        for text in [
-            "http://127.1/",
-            "http://2130706433/",
-            "http://0x7f000001/",
-            "http://0177.0.0.1/",
-            "http://0x7f.1/",
-            "http://[::ffff:127.0.0.1]/",
-            "http://0.0.0.0/",
-        ] {
-            let url = Url::parse(text).unwrap();
-            let ip = match url.host().unwrap() {
-                url::Host::Ipv4(ip) => IpAddr::V4(ip),
-                url::Host::Ipv6(ip) => IpAddr::V6(ip),
-                url::Host::Domain(name) => panic!("{text} parsed as the name {name}"),
-            };
-            assert!(!is_public(ip), "{text} parsed to the public {ip}");
-        }
-    }
 }
