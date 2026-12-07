@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,9 @@ use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::rows::Row;
-use crate::segment::{SegmentName, default_compression, read_segment, segments_in, write_segment};
+use crate::segment::{
+    SegmentName, default_compression, hex, read_segment, segments_in, write_segment,
+};
 
 pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -281,6 +283,17 @@ impl Store {
                         "{at} is damaged, and capture {} was written after it",
                         row.sequence
                     )));
+                } else if kept
+                    .iter()
+                    .any(|earlier| earlier.capture_id == row.capture_id)
+                    || sealed_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.values().any(|id| *id == row.capture_id))
+                {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} twice",
+                        hex(&row.capture_id)
+                    )));
                 } else {
                     reached = row.sequence;
                     kept.push(row.clone());
@@ -485,12 +498,19 @@ impl Store {
     }
 
     fn stored(&self, part: &Part, with_documents: bool) -> io::Result<Vec<Stored>> {
+        let mut seen = HashSet::new();
         self.rows(part, with_documents)?
             .into_iter()
             .enumerate()
             .map(|(index, row)| {
                 let record =
                     check_row(&row, part, index as u64 + 1, with_documents).map_err(corrupt)?;
+                if !seen.insert(row.capture_id) {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} twice",
+                        hex(&row.capture_id)
+                    )));
+                }
                 Ok(Stored {
                     sequence: row.sequence,
                     capture_id: row.capture_id,

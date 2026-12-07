@@ -96,6 +96,15 @@ pub fn default_compression() -> Compression {
 }
 
 pub fn read_segment(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
+    std::panic::catch_unwind(|| read_segment_rows(path, with_documents)).unwrap_or_else(|_| {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is too damaged to read", path.display()),
+        ))
+    })
+}
+
+fn read_segment_rows(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
     let builder =
         ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(io::Error::other)?;
     let builder = if with_documents {

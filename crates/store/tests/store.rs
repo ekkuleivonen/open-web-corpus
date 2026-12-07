@@ -420,3 +420,58 @@ fn a_finished_open_file_is_never_taken_for_a_cut_off_write() {
         assert_eq!(fs::read(&open).unwrap(), bytes);
     }
 }
+
+#[test]
+fn a_changed_sequence_number_never_makes_one_capture_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let left_behind = fs::read(&open).unwrap();
+    store.seal(&part()).unwrap();
+    drop(store);
+    let two = 2u64.to_le_bytes();
+    let mut tried = 0;
+    for at in (0..left_behind.len() - 8).filter(|&at| left_behind[at..at + 8] == two) {
+        let mut changed = left_behind.clone();
+        changed[at] = 3;
+        fs::write(&open, &changed).unwrap();
+        if let Ok(store) = Store::open(dir.path()) {
+            let ids: Vec<[u8; 32]> = store
+                .records(&part())
+                .unwrap()
+                .iter()
+                .map(|stored| stored.capture_id)
+                .collect();
+            let mut unique = ids.clone();
+            unique.dedup();
+            assert_eq!(ids.len(), unique.len(), "byte {at}");
+        }
+        for leftover in files(dir.path(), "open-") {
+            fs::remove_file(leftover).unwrap();
+        }
+        tried += 1;
+    }
+    assert!(tried > 0);
+}
+
+#[test]
+fn damage_to_any_byte_of_a_segment_is_reported_not_crashed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
+    store.seal(&part()).unwrap();
+    let recorded = urls(&store);
+    drop(store);
+    let segment = files(dir.path(), "segment-").pop().unwrap();
+    let original = fs::read(&segment).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    for at in 0..original.len() {
+        let mut damaged = original.clone();
+        damaged[at] ^= 0x41;
+        fs::write(&segment, &damaged).unwrap();
+        if store.verify().is_ok() {
+            assert_eq!(urls(&store), recorded, "byte {at}");
+        }
+    }
+}
