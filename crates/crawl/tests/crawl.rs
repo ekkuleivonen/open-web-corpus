@@ -1,0 +1,190 @@
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::{TestServer, addresses, stored};
+use owc_crawl::{CEILING, Ending};
+use serde_json::Value;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn complete(captures: &[owc_store::Stored]) -> BTreeSet<String> {
+    captures
+        .iter()
+        .filter(|stored| stored.record.error.is_none())
+        .map(|stored| stored.record.url.clone())
+        .collect()
+}
+
+fn requested(log: &[Value]) -> Vec<String> {
+    log.iter()
+        .filter(|line| line["listener"] == "main")
+        .map(|line| {
+            format!(
+                "{}{}",
+                line["host"].as_str().unwrap(),
+                line["target"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let report = server
+        .crawl(data.path(), "*.small.co.uk/*", None, CEILING)
+        .await
+        .unwrap();
+    let expected = server.expected("*.small.co.uk/*", None).await;
+    let captures = stored(data.path(), "small.co.uk");
+    assert_eq!(report.ending, Ending::Finished);
+    assert_eq!(report.captured, captures.len() as u64);
+    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(captures.len(), addresses(&expected).len());
+    let fingerprints: BTreeMap<String, String> = expected["addresses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected["sha256"].as_array().unwrap())
+        .map(|(address, sha)| {
+            (
+                address.as_str().unwrap().to_owned(),
+                sha.as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for capture in &captures {
+        let fingerprint = capture.record.fingerprint.as_ref().unwrap();
+        assert_eq!(
+            hex(fingerprint.as_ref()),
+            fingerprints[&capture.record.url],
+            "{}",
+            capture.record.url
+        );
+    }
+    let log = server.log().await;
+    let requests = requested(&log);
+    assert_eq!(requests.len(), captures.len(), "each page is fetched once");
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.starts_with("other.test"))
+    );
+    assert!(log.iter().all(|line| line["listener"] == "main"));
+}
+
+#[tokio::test]
+async fn a_start_outside_the_pattern_is_read_for_links_and_not_kept() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let from = "news.small.co.uk/";
+    server
+        .crawl(data.path(), "news.small.co.uk/item*", Some(from), CEILING)
+        .await
+        .unwrap();
+    let expected = server.expected("news.small.co.uk/item*", Some(from)).await;
+    let captures = stored(data.path(), "small.co.uk");
+    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(captures.len(), addresses(&expected).len());
+    assert!(!complete(&captures).contains(&server.url(from).to_string()));
+}
+
+#[tokio::test]
+async fn a_missing_start_falls_back_to_the_front_page_and_is_kept_as_a_failed_capture() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    server
+        .crawl(data.path(), "news.small.co.uk/story/*", None, CEILING)
+        .await
+        .unwrap();
+    let expected = server.expected("news.small.co.uk/story/*", None).await;
+    assert_eq!(expected["front_page_fallback"], true);
+    let captures = stored(data.path(), "small.co.uk");
+    assert_eq!(complete(&captures), addresses(&expected));
+    let failed: Vec<&str> = captures
+        .iter()
+        .filter(|stored| stored.record.error.is_some())
+        .map(|stored| stored.record.url.as_str())
+        .collect();
+    assert_eq!(failed, [server.url("news.small.co.uk/story/").as_str()]);
+}
+
+#[tokio::test]
+async fn a_missing_single_address_is_one_failed_capture_and_nothing_else() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let report = server
+        .crawl(data.path(), "small.co.uk/nope", None, CEILING)
+        .await
+        .unwrap();
+    assert_eq!(report.captured, 1);
+    let requests = requested(&server.log().await);
+    assert_eq!(requests, [format!("small.co.uk:{}/nope", server.main)]);
+}
+
+#[tokio::test]
+async fn a_crawl_that_never_ends_stops_at_its_limit_and_says_so() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let report = server
+        .crawl(
+            data.path(),
+            "trap.test/*",
+            Some("trap.test/calendar/2026/12/"),
+            40,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.ending, Ending::Capped);
+    assert_eq!(report.captured, 40);
+    assert_eq!(stored(data.path(), "trap.test").len(), 40);
+    assert_eq!(requested(&server.log().await).len(), 40);
+}
+
+#[tokio::test]
+async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
+    let server = TestServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    server
+        .crawl(
+            data.path(),
+            "status.test/redirect/*",
+            Some("status.test/redirect/chain/3"),
+            CEILING,
+        )
+        .await
+        .unwrap();
+    server
+        .crawl(
+            data.path(),
+            "status.test/redirect/loop/*",
+            Some("status.test/redirect/loop/a"),
+            CEILING,
+        )
+        .await
+        .unwrap();
+    let captures = stored(data.path(), "status.test");
+    let by_url: BTreeMap<&str, &owc_store::Stored> = captures
+        .iter()
+        .map(|stored| (stored.record.url.as_str(), stored))
+        .collect();
+    for (hop, before) in [("chain/2", "chain/3"), ("chain/1", "chain/2")] {
+        let hop = &by_url[server.url(&format!("status.test/redirect/{hop}")).as_str()];
+        let before = &by_url[server
+            .url(&format!("status.test/redirect/{before}"))
+            .as_str()];
+        assert_eq!(
+            hop.record.follows.as_ref().map(|id| *id.as_ref()),
+            Some(before.capture_id)
+        );
+    }
+    let loop_hops = captures
+        .iter()
+        .filter(|stored| stored.record.url.contains("/loop/"))
+        .count();
+    assert_eq!(loop_hops, 2);
+}

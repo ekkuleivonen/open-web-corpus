@@ -1146,6 +1146,7 @@ name = "owc-crawl"
 version = "0.1.0"
 dependencies = [
  "html5ever",
+ "minicbor",
  "owc-fetcher",
  "owc-store",
  "reqwest",
