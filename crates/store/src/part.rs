@@ -1,0 +1,88 @@
+use std::fmt;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Part {
+    pub site: String,
+    pub prefix: String,
+}
+
+impl Part {
+    pub fn whole_site(site: &str) -> Part {
+        Part {
+            site: site.to_owned(),
+            prefix: String::new(),
+        }
+    }
+
+    pub(crate) fn dir(&self) -> PathBuf {
+        PathBuf::from(escape(&self.site)).join(format!("-{}", escape(&self.prefix)))
+    }
+
+    pub(crate) fn from_dir(site: &str, prefix: &str) -> Option<Part> {
+        Some(Part {
+            site: unescape(site)?,
+            prefix: unescape(prefix.strip_prefix('-')?)?,
+        })
+    }
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.site, self.prefix)
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn unescape(text: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        if first == b'%' {
+            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            bytes.push(first);
+            rest = tail;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_site_and_prefix_make_a_safe_directory_and_come_back_unchanged() {
+        for (site, prefix) in [
+            ("example.com", ""),
+            ("2606:4700::1", ""),
+            ("bbc.co.uk", "a/../../x"),
+            ("EXAMPLE.com", "%41"),
+        ] {
+            let part = Part {
+                site: site.to_owned(),
+                prefix: prefix.to_owned(),
+            };
+            let dir = part.dir();
+            let names: Vec<&str> = dir.iter().map(|name| name.to_str().unwrap()).collect();
+            assert_eq!(names.len(), 2, "{dir:?}");
+            assert!(
+                names
+                    .iter()
+                    .all(|name| !name.contains('/') && *name != "..")
+            );
+            assert_eq!(Part::from_dir(names[0], names[1]), Some(part));
+        }
+    }
+}

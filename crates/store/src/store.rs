@@ -1,0 +1,503 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use minicbor::bytes::ByteArray;
+
+use crate::disk::{make_dirs, sync_dir};
+use crate::key::{PeerKey, signature_holds};
+use crate::open::{OpenFile, read_open_file};
+use crate::part::Part;
+use crate::record::{CaptureRecord, sha256, signed_message};
+use crate::rows::Row;
+use crate::segment::{SegmentName, default_compression, read_segment, segments_in, write_segment};
+
+pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub capture_id: [u8; 32],
+    pub sequence: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub sequence: u64,
+    pub capture_id: [u8; 32],
+    pub record: CaptureRecord,
+    pub document: Option<Vec<u8>>,
+}
+
+struct PartState {
+    next: u64,
+    open: Option<(OpenFile<File>, PathBuf)>,
+    open_bytes: u64,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    key: PeerKey,
+    _lock: File,
+    run: String,
+    segment_bytes: u64,
+    parts: BTreeMap<Part, PartState>,
+    broken: bool,
+}
+
+fn corrupt(what: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+fn check_row(
+    row: &Row,
+    part: &Part,
+    sequence: u64,
+    with_document: bool,
+) -> Result<CaptureRecord, String> {
+    let at = format!("{part} capture {}", row.sequence);
+    if row.part != part.to_string() {
+        return Err(format!("{at} names the part {}", row.part));
+    }
+    if row.sequence != sequence {
+        return Err(format!("{at} stands where capture {sequence} belongs"));
+    }
+    if sha256(&row.record) != row.capture_id {
+        return Err(format!("{at} does not match its capture id"));
+    }
+    let record = CaptureRecord::decode(&row.record).ok_or(format!("{at} cannot be read"))?;
+    if !signature_holds(&record.peer, &signed_message(&row.record), &row.signature) {
+        return Err(format!("{at} has a signature that does not hold"));
+    }
+    if with_document {
+        let held = row
+            .document
+            .as_deref()
+            .map(|document| ByteArray::from(sha256(document)));
+        if held != record.fingerprint {
+            return Err(format!(
+                "{at} has a document that does not match its fingerprint"
+            ));
+        }
+    }
+    Ok(record)
+}
+
+fn open_files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("open-") && name.ends_with(".arrows"))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> io::Result<Store> {
+        Store::open_with(dir, SEGMENT_DOCUMENT_BYTES)
+    }
+
+    pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
+        make_dirs(dir)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("lock"))?;
+        lock.try_lock().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another program is using this store",
+            )
+        })?;
+        let key = PeerKey::load_or_create(dir)?;
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut store = Store {
+            dir: dir.to_owned(),
+            key,
+            _lock: lock,
+            run: format!("{:x}-{}", started.as_nanos(), std::process::id()),
+            segment_bytes,
+            parts: BTreeMap::new(),
+            broken: false,
+        };
+        for part in store.parts_on_disk()? {
+            let state = store.recover(&part)?;
+            store.parts.insert(part, state);
+        }
+        Ok(store)
+    }
+
+    pub fn peer(&self) -> [u8; 32] {
+        self.key.public()
+    }
+
+    pub fn parts(&self) -> Vec<Part> {
+        self.parts.keys().cloned().collect()
+    }
+
+    fn part_dir(&self, part: &Part) -> PathBuf {
+        self.dir.join("parts").join(part.dir())
+    }
+
+    fn parts_on_disk(&self) -> io::Result<Vec<Part>> {
+        let root = self.dir.join("parts");
+        let mut parts = Vec::new();
+        if !root.is_dir() {
+            return Ok(parts);
+        }
+        for site in fs::read_dir(&root)? {
+            let site = site?.path();
+            for prefix in fs::read_dir(&site)? {
+                let prefix = prefix?.path();
+                let name = |path: &Path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                };
+                let part = name(&site)
+                    .zip(name(&prefix))
+                    .and_then(|(site, prefix)| Part::from_dir(&site, &prefix))
+                    .ok_or_else(|| corrupt(format!("{} is not a part", prefix.display())))?;
+                parts.push(part);
+            }
+        }
+        Ok(parts)
+    }
+
+    fn recover(&self, part: &Part) -> io::Result<PartState> {
+        let dir = self.part_dir(part);
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "tmp") {
+                fs::remove_file(path)?;
+            }
+        }
+        let segments = segments_in(&dir)?;
+        let mut sealed_through = 0;
+        for (name, _) in &segments {
+            if name.first != sealed_through + 1 || name.last < name.first {
+                return Err(corrupt(format!(
+                    "{part} has a gap or overlap before capture {}",
+                    name.first
+                )));
+            }
+            sealed_through = name.last;
+        }
+        let mut sealed_ids: HashMap<u64, [u8; 32]> = HashMap::new();
+        let mut kept: Vec<Row> = Vec::new();
+        let leftovers = open_files_in(&dir)?;
+        for path in &leftovers {
+            let (rows, _) = read_open_file(path, true)?;
+            let mut failed_at = None;
+            for (index, row) in rows.iter().enumerate() {
+                if let Some(failed) = failed_at {
+                    return Err(corrupt(format!(
+                        "{} has a damaged capture at row {failed} with more after it",
+                        path.display()
+                    )));
+                }
+                let expected = sealed_through + kept.len() as u64 + 1;
+                if row.sequence < expected {
+                    let known = if row.sequence <= sealed_through {
+                        if sealed_ids.is_empty() {
+                            for (_, segment) in &segments {
+                                for sealed in read_segment(segment, false)? {
+                                    sealed_ids.insert(sealed.sequence, sealed.capture_id);
+                                }
+                            }
+                        }
+                        sealed_ids.get(&row.sequence).copied()
+                    } else {
+                        kept.get((row.sequence - sealed_through - 1) as usize)
+                            .map(|kept| kept.capture_id)
+                    };
+                    if known != Some(row.capture_id) {
+                        return Err(corrupt(format!(
+                            "{part} has two different captures {}",
+                            row.sequence
+                        )));
+                    }
+                } else if check_row(row, part, expected, true).is_ok() {
+                    kept.push(row.clone());
+                } else {
+                    failed_at = Some(index);
+                }
+            }
+        }
+        let mut state = PartState {
+            next: sealed_through + kept.len() as u64 + 1,
+            open: None,
+            open_bytes: 0,
+        };
+        if let Some(first) = kept.first() {
+            let path = dir.join(format!("open-{:020}-{}.arrows", first.sequence, self.run));
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            let mut open = OpenFile::start(file)?;
+            open.append(&kept)?;
+            sync_dir(&dir)?;
+            state.open_bytes = kept
+                .iter()
+                .map(|row| row.document.as_ref().map_or(0, Vec::len) as u64)
+                .sum();
+            state.open = Some((open, path));
+        }
+        for path in leftovers {
+            fs::remove_file(path)?;
+        }
+        sync_dir(&dir)?;
+        Ok(state)
+    }
+
+    pub fn record(
+        &mut self,
+        part: &Part,
+        record: CaptureRecord,
+        document: Option<&[u8]>,
+    ) -> io::Result<Kept> {
+        if self.broken {
+            return Err(io::Error::other(
+                "an earlier write failed: the store must be opened again",
+            ));
+        }
+        let kept = self.try_record(part, record, document);
+        self.broken |= kept.is_err();
+        kept
+    }
+
+    fn try_record(
+        &mut self,
+        part: &Part,
+        mut record: CaptureRecord,
+        document: Option<&[u8]>,
+    ) -> io::Result<Kept> {
+        if !self.parts.contains_key(part) {
+            make_dirs(&self.part_dir(part))?;
+            self.parts.insert(
+                part.clone(),
+                PartState {
+                    next: 1,
+                    open: None,
+                    open_bytes: 0,
+                },
+            );
+        }
+        let size = document.map_or(0, <[u8]>::len) as u64;
+        let state = &self.parts[part];
+        if state.open_bytes > 0 && state.open_bytes + size > self.segment_bytes {
+            self.try_seal(part)?;
+        }
+        record.peer = ByteArray::from(self.key.public());
+        record.fingerprint = document.map(|document| ByteArray::from(sha256(document)));
+        if document.is_some() {
+            record.byte_length = Some(size);
+        }
+        let encoded = record.encode();
+        let dir = self.part_dir(part);
+        let signature = self.key.sign(&signed_message(&encoded));
+        let run = self.run.clone();
+        let state = self.parts.get_mut(part).expect("the part was added above");
+        let row = Row {
+            part: part.to_string(),
+            sequence: state.next,
+            capture_id: sha256(&encoded),
+            record: encoded,
+            signature,
+            document: document.map(<[u8]>::to_vec),
+        };
+        if state.open.is_none() {
+            let path = dir.join(format!("open-{:020}-{run}.arrows", state.next));
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            let open = OpenFile::start(file)?;
+            sync_dir(&dir)?;
+            state.open = Some((open, path));
+        }
+        let (open, _) = state.open.as_mut().expect("an open file was made above");
+        open.append(std::slice::from_ref(&row))?;
+        state.next += 1;
+        state.open_bytes += size;
+        Ok(Kept {
+            capture_id: row.capture_id,
+            sequence: row.sequence,
+        })
+    }
+
+    pub fn seal(&mut self, part: &Part) -> io::Result<Option<String>> {
+        if self.broken {
+            return Err(io::Error::other(
+                "an earlier write failed: the store must be opened again",
+            ));
+        }
+        let sealed = self.try_seal(part);
+        self.broken |= sealed.is_err();
+        sealed
+    }
+
+    fn try_seal(&mut self, part: &Part) -> io::Result<Option<String>> {
+        let dir = self.part_dir(part);
+        let Some(state) = self.parts.get_mut(part) else {
+            return Ok(None);
+        };
+        let Some((open, path)) = state.open.take() else {
+            return Ok(None);
+        };
+        open.finish()?;
+        let (rows, whole) = read_open_file(&path, true)?;
+        if !whole {
+            return Err(corrupt(format!("{} cannot be read back", path.display())));
+        }
+        let name = write_segment(&dir, &rows, default_compression())?;
+        fs::remove_file(&path)?;
+        sync_dir(&dir)?;
+        state.open_bytes = 0;
+        Ok(Some(name.file_name()))
+    }
+
+    fn rows(&self, part: &Part, with_documents: bool) -> io::Result<Vec<Row>> {
+        let dir = self.part_dir(part);
+        let mut rows = Vec::new();
+        for (name, path) in segments_in(&dir)? {
+            let sealed = read_segment(&path, with_documents)?;
+            if SegmentName::of(&sealed).as_ref() != Some(&name) {
+                return Err(corrupt(format!(
+                    "{} does not hold the captures its name says",
+                    path.display()
+                )));
+            }
+            rows.extend(sealed);
+        }
+        for path in open_files_in(&dir)? {
+            rows.extend(read_open_file(&path, with_documents)?.0);
+        }
+        Ok(rows)
+    }
+
+    fn stored(&self, part: &Part, with_documents: bool) -> io::Result<Vec<Stored>> {
+        self.rows(part, with_documents)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let record =
+                    check_row(&row, part, index as u64 + 1, with_documents).map_err(corrupt)?;
+                Ok(Stored {
+                    sequence: row.sequence,
+                    capture_id: row.capture_id,
+                    record,
+                    document: row.document,
+                })
+            })
+            .collect()
+    }
+
+    pub fn records(&self, part: &Part) -> io::Result<Vec<Stored>> {
+        self.stored(part, false)
+    }
+
+    pub fn captures(&self, part: &Part) -> io::Result<Vec<Stored>> {
+        self.stored(part, true)
+    }
+
+    pub fn verify(&self) -> io::Result<u64> {
+        let mut count = 0;
+        for part in self.parts.keys() {
+            count += self.captures(part)?.len() as u64;
+        }
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> (tempfile::TempDir, PeerKey) {
+        let dir = tempfile::tempdir().unwrap();
+        let key = PeerKey::load_or_create(dir.path()).unwrap();
+        (dir, key)
+    }
+
+    fn signed(key: &PeerKey, record: &CaptureRecord) -> (Vec<u8>, [u8; 64]) {
+        let encoded = record.encode();
+        let signature = key.sign(&signed_message(&encoded));
+        (encoded, signature)
+    }
+
+    fn good_row(key: &PeerKey) -> (Part, Row) {
+        let part = Part::whole_site("example.com");
+        let document = b"<p>hello</p>".to_vec();
+        let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
+        record.peer = ByteArray::from(key.public());
+        record.fingerprint = Some(ByteArray::from(sha256(&document)));
+        let (encoded, signature) = signed(key, &record);
+        let row = Row {
+            part: part.to_string(),
+            sequence: 1,
+            capture_id: sha256(&encoded),
+            record: encoded,
+            signature,
+            document: Some(document),
+        };
+        (part, row)
+    }
+
+    #[test]
+    fn a_good_row_passes() {
+        let (_dir, key) = key();
+        let (part, row) = good_row(&key);
+        assert!(check_row(&row, &part, 1, true).is_ok());
+    }
+
+    #[test]
+    fn every_kind_of_damage_is_caught() {
+        let (_dir, key) = key();
+        let (_other_dir, other) = self::key();
+        let (part, good) = good_row(&key);
+        let mut changed_document = good.clone();
+        changed_document.document = Some(b"<p>jello</p>".to_vec());
+        let mut changed_record = good.clone();
+        let last = changed_record.record.len() - 1;
+        changed_record.record[last] ^= 1;
+        changed_record.capture_id = sha256(&changed_record.record);
+        let mut changed_signature = good.clone();
+        changed_signature.signature[0] ^= 1;
+        let mut signed_by_another = good.clone();
+        signed_by_another.signature = other.sign(&signed_message(&good.record));
+        let mut lost_document = good.clone();
+        lost_document.document = None;
+        let mut empty_for_absent = good.clone();
+        let mut record = CaptureRecord::decode(&good.record).unwrap();
+        record.fingerprint = None;
+        let (encoded, signature) = signed(&key, &record);
+        empty_for_absent.capture_id = sha256(&encoded);
+        empty_for_absent.record = encoded;
+        empty_for_absent.signature = signature;
+        empty_for_absent.document = Some(Vec::new());
+        let mut wrong_part = good.clone();
+        wrong_part.part = "example.org/".to_owned();
+        for (name, row, sequence) in [
+            ("changed document", &changed_document, 1),
+            ("changed record with its id redone", &changed_record, 1),
+            ("changed signature", &changed_signature, 1),
+            ("signed by another key", &signed_by_another, 1),
+            ("lost document", &lost_document, 1),
+            ("empty document where none was kept", &empty_for_absent, 1),
+            ("wrong part", &wrong_part, 1),
+            ("wrong place", &good, 2),
+        ] {
+            assert!(check_row(row, &part, sequence, true).is_err(), "{name}");
+        }
+    }
+}

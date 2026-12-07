@@ -17,7 +17,7 @@ The design is in the repository:
 
 The program is in Rust, one Cargo workspace:
 
-- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1. The fetcher is built; the others are empty until they are.
+- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1. The fetcher and the store are built; the crawl is empty until it is.
 - `make test` runs every test, Rust and Python. `make lint` checks formatting and runs clippy.
 
 The test tooling is next to it:
