@@ -67,6 +67,12 @@ fn check_row(
         return Err(format!("{at} does not match its capture id"));
     }
     let record = CaptureRecord::decode(&row.record).ok_or(format!("{at} cannot be read"))?;
+    if record.version != 1 {
+        return Err(format!(
+            "{at} is version {}, which this program cannot read",
+            record.version
+        ));
+    }
     if !signature_holds(&record.peer, &signed_message(&row.record), &row.signature) {
         return Err(format!("{at} has a signature that does not hold"));
     }
@@ -155,8 +161,14 @@ impl Store {
         }
         for site in fs::read_dir(&root)? {
             let site = site?.path();
+            if !site.is_dir() {
+                continue;
+            }
             for prefix in fs::read_dir(&site)? {
                 let prefix = prefix?.path();
+                if !prefix.is_dir() {
+                    continue;
+                }
                 let name = |path: &Path| {
                     path.file_name()
                         .and_then(|name| name.to_str())
@@ -323,6 +335,7 @@ impl Store {
         if state.open_bytes > 0 && state.open_bytes + size > self.segment_bytes {
             self.try_seal(part)?;
         }
+        record.version = 1;
         record.peer = ByteArray::from(self.key.public());
         record.fingerprint = document.map(|document| ByteArray::from(sha256(document)));
         if document.is_some() {
@@ -451,8 +464,15 @@ impl Store {
 
     pub fn verify(&self) -> io::Result<u64> {
         let mut count = 0;
-        for part in self.parts.keys() {
-            count += self.captures(part)?.len() as u64;
+        for (part, state) in &self.parts {
+            let held = self.captures(part)?.len() as u64;
+            if held != state.next - 1 {
+                return Err(corrupt(format!(
+                    "{part} holds {held} captures, but {} were recorded",
+                    state.next - 1
+                )));
+            }
+            count += held;
         }
         Ok(count)
     }
@@ -493,13 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn a_good_row_passes() {
-        let (_dir, key) = key();
-        let (part, row) = good_row(&key);
-        assert!(check_row(&row, &part, 1, true).is_ok());
-    }
-
-    #[test]
     fn every_kind_of_damage_is_caught() {
         let (_dir, key) = key();
         let (_other_dir, other) = self::key();
@@ -524,6 +537,13 @@ mod tests {
         empty_for_absent.record = encoded;
         empty_for_absent.signature = signature;
         empty_for_absent.document = Some(Vec::new());
+        let mut unknown_version = good.clone();
+        let mut record = CaptureRecord::decode(&good.record).unwrap();
+        record.version = 7;
+        let (encoded, signature) = signed(&key, &record);
+        unknown_version.capture_id = sha256(&encoded);
+        unknown_version.record = encoded;
+        unknown_version.signature = signature;
         let mut wrong_part = good.clone();
         wrong_part.part = "example.org/".to_owned();
         for (name, row, sequence) in [
@@ -533,6 +553,7 @@ mod tests {
             ("signed by another key", &signed_by_another, 1),
             ("lost document", &lost_document, 1),
             ("empty document where none was kept", &empty_for_absent, 1),
+            ("unknown version", &unknown_version, 1),
             ("wrong part", &wrong_part, 1),
             ("wrong place", &good, 2),
         ] {

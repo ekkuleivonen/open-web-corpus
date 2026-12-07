@@ -18,4 +18,6 @@ If the program stops in the middle, nothing is cut. When the store opens again, 
 
 In S1, each site is one part. Every capture and segment still carries its part, so splitting a part later does not rewrite what is stored.
 
+Named, not solved: a whole segment removed from the end of a part, with no open file after it, cannot be noticed once the store is reopened, because nothing outside the part lists its segments. The crash test uses SIGKILL, which keeps what the operating system has cached, so the flushes to disk are not tested against a power cut.
+
 An unchanged page is still stored again in S1, as each round captures a page once. Storing it once, as the [storage](../architecture/storage.md) design proposes, comes with parts and segments across peers in N1a (part 13).
