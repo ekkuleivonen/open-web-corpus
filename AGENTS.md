@@ -35,7 +35,7 @@ The plan is on GitHub:
 
 - **Decisions come first.** Check the decision index before proposing a change. When the maintainer settles or reverses something with you, add or edit that decision's file and its line in the index, and bring the other documents in step. Otherwise, raise it in a discussion.
 - **A question becomes work when it can be built.** Ideas and open questions start as discussions. Once one is settled, its answer goes into the documents, and anything to build becomes an issue.
-- **Close the loop.** When a task is done, close its issue and tick the line it passes in the stage's exit test. When a question is settled, say so in its discussion.
+- **Close the loop.** When a task is done, close its issue and tick the line it passes in the stage's exit test. When a question is settled, say so in its discussion. When a pull request is merged, switch to `main`, pull, and delete the branch locally, and its worktree too if you made one. GitHub deletes the branch on its side.
 - **Simpler wins.** We would sooner remove or narrow something than add to it. A problem nobody has seen yet gets named, not solved.
 - **The documents are one design.** A change in one usually means a change in the others, and in the glossary. A change to a table belongs in the schema.
 - **One word per thing.** Use the glossary's heading for a thing, and none of the words listed under it. A new term goes into the glossary first.
