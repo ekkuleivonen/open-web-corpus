@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: run-test-server test lint
+.PHONY: run-test-server test lint exit-test
 
 run-test-server:
 	$(PYTHON) -m testserver
@@ -12,3 +12,6 @@ test:
 lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
+
+exit-test:
+	cargo test --release -p owc-crawl --test exit -- --ignored --nocapture
