@@ -35,7 +35,7 @@ One habit worth knowing: a mechanism that guards against a misuse nobody has see
 
 ## Code
 
-Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. It is written in Rust, as one Cargo workspace: one crate per part in `crates/`, and the program itself in `crates/owc`, kept thin. `make test` runs the Rust tests and the test server's tests, and `make lint` checks formatting and runs clippy. Both run on every push.
+Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. It is written in Rust, as one Cargo workspace: one crate per part in `crates/`, and the program itself in `crates/owc`, kept thin. `make test` runs the Rust tests and the test server's tests, and `make lint` checks formatting and runs clippy. Both run on every push. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host, and CI runs it nightly when `main` has changed.
 
 The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. Its tests should pass before and after any change to it.
 

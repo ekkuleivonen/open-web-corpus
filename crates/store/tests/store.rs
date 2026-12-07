@@ -1,5 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 use owc_store::{CaptureRecord, Part, Store};
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -63,6 +67,26 @@ fn a_second_store_on_the_same_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let _first = Store::open(dir.path()).unwrap();
     assert!(Store::open(dir.path()).is_err());
+}
+
+#[test]
+fn a_closed_store_can_be_opened_again_while_other_programs_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let starting = {
+        let stop = stop.clone();
+        thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                Command::new("true").status().unwrap();
+            }
+        })
+    };
+    let refused = (0..300)
+        .filter(|_| Store::open(dir.path()).is_err())
+        .count();
+    stop.store(true, Ordering::Relaxed);
+    starting.join().unwrap();
+    assert_eq!(refused, 0);
 }
 
 #[test]

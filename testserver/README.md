@@ -62,11 +62,11 @@ Every page is worked out from the seed and its own address, so nothing is stored
 - **Links are written four ways:** in full, from the root, relative to the page, and without a scheme. Some are repeated with a `#fragment`.
 - **Some links must not be followed:** to `other.test`, and `mailto:`, `javascript:` and `tel:` links.
 - **Some pages have no link to them:** 25 on each host of `big.test`, and 5 on each host of `small.co.uk`. They are served when asked for, and a crawl must not find them.
-- **A section is not fully linked from inside itself.** A round for `docs.big.test/guide/*` finds most of the section and not all of it, so a crawler that follows links outside its pattern captures too much and is caught.
+- **A section is not fully linked from inside itself.** A crawl of `docs.big.test/guide/*` finds most of the section and not all of it, so a crawler that follows links outside its pattern captures too much and is caught.
 
 ### The right answer
 
-Because the generator knows every link it serves, it runs a crawl of its own in memory and says which addresses a round for a pattern must capture. It follows the rules in [crawling](../docs/architecture/crawling.md): where a round starts, that a starting page outside the pattern is read for links and not kept, and that only matching links are followed.
+Because the generator knows every link it serves, it runs a crawl of its own in memory and says which addresses a crawl of a pattern must capture. It follows the rules in [crawling](../docs/architecture/crawling.md): where a crawl starts, that a starting page outside the pattern is read for links and not kept, and that only matching links are followed.
 
 ```sh
 curl 'http://127.0.0.1:8081/expected?pattern=*.big.test/*'
@@ -75,7 +75,7 @@ curl 'http://127.0.0.1:8081/expected?pattern=docs.big.test/guide/*&from=docs.big
 
 | Field | Meaning |
 |---|---|
-| `start` | The address the round starts at |
+| `start` | The address the crawl starts at |
 | `start_exists` | False when that address is not a page |
 | `front_page_fallback` | True when the start gave nothing and the host's front page was read instead |
 | `also_fetched` | Pages that are read for their links and not kept |
@@ -84,7 +84,7 @@ curl 'http://127.0.0.1:8081/expected?pattern=docs.big.test/guide/*&from=docs.big
 
 `&port=8080` writes the addresses with that port. The fingerprints depend on it, because the links inside a page carry the port.
 
-A limit on pages is not part of this list. Which pages a capped round captures depends on the order it fetched them in, so a test of a limit checks the count, and that every captured address is on the list.
+A limit on pages is not part of this list. Which pages a capped crawl captures depends on the order it fetched them in, so a test of a limit checks the count, and that every captured address is on the list.
 
 ### `trap.test`
 
@@ -213,7 +213,7 @@ Requests to the control port are not logged.
 | `GET /hosts` | Every host name, the ports, the seed, the rate settings, and the private addresses |
 | `GET /log` | The request log |
 | `POST /reset` | Empties the log and forgets the rate counters |
-| `GET /expected?pattern=…` | What a round for that pattern must capture |
+| `GET /expected?pattern=…` | What a crawl of that pattern must capture |
 | `GET /replay` | Every saved response and the address it is replayed at |
 
 ## Files
@@ -231,4 +231,4 @@ Requests to the control port are not logged.
 ## Not here yet
 
 - With the parser: sitemaps and feeds, more character sets, `<base href>`.
-- Later: TLS and broken certificates, pages that change between rounds, JavaScript and CSS files, and routes that need a browser.
+- Later: TLS and broken certificates, pages that change between crawls, JavaScript and CSS files, and routes that need a browser.
