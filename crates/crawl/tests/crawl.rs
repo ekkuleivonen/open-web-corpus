@@ -2,7 +2,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{TestServer, addresses, stored};
+use common::{Peer, TestServer, addresses};
 use owc_crawl::{CEILING, Ending};
 use serde_json::Value;
 
@@ -34,13 +34,13 @@ fn requested(log: &[Value]) -> Vec<String> {
 #[tokio::test]
 async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let report = server
-        .crawl(data.path(), "*.small.co.uk/*", None, CEILING)
+        .crawl(&mut peer, "*.small.co.uk/*", None, CEILING)
         .await
         .unwrap();
     let expected = server.expected("*.small.co.uk/*", None).await;
-    let captures = stored(data.path(), "small.co.uk");
+    let captures = peer.stored("small.co.uk");
     assert_eq!(report.ending, Ending::Finished);
     assert_eq!(report.captured, captures.len() as u64);
     assert_eq!(complete(&captures), addresses(&expected));
@@ -80,14 +80,14 @@ async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
 #[tokio::test]
 async fn a_start_outside_the_pattern_is_read_for_links_and_not_kept() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let from = "news.small.co.uk/";
     server
-        .crawl(data.path(), "news.small.co.uk/item*", Some(from), CEILING)
+        .crawl(&mut peer, "news.small.co.uk/item*", Some(from), CEILING)
         .await
         .unwrap();
     let expected = server.expected("news.small.co.uk/item*", Some(from)).await;
-    let captures = stored(data.path(), "small.co.uk");
+    let captures = peer.stored("small.co.uk");
     assert_eq!(complete(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len());
     assert!(!complete(&captures).contains(&server.url(from).to_string()));
@@ -96,14 +96,14 @@ async fn a_start_outside_the_pattern_is_read_for_links_and_not_kept() {
 #[tokio::test]
 async fn a_missing_start_falls_back_to_the_front_page_and_is_kept_as_a_failed_capture() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     server
-        .crawl(data.path(), "news.small.co.uk/story/*", None, CEILING)
+        .crawl(&mut peer, "news.small.co.uk/story/*", None, CEILING)
         .await
         .unwrap();
     let expected = server.expected("news.small.co.uk/story/*", None).await;
     assert_eq!(expected["front_page_fallback"], true);
-    let captures = stored(data.path(), "small.co.uk");
+    let captures = peer.stored("small.co.uk");
     assert_eq!(complete(&captures), addresses(&expected));
     let failed: Vec<&str> = captures
         .iter()
@@ -116,9 +116,9 @@ async fn a_missing_start_falls_back_to_the_front_page_and_is_kept_as_a_failed_ca
 #[tokio::test]
 async fn a_missing_single_address_is_one_failed_capture_and_nothing_else() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let report = server
-        .crawl(data.path(), "small.co.uk/nope", None, CEILING)
+        .crawl(&mut peer, "small.co.uk/nope", None, CEILING)
         .await
         .unwrap();
     assert_eq!(report.captured, 1);
@@ -129,10 +129,10 @@ async fn a_missing_single_address_is_one_failed_capture_and_nothing_else() {
 #[tokio::test]
 async fn a_crawl_that_never_ends_stops_at_its_limit_and_says_so() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let report = server
         .crawl(
-            data.path(),
+            &mut peer,
             "trap.test/*",
             Some("trap.test/calendar/2026/12/"),
             40,
@@ -141,17 +141,17 @@ async fn a_crawl_that_never_ends_stops_at_its_limit_and_says_so() {
         .unwrap();
     assert_eq!(report.ending, Ending::Capped);
     assert_eq!(report.captured, 40);
-    assert_eq!(stored(data.path(), "trap.test").len(), 40);
+    assert_eq!(peer.stored("trap.test").len(), 40);
     assert_eq!(requested(&server.log().await).len(), 40);
 }
 
 #[tokio::test]
 async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     server
         .crawl(
-            data.path(),
+            &mut peer,
             "status.test/redirect/*",
             Some("status.test/redirect/chain/3"),
             CEILING,
@@ -160,14 +160,14 @@ async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
         .unwrap();
     server
         .crawl(
-            data.path(),
+            &mut peer,
             "status.test/redirect/loop/*",
             Some("status.test/redirect/loop/a"),
             CEILING,
         )
         .await
         .unwrap();
-    let captures = stored(data.path(), "status.test");
+    let captures = peer.stored("status.test");
     let by_url: BTreeMap<&str, &owc_store::Stored> = captures
         .iter()
         .map(|stored| (stored.record.url.as_str(), stored))
@@ -202,39 +202,39 @@ fn reopen_with_limit(data: &std::path::Path, limit: u64) {
 #[tokio::test]
 async fn carrying_on_counts_what_was_already_captured_toward_the_limit() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let from = Some("news.small.co.uk/");
     let first = server
-        .crawl(data.path(), "news.small.co.uk/item*", from, 5)
+        .crawl(&mut peer, "news.small.co.uk/item*", from, 5)
         .await
         .unwrap();
     assert_eq!((first.ending, first.captured), (Ending::Capped, 5));
-    reopen_with_limit(data.path(), 12);
+    reopen_with_limit(peer.data.path(), 12);
     let second = server
-        .crawl(data.path(), "news.small.co.uk/item*", from, 12)
+        .crawl(&mut peer, "news.small.co.uk/item*", from, 12)
         .await
         .unwrap();
     assert!(second.carried_on);
     assert_eq!((second.ending, second.captured), (Ending::Capped, 12));
-    assert_eq!(stored(data.path(), "small.co.uk").len(), 12);
+    assert_eq!(peer.stored("small.co.uk").len(), 12);
 }
 
 #[tokio::test]
 async fn carrying_on_reads_a_start_outside_the_pattern_again() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let from = Some("news.small.co.uk/");
     server
-        .crawl(data.path(), "news.small.co.uk/item*", from, 1)
+        .crawl(&mut peer, "news.small.co.uk/item*", from, 1)
         .await
         .unwrap();
-    reopen_with_limit(data.path(), CEILING);
+    reopen_with_limit(peer.data.path(), CEILING);
     server
-        .crawl(data.path(), "news.small.co.uk/item*", from, CEILING)
+        .crawl(&mut peer, "news.small.co.uk/item*", from, CEILING)
         .await
         .unwrap();
     let expected = server.expected("news.small.co.uk/item*", from).await;
-    let captures = stored(data.path(), "small.co.uk");
+    let captures = peer.stored("small.co.uk");
     assert_eq!(complete(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len());
     let start_reads = requested(&server.log().await)
@@ -247,18 +247,18 @@ async fn carrying_on_reads_a_start_outside_the_pattern_again() {
 #[tokio::test]
 async fn carrying_on_after_a_failed_start_falls_back_to_the_front_page_again() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     server
-        .crawl(data.path(), "news.small.co.uk/story/*", None, 1)
+        .crawl(&mut peer, "news.small.co.uk/story/*", None, 1)
         .await
         .unwrap();
-    reopen_with_limit(data.path(), CEILING);
+    reopen_with_limit(peer.data.path(), CEILING);
     server
-        .crawl(data.path(), "news.small.co.uk/story/*", None, CEILING)
+        .crawl(&mut peer, "news.small.co.uk/story/*", None, CEILING)
         .await
         .unwrap();
     let expected = server.expected("news.small.co.uk/story/*", None).await;
-    let captures = stored(data.path(), "small.co.uk");
+    let captures = peer.stored("small.co.uk");
     assert_eq!(complete(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len() + 1);
 }
@@ -266,37 +266,39 @@ async fn carrying_on_after_a_failed_start_falls_back_to_the_front_page_again() {
 #[tokio::test]
 async fn captures_go_to_the_patterns_site_whatever_the_start() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     server
         .crawl(
-            data.path(),
+            &mut peer,
             "other.test/*",
             Some("status.test/redirect/other-site"),
             CEILING,
         )
         .await
         .unwrap();
-    let store = owc_store::Store::open(data.path()).unwrap();
-    assert_eq!(store.parts(), [owc_store::Part::whole_site("other.test")]);
+    assert_eq!(
+        peer.store.parts(),
+        [owc_store::Part::whole_site("other.test")]
+    );
 }
 
 #[tokio::test]
 async fn crawling_a_pattern_again_after_it_finished_is_a_new_crawl_that_fetches_everything_again() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let mut peer = Peer::new();
     let from = Some("news.small.co.uk/");
     let first = server
-        .crawl(data.path(), "news.small.co.uk/item*", from, CEILING)
+        .crawl(&mut peer, "news.small.co.uk/item*", from, CEILING)
         .await
         .unwrap();
     let second = server
-        .crawl(data.path(), "news.small.co.uk/item*", from, CEILING)
+        .crawl(&mut peer, "news.small.co.uk/item*", from, CEILING)
         .await
         .unwrap();
     assert!(!second.carried_on);
     assert_ne!(first.crawl, second.crawl);
     assert_eq!(first.captured, second.captured);
-    let captures = stored(data.path(), "small.co.uk");
+    let captures = peer.stored("small.co.uk");
     for crawl in [&first.crawl, &second.crawl] {
         let urls: BTreeSet<&str> = captures
             .iter()

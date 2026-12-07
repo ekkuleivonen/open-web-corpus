@@ -106,18 +106,18 @@ impl TestServer {
 
     pub async fn crawl(
         &self,
-        data: &Path,
+        peer: &mut Peer,
         pattern: &str,
         from: Option<&str>,
         limit: u64,
     ) -> io::Result<Report> {
-        let mut store = Store::open(data)?;
         let request = CrawlRequest {
             pattern: Pattern::parse(&self.pattern(pattern)).unwrap(),
             from: from.map(|from| self.url(from)),
             limit,
         };
-        crawl(&self.fetcher(), &mut store, data, &request, |_| {}).await
+        let data = peer.data.path().to_owned();
+        crawl(&self.fetcher(), &mut peer.store, &data, &request, |_| {}).await
     }
 }
 
@@ -152,6 +152,23 @@ pub struct OnlyThis(pub SocketAddr);
 impl AddressCheck for OnlyThis {
     fn allows(&self, address: SocketAddr) -> bool {
         address == self.0
+    }
+}
+
+pub struct Peer {
+    pub data: tempfile::TempDir,
+    pub store: Store,
+}
+
+impl Peer {
+    pub fn new() -> Peer {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        Peer { data, store }
+    }
+
+    pub fn stored(&self, site: &str) -> Vec<Stored> {
+        self.store.captures(&Part::whole_site(site)).unwrap()
     }
 }
 

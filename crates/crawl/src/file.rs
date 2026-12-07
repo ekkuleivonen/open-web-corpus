@@ -128,3 +128,35 @@ impl CrawlFile {
         Ok(files)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crawl(id: &str) -> CrawlFile {
+        CrawlFile {
+            id: id.to_owned(),
+            pattern: "https://example.com/*".to_owned(),
+            from: None,
+            limit: 10,
+            state: State::Running,
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_crawls_are_left_alone() {
+        let data = tempfile::tempdir().unwrap();
+        crawl("18eea1p7").write(data.path()).unwrap();
+        fs::write(data.path().join("crawls/.DS_Store"), b"\0\x01").unwrap();
+        fs::write(data.path().join("crawls/notes"), b"mine").unwrap();
+        assert_eq!(CrawlFile::all(data.path()).unwrap(), [crawl("18eea1p7")]);
+    }
+
+    #[test]
+    fn a_damaged_crawl_file_is_reported_not_skipped() {
+        let data = tempfile::tempdir().unwrap();
+        crawl("18eea1p7").write(data.path()).unwrap();
+        fs::write(data.path().join("crawls/18eea2p8"), b"pattern only\n").unwrap();
+        assert!(CrawlFile::all(data.path()).is_err());
+    }
+}
