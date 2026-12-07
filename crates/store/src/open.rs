@@ -132,11 +132,24 @@ fn split_messages(bytes: &[u8]) -> (Vec<&[u8]>, Ending) {
     }
 }
 
+const END_OF_STREAM: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+
+fn as_the_store_writes(batches: &[Vec<Row>]) -> io::Result<Vec<u8>> {
+    let mut writer = StreamWriter::try_new(Vec::new(), &SCHEMA).map_err(io::Error::other)?;
+    for rows in batches {
+        writer
+            .write(&to_batch(rows).map_err(io::Error::other)?)
+            .map_err(io::Error::other)?;
+    }
+    writer.flush().map_err(io::Error::other)?;
+    Ok(writer.get_ref().clone())
+}
+
 pub fn read_open_file(path: &Path) -> io::Result<Contents> {
     let bytes = std::fs::read(path)?;
-    let (messages, mut ending) = split_messages(&bytes);
-    let last = messages.len().saturating_sub(1);
+    let (messages, _) = split_messages(&bytes);
     let mut decoder = StreamDecoder::new();
+    let mut schema_read = false;
     let mut batches = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         let mut buffer = Buffer::from(message.to_vec());
@@ -144,21 +157,31 @@ pub fn read_open_file(path: &Path) -> io::Result<Contents> {
             .decode(&mut buffer)
             .map(|batch| batch.as_ref().map(from_batch))
         {
-            Ok(None) if index == 0 => {}
+            Ok(None) if index == 0 => schema_read = true,
             Ok(Some(Some(rows))) if index > 0 => batches.push(rows),
-            _ if index == last && ending == Ending::Whole => {
-                ending = Ending::CutShort;
-                break;
-            }
-            _ => {
-                ending = Ending::Damaged(format!(
-                    "message {index} of {} cannot be decoded",
-                    path.display()
-                ));
-                break;
-            }
+            _ => break,
         }
     }
+    let written = as_the_store_writes(&batches)?;
+    let ending = if !schema_read {
+        if written.starts_with(&bytes) {
+            Ending::CutShort
+        } else {
+            cut_or_damaged(&bytes, 0)
+        }
+    } else if !bytes.starts_with(&written) {
+        Ending::Damaged(format!(
+            "{} is not laid out the way the store writes it",
+            path.display()
+        ))
+    } else {
+        let rest = &bytes[written.len()..];
+        if rest.is_empty() || rest == END_OF_STREAM {
+            Ending::Whole
+        } else {
+            cut_or_damaged(&bytes, written.len())
+        }
+    };
     Ok(Contents { batches, ending })
 }
 

@@ -332,3 +332,47 @@ fn a_store_opens_at_a_bare_relative_path() {
     fs::remove_dir_all(&name).ok();
     opened.unwrap();
 }
+
+fn body_length_field(bytes: &[u8], message_starts: usize) -> usize {
+    let read_u32 = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let metadata = message_starts + 8;
+    let table = metadata + read_u32(metadata);
+    let vtable = table - i32::from_le_bytes(bytes[table..table + 4].try_into().unwrap()) as usize;
+    table + u16::from_le_bytes(bytes[vtable + 10..vtable + 12].try_into().unwrap()) as usize
+}
+
+#[test]
+fn a_length_stretched_over_the_next_capture_does_not_hide_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let second_starts = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/b", 1)]);
+    let third_starts = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/c", 1)]);
+    drop(store);
+    let mut bytes = fs::read(&open).unwrap();
+    let field = body_length_field(&bytes, second_starts);
+    let length = i64::from_le_bytes(bytes[field..field + 8].try_into().unwrap());
+    let stretched = length + (bytes.len() - third_starts) as i64;
+    bytes[field..field + 8].copy_from_slice(&stretched.to_le_bytes());
+    fs::write(&open, &bytes).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), bytes);
+}
+
+#[test]
+fn a_first_length_stretched_over_the_whole_file_does_not_hide_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
+    drop(store);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let mut bytes = fs::read(&open).unwrap();
+    let stretched = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&stretched.to_le_bytes());
+    fs::write(&open, &bytes).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), bytes);
+}
