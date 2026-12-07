@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26]
+decisions: [3, 6, 24, 25, 26, 34]
 ---
 
 # Peers
@@ -19,7 +19,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Command line | SQL and every other action. |
 | Local catalog | A small embedded database (SQLite) for settings, work in progress and notes. |
 
-**Identity.** Every installation creates a key pair on first run. The public key is the peer's identity. Captures and notes are signed with it.
+**Identity.** Every installation creates an Ed25519 key pair on first run. The public key is the peer's identity. Captures and notes are signed with it, each under a label that says what is signed. *(Decided: see decision 34.)*
 
 **A peer belongs to one network.** To join another it leaves the one it is in, and that network's data stays behind in its own folder. *(Decided)*
 

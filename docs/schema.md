@@ -85,7 +85,7 @@ One row per fetch.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `capture_id` | text | The capture's id |
+| `capture_id` | text | The capture's id: the SHA-256 of its signed record, in hex |
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
 | `site` | text | Its registered domain |

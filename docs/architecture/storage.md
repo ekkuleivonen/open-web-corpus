@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34]
 ---
 
 # Storage
@@ -17,7 +17,31 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Note | A signed statement made later: a request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
 | Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV, and `unparsed` for any other text. Each row carries the version of the parser that made it. |
 
-A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that observed it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. *(Proposed)* When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
+A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
+
+**The capture record, version 1.** Each field has a fixed number, which is its key in the encoding. A field with no value is left out.
+
+| Key | Field | Value |
+|---|---|---|
+| 0 | `version` | 1 |
+| 1 | `url` | The address, in its normal form |
+| 2 | `requested_url` | The address as it was linked or named |
+| 3 | `observed_at` | When the request was sent: whole nanoseconds since 1970, UTC, by the fetching peer's clock |
+| 4 | `round` | The round it was fetched in, as the crawl names it |
+| 5 | `fetch_method` | How it was fetched: `http` |
+| 6 | `http_status` | The status, if an answer came |
+| 7 | `error` | `http_error`, `network_error`, `too_large`, `not_text` or `refused`, if it is not complete |
+| 8 | `request_headers` | The headers sent: a list of name and value byte strings, in order |
+| 9 | `response_headers` | The headers received, the same way |
+| 10 | `redirect_url` | Where a redirect pointed |
+| 11 | `follows` | The capture id of the redirect that led here |
+| 12 | `media_type` | The media type the server declared |
+| 13 | `format` | `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`, when text was kept |
+| 14 | `byte_length` | The size of the document, after compression is undone |
+| 15 | `fingerprint` | The SHA-256 of the document, when text was kept |
+| 16 | `peer` | The public key of the peer that fetched it |
+
+The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
 
 **Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. The bytes decide, never the media type the server declared, because servers often declare the wrong one. A document is text if it has no control bytes (`0x00–0x08`, `0x0B`, `0x0E–0x1A`, `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard) anywhere in it. An empty document is text. For anything else, the capture is recorded with the error `not_text`, its media type and its size, and the body is not kept. No character decoding is needed for the check: UTF-8 and the older encodings never use those bytes for text. *(Decided)*
 
@@ -44,9 +68,11 @@ Keeping a page's history together is what makes several things cheap: finding th
 
 **Rows.** The peer that fetches a page parses it there and then, to find its links. The rows that are stored are built by each holder from the text, with the same fixed parser, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. A holder builds rows once per distinct text, however many captures point to it. When the parser changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
 
-**An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. *(Proposed)*
+**An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. It is not built in S1, where each round captures a page once; it comes with part 13 in N1a. The record keeps the fingerprint, so adding it needs no change of format. *(Proposed)*
 
-**Segments never change, except by removal.** A segment is named by its fingerprint, so any copy is as good as any other, and a query can use whichever holder answers. A removal by vote rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
+**Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a round ends. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
+
+**Segments never change, except by removal.** A segment is named by the fingerprint of its capture ids in sequence order, so any copy is as good as any other, whatever its file bytes, and a query can use whichever holder answers. A removal by vote rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
 
 **Where copies go.** *(Proposed)*
 

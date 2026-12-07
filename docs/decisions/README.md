@@ -20,6 +20,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [6. Shared by default](006-shared-by-default.md)
 - [24. Fetch when needed](024-fetch-when-needed.md)
 - [25. Two kinds of peer](025-two-kinds-of-peer.md)
+- [34. Every capture is signed](034-signed-captures.md)
 
 **[admin](../architecture/admin.md)**: a network's configuration, admins and membership
 
@@ -48,6 +49,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [12. When full, stop](012-when-full-stop.md)
 - [29. What counts as text, and how it is read](029-text-and-format.md)
 - [31. A redirect is a capture, not a page](031-redirects.md)
+- [33. Captures land in an open file, then a segment](033-open-files-and-segments.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 

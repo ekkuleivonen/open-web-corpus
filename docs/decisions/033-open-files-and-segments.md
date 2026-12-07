@@ -1,0 +1,21 @@
+---
+id: 33
+title: "Captures land in an open file, then a segment"
+status: decided
+topics: [storage]
+summary: "A capture is recorded once it is flushed to its part's open file. Open files seal into segments at 64 MiB or at the end of a round, named by their captures."
+---
+
+# 33. Captures land in an open file, then a segment
+
+A capture counts as recorded once it is written to its part's **open file** and flushed to disk. An open file is written in Arrow's streaming format, so it can be appended to and read by queries at once. Each run of the program starts a new open file and never appends to an old one.
+
+Within a part, every capture has a **sequence number**, from 1, with no gaps. The sequence number and the part are kept beside the signed capture record, not inside it, so a capture's identity depends only on what was fetched, not on where it was filed.
+
+An open file is sealed into a segment, a Parquet file, when the part's open documents would pass 64 MiB, or when a round ends. A segment is named by the fingerprint of its capture ids in sequence order, not of its file bytes, so two holders that hold the same captures hold the same segment whatever their files look like.
+
+If the program stops in the middle, nothing is cut. When the store opens again, the complete, verified rows of an earlier run's open file are carried into a new open file, and the old one is deleted. A row that fails its checks is the cut-off end of a write only when nothing good follows it; otherwise the store refuses to open. After a failed write, such as a full disk, the store takes no more captures until it is opened again.
+
+In S1, each site is one part. Every capture and segment still carries its part, so splitting a part later does not rewrite what is stored.
+
+An unchanged page is still stored again in S1, as each round captures a page once. Storing it once, as the [storage](../architecture/storage.md) design proposes, comes with parts and segments across peers in N1a (part 13).
