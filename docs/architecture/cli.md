@@ -17,7 +17,7 @@ The [mock session](../mock-session.md) shows each of them in use. In short: inst
 | `owc init` | Sets up a peer: asks which network to join (the main network by default), proposes what the peer offers, and sends the access request. `owc init --network new` starts a network instead. |
 | `owc status` | Shows the network, whether the request to join was approved, what the peer offers and is doing, and the member's own crawl requests. It is also where the network says what it is short of. |
 | `owc sql "…"` | Runs a read-only query and prints the rows, followed by a line with the row count and the time taken. |
-| `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of patterns. |
+| `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of patterns. In S1 it runs the crawl on this peer, with `--data` naming where the store is, and logs every HTTP request (decision 36). |
 | `owc offer` | Changes what the peer offers, such as `--storage 500GB`. |
 | `owc claims` | Lists the network's claims, with their numbers. |
 | `owc flag` | Flags a capture, a page or a host: `--capture`, `--page` or `--host`, with `--claim <number>` and an optional `--note`. |

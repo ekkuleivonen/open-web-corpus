@@ -43,6 +43,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
+- [36. How a crawl runs on one peer](036-how-a-crawl-runs.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 

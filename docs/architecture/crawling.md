@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36]
 ---
 
 # Crawling
@@ -30,7 +30,7 @@ The site is worked out from the pattern. `--from` names a page to start from. `-
 - `--from` names a starting page instead.
 - A starting page that does not match the pattern is fetched only to find links. It is not kept.
 
-From there the crawl follows only links that match the pattern and captures each page once. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, each page once per crawl, no intervals, patterns and limits. Proposed: the rest.)*
+From there the crawl follows only links that match the pattern and captures each page once. A link is whatever a browser would navigate to, on any page, error pages included; decision 36 lists them, and says how a crawl carries on after the program stops. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, each page once per crawl, no intervals, patterns and limits. Proposed: the rest.)*
 
 **One spelling per address.** The same page can be written many ways: `https://EXAMPLE.com:443/shoes?utm_source=mail#reviews` and `https://example.com/shoes` are one page. So every address is put into its **normal form** before the crawl checks whether it has seen it, and the crawl fetches the normal form, once. Patterns are matched against it too. *(Decided)*
 
@@ -70,7 +70,7 @@ The numbers in the network record are ceilings. Below them, the network finds ea
 - **A jump in the site's response time**, seen across peers, means the site as a whole is near its limit. The bookkeepers slow the whole network down for that site.
 - **"Too many requests" answers to one peer** mean that peer has reached what the site allows a single visitor. That peer slows down, and the others carry on.
 
-Until a network record sets them, the program uses its own ceilings: 1 request a second per peer per site, one at a time, at most 10 MiB of document, 10 seconds to connect and 30 seconds for the whole response. *(Decided)*
+Until a network record sets them, the program uses its own ceilings: 1 request a second per peer per site, one at a time, at most 10 MiB of document, 10 seconds to connect, 30 seconds for the whole response, and 1,000,000 pages per crawl. *(Decided)*
 
 Below its ceiling, a peer slows down for a site by itself. A "too many requests" answer, a server error, a failed connection or name lookup, or an answer more than three times slower than the site's recent ones doubles the peer's wait before its next request to that site, up to 15 minutes, and a `Retry-After` header is honoured up to the same limit. Each answer after that brings the wait a tenth of the way back to the ceiling. *(Decided)*
 

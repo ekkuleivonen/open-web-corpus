@@ -170,7 +170,7 @@ class App:
                                  "GET  /log        the request log, one JSON line per request\n"
                                  "POST /reset      empty the log and forget the rate counters\n"
                                  "GET  /expected   ?pattern=  [&from=] [&port=] [&fingerprints=1]\n"
-                                 "                 the addresses a round for that pattern must capture\n"
+                                 "                 the addresses a crawl of that pattern must capture\n"
                                  "GET  /replay     every saved response and the address it is replayed at\n",
                             content_type=TEXT)
         if path == "/hosts":
