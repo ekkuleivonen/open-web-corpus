@@ -93,6 +93,19 @@ fn check_row(
     Ok(record)
 }
 
+fn open_file_name(first: u64, run: &str, carries_through: u64) -> String {
+    format!("open-{first:020}-{run}-{carries_through:020}.arrows")
+}
+
+fn carries_through(path: &Path) -> io::Result<u64> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".arrows"))
+        .and_then(|name| name.rsplit('-').next())
+        .and_then(|number| number.parse().ok())
+        .ok_or_else(|| corrupt(format!("{} is not an open file's name", path.display())))
+}
+
 fn open_files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -132,7 +145,7 @@ impl Store {
             dir: dir.to_owned(),
             key,
             _lock: lock,
-            run: format!("{:x}-{}", started.as_nanos(), std::process::id()),
+            run: format!("{:x}p{}", started.as_nanos(), std::process::id()),
             segment_bytes,
             parts: BTreeMap::new(),
             broken: false,
@@ -215,6 +228,8 @@ impl Store {
             if let Ending::Damaged(what) = &contents.ending {
                 return Err(corrupt(format!("{}: {what}", path.display())));
             }
+            let promised = carries_through(path)?;
+            let mut reached = 0;
             let final_batch = contents.batches.len().saturating_sub(1);
             let nothing_after_final = contents.ending == Ending::Whole;
             let rows = contents
@@ -254,6 +269,7 @@ impl Store {
                             row.sequence
                         )));
                     }
+                    reached = reached.max(row.sequence);
                 } else if row.sequence > expected {
                     return Err(corrupt(format!(
                         "{part} jumps from capture {} to capture {}",
@@ -266,8 +282,15 @@ impl Store {
                         row.sequence
                     )));
                 } else {
+                    reached = row.sequence;
                     kept.push(row.clone());
                 }
+            }
+            if reached < promised {
+                return Err(corrupt(format!(
+                    "{} was written whole through capture {promised} but reads only to capture {reached}",
+                    path.display()
+                )));
             }
         }
         let mut state = PartState {
@@ -276,13 +299,16 @@ impl Store {
             open_bytes: 0,
         };
         if let Some(first) = kept.first() {
-            let path = dir.join(format!("open-{:020}-{}.arrows", first.sequence, self.run));
+            let carried = kept.last().map_or(0, |row| row.sequence);
+            let path = dir.join(open_file_name(first.sequence, &self.run, carried));
+            let unfinished = path.with_extension("arrows.tmp");
             let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&path)?;
+                .open(&unfinished)?;
             let mut open = OpenFile::start(file)?;
             open.append(&kept)?;
+            fs::rename(&unfinished, &path)?;
             sync_dir(&dir)?;
             state.open_bytes = kept
                 .iter()
@@ -376,7 +402,7 @@ impl Store {
             document: document.map(<[u8]>::to_vec),
         };
         if state.open.is_none() {
-            let path = dir.join(format!("open-{:020}-{run}.arrows", state.next));
+            let path = dir.join(open_file_name(state.next, &run, 0));
             let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)

@@ -376,3 +376,21 @@ fn a_first_length_stretched_over_the_whole_file_does_not_hide_it() {
     assert!(Store::open(dir.path()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }
+
+#[test]
+fn a_carried_batch_whose_length_now_runs_past_the_end_is_damage_not_a_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
+    drop(store);
+    drop(Store::open(dir.path()).unwrap());
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let mut bytes = fs::read(&open).unwrap();
+    let schema_length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let carried_starts = 8 + schema_length;
+    let past_the_end = (bytes.len() * 2) as u32;
+    bytes[carried_starts + 4..carried_starts + 8].copy_from_slice(&past_the_end.to_le_bytes());
+    fs::write(&open, &bytes).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), bytes);
+}
