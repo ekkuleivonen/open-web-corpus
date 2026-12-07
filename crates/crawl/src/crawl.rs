@@ -9,7 +9,7 @@ use owc_store::{CaptureRecord, Part, Store, header};
 use url::Url;
 
 use crate::file::{CrawlFile, State};
-use crate::links::{html_links, refresh_target, resolve};
+use crate::links::{Found, html_links, refresh_target, resolve};
 use crate::normal::normal_form;
 use crate::pattern::Pattern;
 
@@ -219,18 +219,16 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record
 }
 
-struct Found {
-    links: Vec<Url>,
-    jumps: Vec<Url>,
-}
-
 fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found> {
     let page = Url::parse(&record.url).map_err(io::Error::other)?;
-    let links = match document {
+    let mut found = match document {
         Some(document) if record.format.as_deref() == Some(Format::Html.as_str()) => {
             html_links(document, &page)
         }
-        _ => Vec::new(),
+        _ => Found {
+            links: Vec::new(),
+            jumps: Vec::new(),
+        },
     };
     let redirect = record
         .redirect_url
@@ -245,10 +243,8 @@ fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found
         .as_deref()
         .and_then(refresh_target)
         .and_then(|target| resolve(&page, target));
-    Ok(Found {
-        links,
-        jumps: redirect.into_iter().chain(refreshed).collect(),
-    })
+    found.jumps.extend(redirect.into_iter().chain(refreshed));
+    Ok(found)
 }
 
 pub async fn crawl<L: Lookup, C: AddressCheck>(
@@ -389,6 +385,10 @@ mod tests {
         let mut upgrade = CaptureRecord::new("http://example.com/c", 2, "c");
         upgrade.redirect_url = Some("https://example.com/c".to_owned());
         store.record(&part, upgrade, None).unwrap();
+        let mut moved = CaptureRecord::new("http://example.com/d", 3, "c");
+        moved.format = Some(Format::Html.as_str().to_owned());
+        let refresh = br#"<meta http-equiv="refresh" content="0; url=https://example.com/d">"#;
+        store.record(&part, moved, Some(refresh)).unwrap();
         let request = CrawlRequest {
             pattern: Pattern::parse("example.com/*").unwrap(),
             from: None,
@@ -403,6 +403,13 @@ mod tests {
             .iter()
             .map(|item| item.address.as_str())
             .collect();
-        assert_eq!(queued, ["https://example.com/b", "https://example.com/c"]);
+        assert_eq!(
+            queued,
+            [
+                "https://example.com/b",
+                "https://example.com/c",
+                "https://example.com/d"
+            ]
+        );
     }
 }
