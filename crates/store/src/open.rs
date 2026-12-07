@@ -95,6 +95,11 @@ fn complete_message_at(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 fn cut_or_damaged(bytes: &[u8], at: usize) -> Ending {
+    if bytes.ends_with(&END_OF_STREAM) && bytes.len() - END_OF_STREAM.len() > at {
+        return Ending::Damaged(format!(
+            "the message at byte {at} is broken in a file that was finished"
+        ));
+    }
     let later = ((at + 1).next_multiple_of(8)..bytes.len())
         .step_by(8)
         .find(|&start| complete_message_at(bytes, start).is_some());

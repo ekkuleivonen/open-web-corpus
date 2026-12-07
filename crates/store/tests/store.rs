@@ -475,3 +475,21 @@ fn damage_to_any_byte_of_a_segment_is_reported_not_crashed_on() {
         }
     }
 }
+
+#[test]
+fn a_finished_file_whose_last_length_runs_past_its_end_is_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let last_starts = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/c", 1)]);
+    drop(store);
+    let mut bytes = fs::read(&open).unwrap();
+    bytes.extend_from_slice(&END_OF_STREAM);
+    let past_the_end = (bytes.len() * 2) as u32;
+    bytes[last_starts + 4..last_starts + 8].copy_from_slice(&past_the_end.to_le_bytes());
+    fs::write(&open, &bytes).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), bytes);
+}
