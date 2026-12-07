@@ -22,7 +22,7 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `json` | Value in a JSON response |
 | `csv` | Record in a CSV or TSV response |
 | `unparsed` | Kept capture that no parser reads, with its text |
-| `peers`, `members`, `requests`, `flags`, `votes`, `principles`, `removed_captures` | The network's own state |
+| `peers`, `members`, `crawl_requests`, `flags`, `votes`, `principles`, `removed_captures` | The network's own state |
 
 `links`, `dom`, `json`, `csv` and `unparsed` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
@@ -38,14 +38,14 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 
 **The point is to work where the data is.** A query is split so that each peer holding the data does as much of the work as it can and sends back as little as it can: aggregates, summaries, shortlists. Rows can be exported too, in bulk. Only very large exports are refused, because the network is there to compute what you need, not to be copied down. *(Decided)*
 
-**Where the small tables come from.** Nothing is kept on every peer just in case. Any reliable peer answers `hosts` for the whole network from the site summaries, which each site's bookkeepers publish to the reliable peers when a round finishes and after a removal. So `hosts` describes finished rounds. A running round's progress is in `requests`, answered by that site's bookkeepers. `links_to` can be large, so it is kept with each site's own holders and fetched when a query asks for it. Any reliable peer also answers `members`, `peers`, `principles`, `flags`, `votes` and `removed_captures`. Votes are computed, never stored. The site a query needs is worked out from its `site`, `host` or `url` conditions.
+**Where the small tables come from.** Nothing is kept on every peer just in case. Any reliable peer answers `hosts` for the whole network from the site summaries, which each site's bookkeepers publish to the reliable peers when a crawl finishes and after a removal. So `hosts` describes finished crawls. A running crawl's progress is in `crawl_requests`, answered by that site's bookkeepers. `links_to` can be large, so it is kept with each site's own holders and fetched when a query asks for it. Any reliable peer also answers `members`, `peers`, `principles`, `flags`, `votes` and `removed_captures`. Votes are computed, never stored. The site a query needs is worked out from its `site`, `host` or `url` conditions.
 
 **What the holders do.** *(Decided: where the result stays exact.)*
 
 - Filter, compute per row, and match text.
 - Count, sum, find the smallest and largest, and group, sending one row per group instead of the rows behind it.
 - Keep only their own top rows when the query asks for the top N, and sort what they send, so your peer only merges sorted piles.
-- Work on a page's whole history, such as its latest version or what changed since the round before, because a page's captures all sit in one part.
+- Work on a page's whole history, such as its latest version or what changed since the crawl before, because a page's captures all sit in one part.
 - For a query that combines two tables, receive a compact list of the keys that can match from your peer first, and send back only rows that match.
 - Send results packed column by column and compressed.
 

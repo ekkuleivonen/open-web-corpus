@@ -46,10 +46,10 @@ membership  approved
 offering    200 GB storage, 50 GB per day, 4 cores, 8 GB memory, 24 h per day
 doing now   crawling 3 sites, holding 0.2 GB, 0 queries answered today
 done so far 0.2 GB stored, 310 captures made
-requests    none
+crawls      none
 ```
 
-*Guesses: your peer starts working the moment you are approved. Your own requests are listed here, and scene 7 shows that. There is no request budget yet.*
+*Guesses: your peer starts working the moment you are approved. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
 
 ## 3. First look
 
@@ -64,14 +64,14 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 (5 rows, 2.1 s)
 ```
 
-*Guesses: one row per host, with the site it belongs to. "pages" counts addresses with at least one complete capture, and "captures" every fetch, failed ones included. `hosts` describes finished rounds: a crawl still running shows up in `requests`, not here.*
+*Guesses: one row per host, with the site it belongs to. "pages" counts addresses with at least one complete capture, and "captures" every fetch, failed ones included. `hosts` describes finished crawls: a crawl still running shows up in `crawl_requests`, not here.*
 
 ## 4. What tables are there?
 
 ```
 $ owc sql "SHOW TABLES"
 hosts  pages  captures  links  dom  json  csv  unparsed
-peers  members  requests  flags  principles  votes  removed_captures
+peers  members  crawl_requests  flags  principles  votes  removed_captures
 
 $ owc sql "DESCRIBE dom"
 column             type     meaning
@@ -143,39 +143,39 @@ observed_at       is_complete  byte_length
 (3 rows, 0.3 s)
 ```
 
-*Guesses: coverage is read from `captures`: what was fetched, and whether each fetch was complete. Each capture names the peer that fetched it. The third query shows one page with three captures, one per round. The host's 812 pages come from a crawl that is far from all of the site, and `requests` shows whether one is still running.*
+*Guesses: coverage is read from `captures`: what was fetched, and whether each fetch was complete. Each capture names the peer that fetched it. The third query shows one page with three captures, one per crawl. The host's 812 pages come from a crawl that is far from all of the site, and `crawl_requests` shows whether one is still running.*
 
 ## 7. Ask for a site
 
 ```
-$ owc request '*.example.org/*'
+$ owc crawl '*.example.org/*'
 example.org is not in the corpus.
-Requested: every page on every host of example.org.
+Crawl requested: every page on every host of example.org.
 
-$ owc request 'en.wikipedia.org/wiki/Category:*' --from en.wikipedia.org/wiki/Special:Categories --limit 30000
-Requested: en.wikipedia.org/wiki/Category:*, starting from Special:Categories, up to 30,000 pages.
+$ owc crawl 'en.wikipedia.org/wiki/Category:*' --from en.wikipedia.org/wiki/Special:Categories --limit 30000
+Crawl requested: en.wikipedia.org/wiki/Category:*, starting from Special:Categories, up to 30,000 pages.
 
-$ cat requests.txt
+$ cat crawl-requests.txt
 example.com/hello/* --limit 100
 example.com/world/* --limit 100
 example.com/foo/bar/12
 
-$ owc request --file requests.txt
-Requested 3 patterns on 1 site.
+$ owc crawl --file crawl-requests.txt
+Crawls requested for 3 patterns on 1 site.
 
 $ owc status
 ...
-requests    example.org        paused     1,140 pages captured, 2,900 pending; the network is short of storage
+crawls      example.org        paused     1,140 pages captured, 2,900 pending; the network is short of storage
             wikipedia.org      waiting    the network is short of storage
             example.com (3)    waiting    the network is short of storage
 
-$ owc sql "SELECT pattern, requested_by, state, captured, pending FROM requests WHERE site = 'example.org'"
+$ owc sql "SELECT pattern, requested_by, state, captured, pending FROM crawl_requests WHERE site = 'example.org'"
 pattern           requested_by     state    captured  pending
 *.example.org/*   peer-7f3a…c21e   paused      1,140    2,900
 (1 row, 0.3 s)
 ```
 
-*Guesses: `requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line. When the network is full, new requests wait and running rounds pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
+*Guesses: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
 
 ## 8. Why is it waiting?
 
@@ -291,7 +291,7 @@ $ owc peers approve peer-7f3a…c21e
 Approved. The peer will see it in `owc status`.
 ```
 
-Watching for a member whose requests keep leading to removals:
+Watching for a member whose crawl requests keep leading to removals:
 
 ```
 $ owc sql "SELECT requested_by, count(DISTINCT flag_id) AS flags FROM removed_captures GROUP BY requested_by ORDER BY flags DESC LIMIT 3"
@@ -312,7 +312,7 @@ $ owc peers make-admin peer-a11c…90de
 peer-a11c…90de is now an admin of owc-main.
 ```
 
-*Guesses: `removed_captures` has one row per removed capture and request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote.*
+*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote.*
 
 ## 15. Running a relay
 

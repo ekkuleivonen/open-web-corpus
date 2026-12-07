@@ -14,10 +14,10 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 |---|---|
 | Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
 | Document | The text that came back: the response body after any compression is undone, and before any decoding of characters. Its fingerprint covers exactly those bytes. |
-| Note | A signed statement made later: a request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
+| Note | A signed statement made later: a crawl request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
 | Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV, and `unparsed` for any other text. Each row carries the version of the parser that made it. |
 
-A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the round it was made in, and the key of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
+A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the key of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
 
 **The capture record, version 1.** Each field has a fixed number, which is its key in the encoding. A field with no value is left out.
 
@@ -27,7 +27,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 | 1 | `url` | The address, in its normal form |
 | 2 | `requested_url` | The address as it was linked or named |
 | 3 | `observed_at` | When the request was sent: whole nanoseconds since 1970, UTC, by the fetching peer's clock |
-| 4 | `round` | The round it was fetched in, as the crawl names it |
+| 4 | `crawl` | The crawl it was fetched in |
 | 5 | `fetch_method` | How it was fetched: `http` |
 | 6 | `http_status` | The status, if an answer came |
 | 7 | `error` | `http_error`, `network_error`, `too_large`, `not_text` or `refused`, if it is not complete |
@@ -56,21 +56,21 @@ This matters at capture and not only for the tables: the fetching peer finds lin
 
 Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV, TSV and other text sent with the wrong media type are read as `unparsed`.
 
-**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is a complete capture of its own address, recorded with where it pointed. The round fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a "prove you are human" page is captured exactly as served.
+**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is a complete capture of its own address, recorded with where it pointed. The crawl fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a "prove you are human" page is captured exactly as served.
 
 **Time** comes from the observing peer's clock. A peer whose operating system reports an unsynchronized clock does not crawl.
 
 ## How it is kept
 
-**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every round, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same group of peers, as many as the network record asks for. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
+**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every crawl, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same group of peers, as many as the network record asks for. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
 
 Keeping a page's history together is what makes several things cheap: finding the latest version of a page, comparing it with the one before, and storing an unchanged page only once.
 
 **Rows.** The peer that fetches a page parses it there and then, to find its links. The rows that are stored are built by each holder from the text, with the same fixed parser, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. A holder builds rows once per distinct text, however many captures point to it. When the parser changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
 
-**An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. It is not built in S1, where each round captures a page once; it comes with part 13 in N1a. The record keeps the fingerprint, so adding it needs no change of format. *(Proposed)*
+**An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. It is not built in S1, where each crawl captures a page once; it comes with part 13 in N1a. The record keeps the fingerprint, so adding it needs no change of format. *(Proposed)*
 
-**Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a round ends. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
+**Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a crawl ends. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
 
 **Segments never change, except by removal.** A segment is named by the fingerprint of its capture ids in sequence order, so any copy is as good as any other, whatever its file bytes, and a query can use whichever holder answers. A removal by vote rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
 
@@ -84,7 +84,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 
 There are no private copies and no private data. Nothing is dropped to make room.
 
-**When the network is full, it stops.** Full means the reliable peers' storage, where the lasting copies live. Spare disk on laptops does not help. Some of it is always kept free for making new copies when a peer leaves. When the rest is used up, new rounds do not start and running rounds pause, keeping their unfinished work, until space returns. A member's status says which resource the network is short of, and anyone can see it in `peers`. That is the signal to bring in more members. This is a community effort, and a network grows by its members growing it. *(Decided: stop when full. Proposed: the rest.)*
+**When the network is full, it stops.** Full means the reliable peers' storage, where the lasting copies live. Spare disk on laptops does not help. Some of it is always kept free for making new copies when a peer leaves. When the rest is used up, new crawls do not start and running crawls pause, keeping their unfinished work, until space returns. A member's status says which resource the network is short of, and anyone can see it in `peers`. That is the signal to bring in more members. This is a community effort, and a network grows by its members growing it. *(Decided: stop when full. Proposed: the rest.)*
 
 ## Weaknesses accepted on purpose
 

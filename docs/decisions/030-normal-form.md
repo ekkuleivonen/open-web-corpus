@@ -3,12 +3,12 @@ id: 30
 title: "Every address has one normal form"
 status: decided
 topics: [crawling]
-summary: "Addresses are tidied by fixed rules before a round checks whether it has seen them. Case in the path, trailing slashes and www are left to the site's redirects."
+summary: "Addresses are tidied by fixed rules before a crawl checks whether it has seen them. Case in the path, trailing slashes and www are left to the site's redirects."
 ---
 
 # 30. Every address has one normal form
 
-Before a round checks whether it has seen an address, the address is put into its normal form, and the round fetches that, once. Patterns are matched against the normal form. `captures.url` holds it, and `captures.requested_url` keeps the address as it was linked, so a rule that turns out wrong shows in the data and can be fixed in a later version.
+Before a crawl checks whether it has seen an address, the address is put into its normal form, and the crawl fetches that, once. Patterns are matched against the normal form. `captures.url` holds it, and `captures.requested_url` keeps the address as it was linked, so a rule that turns out wrong shows in the data and can be fixed in a later version.
 
 **Always:**
 
@@ -26,6 +26,6 @@ Before a round checks whether it has seen an address, the address is put into it
 - Session ids are removed, under names that mean nothing else: `PHPSESSID`, `JSESSIONID` (also as `;jsessionid=…` in the path), names starting with `ASPSESSIONID`, `CFID` and `CFTOKEN`.
 - An empty query is removed.
 
-**Left as written:** upper and lower case in the path and query, which often name different pages; and a trailing slash and `www.`, which sites that treat them as the same nearly always redirect. The round follows the redirect, so the site gives the right spelling.
+**Left as written:** upper and lower case in the path and query, which often name different pages; and a trailing slash and `www.`, which sites that treat them as the same nearly always redirect. The crawl follows the redirect, so the site gives the right spelling.
 
-**Accepted for now:** a site that adds other session ids or tracking settings to every link makes new addresses without end. The page cap ends the round, and the lists grow once real crawls show which names to add.
+**Accepted for now:** a site that adds other session ids or tracking settings to every link makes new addresses without end. The page cap ends the crawl, and the lists grow once real crawls show which names to add.

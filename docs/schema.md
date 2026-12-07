@@ -61,7 +61,7 @@ One row per host name in the corpus.
 | `bytes` | integer | Size of the text kept |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links |
 
-`hosts` describes finished rounds. A crawl that is still running shows up in `requests`.
+`hosts` describes finished crawls. A crawl that is still running shows up in `crawl_requests`.
 
 ### `pages`
 
@@ -92,7 +92,7 @@ One row per fetch.
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
-| `redirect_url` | text | Where this response pointed, if it was a redirect. The round fetches that address as a capture of its own. |
+| `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
 | `is_complete` | boolean | True when the page came back whole and was read fully |
@@ -102,7 +102,7 @@ One row per fetch.
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type ([storage](architecture/storage.md)) |
 | `byte_length` | integer | Size of the text |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
-| `round` | text | The round the fetch was part of |
+| `crawl` | text | The crawl the fetch was part of |
 | `peer` | text | The key of the peer that made the fetch |
 
 ### `links`
@@ -226,20 +226,20 @@ One row per member.
 | `admitted_at` | timestamp | When an admin approved it |
 | `is_admin` | boolean | Whether it is an admin |
 
-### `requests`
+### `crawl_requests`
 
-One row per request. This is where the progress of a crawl is seen.
+One row per crawl request. This is where the progress of a crawl is seen.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `request_id` | text | The request's id |
+| `crawl_request_id` | text | The crawl request's id |
 | `pattern` | text | The address pattern asked for |
 | `site` | text | The site the pattern belongs to |
 | `limit` | integer | The most pages to capture, if one was set |
 | `from_url` | text | The starting page, if one was named |
 | `requested_by` | text | The key of the peer that asked |
 | `requested_at` | timestamp | When |
-| `round` | text | The round that serves it |
+| `crawl` | text | The crawl that serves it |
 | `state` | text | `waiting`, `crawling`, `paused` or `done` |
 | `captured` | integer | Pages captured so far |
 | `pending` | integer | Pages found and not yet fetched |
@@ -285,7 +285,7 @@ One row per peer, per claim, per change.
 
 ### `removed_captures`
 
-One row per removed capture and request that asked for it. Nothing else of a removed capture is kept.
+One row per removed capture and crawl request that asked for it. Nothing else of a removed capture is kept.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -293,7 +293,7 @@ One row per removed capture and request that asked for it. Nothing else of a rem
 | `url` | text | Its address |
 | `peer` | text | The peer that had fetched it |
 | `observed_at` | timestamp | When it had been fetched |
-| `requested_by` | text | A peer whose request it was fetched for |
+| `requested_by` | text | A peer whose crawl request it was fetched for |
 
 ## One function
 

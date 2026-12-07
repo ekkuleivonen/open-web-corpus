@@ -23,8 +23,8 @@ OWC does that work once, together. Pages become tables, and a network of ordinar
 ## What it would look like
 
 ```
-$ owc request '*.example.org/*'
-Requested: every page on every host of example.org.
+$ owc crawl '*.example.org/*'
+Crawl requested: every page on every host of example.org.
 
 $ owc sql "SELECT site, host, pages, last_observed_at FROM hosts ORDER BY pages DESC LIMIT 3"
 site              host                    pages  last_observed_at

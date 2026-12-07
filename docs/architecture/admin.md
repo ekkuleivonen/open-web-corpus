@@ -14,7 +14,7 @@ The admins publish a signed, numbered **network record**. It holds the network's
 
 - its name, and its **rules** in plain words, which the program does not read
 - its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser and whether bot blockers are got past
-- its **limits**: the rate per site for one peer, the rate per site for the whole network, and the most pages one round may capture
+- its **limits**: the rate per site for one peer, the rate per site for the whole network, and the most pages one crawl may capture
 - its **resource minimums and defaults**: for storage, bandwidth, cores, memory and time online, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - how many copies of the data are kept
 - its **claims** and **default principles** (see [flags](flags.md))

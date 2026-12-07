@@ -20,8 +20,8 @@ This is the only way content leaves a corpus. No list of forbidden content is bu
 When content is removed, every peer that holds it deletes the captures, their text and their rows. Text that a remaining unchanged capture still points to is kept until none does. A peer that was away checks for removals before it serves anything. *(Decided)*
 
 - **The flag is the trace.** It stays after the content is gone, and records what was flagged, under which claim, the votes, and for each removed capture who requested it, which peer fetched it and when. Flags and votes are tables, so anyone can inspect any of them.
-- **Removal flags are the blacklist.** A page or host removed by vote is never fetched again, and is skipped inside any later request for its site. Removing a single capture does not blacklist its page. *(Decided: the blacklist. Proposed: what each kind of flag covers.)*
-- **Admins watch for patterns.** From the flags, admins can see whether one member's requests keep leading to removals, and may remove that member. They count flags, not captures: a single flag on a whole host removes thousands of captures, and a broad request such as a whole hosting domain will be behind many removals without any ill intent. It is people acting on a query, with no mechanism built for it. *(Decided)*
+- **Removal flags are the blacklist.** A page or host removed by vote is never fetched again, and is skipped inside any later crawl of its site. Removing a single capture does not blacklist its page. *(Decided: the blacklist. Proposed: what each kind of flag covers.)*
+- **Admins watch for patterns.** From the flags, admins can see whether one member's crawl requests keep leading to removals, and may remove that member. They count flags, not captures: a single flag on a whole host removes thousands of captures, and a broad crawl request such as a whole hosting domain will be behind many removals without any ill intent. It is people acting on a query, with no mechanism built for it. *(Decided)*
 
 ## Weaknesses accepted on purpose
 

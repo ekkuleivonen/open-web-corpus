@@ -10,7 +10,7 @@ The design is split by area of work. Each file starts with a one-line summary an
 | [peers](peers.md) | What a peer is, the two kinds of peer, and what each one holds |
 | [admin](admin.md) | A network's configuration, its admins, and how peers join and are removed |
 | [networking](networking.md) | How peers connect, relays, and what others can see of you |
-| [crawling](crawling.md) | Requests, patterns, rounds, bookkeepers, leases, rate limits and quorum |
+| [crawling](crawling.md) | Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum |
 | [storage](storage.md) | Captures, text only, parts, segments, copies, repair, and running full |
 | [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
 | [flags](flags.md) | Claims, principles, flags, votes, removal and the blacklist |
@@ -34,19 +34,19 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 |---:|---|---|---|---|
 | 1 | Saved real responses ([`testdata/`](../../testdata/README.md)), and a [test server](../../testserver/README.md) that imitates slow, broken and hostile sites | [crawling](crawling.md) | Build | S1 |
 | 2 | Fetcher with rate limits, refusals and the text check | [crawling](crawling.md) | Build on an HTTP library | S1 |
-| 3 | Crawl of address patterns, in rounds, with limits | [crawling](crawling.md) | Build | S1 |
+| 3 | Crawls of address patterns, with limits | [crawling](crawling.md) | Build | S1 |
 | 4 | Store: segments of capture records and text (rows from S2) | [storage](storage.md) | Build on Parquet | S1 |
 | 5 | Peer key and signing | [peers](peers.md) | Build | S1 |
 | 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv`, any other text to `unparsed` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
-| 8 | Command line: SQL, requests, settings | [cli](cli.md) | Build | S2 |
+| 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
 | 9 | Connection between peers, and `owc relay` able to carry bulk data; the connection mode chosen by benchmark | [networking](networking.md) | Build on libp2p | N1a |
 | 10 | Network record, member list and membership passes | [admin](admin.md) | Build | N1a |
-| 11 | Request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
+| 11 | Crawl request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
 | 13 | Parts and segments, placement, copies in pieces, repair, storing unchanged pages once | [storage](storage.md) | Build | N1a |
 | 14 | Distributed queries: work at holders, merging at the asking peer, join filters; host summaries with `links_to` | [queries](queries.md) | Build on DataFusion | N1b |
-| 15 | Network tables: members, peers, requests | [queries](queries.md) | Build | N1a |
+| 15 | Network tables: members, peers, crawl requests | [queries](queries.md) | Build | N1a |
 | 16 | Resource announcement and limits; measuring time online, the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
 | 17 | Claims, published principles, flags, computed votes, removal | [flags](flags.md) | Build | N3 |
 | 18 | Installers and update notice | [cli](cli.md) | Build | N3 |
