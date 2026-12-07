@@ -25,7 +25,10 @@ fn keep_recording(dir: &Path) -> ! {
     loop {
         let record = CaptureRecord::new(
             &format!("http://crash.test/{capture}"),
-            capture as i64,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as i64,
             "r1",
         );
         let text = "<p>a page</p>".repeat((capture as usize * 37) % 1500);
