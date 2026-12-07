@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
 use owc_store::{CaptureRecord, Part, Store, header};
-use url::Url;
+use url::{Position, Url};
 
 use crate::file::{CrawlFile, State};
 use crate::links::{html_links, refresh_target, resolve};
@@ -59,6 +59,10 @@ struct Crawl<'a> {
     kept: u64,
 }
 
+fn page_of(address: &Url) -> String {
+    address[Position::AfterScheme..].to_owned()
+}
+
 fn nanoseconds(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos() as i64)
@@ -67,7 +71,7 @@ fn nanoseconds(time: SystemTime) -> i64 {
 impl Crawl<'_> {
     fn queue_link(&mut self, linked: Url, follows: Option<[u8; 32]>) {
         let address = normal_form(&linked);
-        if self.request.pattern.matches(&address) && self.seen.insert(address.to_string()) {
+        if self.request.pattern.matches(&address) && self.seen.insert(page_of(&address)) {
             self.queue.push_back(Queued {
                 address,
                 linked,
@@ -88,31 +92,33 @@ impl Crawl<'_> {
     }
 
     fn carry_on(&mut self, store: &Store, part: &Part, crawl_id: &str) -> io::Result<()> {
-        let stored: Vec<_> = if store.parts().contains(part) {
-            store
-                .captures(part)?
-                .into_iter()
-                .filter(|stored| stored.record.crawl == crawl_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for stored in &stored {
-            self.kept += 1;
-            self.seen.insert(stored.record.url.clone());
+        let start_page = page_of(&normal_form(&self.start));
+        let mut start_complete = None;
+        if store.parts().contains(part) {
+            store.each_record(part, |stored| {
+                if stored.record.crawl == crawl_id {
+                    self.kept += 1;
+                    let page = Url::parse(&stored.record.url).map_err(io::Error::other)?;
+                    let page = page_of(&page);
+                    if page == start_page {
+                        start_complete = Some(stored.record.error.is_none());
+                    }
+                    self.seen.insert(page);
+                }
+                Ok(())
+            })?;
+            store.each_capture(part, |stored| {
+                if stored.record.crawl == crawl_id {
+                    let found = found_on(&stored.record, stored.document.as_deref())?;
+                    self.queue_found(found, Some(stored.capture_id));
+                }
+                Ok(())
+            })?;
         }
-        for stored in &stored {
-            let found = found_on(&stored.record, stored.document.as_deref())?;
-            self.queue_found(found, Some(stored.capture_id));
-        }
-        let start_address = normal_form(&self.start);
-        let start_stored = stored
-            .iter()
-            .find(|stored| stored.record.url == start_address.as_str());
-        match start_stored {
-            Some(stored) if stored.record.error.is_none() => {}
-            Some(_) if self.request.pattern.has_wildcard() => self.queue_front_page(),
-            Some(_) => {}
+        match start_complete {
+            Some(true) => {}
+            Some(false) if self.request.pattern.has_wildcard() => self.queue_front_page(),
+            Some(false) => {}
             None => self.queue_start(),
         }
         Ok(())
@@ -124,12 +130,13 @@ impl Crawl<'_> {
         front.set_query(None);
         front.set_fragment(None);
         let address = normal_form(&front);
-        if address == normal_form(&self.start) || self.seen.contains(address.as_str()) {
+        let page = page_of(&address);
+        if page == page_of(&normal_form(&self.start)) || self.seen.contains(&page) {
             return;
         }
         let keep = self.request.pattern.matches(&address);
         if keep {
-            self.seen.insert(address.to_string());
+            self.seen.insert(page);
         }
         self.queue.push_front(Queued {
             address,
@@ -144,7 +151,7 @@ impl Crawl<'_> {
         let address = normal_form(&self.start);
         let keep = self.request.pattern.matches(&address);
         if keep {
-            self.seen.insert(address.to_string());
+            self.seen.insert(page_of(&address));
         }
         self.queue.push_front(Queued {
             address,
@@ -303,4 +310,41 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         ending,
         carried_on,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_fetched_once_whatever_its_scheme() {
+        let data = tempfile::tempdir().unwrap();
+        let mut store = Store::open(data.path()).unwrap();
+        let part = Part::whole_site("example.com");
+        let mut record = CaptureRecord::new("http://example.com/a", 1, "c");
+        record.format = Some(Format::Html.as_str().to_owned());
+        let links =
+            br#"<a href="https://example.com/a">a</a> <a href="https://example.com/b">b</a>"#;
+        store.record(&part, record, Some(links)).unwrap();
+        let request = CrawlRequest {
+            pattern: Pattern::parse("example.com/*").unwrap(),
+            from: None,
+            limit: 10,
+        };
+        let mut crawl = Crawl {
+            request: &request,
+            start: Url::parse("https://example.com/a").unwrap(),
+            seen: HashSet::new(),
+            queue: VecDeque::new(),
+            kept: 0,
+        };
+        crawl.carry_on(&store, &part, "c").unwrap();
+        crawl.queue_link(Url::parse("http://example.com/b").unwrap(), None);
+        let queued: Vec<&str> = crawl
+            .queue
+            .iter()
+            .map(|item| item.address.as_str())
+            .collect();
+        assert_eq!(queued, ["https://example.com/b"]);
+    }
 }

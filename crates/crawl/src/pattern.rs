@@ -1,6 +1,6 @@
 use std::fmt;
 
-use url::{Host, Url};
+use url::Url;
 
 use crate::normal::{consistent_percent, normal_form};
 
@@ -36,32 +36,27 @@ impl Pattern {
             Some(_) => return Err(bad("only http and https can be crawled")),
             None => ("https".to_owned(), trimmed),
         };
-        let (host_and_port, path) = match rest.find('/') {
-            Some(at) => (&rest[..at], &rest[at..]),
-            None => (rest, "/"),
+        let (any_subdomain, rest) = match rest.strip_prefix("*.") {
+            Some(rest) => (true, rest),
+            None => (false, rest),
         };
-        let (host, port) = match host_and_port.rsplit_once(':') {
-            Some((host, port)) if !host.starts_with('[') || host.ends_with(']') => (
-                host,
-                Some(
-                    port.parse::<u16>()
-                        .map_err(|_| bad("the port is not a number"))?,
-                ),
-            ),
-            _ => (host_and_port, None),
-        };
-        let host = host.to_ascii_lowercase();
-        let (any_subdomain, name) = match host.strip_prefix("*.") {
-            Some(name) => (true, name.to_owned()),
-            None => (false, host.clone()),
-        };
-        let name = name.trim_end_matches('.').to_owned();
-        if name.is_empty() || name.contains('*') || name.contains('/') {
+        if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) {
+            return Err(bad("it has no host"));
+        }
+        let address =
+            Url::parse(&format!("{scheme}://{rest}")).map_err(|_| bad("it is not an address"))?;
+        if !address.username().is_empty() || address.password().is_some() {
+            return Err(bad("a pattern cannot hold a user name or password"));
+        }
+        let name = address
+            .host_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_owned();
+        if name.is_empty() || name.contains('*') {
             return Err(bad("a host can only have * as its first label, written *."));
         }
-        let name = Host::parse(&name)
-            .map_err(|_| bad("its host is not a host name"))?
-            .to_string();
+        let port = address.port();
         let path_and_query = |address: &Url| {
             let query = address
                 .query()
@@ -69,10 +64,9 @@ impl Pattern {
                 .unwrap_or_default();
             format!("{}{query}", address.path())
         };
-        let address = Url::parse(&format!("https://{name}{path}"))
-            .map_err(|_| bad("its path is not part of an address"))?;
-        let text = if path.contains('*') {
-            format!("{name}{}", consistent_percent(&path_and_query(&address)))
+        let written_path = path_and_query(&address);
+        let text = if written_path.contains('*') {
+            format!("{name}{}", consistent_percent(&written_path))
         } else {
             format!("{name}{}", path_and_query(&normal_form(&address)))
         };
@@ -298,6 +292,7 @@ mod tests {
             "*.*.example.com/",
             "ftp://example.com/",
             "example.com:port/",
+            "user@example.com/*",
             "/*",
             "",
         ] {
