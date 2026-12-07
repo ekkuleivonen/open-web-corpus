@@ -16,12 +16,12 @@ impl Part {
     }
 
     pub(crate) fn dir(&self) -> PathBuf {
-        PathBuf::from(escape(&self.site)).join(format!("-{}", escape(&self.prefix)))
+        PathBuf::from(format!("-{}", escape(&self.site))).join(format!("-{}", escape(&self.prefix)))
     }
 
     pub(crate) fn from_dir(site: &str, prefix: &str) -> Option<Part> {
         Some(Part {
-            site: unescape(site)?,
+            site: unescape(site.strip_prefix('-')?)?,
             prefix: unescape(prefix.strip_prefix('-')?)?,
         })
     }
@@ -69,6 +69,9 @@ mod tests {
             ("2606:4700::1", ""),
             ("bbc.co.uk", "a/../../x"),
             ("EXAMPLE.com", "%41"),
+            ("..", ".."),
+            (".", ""),
+            ("", ""),
         ] {
             let part = Part {
                 site: site.to_owned(),
@@ -80,7 +83,7 @@ mod tests {
             assert!(
                 names
                     .iter()
-                    .all(|name| !name.contains('/') && *name != "..")
+                    .all(|name| name.starts_with('-') && !name.contains('/'))
             );
             assert_eq!(Part::from_dir(names[0], names[1]), Some(part));
         }

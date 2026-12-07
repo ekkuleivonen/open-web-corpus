@@ -9,7 +9,7 @@ fn part() -> Part {
 }
 
 fn part_dir(dir: &Path) -> PathBuf {
-    dir.join("parts/example.com/-")
+    dir.join("parts/-example.com/-")
 }
 
 fn files(dir: &Path, prefix: &str) -> Vec<PathBuf> {
@@ -135,6 +135,16 @@ fn a_stop_between_writing_a_segment_and_removing_its_open_file_keeps_each_captur
             "https://example.com/c"
         ]
     );
+    let records = store.records(&part()).unwrap();
+    let captures = store.captures(&part()).unwrap();
+    assert!(records.iter().all(|stored| stored.document.is_none()));
+    let ids = |stored: &[owc_store::Stored]| {
+        stored
+            .iter()
+            .map(|stored| (stored.sequence, stored.capture_id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&records), ids(&captures));
 }
 
 #[test]
@@ -259,6 +269,66 @@ fn a_stray_file_beside_the_parts_does_not_stop_the_store() {
     record_pages(&mut store, &[("/a", 2)]);
     drop(store);
     fs::write(dir.path().join("parts/.DS_Store"), b"x").unwrap();
-    fs::write(dir.path().join("parts/example.com/.DS_Store"), b"x").unwrap();
+    fs::write(dir.path().join("parts/-example.com/.DS_Store"), b"x").unwrap();
     assert_eq!(urls(&Store::open(dir.path()).unwrap()).len(), 1);
+}
+
+#[test]
+fn a_damaged_first_capture_in_a_carried_batch_stops_the_store_from_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/first", 3), ("/second", 3), ("/third", 3)]);
+    drop(store);
+    drop(Store::open(dir.path()).unwrap());
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let mut bytes = fs::read(&open).unwrap();
+    let at = bytes
+        .windows(10)
+        .position(|window| window == b"<p>/first<")
+        .unwrap();
+    bytes[at + 4] = b'F';
+    fs::write(&open, &bytes).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&open).unwrap(), bytes);
+}
+
+#[test]
+fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 2)]);
+    store.seal(&part()).unwrap();
+    record_pages(&mut store, &[("/b", 2)]);
+    store.seal(&part()).unwrap();
+    record_pages(&mut store, &[("/c", 2)]);
+    drop(store);
+    fs::remove_file(files(dir.path(), "segment-").pop().unwrap()).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(files(dir.path(), "open-").len(), 1);
+}
+
+#[test]
+fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 2)]);
+    let read_only = fs::Permissions::from_mode(0o500);
+    fs::set_permissions(part_dir(dir.path()), read_only).unwrap();
+    assert!(store.seal(&part()).is_err());
+    fs::set_permissions(part_dir(dir.path()), fs::Permissions::from_mode(0o700)).unwrap();
+    let record = CaptureRecord::new("https://example.com/b", 1, "r1");
+    assert!(store.record(&part(), record, None).is_err());
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/b", 2)]);
+    assert_eq!(urls(&store).len(), 2);
+}
+
+#[test]
+fn a_store_opens_at_a_bare_relative_path() {
+    let name = format!("store-at-a-relative-path-{}", std::process::id());
+    let opened = Store::open(Path::new(&name)).map(|_| ());
+    fs::remove_dir_all(&name).ok();
+    opened.unwrap();
 }

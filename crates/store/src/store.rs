@@ -67,6 +67,9 @@ fn check_row(
         return Err(format!("{at} does not match its capture id"));
     }
     let record = CaptureRecord::decode(&row.record).ok_or(format!("{at} cannot be read"))?;
+    if record.encode() != row.record {
+        return Err(format!("{at} is not in its one encoding"));
+    }
     if record.version != 1 {
         return Err(format!(
             "{at} is version {}, which this program cannot read",
@@ -206,46 +209,64 @@ impl Store {
         let mut sealed_ids: Option<HashMap<u64, [u8; 32]>> = None;
         let mut kept: Vec<Row> = Vec::new();
         let leftovers = open_files_in(&dir)?;
+        let mut damaged: Option<String> = None;
         for path in &leftovers {
             let contents = read_open_file(path)?;
             if let Ending::Damaged(what) = &contents.ending {
                 return Err(corrupt(format!("{}: {what}", path.display())));
             }
-            let nothing_after_last = contents.ending == Ending::Whole;
-            let last_batch = contents.batches.len().saturating_sub(1);
-            'batches: for (batch_index, batch) in contents.batches.iter().enumerate() {
-                for row in batch {
-                    let expected = sealed_through + kept.len() as u64 + 1;
-                    if row.sequence < expected {
-                        let known = if row.sequence <= sealed_through {
-                            let ids = match &mut sealed_ids {
-                                Some(ids) => ids,
-                                None => {
-                                    sealed_ids.insert(Store::checked_sealed_ids(part, &segments)?)
-                                }
-                            };
-                            ids.get(&row.sequence).copied()
-                        } else {
-                            kept.get((row.sequence - sealed_through - 1) as usize)
-                                .map(|kept| kept.capture_id)
-                        };
-                        if known != Some(row.capture_id) {
-                            return Err(corrupt(format!(
-                                "{part} has two different captures {}",
-                                row.sequence
-                            )));
-                        }
-                    } else if check_row(row, part, expected, true).is_ok() {
-                        kept.push(row.clone());
-                    } else if batch_index == last_batch && nothing_after_last {
-                        break 'batches;
-                    } else {
+            let final_batch = contents.batches.len().saturating_sub(1);
+            let nothing_after_final = contents.ending == Ending::Whole;
+            let rows = contents
+                .batches
+                .iter()
+                .enumerate()
+                .flat_map(|(index, batch)| batch.iter().map(move |row| (index, row)));
+            for (batch_index, row) in rows {
+                if check_row(row, part, row.sequence, true).is_err() {
+                    if batch_index != final_batch || !nothing_after_final {
                         return Err(corrupt(format!(
-                            "{} has a damaged capture {} with more written after it",
+                            "{} has a damaged capture {} that is not the last thing written",
                             path.display(),
                             row.sequence
                         )));
                     }
+                    damaged.get_or_insert_with(|| {
+                        format!("{} capture {}", path.display(), row.sequence)
+                    });
+                    continue;
+                }
+                let expected = sealed_through + kept.len() as u64 + 1;
+                if row.sequence < expected {
+                    let known = if row.sequence <= sealed_through {
+                        let ids = match &mut sealed_ids {
+                            Some(ids) => ids,
+                            None => sealed_ids.insert(Store::checked_sealed_ids(part, &segments)?),
+                        };
+                        ids.get(&row.sequence).copied()
+                    } else {
+                        kept.get((row.sequence - sealed_through - 1) as usize)
+                            .map(|kept| kept.capture_id)
+                    };
+                    if known != Some(row.capture_id) {
+                        return Err(corrupt(format!(
+                            "{part} has two different captures {}",
+                            row.sequence
+                        )));
+                    }
+                } else if row.sequence > expected {
+                    return Err(corrupt(format!(
+                        "{part} jumps from capture {} to capture {}",
+                        expected - 1,
+                        row.sequence
+                    )));
+                } else if let Some(at) = &damaged {
+                    return Err(corrupt(format!(
+                        "{at} is damaged, and capture {} was written after it",
+                        row.sequence
+                    )));
+                } else {
+                    kept.push(row.clone());
                 }
             }
         }
@@ -544,6 +565,10 @@ mod tests {
         unknown_version.capture_id = sha256(&encoded);
         unknown_version.record = encoded;
         unknown_version.signature = signature;
+        let mut padded = good.clone();
+        padded.record.push(0);
+        padded.capture_id = sha256(&padded.record);
+        padded.signature = key.sign(&signed_message(&padded.record));
         let mut wrong_part = good.clone();
         wrong_part.part = "example.org/".to_owned();
         for (name, row, sequence) in [
@@ -554,6 +579,7 @@ mod tests {
             ("lost document", &lost_document, 1),
             ("empty document where none was kept", &empty_for_absent, 1),
             ("unknown version", &unknown_version, 1),
+            ("extra bytes, signed", &padded, 1),
             ("wrong part", &wrong_part, 1),
             ("wrong place", &good, 2),
         ] {

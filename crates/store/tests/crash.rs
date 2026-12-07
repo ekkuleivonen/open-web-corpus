@@ -109,7 +109,7 @@ fn kill_at_random_moments(dir: &Path) {
             );
         }
     }
-    let segments = std::fs::read_dir(dir.join("parts/crash.test/-"))
+    let segments = std::fs::read_dir(dir.join("parts/-crash.test/-"))
         .unwrap()
         .filter(|entry| {
             entry
