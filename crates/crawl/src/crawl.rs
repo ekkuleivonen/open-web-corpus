@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
 use owc_store::{CaptureRecord, Part, Store, header};
-use url::{Position, Url};
+use url::Url;
 
 use crate::file::{CrawlFile, State};
 use crate::links::{html_links, refresh_target, resolve};
@@ -59,8 +59,15 @@ struct Crawl<'a> {
     kept: u64,
 }
 
-fn page_of(address: &Url) -> String {
-    address[Position::AfterScheme..].to_owned()
+fn other_scheme(address: &Url) -> Option<Url> {
+    let mut other = address.clone();
+    let scheme = if address.scheme() == "http" {
+        "https"
+    } else {
+        "http"
+    };
+    other.set_scheme(scheme).ok()?;
+    Some(other)
 }
 
 fn nanoseconds(time: SystemTime) -> i64 {
@@ -69,9 +76,28 @@ fn nanoseconds(time: SystemTime) -> i64 {
 }
 
 impl Crawl<'_> {
-    fn queue_link(&mut self, linked: Url, follows: Option<[u8; 32]>) {
+    fn known(&self, address: &Url) -> bool {
+        self.seen.contains(address.as_str())
+            || other_scheme(address).is_some_and(|other| self.seen.contains(other.as_str()))
+    }
+
+    fn queue_link(&mut self, linked: Url) {
         let address = normal_form(&linked);
-        if self.request.pattern.matches(&address) && self.seen.insert(page_of(&address)) {
+        if !self.known(&address) {
+            self.queue(address, linked, None);
+        }
+    }
+
+    fn queue_jump(&mut self, target: Url, follows: Option<[u8; 32]>) {
+        let address = normal_form(&target);
+        if !self.seen.contains(address.as_str()) {
+            self.queue(address, target, follows);
+        }
+    }
+
+    fn queue(&mut self, address: Url, linked: Url, follows: Option<[u8; 32]>) {
+        if self.request.pattern.matches(&address) {
+            self.seen.insert(address.to_string());
             self.queue.push_back(Queued {
                 address,
                 linked,
@@ -84,26 +110,24 @@ impl Crawl<'_> {
 
     fn queue_found(&mut self, found: Found, capture_id: Option<[u8; 32]>) {
         for link in found.links {
-            self.queue_link(link, None);
+            self.queue_link(link);
         }
         for target in found.jumps {
-            self.queue_link(target, capture_id);
+            self.queue_jump(target, capture_id);
         }
     }
 
     fn carry_on(&mut self, store: &Store, part: &Part, crawl_id: &str) -> io::Result<()> {
-        let start_page = page_of(&normal_form(&self.start));
+        let start_address = normal_form(&self.start);
         let mut start_complete = None;
         if store.parts().contains(part) {
             store.each_record(part, |stored| {
                 if stored.record.crawl == crawl_id {
                     self.kept += 1;
-                    let page = Url::parse(&stored.record.url).map_err(io::Error::other)?;
-                    let page = page_of(&page);
-                    if page == start_page {
+                    if stored.record.url == start_address.as_str() {
                         start_complete = Some(stored.record.error.is_none());
                     }
-                    self.seen.insert(page);
+                    self.seen.insert(stored.record.url);
                 }
                 Ok(())
             })?;
@@ -130,13 +154,12 @@ impl Crawl<'_> {
         front.set_query(None);
         front.set_fragment(None);
         let address = normal_form(&front);
-        let page = page_of(&address);
-        if page == page_of(&normal_form(&self.start)) || self.seen.contains(&page) {
+        if address == normal_form(&self.start) || self.known(&address) {
             return;
         }
         let keep = self.request.pattern.matches(&address);
         if keep {
-            self.seen.insert(page);
+            self.seen.insert(address.to_string());
         }
         self.queue.push_front(Queued {
             address,
@@ -151,7 +174,7 @@ impl Crawl<'_> {
         let address = normal_form(&self.start);
         let keep = self.request.pattern.matches(&address);
         if keep {
-            self.seen.insert(page_of(&address));
+            self.seen.insert(address.to_string());
         }
         self.queue.push_front(Queued {
             address,
@@ -317,15 +340,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_is_fetched_once_whatever_its_scheme() {
+    fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
         let data = tempfile::tempdir().unwrap();
         let mut store = Store::open(data.path()).unwrap();
         let part = Part::whole_site("example.com");
-        let mut record = CaptureRecord::new("http://example.com/a", 1, "c");
-        record.format = Some(Format::Html.as_str().to_owned());
+        let mut page = CaptureRecord::new("http://example.com/a", 1, "c");
+        page.format = Some(Format::Html.as_str().to_owned());
         let links =
             br#"<a href="https://example.com/a">a</a> <a href="https://example.com/b">b</a>"#;
-        store.record(&part, record, Some(links)).unwrap();
+        store.record(&part, page, Some(links)).unwrap();
+        let mut upgrade = CaptureRecord::new("http://example.com/c", 2, "c");
+        upgrade.redirect_url = Some("https://example.com/c".to_owned());
+        store.record(&part, upgrade, None).unwrap();
         let request = CrawlRequest {
             pattern: Pattern::parse("example.com/*").unwrap(),
             from: None,
@@ -333,18 +359,19 @@ mod tests {
         };
         let mut crawl = Crawl {
             request: &request,
-            start: Url::parse("https://example.com/a").unwrap(),
+            start: Url::parse("http://example.com/a").unwrap(),
             seen: HashSet::new(),
             queue: VecDeque::new(),
             kept: 0,
         };
         crawl.carry_on(&store, &part, "c").unwrap();
-        crawl.queue_link(Url::parse("http://example.com/b").unwrap(), None);
+        crawl.queue_link(Url::parse("http://example.com/b").unwrap());
+        crawl.queue_jump(Url::parse("http://example.com/c").unwrap(), None);
         let queued: Vec<&str> = crawl
             .queue
             .iter()
             .map(|item| item.address.as_str())
             .collect();
-        assert_eq!(queued, ["https://example.com/b"]);
+        assert_eq!(queued, ["https://example.com/b", "https://example.com/c"]);
     }
 }
