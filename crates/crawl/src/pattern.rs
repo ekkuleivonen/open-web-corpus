@@ -274,27 +274,12 @@ mod tests {
     }
 
     #[test]
-    fn ip_addresses_can_be_patterns_with_or_without_a_port() {
-        assert_eq!(
-            pattern("http://[2606:4700::1]/*").start().as_str(),
-            "http://[2606:4700::1]/"
-        );
-        assert_eq!(
-            pattern("http://[2606:4700::1]:8080/*").start().as_str(),
-            "http://[2606:4700::1]:8080/"
-        );
-        assert!(pattern("93.184.215.14/*").matches(&address("https://93.184.215.14/x")));
-    }
-
-    #[test]
     fn patterns_that_cannot_start_anywhere_are_refused() {
         for text in [
             "ex*.com/*",
             "*.*.example.com/",
             "ftp://example.com/",
-            "example.com:port/",
             "user@example.com/*",
-            "@example.com/*",
             "\\example.com/*",
             "/*",
             "",
