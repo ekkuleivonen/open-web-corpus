@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Requests, patterns, rounds, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32]
 ---
 
 # Crawling
@@ -31,6 +31,14 @@ The site is worked out from the pattern. `--from` names a page to start from. `-
 - A starting page that does not match the pattern is fetched only to find links. It is not kept.
 
 From there the round follows only links that match the pattern and captures each page once. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The round ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A request whose scope is already covered by a running round joins that round, and the round records every request it serves. *(Decided: crawl by links, each page once per round, no intervals, patterns and limits. Proposed: the rest.)*
+
+**One spelling per address.** The same page can be written many ways: `https://EXAMPLE.com:443/shoes?utm_source=mail#reviews` and `https://example.com/shoes` are one page. So every address is put into its **normal form** before the round checks whether it has seen it, and the round fetches the normal form, once. Patterns are matched against it too. *(Decided)*
+
+- Always: the scheme and host name are lowercased, the default port and the `#fragment` are removed, `.` and `..` are resolved, percent-encoding is made consistent, and an empty path becomes `/`.
+- Also: query settings are sorted by name, keeping the order of settings with the same name; tracking settings (`utm_…`, `gclid`, `fbclid`, `msclkid`, `mc_eid`, `mc_cid`) and session ids (`PHPSESSID`, `JSESSIONID`, `ASPSESSIONID…`, `CFID`, `CFTOKEN`) are removed; and an empty query is removed.
+- Left as written: upper and lower case in the path and query, which often name different pages, such as `/wiki/Red_Dwarf` and `/wiki/Red_dwarf`. A trailing slash and `www.` are left too: a site that treats them as the same nearly always redirects, and the round follows the redirect.
+
+The address as it was linked is kept beside the normal form, so a wrong rule shows in the data. A site that adds other session ids to every link makes new addresses without end, and the page cap ends that round.
 
 **Many sites at once.** Rounds for different sites run in parallel. How much capacity each gets depends on how many members requested it and on the rate limits, since a site can never be crawled faster than its limit however much capacity is free. *(Decided)*
 
@@ -62,9 +70,15 @@ The numbers in the network record are ceilings. Below them, the network finds ea
 - **A jump in the site's response time**, seen across peers, means the site as a whole is near its limit. The bookkeepers slow the whole network down for that site.
 - **"Too many requests" answers to one peer** mean that peer has reached what the site allows a single visitor. That peer slows down, and the others carry on.
 
+Until a network record sets them, the program uses its own ceilings: 1 request a second per peer per site, one at a time, at most 10 MiB of document, 10 seconds to connect and 30 seconds for the whole response. *(Decided)*
+
+Below its ceiling, a peer slows down for a site by itself. A "too many requests" answer, a server error, a failed connection or name lookup, or an answer more than three times slower than the site's recent ones doubles the peer's wait before its next request to that site, up to 15 minutes, and a `Retry-After` header is honoured up to the same limit. Each answer after that brings the wait a tenth of the way back to the ceiling. *(Decided)*
+
 No setting turns the limits off. Separate networks do not know about each other, so their loads add up, and we say so.
 
-**What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [flags](flags.md)).
+**What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, including a user name or password written in an address, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [flags](flags.md)).
+
+**How the program introduces itself.** Every request sends `User-Agent: OWCBot/<version> (https://github.com/ekkuleivonen/open-web-corpus)`, in the form the Wikimedia User-Agent Policy asks for, and `Accept-Encoding: gzip`. It never pretends to be a browser. *(Decided)*
 
 **What a network decides.** Whether robots.txt is honoured. The main network will not honour it: the public web is whatever a person can see without logging in or paying, and what a person may open in a browser, their code may open too. *(Decided)*
 

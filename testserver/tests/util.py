@@ -31,6 +31,7 @@ class Running:
         asyncio.run_coroutine_threadsafe(self.app.stop(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5)
+        self.loop.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
 

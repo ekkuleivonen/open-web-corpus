@@ -10,7 +10,7 @@ What a member can ask, and how the answer is worked out across the peers that ho
 
 ## The tables
 
-The [schema](../schema.md) lists every table and column. In short: *(Decided: any read-only SQL, and these seven corpus tables.)*
+The [schema](../schema.md) lists every table and column. In short: *(Decided: any read-only SQL, and these eight corpus tables.)*
 
 | Table | One row per |
 |---|---|
@@ -21,9 +21,10 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `dom` | Node of an HTML or XML page |
 | `json` | Value in a JSON response |
 | `csv` | Record in a CSV or TSV response |
+| `unparsed` | Kept capture that no parser reads, with its text |
 | `peers`, `members`, `requests`, `flags`, `votes`, `principles`, `removed_captures` | The network's own state |
 
-`links`, `dom`, `json` and `csv` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
+`links`, `dom`, `json`, `csv` and `unparsed` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
 Deciding by fixed rules that a response is not the real page, such as a "prove you are human" page, so that `is_complete` can say so, is open.
 

@@ -17,7 +17,7 @@ The design is in the repository:
 
 The program is in Rust, one Cargo workspace:
 
-- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1, empty until they are built.
+- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1. The fetcher is built; the others are empty until they are.
 - `make test` runs every test, Rust and Python. `make lint` checks formatting and runs clippy.
 
 The test tooling is next to it:
@@ -42,3 +42,4 @@ The plan is on GitHub:
 - **Topics tie things together.** The architecture files, the decisions, and the labels on issues and discussions use the same topic names.
 - **Plain words.** Write for someone meeting the project for the first time.
 - **No comments in code.** Do not write comments or docstrings anywhere: not in code, tests, the Makefile or configuration files. A comment is often a way to put off work: a note about a limit, a shortcut or something to fix later. Do the work instead. Comments also go stale when the code changes and they do not. And if code needs a comment to be understood, either the code is hard to read, so rename, split or simplify it until it reads on its own, or the documentation is missing, so put it in the documents. The one exception is a docstring the program itself uses, such as the text a library turns into help or API documentation.
+- **Every test must be able to catch a bug.** A test earns its place only if it would fail on a mistake no other test catches. Before writing one, name that mistake; if you cannot, do not write the test. In particular, do not write tests that repeat a constant or a setting back to itself, test a library instead of our own code, check what another test already checks (keep the fastest test that catches the mistake), or describe how something behaves without being able to fail when it breaks. For a test that guards something important, such as a safety check or a limit, break the code on purpose and watch the test fail. When you change a file's tests, remove any that no longer pass this rule.

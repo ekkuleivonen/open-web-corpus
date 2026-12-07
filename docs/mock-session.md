@@ -70,7 +70,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 
 ```
 $ owc sql "SHOW TABLES"
-hosts  pages  captures  links  dom  json  csv
+hosts  pages  captures  links  dom  json  csv  unparsed
 peers  members  requests  flags  principles  votes  removed_captures
 
 $ owc sql "DESCRIBE dom"
@@ -90,7 +90,7 @@ text_direct        text     this node's own text
 text               text     the text of everything inside it
 ```
 
-*Guesses: `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest complete version of each page.*
+*Guesses: `dom`, `links`, `json`, `csv` and `unparsed` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest complete version of each page.*
 
 ## 5. A real question
 

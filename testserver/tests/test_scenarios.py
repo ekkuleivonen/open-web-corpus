@@ -126,6 +126,8 @@ class Formats(unittest.TestCase):
         reply = fetch("formats.test", "/paper.pdf")
         self.assertEqual(reply.header("content-type"), "application/pdf")
         self.assertTrue(reply.body.startswith(b"%PDF-1.4"))
+        self.assertIn(b"/FlateDecode", reply.body)
+        self.assertTrue(any(byte < 0x09 for byte in reply.body))
 
 
 class Status(unittest.TestCase):
@@ -322,6 +324,9 @@ class Size(unittest.TestCase):
         self.assertTrue(lie.body.startswith(b"<!doctype html>"))
         with self.assertRaises(gzip.BadGzipFile):
             gzip.decompress(lie.body)
+        empty = fetch("size.test", "/gzip-empty")
+        self.assertEqual((empty.status, empty.header("content-encoding"), empty.body), (301, "gzip", b""))
+        self.assertEqual(empty.header("location"), "/gzip")
 
     def test_wrong_lengths(self):
         more = fetch("size.test", "/wrong-length/more")
