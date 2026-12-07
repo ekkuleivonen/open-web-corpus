@@ -1,5 +1,6 @@
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -46,6 +47,7 @@ pub struct Fetcher<L = SystemLookup, C = PublicOnly> {
     check: C,
     limits: Limits,
     sites: Sites,
+    tls: Option<rustls::ClientConfig>,
 }
 
 impl Fetcher {
@@ -78,6 +80,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             check,
             limits,
             sites: Sites::new(pace),
+            tls: trusted_tls(),
         }
     }
 
@@ -191,6 +194,9 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             .pool_max_idle_per_host(0)
             .connect_timeout(self.limits.connect)
             .timeout(self.limits.response);
+        if let Some(tls) = &self.tls {
+            builder = builder.tls_backend_preconfigured(tls.clone());
+        }
         if let Some(Host::Domain(name)) = url.host() {
             builder = builder.resolve_to_addrs(name, addresses);
         }
@@ -222,6 +228,19 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         }
         Ok(Some(document))
     }
+}
+
+fn trusted_tls() -> Option<rustls::ClientConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).ok()?;
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Some(tls)
 }
 
 fn outcome(capture: &Capture, answered_after: Option<Duration>) -> Outcome {
