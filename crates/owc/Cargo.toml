@@ -11,3 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+owc-crawl = { version = "0.1.0", path = "../crawl" }
+owc-fetcher = { version = "0.1.0", path = "../fetcher" }
+owc-store = { version = "0.1.0", path = "../store" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+url = "2.5.9"
