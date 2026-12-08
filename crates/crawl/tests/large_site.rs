@@ -16,7 +16,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let server = TestServer::start().await;
     let data = tempfile::tempdir().unwrap();
     let fetcher = Fetcher::with(
-        TestLookup,
+        TestLookup::new(),
         OnlyThis(SocketAddr::new(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             server.main,

@@ -25,7 +25,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 
 Implementation language: Rust, because the main candidate components are Rust libraries and it produces a single program. The code is one Cargo workspace, with one crate per part in `crates/`. *(Decided)*
 
-Test tooling does not have to match. The test server is written in Python with the standard library only, because it is quicker to change and shares no code with the fetcher it tests. *(Decided)*
+Test tooling does not have to match. The test server and the test world are written in Python with the standard library only, because Python is quicker to change and they share no code with the program they test. *(Decided)*
 
 ## Left out on purpose
 

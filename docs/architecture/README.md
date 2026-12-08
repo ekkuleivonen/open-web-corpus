@@ -1,6 +1,6 @@
 # Open Web Corpus: Architecture
 
-*Status: design stage. Nothing here is built yet. Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
+*Status: design stage. Most of what is described here is not built yet. Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
 
 The design is split by area of work. Each file starts with a one-line summary and the decisions it rests on, so you can open only the areas your task touches.
 
@@ -32,7 +32,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 
 | # | Part | Topic | Reuse or build | First needed |
 |---:|---|---|---|---|
-| 1 | Saved real responses ([`testdata/`](../../testdata/README.md)), and a [test server](../../testserver/README.md) that imitates slow, broken and hostile sites | [crawling](crawling.md) | Build | S1 |
+| 1 | Saved real responses ([`testdata/`](../../testdata/README.md)), a [test server](../../testserver/README.md) that imitates slow, broken and hostile sites, and a [test world](../../testworld/README.md) that puts it on a fake internet with peers behind a home router | [crawling](crawling.md) | Build | S1 |
 | 2 | Fetcher with rate limits, refusals and the text check | [crawling](crawling.md) | Build on an HTTP library | S1 |
 | 3 | Crawls of address patterns, with limits | [crawling](crawling.md) | Build | S1 |
 | 4 | Store: segments of capture records and text (rows from S2) | [storage](storage.md) | Build on Parquet | S1 |

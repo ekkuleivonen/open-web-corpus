@@ -1,6 +1,6 @@
 # Test server
 
-A web server that behaves like the sites a crawler meets: large, slow, broken, hostile, and sometimes simply wrong. The fetcher and the crawl are tested against it. It also replays the real responses saved under [`testdata/`](../testdata/README.md).
+A web server that behaves like the sites a crawler meets: large, slow, broken, hostile, and sometimes simply wrong. The fetcher and the crawl are tested against it, and the [test world](../testworld/README.md) puts it on a fake internet for the real `owc` to crawl. It also replays the real responses saved under [`testdata/`](../testdata/README.md).
 
 It is written in Python with the standard library only, so there is nothing to install. It was written for Python 3.9 or newer.
 

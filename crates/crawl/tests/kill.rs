@@ -25,7 +25,7 @@ fn keep_crawling(data: &Path, port: u16) {
             .any(|file| file.state == State::Running);
         println!("{}", if resuming { "carrying on" } else { "starting" });
         let fetcher = Fetcher::with(
-            TestLookup,
+            TestLookup::new(),
             OnlyThis(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)),
             Limits::default(),
             Pace {

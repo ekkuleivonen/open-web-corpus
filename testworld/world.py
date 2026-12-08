@@ -1,0 +1,362 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import ipaddress
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parent.parent
+FOLDER = ROOT / "target" / "test-world"
+IMAGE = "owc-world"
+TARGET_VOLUME = "owc-world-target"
+CARGO_VOLUME = "owc-world-cargo"
+CANARY_PORT = 8082
+CONTROL = "http://127.0.0.1:8081"
+ROUTER = "router-1"
+ROUTER_NAME = "home-router.test"
+FETCH = ["python3", "/opt/fetch.py"]
+READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
+
+
+class Missing(Exception):
+    pass
+
+
+class CommandFailed(Exception):
+    def __init__(self, command, output):
+        super().__init__(f"this command failed: {shlex.join(command)}\n{output or ''}".rstrip())
+        self.output = output or ""
+
+
+def say(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def run(*command, input=None, shown=False, cwd=None):
+    command = [str(word) for word in command]
+    say("$ " + shlex.join(command))
+    if shown:
+        done = subprocess.run(command, cwd=cwd)
+    else:
+        done = subprocess.run(command, cwd=cwd, input=input, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if done.returncode != 0:
+        raise CommandFailed(command, done.stdout)
+    return done.stdout
+
+
+def check_docker():
+    if not shutil.which("docker"):
+        raise Missing("Docker is not installed. The test world needs Docker with Compose: https://docs.docker.com/get-docker/")
+    try:
+        run("docker", "info")
+    except CommandFailed as failed:
+        if "permission denied" in failed.output.lower():
+            raise Missing("This user may not use Docker. On Linux, add the user to the docker group and log in again.")
+        raise Missing("Docker is installed but not running. Start it and try again.")
+    try:
+        run("docker", "compose", "version")
+    except CommandFailed:
+        raise Missing("Docker is here, but Compose is not. Install the Docker Compose plugin.")
+
+
+def build_image():
+    say("Building the image for the test server, the routers and the peers. The first time takes a minute or two.")
+    run("docker", "build", "--quiet", "--tag", IMAGE, ROOT / "testworld" / "image")
+
+
+def build_owc():
+    how = os.environ.get("BUILD") or ("host" if platform.system() == "Linux" else "container")
+    if how == "host":
+        if not shutil.which("cargo"):
+            raise Missing("cargo is not installed, so owc cannot be built on this machine. Install Rust, or build in a container: BUILD=container")
+        run("cargo", "build", "--bin", "owc", shown=True, cwd=ROOT)
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve()
+    elif how == "container":
+        version = re.search(r'channel\s*=\s*"([^"]+)"', (ROOT / "rust-toolchain.toml").read_text()).group(1)
+        say("Building owc for Linux in a container. The first time takes a few minutes.")
+        run("docker", "run", "--rm", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{CARGO_VOLUME}:/usr/local/cargo/registry",
+            "--volume", f"{TARGET_VOLUME}:/target", "--env", "CARGO_TARGET_DIR=/target", "--env", f"RUSTUP_TOOLCHAIN={version}",
+            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", "--locked", "--bin", "owc", shown=True)
+        target = TARGET_VOLUME
+    else:
+        raise Missing(f"BUILD is {how!r}. It can be host or container.")
+    try:
+        run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", IMAGE, "owc", "--version")
+    except CommandFailed as failed:
+        raise Missing(f"The owc built here does not run in the peers' image:\n{failed.output}\nBuild it in a container instead: BUILD=container")
+    return str(target)
+
+
+prepared_target = None
+
+
+def prepare():
+    global prepared_target
+    if prepared_target is None:
+        check_docker()
+        build_image()
+        prepared_target = build_owc()
+    return prepared_target
+
+
+def checked(name):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+        raise Missing(f"A world's name is small letters, digits and hyphens. {name!r} is not.")
+    return name
+
+
+def internet(number):
+    return f"30.77.{number}"
+
+
+def home(number):
+    return f"192.168.{number + 1}"
+
+
+def free_number():
+    networks = run("docker", "network", "ls", "--quiet").split()
+    listed = run("docker", "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *networks)
+    taken = [ipaddress.ip_network(text) for text in listed.split()]
+    for number in range(100):
+        wanted = [ipaddress.ip_network(f"{prefix}.0/24") for prefix in (internet(number), home(number))]
+        if not any(one.version == 4 and one.overlaps(other) for one in taken for other in wanted):
+            return number
+    raise Missing("Docker has no address range left for another world. Take one down: make world-down WORLD=<name>")
+
+
+class World:
+    def __init__(self, peers=1):
+        self.peers = [f"laptop-{number}" for number in range(1, peers + 1)]
+        self.name = None
+        self.number = None
+
+    @classmethod
+    def named(cls, name):
+        world = cls()
+        world.name = checked(name)
+        if (world.folder / "world.json").exists():
+            saved = json.loads((world.folder / "world.json").read_text())
+            world.number, world.peers = saved["number"], saved["peers"]
+        return world
+
+    def must_be_up(self):
+        if self.number is None:
+            raise Missing(f"No world named {self.name} is up. Start one: make world-up{self.setting}")
+        return self
+
+    @property
+    def setting(self):
+        return "" if self.name == "default" else f" WORLD={self.name}"
+
+    @property
+    def project(self):
+        return f"owc-world-{self.name}"
+
+    @property
+    def folder(self):
+        return FOLDER / self.name
+
+    @property
+    def server_address(self):
+        return f"{internet(self.number)}.10"
+
+    @property
+    def router_outside(self):
+        return f"{internet(self.number)}.20"
+
+    @property
+    def router_address(self):
+        return f"{home(self.number)}.1"
+
+    def peer_address(self, peer):
+        return f"{home(self.number)}.{11 + self.peers.index(peer)}"
+
+    def container(self, service):
+        return f"{self.project}-{service}"
+
+    def compose(self, target):
+        closed = lambda prefix: {"driver": "macvlan", "internal": True,
+                                 "ipam": {"config": [{"subnet": f"{prefix}.0/24", "gateway": f"{prefix}.254"}]}}
+        services = {
+            "server": {
+                "working_dir": "/repo",
+                "volumes": [f"{ROOT}:/repo:ro"],
+                "command": ["python3", "-m", "testserver", "--bind", "0.0.0.0", "--port", "80", "--control-port", "8081",
+                            "--canary-port", str(CANARY_PORT), "--no-replay", "--log", "/tmp/requests.jsonl"],
+                "healthcheck": {**READY, "test": ["CMD", *FETCH, CONTROL + "/"]},
+                "networks": {"internet": {"ipv4_address": self.server_address}},
+            },
+            ROUTER: {
+                "cap_add": ["NET_ADMIN"],
+                "sysctls": {"net.ipv4.ip_forward": "1"},
+                "command": ["/opt/router.sh", internet(self.number) + ".", self.router_address, "80"],
+                "healthcheck": READY,
+                "networks": {"internet": {"ipv4_address": self.router_outside}, "home": {"ipv4_address": self.router_address}},
+            },
+        }
+        for peer in self.peers:
+            services[peer] = {
+                "volumes": [f"{target}:/target:ro"],
+                "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
+                "healthcheck": READY,
+                "networks": {"home": {"ipv4_address": self.peer_address(peer)}},
+            }
+        for service, settings in services.items():
+            settings.update(image=IMAGE, container_name=self.container(service))
+        described = {"name": self.project, "services": services,
+                     "networks": {"internet": closed(internet(self.number)), "home": closed(home(self.number))}}
+        if target == TARGET_VOLUME:
+            described["volumes"] = {TARGET_VOLUME: {"external": True}}
+        return described
+
+    def up(self, name="default"):
+        self.name = checked(name)
+        target = prepare()
+        self.down()
+        self.number = free_number()
+        self.folder.mkdir(parents=True)
+        (self.folder / "compose.yaml").write_text(json.dumps(self.compose(target), indent=2) + "\n")
+        try:
+            run("docker", "compose", "--file", self.folder / "compose.yaml", "up", "--detach", "--wait")
+            names = [entry["host"] for entry in self.hosts()["hosts"]]
+            lines = "".join(f"{self.server_address} {name}\n" for name in names) + f"{self.router_address} {ROUTER_NAME}\n"
+            for peer in self.peers:
+                run("docker", "run", "--rm", "--network", f"container:{self.container(peer)}", "--cap-add", "NET_ADMIN",
+                    IMAGE, "ip", "route", "replace", "default", "via", self.router_address)
+                run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=lines)
+        except BaseException:
+            self.save_logs()
+            self.down(keep_folder=True)
+            say(f"The world did not start. What its containers printed is in {self.folder.relative_to(ROOT)}/")
+            raise
+        (self.folder / "world.json").write_text(json.dumps({"number": self.number, "peers": self.peers}))
+
+    def down(self, keep_folder=False):
+        run("docker", "compose", "--project-name", self.project, "down", "--timeout", "1")
+        self.number = None
+        if not keep_folder:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+    def control(self, target):
+        return run("docker", "exec", self.container("server"), *FETCH, CONTROL + target)
+
+    def hosts(self):
+        return json.loads(self.control("/hosts"))
+
+    def requests(self):
+        return [json.loads(line) for line in self.control("/log").splitlines() if line]
+
+    def expected(self, pattern):
+        return set(json.loads(self.control("/expected?pattern=" + quote(pattern, safe="")))["addresses"])
+
+    def run_owc(self, peer, arguments):
+        if peer not in self.peers:
+            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        command = ["docker", "exec", self.container(peer), "owc", *arguments]
+        say("$ " + shlex.join(command))
+        printed = ""
+        with subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            for line in process.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                printed += line
+        code = process.returncode
+        with open(self.folder / f"{peer}.log", "a") as log:
+            log.write(f"$ owc {shlex.join(arguments)}\n{printed}")
+        return code, printed
+
+    def owc(self, peer, *arguments):
+        code, printed = self.run_owc(peer, arguments)
+        if code != 0:
+            raise CommandFailed(["owc", *arguments], printed)
+        return printed
+
+    @staticmethod
+    def captured(printed):
+        return {line.split(" ")[2] for line in printed.splitlines() if re.fullmatch(r"\S+Z \d{3} \S+", line)}
+
+    def fetch_without_owc(self, peer, address):
+        return run("docker", "exec", self.container(peer), *FETCH, address)
+
+    def canary_visits(self):
+        visits = {}
+        for service in [ROUTER, *self.peers]:
+            printed = run("docker", "logs", self.container(service))
+            visits[service] = [line for line in printed.splitlines() if line.startswith("VISIT ")]
+        return visits
+
+    def logs(self, peer):
+        if peer not in self.peers:
+            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        log = self.folder / f"{peer}.log"
+        return log.read_text() if log.exists() else ""
+
+    def status(self):
+        listed = run("docker", "ps", "--all", "--filter", f"label=com.docker.compose.project={self.project}",
+                     "--format", "{{.Names}}\t{{.Status}}")
+        states = dict(line.split("\t") for line in listed.splitlines())
+        rows = [("test server", "server", self.server_address),
+                ("home router", ROUTER, f"{self.router_outside} and {self.router_address}")]
+        rows += [("peer", peer, f"{self.peer_address(peer)}, behind {ROUTER}") for peer in self.peers]
+        table = [f"world {self.name}"]
+        for kind, service, addresses in rows:
+            table.append(f"  {kind:<12} {service:<10} {addresses:<32} {states.get(self.container(service), 'not there')}")
+        return "\n".join(table)
+
+    def save_logs(self):
+        with contextlib.suppress(CommandFailed):
+            (self.folder / "requests.jsonl").write_text(self.control("/log"))
+        for service in ["server", ROUTER, *self.peers]:
+            with contextlib.suppress(CommandFailed):
+                (self.folder / f"{service}.container.log").write_text(run("docker", "logs", self.container(service)))
+
+
+class WorldTest(unittest.TestCase):
+    world = None
+    maxDiff = None
+
+    def setUp(self):
+        self.world.up(re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower())
+
+    def run(self, result=None):
+        result = result or self.defaultTestResult()
+        problems = len(result.failures) + len(result.errors)
+        self.world.name = None
+        try:
+            super().run(result)
+        finally:
+            self.clear_up(failed=len(result.failures) + len(result.errors) > problems)
+        return result
+
+    def clear_up(self, failed):
+        world = self.world
+        if world.name is None:
+            return
+        is_up = world.number is not None
+        keep = failed and is_up and bool(os.environ.get("KEEP"))
+        kept_logs = FOLDER / "_failed" / self.id()
+        with contextlib.redirect_stderr(io.StringIO()):
+            if failed and is_up:
+                world.save_logs()
+            if not keep:
+                world.down(keep_folder=failed)
+            if failed and not keep and world.folder.exists():
+                shutil.rmtree(kept_logs, ignore_errors=True)
+                kept_logs.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(world.folder, kept_logs)
+        if keep:
+            say(f"\nThe world of this test is still up. Look around in it, then take it down:\n"
+                f"  make world-status{world.setting}\n  make world-owc{world.setting} PEER=laptop-1 ARGS=\"...\"\n"
+                f"  make world-requests{world.setting}\n  make world-down{world.setting}")
+        elif failed:
+            say(f"\nWhat this test's world printed is in {kept_logs.relative_to(ROOT)}/")

@@ -1,6 +1,6 @@
 # Contributing to Open Web Corpus
 
-Thank you for looking. OWC is at the design stage: the program itself is not started. There is the [README](README.md), the documents in [`docs/`](docs/), and a [test server](testserver/README.md) to build against.
+Thank you for looking. OWC is at the design stage: the first parts of the program are built, and the network is not. There is the [README](README.md), the documents in [`docs/`](docs/), and a [test server](testserver/README.md) and a [test world](testworld/README.md) to build against.
 
 ## What helps most right now
 
@@ -38,6 +38,8 @@ One habit worth knowing: a mechanism that guards against a misuse nobody has see
 Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. It is written in Rust, as one Cargo workspace: one crate per part in `crates/`, and the program itself in `crates/owc`, kept thin. `make test` runs the Rust tests and the test server's tests, and `make lint` checks formatting and runs clippy. Both run on every push. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host, and CI runs it nightly when `main` has changed.
 
 The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. Its tests should pass before and after any change to it.
+
+The [test world](testworld/README.md) runs the real `owc` behind a home router on a fake internet, in Docker. `make world-up` starts one to act on by hand, and `make world-test` runs the tests of the program as shipped. They run on every push too. It is test tooling too, in Python with the standard library only.
 
 Code has no comments and no docstrings. A comment often puts off work that should be done now, and it goes stale when the code changes. Code that needs one to be understood should be made easier to read, or the missing explanation belongs in the documents. The exception is a docstring the program uses, such as the one the test server's `--help` prints.
 
