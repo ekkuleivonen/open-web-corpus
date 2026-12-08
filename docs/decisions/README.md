@@ -22,6 +22,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [25. Two kinds of peer](025-two-kinds-of-peer.md)
 - [34. Every capture is signed](034-signed-captures.md)
 - [37. A member has a key of their own](037-member-key.md)
+- [43. The reliable peers are the top of a ranking](043-reliable-peers-ranking.md)
 
 **[admin](../architecture/admin.md)**: a network's configuration, admins and membership
 

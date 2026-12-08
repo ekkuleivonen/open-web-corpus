@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43]
 ---
 
 # Peers
@@ -30,7 +30,16 @@ A peer is one running copy of OWC. It is a single program with these parts.
 
 **A peer belongs to one network.** To join another it leaves the one it is in, and that network's data stays behind in its own folder. *(Decided)*
 
-**Two kinds of peer, and no more.** Laptops that sleep and machines that never do must both work. Each peer's share of time online is measured and published, and a peer is either reliable or not. There are no other tiers. A bookkeeper is not a third kind: every reliable peer keeps the books for some sites, as one of its chores. The chores that need staying power go to reliable peers: keeping sites' books, holding the shared state, and holding the copies that must always be reachable. A peer that stops being reliable loses them automatically. Reliable is about being online, not about being called: a reliable peer that is not an open peer does its chores over its open lines (see [networking](networking.md)). A laptop crawls, computes and holds extra copies while it is awake. *(Decided: all kinds must work, two kinds only. Proposed: the rest.)*
+**Two kinds of peer, and no more.** Laptops that sleep and machines that never do must both work. Each peer's time online is measured and published, and a peer is either reliable or not. There are no other tiers. A bookkeeper is not a third kind: every reliable peer keeps the books for some sites, as one of its chores. The chores that need staying power go to reliable peers: keeping sites' books, holding the shared state, and holding the copies that must always be reachable. A peer that stops being reliable loses them automatically. Reliable is about being online, not about being called: a reliable peer that is not an open peer does its chores over its open lines (see [networking](networking.md)). A laptop crawls, computes and holds extra copies while it is awake. *(Decided: all kinds must work, two kinds only. Proposed: the rest.)*
+
+**Which peers are reliable.** The top of a ranking, not the peers that pass a fixed bar. A bar such as "online 95% of the time" fails where a whole network is unreliable: nobody passes it, and the network has no bookkeepers. *(Decided: see decision 43.)*
+
+- **The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. The score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly.
+- **The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top third are the reliable peers, and never fewer than three where there are three.
+- **Who measures.** A few reliable peers ask each peer whether it is there, at random moments, and sign what they saw. A peer never reports its own time online, and anyone can add up the same reports.
+- **The list.** The reliable peers are named in a numbered, signed **list of reliable peers**, published every 6 hours. It carries the bandwidth each of them offers, which decides how many sites' books a peer keeps (see [crawling](crawling.md)). Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts. So two peers never work from different lists without noticing.
+- **Who publishes it.** An admin's peer, by itself, with no person involved. If every admin's peer is off, the last list keeps working and does not change. *(Proposed)*
+- The two periods, the share and how often the list is published are settings in the network record. `owc stats` shows where the line falls, so a network's admins can see when its reliable peers are weak.
 
 **Who holds what.** Things are fetched when needed, not copied to everyone. Everything shared is signed, by an admin or by the member or the peer it belongs to, so it can be fetched from any peer and checked. *(Decided: fetch when needed. Proposed: the split.)*
 
@@ -50,5 +59,6 @@ Named, and not built against until they are seen. *(Decided)*
 
 | Weakness | What we would do if it is misused |
 |---|---|
-| The reliable peers keep the books and the shared state. A bad bookkeeper can stall or misreport one site's crawl. | None. Everything they hold is signed, so anyone can check. |
+| In a network of machines that come and go, the reliable peers are only the best of those. Bookkeepers vanish more often and crawls pause more. | None. `owc stats` shows where the line falls, and the admins bring in better machines. |
+| One member with many machines that are always on can take many of the places among the reliable peers. | None. A site's bookkeepers and a part's copies belong to different members. |
 | Whoever gets hold of one of a member's machines has the member key, and is that member: crawl requests and queries in their name, and for an admin, approvals and removals. That includes a company the member rents a server from. | None. The member asks an admin to remove the old member id and approve a new one. For an admin, an owner takes the admin role away first. A stolen owner's key cannot be undone (see [admin](admin.md)). |

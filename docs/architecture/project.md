@@ -12,7 +12,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 
 1. **Raw text is the record. Tables can be rebuilt.** We keep what the server sent. Tables are computed from it by a fixed parser, so they can be thrown away and rebuilt. No AI is involved. *(Decided)*
 2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. *(Decided)*
-3. **In or out.** A network has one set of rules and capabilities, written by its admins. A member does every kind of work the network does, or does not join. There are no per-peer options about what kind of work to do, and no opting out of fetching. The one choice a member has is which sites their peers work on (see [crawling](crawling.md)). This is what keeps the rules simple. *(Decided)*
+3. **In or out.** A network has one set of rules and capabilities, written by its owners. A member does every kind of work the network does, or does not join. There are no per-peer options about what kind of work to do, and no opting out of fetching. The one choice a member has is which sites their peers work on (see [crawling](crawling.md)). This is what keeps the rules simple. *(Decided)*
 4. **Everything is shared and distributed by default.** Data, crawling and query computation are spread across the members without anyone asking. Each peer announces how much it offers, and a minimum is required. *(Decided)*
 5. **SQL in, results out.** A query returns the rows it asked for and nothing else. Coverage, verification, removals and membership are all tables, there for anyone who asks. Nothing is attached to a result that the member did not ask for. *(Decided)*
 6. **The program carries mechanisms. Each network carries its own policy.** Nothing about law or morals is built in. What leaves a corpus is decided by the network's admins. The only limits the program enforces by itself are technical. *(Decided)*
@@ -46,5 +46,6 @@ Test tooling does not have to match. The test server is written in Python with t
 | Images and other media | Text only. |
 | Logging in or paying to reach a page | Outside the public web. |
 | Tokens or a blockchain | Not needed. |
+| One log of every action, shared by all peers | Order matters in two places only, and each has a small log of its own: a site's books, kept by its three bookkeepers, and the network record. Everything else is a signed note that can be checked wherever it came from. |
 | User-defined code on other peers | A safety boundary. |
 | Inspecting or judging queries | The network has no opinion on what people ask. |
