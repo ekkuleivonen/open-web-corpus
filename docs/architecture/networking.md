@@ -74,16 +74,18 @@ Whatever is signed with a member key never goes straight from the member's peer 
 
 Two peers in between is decided. Making the number a setting in the network record, so that a network can raise it, is proposed. *(Proposed)*
 
-## What is measured first
+## What a network watches
 
-Before the network is relied on, the lab measures what direct connections cost, with peers behind imitation home routers of each kind. *(Proposed)*
+Four numbers say how well direct connections are working. They are not a test to pass once. Any live network wants to know them, and how they change as members come and go. The lab is only the first place they are read, with peers behind imitation home routers of each kind. *(Proposed)*
 
-1. **How many peers the program can make open** without their member doing anything.
+1. **How many peers are open, easy and hard.** This shows how often the program managed to make a peer open, and how often the fallback is needed.
 2. **How often two peers that are not open connect directly,** on the first try and after retries, and how long it takes.
 3. **How many tries a read or a copy needs** before it finds a holder that answers.
-4. **How much traffic lands on the open peers as a result.** This decides how many of them a network needs.
+4. **How much traffic lands on the open peers.** This decides how many of them a network needs.
 
-The lab can say what each mix of open, easy and hard peers costs. It cannot say what the mix will be among real members. Peers announce how they can be reached, so the `peers` table shows it once members join.
+The first is in the `peers` table, because peers announce how they can be reached. How the other three are recorded, so that a query can read them like everything else, is not designed yet.
+
+The lab can say what each mix of open, easy and hard peers costs. It cannot say what the mix will be among real members.
 
 ## Weaknesses accepted on purpose
 

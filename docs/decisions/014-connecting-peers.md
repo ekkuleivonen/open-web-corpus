@@ -8,7 +8,7 @@ summary: "Reversed by decision 38: peers connect directly, and there are no rela
 
 # 14. How peers connect is benchmarked first
 
-**Reversed.** Decision 38 replaced it: peers connect directly, with no relays for data and no `owc relay`. What is still measured before the network is relied on is in [networking](../architecture/networking.md).
+**Reversed.** Decision 38 replaced it: peers connect directly, with no relays for data and no `owc relay`. What a network watches about its connections is in [networking](../architecture/networking.md).
 
 What it said:
 
