@@ -1,6 +1,6 @@
 # Open Web Corpus: Architecture
 
-*Status: design stage. Nothing here is built yet. Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
+*Status: design stage. Most of what is described here is not built yet. Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
 
 The design is split by area of work. Each file starts with a one-line summary and the decisions it rests on, so you can open only the areas your task touches.
 

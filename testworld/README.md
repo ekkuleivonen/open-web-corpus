@@ -100,7 +100,7 @@ What a test can use:
 
 | On `self.world` | What it gives |
 |---|---|
-| `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed |
+| `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed. The test fails if `owc` ends with an error |
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
 | `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
 | `requests()` | The test server's request log, one entry per request |
@@ -122,8 +122,8 @@ Every test must be able to catch a mistake that no faster test catches. The two 
 
 ## When a test fails
 
-- **What its world printed is kept** in `target/test-world/<name>/`: what `owc` printed on each peer, the test server's request log, and what each container printed. CI keeps that folder with the run.
-- **With `KEEP=1` the world itself stays up.** The test prints the commands to look around in it, such as `make world-status WORLD=refuses-private-addresses`. Take it down when you are done.
+- **What its world printed is kept** in `target/test-world/_failed/<the test's full name>/`: what `owc` printed on each peer, the test server's request log, and what each container printed. CI keeps that folder with the run. A world that fails to start leaves the same files in `target/test-world/<name>/`, and is taken down.
+- **With `KEEP=1` the world itself stays up.** The test prints the commands to look around in it, such as `make world-status WORLD=refuses-private-addresses`. Take it down when you are done. It is replaced when that test runs again.
 
 A world's name is its test class's name, in small letters with hyphens.
 

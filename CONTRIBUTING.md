@@ -1,6 +1,6 @@
 # Contributing to Open Web Corpus
 
-Thank you for looking. OWC is at the design stage: the program itself is not started. There is the [README](README.md), the documents in [`docs/`](docs/), and a [test server](testserver/README.md) to build against.
+Thank you for looking. OWC is at the design stage: the first parts of the program are built, and the network is not. There is the [README](README.md), the documents in [`docs/`](docs/), and a [test server](testserver/README.md) and a [test world](testworld/README.md) to build against.
 
 ## What helps most right now
 

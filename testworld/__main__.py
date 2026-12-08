@@ -16,40 +16,42 @@ def as_arguments(words):
     return ", ".join(repr(word) for word in words)
 
 
+def the_world():
+    return World.named(setting("WORLD", "default"))
+
+
 def up():
     world = World(peers=int(setting("PEERS", "1")))
     world.up(setting("WORLD", "default"))
     print(world.status())
-    print("\nTry: make world-owc ARGS=\"crawl 'http://big.test/*' --limit 5\"")
+    print(f"\nTry: make world-owc{world.setting} ARGS=\"crawl 'http://big.test/*' --limit 5\"")
 
 
 def down():
-    world = World()
-    world.name = setting("WORLD", "default")
-    world.down()
+    the_world().down()
 
 
 def status():
-    print(World.named(setting("WORLD", "default")).status())
+    print(the_world().must_be_up().status())
 
 
 def owc():
     peer = setting("PEER", "laptop-1")
     words = shlex.split(setting("ARGS"))
-    code, _ = World.named(setting("WORLD", "default")).run_owc(peer, words)
+    code, _ = the_world().must_be_up().run_owc(peer, words)
     print(f"in a test: self.world.owc({as_arguments([peer, *words])})", file=sys.stderr)
     sys.exit(code)
 
 
 def logs():
-    world = World.named(setting("WORLD", "default"))
+    world = the_world().must_be_up()
     for peer in [setting("PEER")] if setting("PEER") else world.peers:
         print(f"{peer}:")
         print(world.logs(peer) or "nothing yet\n", end="")
 
 
 def requests():
-    for line in World.named(setting("WORLD", "default")).requests():
+    for line in the_world().must_be_up().requests():
         client = line["client"].rsplit(":", 1)[0]
         print(f"{line['time']} from {client} {line['method']} http://{line['host']}{line['target']} -> {line['status']}")
     print("in a test: self.world.requests()", file=sys.stderr)

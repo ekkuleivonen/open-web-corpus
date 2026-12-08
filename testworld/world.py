@@ -109,6 +109,12 @@ def prepare():
     return prepared_target
 
 
+def checked(name):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+        raise Missing(f"A world's name is small letters, digits and hyphens. {name!r} is not.")
+    return name
+
+
 def internet(number):
     return f"30.77.{number}"
 
@@ -137,13 +143,20 @@ class World:
     @classmethod
     def named(cls, name):
         world = cls()
-        world.name = name
-        try:
+        world.name = checked(name)
+        if (world.folder / "world.json").exists():
             saved = json.loads((world.folder / "world.json").read_text())
-        except FileNotFoundError:
-            raise Missing(f"No world named {name} is up. Start one: make world-up" + ("" if name == "default" else f" WORLD={name}"))
-        world.number, world.peers = saved["number"], saved["peers"]
+            world.number, world.peers = saved["number"], saved["peers"]
         return world
+
+    def must_be_up(self):
+        if self.number is None:
+            raise Missing(f"No world named {self.name} is up. Start one: make world-up{self.setting}")
+        return self
+
+    @property
+    def setting(self):
+        return "" if self.name == "default" else f" WORLD={self.name}"
 
     @property
     def project(self):
@@ -207,25 +220,30 @@ class World:
         return described
 
     def up(self, name="default"):
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
-            raise Missing(f"A world's name is small letters, digits and hyphens. {name!r} is not.")
+        self.name = checked(name)
         target = prepare()
-        self.name = name
         self.down()
         self.number = free_number()
         self.folder.mkdir(parents=True)
-        (self.folder / "world.json").write_text(json.dumps({"number": self.number, "peers": self.peers}))
         (self.folder / "compose.yaml").write_text(json.dumps(self.compose(target), indent=2) + "\n")
-        run("docker", "compose", "--file", self.folder / "compose.yaml", "up", "--detach", "--wait")
-        names = [entry["host"] for entry in self.hosts()["hosts"]]
-        lines = "".join(f"{self.server_address} {name}\n" for name in names) + f"{self.router_address} {ROUTER_NAME}\n"
-        for peer in self.peers:
-            run("docker", "run", "--rm", "--network", f"container:{self.container(peer)}", "--cap-add", "NET_ADMIN",
-                IMAGE, "ip", "route", "replace", "default", "via", self.router_address)
-            run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=lines)
+        try:
+            run("docker", "compose", "--file", self.folder / "compose.yaml", "up", "--detach", "--wait")
+            names = [entry["host"] for entry in self.hosts()["hosts"]]
+            lines = "".join(f"{self.server_address} {name}\n" for name in names) + f"{self.router_address} {ROUTER_NAME}\n"
+            for peer in self.peers:
+                run("docker", "run", "--rm", "--network", f"container:{self.container(peer)}", "--cap-add", "NET_ADMIN",
+                    IMAGE, "ip", "route", "replace", "default", "via", self.router_address)
+                run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=lines)
+        except BaseException:
+            self.save_logs()
+            self.down(keep_folder=True)
+            say(f"The world did not start. What its containers printed is in {self.folder.relative_to(ROOT)}/")
+            raise
+        (self.folder / "world.json").write_text(json.dumps({"number": self.number, "peers": self.peers}))
 
     def down(self, keep_folder=False):
         run("docker", "compose", "--project-name", self.project, "down", "--timeout", "1")
+        self.number = None
         if not keep_folder:
             shutil.rmtree(self.folder, ignore_errors=True)
 
@@ -258,7 +276,10 @@ class World:
         return code, printed
 
     def owc(self, peer, *arguments):
-        return self.run_owc(peer, arguments)[1]
+        code, printed = self.run_owc(peer, arguments)
+        if code != 0:
+            raise CommandFailed(["owc", *arguments], printed)
+        return printed
 
     @staticmethod
     def captured(printed):
@@ -311,21 +332,31 @@ class WorldTest(unittest.TestCase):
         result = result or self.defaultTestResult()
         problems = len(result.failures) + len(result.errors)
         self.world.name = None
-        super().run(result)
-        failed = len(result.failures) + len(result.errors) > problems
-        if self.world.name is None:
-            return result
-        keep = failed and bool(os.environ.get("KEEP"))
+        try:
+            super().run(result)
+        finally:
+            self.clear_up(failed=len(result.failures) + len(result.errors) > problems)
+        return result
+
+    def clear_up(self, failed):
+        world = self.world
+        if world.name is None:
+            return
+        is_up = world.number is not None
+        keep = failed and is_up and bool(os.environ.get("KEEP"))
+        kept_logs = FOLDER / "_failed" / self.id()
         with contextlib.redirect_stderr(io.StringIO()):
-            if failed and self.world.folder.exists():
-                self.world.save_logs()
+            if failed and is_up:
+                world.save_logs()
             if not keep:
-                self.world.down(keep_folder=failed)
-        name = self.world.name
+                world.down(keep_folder=failed)
+            if failed and not keep and world.folder.exists():
+                shutil.rmtree(kept_logs, ignore_errors=True)
+                kept_logs.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(world.folder, kept_logs)
         if keep:
             say(f"\nThe world of this test is still up. Look around in it, then take it down:\n"
-                f"  make world-status WORLD={name}\n  make world-owc WORLD={name} PEER=laptop-1 ARGS=\"...\"\n"
-                f"  make world-requests WORLD={name}\n  make world-down WORLD={name}")
+                f"  make world-status{world.setting}\n  make world-owc{world.setting} PEER=laptop-1 ARGS=\"...\"\n"
+                f"  make world-requests{world.setting}\n  make world-down{world.setting}")
         elif failed:
-            say(f"\nWhat this test's world printed is in {self.world.folder.relative_to(ROOT)}/")
-        return result
+            say(f"\nWhat this test's world printed is in {kept_logs.relative_to(ROOT)}/")
