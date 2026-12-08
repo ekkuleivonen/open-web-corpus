@@ -16,7 +16,7 @@ A fixed bar, such as "online 95% of the time", fails where a whole network is un
 
 **Who measures.** A few reliable peers ask each peer whether it is there, at random moments, and sign what they saw. A peer never reports its own time online.
 
-**The list.** The reliable peers are named in a numbered, signed list, published every 6 hours to start with. Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts.
+**The list.** The reliable peers are named in a numbered, signed list, published every 6 hours to start with. It carries the bandwidth each of them offers, which decides how many sites' books a peer keeps (decision 26). Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts.
 
 The two periods, the share and how often the list is published are settings in the network record.
 

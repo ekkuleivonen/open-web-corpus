@@ -42,7 +42,7 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 
 ## Bookkeeper
 
-A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
+A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. A peer that offers more bandwidth comes up more often, and so keeps more sites' books. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
 
 - **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimums: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** coordinator, leader, tracker, scheduler, master.
@@ -151,7 +151,7 @@ A short-lived permission to fetch a few pages of one site, at a set pace.
 
 ## List of reliable peers
 
-The numbered, signed list that names a network's reliable peers. It is published every few hours, 6 to start with, from what peers measured of each other. Every peer works out each site's bookkeepers from it, and every message about a site's books names the number of the list it was worked out from.
+The numbered, signed list that names a network's reliable peers. It is published every few hours, 6 to start with, from what peers measured of each other. It carries the bandwidth each reliable peer offers. Every peer works out each site's bookkeepers from it, and every message about a site's books names the number of the list it was worked out from.
 
 - **It is not** the member list, which names everyone an admin approved. It is not part of the network record either.
 - **Use instead of:** core list, validator set, roster.

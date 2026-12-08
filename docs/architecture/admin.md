@@ -19,7 +19,7 @@ A network has a signed, numbered **network record**. It holds the network's conf
 - its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
 - its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, and how often the list of reliable peers is published (see [peers](peers.md))
-- how long a site's bookkeepers wait before they replace a stuck active one, and before they bring in a new third (see [crawling](crawling.md))
+- how long a site's bookkeepers wait before they replace a stuck active one, and before they bring in a new third, and the most one peer's bandwidth offer may count for when bookkeepers are picked (see [crawling](crawling.md))
 - its other settings: how much storage is kept free, how much computing a peer needs per amount of data, and the limits on queries
 - its **admins** and its **owners**
 
