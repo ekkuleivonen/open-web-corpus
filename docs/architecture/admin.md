@@ -1,12 +1,12 @@
 ---
 topic: admin
-summary: "A network's configuration, its admins, and how peers join and are removed."
-decisions: [4, 5, 17, 20]
+summary: "A network's configuration, its admins, and how members join and are removed."
+decisions: [4, 5, 17, 20, 37]
 ---
 
 # Admin
 
-A network is a group of peers that share one corpus. Whoever starts it is its first **admin**. A new installation asks to join the main network, the first one, started by this project, by default. *(Decided)*
+A network is the peers that share one corpus. Whoever starts it is its first **admin**. A new installation asks to join the main network, the first one, started by this project, by default. *(Decided)*
 
 ## The network record
 
@@ -25,11 +25,12 @@ The admins publish a signed, numbered **network record**. It holds the network's
 
 What admins do. *(Decided)*
 
-- A person joins by sending an access request with what their peer offers. An admin approves it by signing the peer's key. That signature is the peer's **membership pass**. The newcomer learns of it from `owc status`. There is no email.
-- A peer shows its pass when it talks to another peer, and anyone can check it knowing only the admins' keys. Nobody has to look a peer up in the member list. The keys of former admins stay in the network record, so the passes they signed stay valid after they leave.
-- An admin can remove a peer from the network, by adding its key to a short signed list of removed peers.
-- An admin can make other members admins. So a network can outlive its first admin, who hands the role to others and leaves.
-- Admins do all of this with the `owc peers` family of commands.
+- A person joins by sending an access request from their first peer, with what it offers. An admin approves it by signing the member key and the group key, one of them without seeing it (a blind signature). The newcomer learns of it from `owc status`. There is no email. *(Decided: see decision 37. Open: which of the two keys the admin sees.)*
+- Because one key is signed unseen, the admins know that every group belongs to a member they approved, and that each member has one group. They cannot tell which group is whose, and neither can anyone else.
+- Those signatures are what the **membership passes** rest on. What a member signs carries the admin's signature on their member key. A peer shows its pass when it connects to another peer: its group key's signature on its peer key, and the admin's signature on that group key. Anyone can check either knowing only the admins' keys. Nobody has to look a key up in the member list. The keys of former admins stay in the network record, so the passes they signed stay valid after they leave.
+- An admin can remove a member, by adding the member key to a short signed list of removed keys. The member's vote, crawl requests, flags and queries stop. An admin can remove a group the same way, by its group key, and its peers are then refused. Removing one does not remove the other, because nobody knows which group is whose.
+- An admin can make other members admins. An admin's key is their member key. So a network can outlive its first admin, who hands the role to others and leaves.
+- Admins do all of this with the `owc members` family of commands.
 - Each change is a new version of the network record, signed by an admin. A change names the version it builds on. If two admins publish changes to the same version, the one whose admin key sorts first stands, and the other admin is told to redo theirs on top of it. *(Proposed)*
 
 ## Weaknesses accepted on purpose
@@ -40,3 +41,4 @@ Named, and not built against until they are seen. *(Decided)*
 |---|---|
 | Admins, and whoever holds an admin's key, control membership, claims and defaults, and so can tip any vote. A former admin's key can still sign passes that check out. | None. Members who see it leave and start another. |
 | Members who are gone keep voting by their last principles until an admin removes them. | None. Keeping the list current is part of running a network. |
+| A removed member's peers stay in the network, and a removed group's member stays a member. | None. The peers only do work the network hands them, and the member cannot bring a new group. |

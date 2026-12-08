@@ -62,7 +62,7 @@ Accepted for now: a text document with one stray control byte is not kept, nor i
 
 ## How it is kept
 
-**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every crawl, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same group of peers, as many as the network record asks for. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
+**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every crawl, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same peers, as many as the network record asks for. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
 
 Keeping a page's history together is what makes several things cheap: finding the latest version of a page, comparing it with the one before, and storing an unchanged page only once.
 
@@ -78,8 +78,8 @@ Keeping a page's history together is what makes several things cheap: finding th
 
 - A peer is given no more data than it can compute on. Each network sets how much computing a peer needs per amount of data held. *(Decided)*
 - The copies that must survive sit on peers that are reliably online, and are repaired when lost. Copies on peers that come and go are extras that make queries faster. They are never repaired.
-- Copies are spread across different places and regions where possible.
-- A new copy is pulled in small pieces from every other holder at once, as BitTorrent does, so repair speeds up as holders are added and no single peer carries it. Where traffic goes through relays, their bandwidth is the ceiling.
+- Copies are spread across different groups, so no one member holds every copy of a part, and across different places and regions where possible.
+- A new copy is pulled in small pieces from every other holder at once, as BitTorrent does, so repair speeds up as holders are added and no single peer carries it. A holder that cannot be connected to is left out, and the pieces come from the others.
 - How soon a missing copy is replaced depends on how many are left. With most copies still there, the network waits, because the holder is probably asleep. With one lasting copy left, it repairs at once. The waiting times are found in practice, in N1a. *(Decided: be careful not to lose data. Proposed: the rule.)*
 
 There are no private copies and no private data. Nothing is dropped to make room.

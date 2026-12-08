@@ -21,6 +21,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [24. Fetch when needed](024-fetch-when-needed.md)
 - [25. Two kinds of peer](025-two-kinds-of-peer.md)
 - [34. Every capture is signed](034-signed-captures.md)
+- [37. A member has a key of their own](037-member-key.md)
 
 **[admin](../architecture/admin.md)**: a network's configuration, admins and membership
 
@@ -29,9 +30,11 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [17. Admins](017-admins.md)
 - [20. The main network is the default](020-main-network.md)
 
-**[networking](../architecture/networking.md)**: how peers connect
+**[networking](../architecture/networking.md)**: how peers connect, and what others can see
 
-- [14. How peers connect is benchmarked first](014-connecting-peers.md)
+- [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38)
+- [38. Peers connect directly](038-direct-connections.md)
+- [39. What a member signs travels through other peers](039-what-a-member-signs-travels-through-peers.md)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, bookkeepers and rate limits
 

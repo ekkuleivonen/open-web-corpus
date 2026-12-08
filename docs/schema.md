@@ -4,7 +4,7 @@
 
 Everything a member can ask is asked in SQL against these tables. They are read-only. A query returns the rows it asked for and nothing else.
 
-There are two groups:
+The tables come in two sets:
 
 - **Corpus tables** hold what was captured from the web. The eight tables and their columns are decided.
 - **Network tables** hold the state of the network itself. Their columns are proposed, and the names are working names.
@@ -206,6 +206,8 @@ One row per peer.
 | Column | Type | Meaning |
 |---|---|---|
 | `peer` | text | The peer's key |
+| `group_key` | text | The key of the group it belongs to |
+| `reach` | text | How other peers can connect to it: `open`, `easy` or `hard` |
 | `storage_offered` | integer | Storage it offers |
 | `storage_used` | integer | Storage it is using |
 | `bandwidth_offered` | integer | Bandwidth it offers per day |
@@ -222,9 +224,9 @@ One row per member.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `peer` | text | The member's peer key |
-| `admitted_at` | timestamp | When an admin approved it |
-| `is_admin` | boolean | Whether it is an admin |
+| `member` | text | The member key |
+| `admitted_at` | timestamp | When an admin approved them |
+| `is_admin` | boolean | Whether they are an admin |
 
 ### `crawl_requests`
 
@@ -237,7 +239,7 @@ One row per crawl request. This is where the progress of a crawl is seen.
 | `site` | text | The site the pattern belongs to |
 | `limit` | integer | The most pages to capture, if one was set |
 | `from_url` | text | The starting page, if one was named |
-| `requested_by` | text | The key of the peer that asked |
+| `requested_by` | text | The key of the member who asked |
 | `requested_at` | timestamp | When |
 | `crawl` | text | The crawl that serves it |
 | `state` | text | `waiting`, `crawling`, `paused` or `done` |
@@ -255,33 +257,33 @@ One row per flag. A flag stays after the content is gone.
 | `target_kind` | text | `capture`, `page` or `host` |
 | `claim` | integer | The number of the claim made |
 | `note` | text | The flagger's note, up to 280 characters |
-| `flagged_by` | text | The key of the peer that flagged |
+| `flagged_by` | text | The key of the member who flagged |
 | `flagged_at` | timestamp | When |
-| `state` | text | `removed`, or `open` if most peers were not for removal |
-| `votes_for` | integer | Peers whose principles were for removal |
-| `votes_against` | integer | Peers whose principles were against |
-| `peers` | integer | Peers on the member list when it was counted |
+| `state` | text | `removed`, or `open` if most members were not for removal |
+| `votes_for` | integer | Members whose principles were for removal |
+| `votes_against` | integer | Members whose principles were against |
+| `members` | integer | Members on the member list when it was counted |
 
 ### `votes`
 
-One row per peer per flag. Votes are worked out from `principles`, not stored.
+One row per member per flag. Votes are worked out from `principles`, not stored.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `flag_id` | text | The flag |
-| `peer` | text | The peer |
+| `member` | text | The member key |
 | `verdict` | text | `for` or `against` removal |
 
 ### `principles`
 
-One row per peer, per claim, per change.
+One row per member, per claim, per change.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `peer` | text | The peer |
+| `member` | text | The member key |
 | `claim` | integer | The claim's number |
 | `verdict` | text | `for` or `against` removal |
-| `changed_at` | timestamp | When the peer set it |
+| `changed_at` | timestamp | When the member set it |
 
 ### `removed_captures`
 
@@ -293,11 +295,11 @@ One row per removed capture and crawl request that asked for it. Nothing else of
 | `url` | text | Its address |
 | `peer` | text | The peer that had fetched it |
 | `observed_at` | timestamp | When it had been fetched |
-| `requested_by` | text | A peer whose crawl request it was fetched for |
+| `requested_by` | text | A member whose crawl request it was fetched for |
 
 ## One function
 
-`me()` is the asking peer's own key, for queries such as `WHERE requested_by = me()`.
+`me()` is the asking member's own key, for queries such as `WHERE requested_by = me()`.
 
 ## Not in the first version
 

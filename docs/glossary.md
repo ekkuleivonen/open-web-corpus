@@ -12,7 +12,7 @@ Terms are in alphabetical order.
 
 ## Access request
 
-What a new peer sends to a network's admins in order to join, with the resources it offers.
+What a person's first peer sends to a network's admins in order to join, with the resources it offers. An admin approves it by signing the member key and the group key, one of them without seeing it.
 
 - **It is not** a crawl request, which asks for a crawl.
 - **Use instead of:** application, sign-up, join request.
@@ -26,7 +26,7 @@ What the documents call a URL: where one page is found, such as `https://example
 
 ## Admin
 
-A member who can approve requests to join, remove peers, change the network record and make other members admins. Whoever starts a network is its first admin.
+A member who can approve requests to join, remove members and groups, change the network record and make other members admins. Whoever starts a network is its first admin.
 
 - **It is not** someone who removes content. Content leaves only by a vote. An admin does not own the corpus either.
 - **Use instead of:** founder, owner, moderator.
@@ -35,7 +35,7 @@ A member who can approve requests to join, remove peers, change the network reco
 
 The pages and hosts a network has removed by vote. They are never fetched again.
 
-- **It is not** written in advance. Nothing is on it until a flag has removed it. It is not the removed list either, which holds peers.
+- **It is not** written in advance. Nothing is on it until a flag has removed it. It is not the removed list either, which holds the keys of removed members and groups.
 - **Use instead of:** blocklist, denylist, forbidden list.
 
 ## Bookkeeper
@@ -63,7 +63,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 One of the numbered things a network lets its members say about content when flagging it, such as "personal information about the private person asking". A network's claims are in its network record, and a claim is referred to by its number.
 
-- **It is not** checked by anyone, and it is not a vote. The flagger says it, and the peers' principles answer it.
+- **It is not** checked by anyone, and it is not a vote. The flagger says it, and the members' principles answer it.
 - **Use instead of:** category, reason, label.
 
 ## Complete
@@ -75,7 +75,7 @@ Said of a capture that came back whole and was read fully. `pages` points only a
 
 ## Contribution
 
-The work a peer has done for the network: crawling, storing, answering queries, and for reliable peers also keeping books, holding the shared state and relaying. It is recorded, and may later limit what a member can request.
+The work a member's peers have done for the network: crawling, storing, answering queries, passing on what other members sign, and for reliable peers also keeping books and holding the shared state. It is recorded per group, and may later limit what a member can request.
 
 - **It is not** money, and it never buys votes.
 - **Use instead of:** credit, reputation, score, karma, stake.
@@ -96,7 +96,7 @@ The work of serving one or more crawl requests for a site: it starts from a page
 
 ## Crawl request
 
-A member's signed note asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
+A member's note, signed with their member key, asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
 
 - **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new crawl request. It is not an HTTP request, which a peer sends to a site when it fetches a page.
 - **Use instead of:** request, job, crawl job, order, subscription, collection.
@@ -128,7 +128,7 @@ A short value computed from some bytes, which changes if they change. OWC uses S
 
 ## Flag
 
-A member's signed statement that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most peers' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
+A member's statement, signed with their member key, that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most members' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
 
 - **It is not** a vote, and it is not a message to the admins. Nobody reviews it.
 - **Use instead of:** report, complaint, takedown request, removal request.
@@ -146,6 +146,20 @@ For one site and one crawl, the pages found and not yet fetched: the bookkeepers
 
 - **It is not** a table. Its size is the `pending` column of `crawl_requests`.
 - **Use instead of:** queue, backlog, crawl list.
+
+## Group
+
+One member's peers, taken together. Each peer's membership pass names its group, so anyone can see which peers belong together, and the network does not treat them as independent of each other.
+
+- **It is not** a network. It does not show whose it is either: nothing ties a group to its member's key.
+- **Use instead of:** fleet, household, team.
+
+## Group key
+
+The key that stands for a member's group. It signs the membership pass of each peer in the group, and an admin's signature on it shows the group belongs to an approved member. It is made from the member secret.
+
+- **It is not** the member key. Nobody can tell that the two belong together, which is the reason for having both.
+- **Use instead of:** peers key, fleet key.
 
 ## Host
 
@@ -177,16 +191,30 @@ The type a server declares for a response, such as `text/html` or `application/j
 
 ## Member
 
-A person in a network, identified by the key of the peer they run. Votes are counted per peer, so someone who runs several peers has several votes.
+A person in a network, identified by their member key. A member has one vote, and runs one peer or many.
 
-- **It is not** a peer. The member is the person, and the peer is the program. A member has no account, name or email.
+- **It is not** a peer. The member is the person, and a peer is a copy of the program that they run. A member has no account, name or email.
 - **Use instead of:** user, participant, operator, account.
+
+## Member key
+
+The key that stands for a member. It signs what the person does: crawl requests, queries, flags and principles. It is made from the member secret, and an admin's signature on it shows the member was approved.
+
+- **It is not** shown by the member's peers when they connect, and nothing ties it to a peer or a network address. It is not the group key.
+- **Use instead of:** user id, account, identity key.
+
+## Member secret
+
+What a member's two keys are made from: the member key and the group key. It is created when the member's first peer starts, and it is the one thing a member has to keep safe and back up.
+
+- **It is not** on every peer. A peer needs only its own peer key and its membership pass. Which of a member's machines hold the secret is not settled.
+- **Use instead of:** seed, recovery phrase, master key, password.
 
 ## Membership pass
 
-An admin's signature on a peer's key. A peer shows it to prove it belongs, and anyone can check it knowing only the admins' keys.
+What shows that a key belongs to a network. A member's is an admin's signature on their member key. A peer's is its group key's signature on its peer key, together with an admin's signature on that group key. Anyone can check either knowing only the admins' keys.
 
-- **It is not** a password or a secret. It can be shown to anyone.
+- **It is not** a password or a secret. It can be shown to anyone. A peer's pass does not name its member.
 - **Use instead of:** certificate, token, invite, credential, licence.
 
 ## Minimum resources
@@ -198,7 +226,7 @@ The least storage, bandwidth, cores, memory and time online a peer must offer to
 
 ## Network
 
-A group of peers that share one corpus and all the work of keeping it, under the configuration its admins set and the votes its members cast.
+The peers that share one corpus and all the work of keeping it, under the configuration its admins set and the votes its members cast.
 
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.
@@ -225,7 +253,7 @@ The one spelling an address is given before a crawl checks whether it has seen i
 
 ## Note
 
-A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone.
+A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone. A note signed with a member key reaches them through two other peers, never directly.
 
 - **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
 - **Use instead of:** message, event, transaction.
@@ -236,6 +264,13 @@ The file a part's newest captures are written to before they are sealed into a s
 
 - **It is not** a segment: it grows, and a segment never changes.
 - **Use instead of:** log, journal, write-ahead log, buffer.
+
+## Open peer
+
+A peer that other peers can call. The program tries to make every peer one without the member doing anything, by asking the home router to open a port. A peer that is not open calls out to a few open peers and keeps those lines open, so that it can still be reached.
+
+- **It is not** a reliable peer. One is about being called, the other about being online, and a peer can be either without the other.
+- **Use instead of:** reachable peer, callable peer, public peer, listening node.
 
 ## Page
 
@@ -260,28 +295,28 @@ An address with optional `*` wildcards, which match anything including slashes. 
 
 ## Peer
 
-One running copy of OWC. It always belongs to exactly one network, which may have no other members.
+One running copy of OWC. It always belongs to exactly one network, which may have no other members, and to one member's group.
 
 - **It is not** a person. That is a member. It is not a server with special standing either: every peer runs the same program.
 - **Use instead of:** node, client, instance, machine, worker.
 
 ## Peer key
 
-The cryptographic identity a copy of OWC creates on first run. It signs that copy's captures and notes.
+The cryptographic identity a copy of OWC creates on first run. It signs that copy's captures and the other work it does as a peer.
 
-- **It is not** a name, and it says nothing about who runs the peer.
+- **It is not** a name, and it says nothing about who runs the peer. It does not sign what the member does. That is the member key.
 - **Use instead of:** peer id, node id, username.
 
 ## Principles
 
-A peer's standing verdicts, for or against removal, one per claim. They are published, and they vote on the owner's behalf.
+A member's standing verdicts, for or against removal, one per claim. They are published under the member key, and they vote on the member's behalf.
 
-- **It is not** the network's rules, which are plain words in the network record that the program does not read. A peer does not decide flag by flag either: its principles are set in advance.
+- **It is not** the network's rules, which are plain words in the network record that the program does not read. A member does not decide flag by flag either: their principles are set in advance.
 - **Use instead of:** preferences, stance, voting profile.
 
 ## Quorum
 
-More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or counts a flag. Two separate groups cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
+More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or counts a flag. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
 
 - **It is not** about members' votes. It concerns only a site's bookkeepers.
 - **Use instead of:** majority, consensus.
@@ -299,23 +334,16 @@ The part of a host name that its owner registered, such as `example.com` for `sh
 
 - **Use instead of:** root domain, apex domain, base domain.
 
-## Relay
-
-A peer that passes traffic between other peers, so they do not see each other's addresses. It sees the network addresses of the peers that use it, but cannot read what passes. It is started with `owc relay`.
-
-- **It is not** a separate program or a separate kind of machine. It is an ordinary peer with one more job. Whether OWC uses relays at all is not settled.
-- **Use instead of:** proxy, tunnel server, gateway, bootstrap server.
-
 ## Reliable peer
 
-A peer measured as online nearly all the time. Reliable peers keep sites' books, hold the shared state, count votes, and hold the copies that must survive. One that is reachable from outside can also relay.
+A peer measured as online nearly all the time. Reliable peers keep sites' books, hold the shared state, count votes, and hold the copies that must survive.
 
-- **It is not** a rank that admins hand out. It is measured, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others.
+- **It is not** a rank that admins hand out. It is measured, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
 - **Use instead of:** server, supernode, full node, core peer, validator.
 
 ## Removed list
 
-The short signed list of peers that admins have removed from a network.
+The short signed list of member keys and group keys that admins have removed from a network.
 
 - **It is not** the blacklist, which holds pages and hosts removed by vote.
 - **Use instead of:** ban list, kick list, revocation list.
@@ -377,7 +405,7 @@ The rule that decides whether a response is kept: its document must have no cont
 
 ## Vote
 
-A peer's verdict on a flag, for or against removal: its published principle for the flag's claim, as it stands when the flag is counted.
+A member's verdict on a flag, for or against removal: their published principle for the flag's claim, as it stands when the flag is counted.
 
-- **It is not** cast, sent or stored. It is worked out from principles. It is counted per peer, not per person.
+- **It is not** cast, sent or stored. It is worked out from principles. It is counted per member, however many peers they run.
 - **Use instead of:** ballot, poll.
