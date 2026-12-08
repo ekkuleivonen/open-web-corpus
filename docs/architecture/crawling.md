@@ -12,7 +12,7 @@ How a member's crawl request becomes captures: what can be asked for, who hands 
 
 One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
-**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, to the bookkeepers of the site it names. It reaches them through two other peers, so they see the member key and not where it came from (decision 39). It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
+**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, to the bookkeepers of the site it names. It reaches them through two other peers, so they see the member id and not where it came from (decision 39). It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
 
 - `*.example.com/*`: every page on every host of the site, including `example.com` itself.
 - `example.com/*`: every page on that one host.

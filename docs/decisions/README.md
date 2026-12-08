@@ -34,7 +34,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38)
 - [38. Peers connect directly](038-direct-connections.md)
-- [39. What a member signs travels through other peers](039-what-a-member-signs-travels-through-peers.md)
+- [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, bookkeepers and rate limits
 

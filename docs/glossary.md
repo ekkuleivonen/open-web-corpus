@@ -10,9 +10,11 @@ Each term has up to three things under it:
 
 Terms are in alphabetical order.
 
+One rule runs through the names: a **key** is kept secret by whoever made it, and an **id** is shown to others.
+
 ## Access request
 
-What a person's first peer sends to a network's admins in order to join, with the resources it offers. An admin approves it by signing the member key and the group key, one of them without seeing it.
+What a person's first peer sends to a network's admins in order to join, with the resources it offers. An admin approves it by signing the member id and the group id, one of them without seeing it.
 
 - **It is not** a crawl request, which asks for a crawl.
 - **Use instead of:** application, sign-up, join request.
@@ -35,7 +37,7 @@ A member who can approve requests to join, remove members and groups, change the
 
 The pages and hosts a network has removed by vote. They are never fetched again.
 
-- **It is not** written in advance. Nothing is on it until a flag has removed it. It is not the removed list either, which holds the keys of removed members and groups.
+- **It is not** written in advance. Nothing is on it until a flag has removed it. It is not the removed list either, which holds the ids of removed members and groups.
 - **Use instead of:** blocklist, denylist, forbidden list.
 
 ## Bookkeeper
@@ -75,7 +77,7 @@ Said of a capture that came back whole and was read fully. `pages` points only a
 
 ## Contribution
 
-The work a member's peers have done for the network: crawling, storing, answering queries, passing on what other members sign, and for reliable peers also keeping books and holding the shared state. It is recorded per group, and may later limit what a member can request.
+The work a member's peers have done for the network: crawling, storing, answering queries, passing on what other members do, and for reliable peers also keeping books and holding the shared state. It is recorded per group, and may later limit what a member can request.
 
 - **It is not** money, and it never buys votes.
 - **Use instead of:** credit, reputation, score, karma, stake.
@@ -96,7 +98,7 @@ The work of serving one or more crawl requests for a site: it starts from a page
 
 ## Crawl request
 
-A member's note, signed with their member key, asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
+A member's note, signed with their member key and public under their member id, asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
 
 - **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new crawl request. It is not an HTTP request, which a peer sends to a site when it fetches a page.
 - **Use instead of:** request, job, crawl job, order, subscription, collection.
@@ -128,7 +130,7 @@ A short value computed from some bytes, which changes if they change. OWC uses S
 
 ## Flag
 
-A member's statement, signed with their member key, that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most members' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
+A member's statement, signed with their member key and public under their member id, that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most members' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
 
 - **It is not** a vote, and it is not a message to the admins. Nobody reviews it.
 - **Use instead of:** report, complaint, takedown request, removal request.
@@ -151,15 +153,15 @@ For one site and one crawl, the pages found and not yet fetched: the bookkeepers
 
 One member's peers, taken together. Each peer's membership pass names its group, so anyone can see which peers belong together, and the network does not treat them as independent of each other.
 
-- **It is not** a network. It does not show whose it is either: nothing ties a group to its member's key.
+- **It is not** a network. It does not show whose it is either: nothing ties a group id to a member id.
 - **Use instead of:** fleet, household, team.
 
-## Group key
+## Group id
 
-The key that stands for a member's group. It signs the membership pass of each peer in the group, and an admin's signature on it shows the group belongs to an approved member. It is made from the member secret.
+The public name of a member's group, made from the member key. Each peer's membership pass names it, and an admin's signature on it shows the group belongs to an approved member.
 
-- **It is not** the member key. Nobody can tell that the two belong together, which is the reason for having both.
-- **Use instead of:** peers key, fleet key.
+- **It is not** the member id. Nobody can tell that the two belong together, which is the reason for having both.
+- **Use instead of:** group key, peers key, fleet id.
 
 ## Host
 
@@ -191,28 +193,28 @@ The type a server declares for a response, such as `text/html` or `application/j
 
 ## Member
 
-A person in a network, identified by their member key. A member has one vote, and runs one peer or many.
+A person in a network, known to it by their member id. A member has one vote, and runs one peer or many.
 
 - **It is not** a peer. The member is the person, and a peer is a copy of the program that they run. A member has no account, name or email.
 - **Use instead of:** user, participant, operator, account.
 
+## Member id
+
+The public name of a member, made from their member key. Their crawl requests, queries, flags and principles are public under it, and an admin's signature on it shows the member was approved.
+
+- **It is not** shown by the member's peers when they connect, and nothing ties it to a peer or a network address. It is not the group id.
+- **Use instead of:** user id, account, username, member public key.
+
 ## Member key
 
-The key that stands for a member. It signs what the person does: crawl requests, queries, flags and principles. It is made from the member secret, and an admin's signature on it shows the member was approved.
+The secret a member keeps. It is made when their first peer starts, and every one of their peers holds a copy. Two ids are made from it, the member id and the group id. It signs what the member does, and the membership passes of their peers.
 
-- **It is not** shown by the member's peers when they connect, and nothing ties it to a peer or a network address. It is not the group key.
-- **Use instead of:** user id, account, identity key.
-
-## Member secret
-
-What a member's two keys are made from: the member key and the group key. It is created when the member's first peer starts, and it is the one thing a member has to keep safe and back up.
-
-- **It is not** on every peer. A peer needs only its own peer key and its membership pass. Which of a member's machines hold the secret is not settled.
-- **Use instead of:** seed, recovery phrase, master key, password.
+- **It is not** shown to anyone. Others see only the two ids. It cannot be replaced either: whoever holds it is that member, so keeping their machines safe is the member's own responsibility.
+- **Use instead of:** member secret, seed, recovery phrase, master key, password.
 
 ## Membership pass
 
-What shows that a key belongs to a network. A member's is an admin's signature on their member key. A peer's is its group key's signature on its peer key, together with an admin's signature on that group key. Anyone can check either knowing only the admins' keys.
+What shows that an id belongs to a network. A member's is an admin's signature on their member id. A peer's is a signature on its peer id that checks against its group id, together with an admin's signature on that group id. Anyone can check either knowing only the admins' ids.
 
 - **It is not** a password or a secret. It can be shown to anyone. A peer's pass does not name its member.
 - **Use instead of:** certificate, token, invite, credential, licence.
@@ -253,7 +255,7 @@ The one spelling an address is given before a crawl checks whether it has seen i
 
 ## Note
 
-A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone. A note signed with a member key reaches them through two other peers, never directly.
+A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone. A member's note, which is public under their member id, reaches them through two other peers, never directly.
 
 - **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
 - **Use instead of:** message, event, transaction.
@@ -300,16 +302,23 @@ One running copy of OWC. It always belongs to exactly one network, which may hav
 - **It is not** a person. That is a member. It is not a server with special standing either: every peer runs the same program.
 - **Use instead of:** node, client, instance, machine, worker.
 
+## Peer id
+
+The public name of a peer, made from its peer key. It is on every capture the peer made, and other peers see it beside the peer's network address.
+
+- **It is not** a name anyone chose, and it says nothing about who runs the peer.
+- **Use instead of:** node id, username, peer public key.
+
 ## Peer key
 
-The cryptographic identity a copy of OWC creates on first run. It signs that copy's captures and the other work it does as a peer.
+The secret a copy of OWC makes on its first run and never shares. It signs that copy's captures and the other work it does as a peer.
 
-- **It is not** a name, and it says nothing about who runs the peer. It does not sign what the member does. That is the member key.
-- **Use instead of:** peer id, node id, username.
+- **It is not** the member key, which signs what the member does. A peer holds both.
+- **Use instead of:** node key, machine key, peer private key.
 
 ## Principles
 
-A member's standing verdicts, for or against removal, one per claim. They are published under the member key, and they vote on the member's behalf.
+A member's standing verdicts, for or against removal, one per claim. They are published under the member id, and they vote on the member's behalf.
 
 - **It is not** the network's rules, which are plain words in the network record that the program does not read. A member does not decide flag by flag either: their principles are set in advance.
 - **Use instead of:** preferences, stance, voting profile.
@@ -343,7 +352,7 @@ A peer measured as online nearly all the time. Reliable peers keep sites' books,
 
 ## Removed list
 
-The short signed list of member keys and group keys that admins have removed from a network.
+The short signed list of member ids and group ids that admins have removed from a network.
 
 - **It is not** the blacklist, which holds pages and hosts removed by vote.
 - **Use instead of:** ban list, kick list, revocation list.

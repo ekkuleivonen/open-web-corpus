@@ -14,9 +14,9 @@ The [mock session](../mock-session.md) shows each of them in use. In short: inst
 
 | Command | What it does |
 |---|---|
-| `owc init` | Sets up a member's first peer: creates the member secret, asks which network to join (the main network by default), proposes what the peer offers, and sends the access request. `owc init --network new` starts a network instead. `owc init --code <code>` sets up another peer in the member's group. |
+| `owc init` | Sets up a member's first peer: creates the member key, asks which network to join (the main network by default), proposes what the peer offers, and sends the access request. `owc init --network new` starts a network instead. `owc init --code <code>` sets up another peer in the member's group. |
 | `owc status` | Shows the network, whether the member was approved, the peers in their group, whether this peer is open, what it offers and is doing, and the member's own crawl requests. It is also where the network says what it is short of. |
-| `owc peers add` | Shows a one-time code for adding another machine to the member's group. It runs on a machine that holds the member secret. |
+| `owc peers add` | Shows a one-time code for adding another machine to the member's group. The code also carries the member key to the new machine. |
 | `owc sql "…"` | Runs a read-only query and prints the rows, followed by a line with the row count and the time taken. |
 | `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of patterns. In S1 it runs the crawl on this peer, with `--data` naming where the store is, and logs every HTTP request (decision 36). |
 | `owc offer` | Changes what the peer offers, such as `--storage 500GB`. |
@@ -30,8 +30,8 @@ The [mock session](../mock-session.md) shows each of them in use. In short: inst
 | Command | What it does |
 |---|---|
 | `owc members requests` | Lists the access requests, with what each offers. |
-| `owc members approve <key>` | Approves an access request, which signs the member's two keys. |
-| `owc members remove <key>` | Removes a member by their member key, or a group by its group key. |
+| `owc members approve <id>` | Approves an access request, which signs the member's two ids. |
+| `owc members remove <id>` | Removes a member by their member id, or a group by its group id. |
 | `owc members make-admin <member>` | Makes another member an admin. |
 | `owc network publish` | Publishes a new version of the network record, after its settings were edited. |
 

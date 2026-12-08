@@ -9,7 +9,7 @@ The design is split by area of work. Each file starts with a one-line summary an
 | [project](project.md) | The design rules, the licence, and what is left out on purpose |
 | [peers](peers.md) | What a peer is, whose it is, the two kinds of peer, and what each one holds |
 | [admin](admin.md) | A network's configuration, its admins, and how members join and are removed |
-| [networking](networking.md) | How peers connect, how what a member signs travels, and what others can see of you |
+| [networking](networking.md) | How peers connect, how what a member does travels, and what others can see of you |
 | [crawling](crawling.md) | Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum |
 | [storage](storage.md) | Captures, text only, parts, segments, copies, repair, and running full |
 | [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
@@ -40,8 +40,8 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv`, any other text to `unparsed` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
 | 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
-| 9 | Direct connections between peers: making a peer open, open lines for those that are not, and passing on what members sign through two peers | [networking](networking.md) | Build on libp2p | N1a |
-| 10 | Network record, member list, member keys, group keys and membership passes | [admin](admin.md) | Build | N1a |
+| 9 | Direct connections between peers: making a peer open, open lines for those that are not, and passing on what members do through two peers | [networking](networking.md) | Build on libp2p | N1a |
+| 10 | Network record, member list, member keys, member ids, group ids and membership passes | [admin](admin.md) | Build | N1a |
 | 11 | Crawl request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
 | 13 | Parts and segments, placement, copies in pieces, repair, storing unchanged pages once | [storage](storage.md) | Build | N1a |

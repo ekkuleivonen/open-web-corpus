@@ -25,13 +25,13 @@ The admins publish a signed, numbered **network record**. It holds the network's
 
 What admins do. *(Decided)*
 
-- A person joins by sending an access request from their first peer, with what it offers. An admin approves it by signing the member key and the group key, one of them without seeing it (a blind signature). The newcomer learns of it from `owc status`. There is no email. *(Decided: see decision 37. Open: which of the two keys the admin sees.)*
-- Because one key is signed unseen, the admins know that every group belongs to a member they approved, and that each member has one group. They cannot tell which group is whose, and neither can anyone else.
-- Those signatures are what the **membership passes** rest on. What a member signs carries the admin's signature on their member key. A peer shows its pass when it connects to another peer: its group key's signature on its peer key, and the admin's signature on that group key. Anyone can check either knowing only the admins' keys. Nobody has to look a key up in the member list. The keys of former admins stay in the network record, so the passes they signed stay valid after they leave.
-- An admin can remove a member, by adding the member key to a short signed list of removed keys. The member's vote, crawl requests, flags and queries stop. An admin can remove a group the same way, by its group key, and its peers are then refused. Removing one does not remove the other, because nobody knows which group is whose.
-- An admin can make other members admins. An admin's key is their member key. So a network can outlive its first admin, who hands the role to others and leaves.
+- A person joins by sending an access request from their first peer, with what it offers. An admin approves it by signing the member id and the group id, one of them without seeing it (a blind signature). The newcomer learns of it from `owc status`. There is no email. *(Decided: see decision 37. Open: which of the two ids the admin sees.)*
+- Because one id is signed unseen, the admins know that every group belongs to a member they approved, and that each member has one group. They cannot tell which group is whose, and neither can anyone else.
+- Those signatures are what the **membership passes** rest on. What a member does under their member id carries the admin's signature on that id. A peer shows its pass when it connects to another peer: a signature on its peer id that checks against its group id, and the admin's signature on that group id. Anyone can check either knowing only the admins' ids. Nobody has to look an id up in the member list. The ids of former admins stay in the network record, so the passes they signed stay valid after they leave.
+- An admin can remove a member, by adding the member id to a short signed list of removed ids. The member's vote, crawl requests, flags and queries stop. An admin can remove a group the same way, by its group id, and its peers are then refused. Removing one does not remove the other, because nobody knows which group is whose.
+- An admin can make other members admins. An admin signs with their member key, and is known by their member id. So a network can outlive its first admin, who hands the role to others and leaves.
 - Admins do all of this with the `owc members` family of commands.
-- Each change is a new version of the network record, signed by an admin. A change names the version it builds on. If two admins publish changes to the same version, the one whose admin key sorts first stands, and the other admin is told to redo theirs on top of it. *(Proposed)*
+- Each change is a new version of the network record, signed by an admin. A change names the version it builds on. If two admins publish changes to the same version, the one whose member id sorts first stands, and the other admin is told to redo theirs on top of it. *(Proposed)*
 
 ## Weaknesses accepted on purpose
 

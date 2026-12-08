@@ -17,7 +17,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Note | A signed statement made later: a crawl request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
 | Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV, and `unparsed` for any other text. Each row carries the version of the parser that made it. |
 
-A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the key of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
+A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
 
 **The capture record, version 1.** Each field has a fixed number, which is its key in the encoding. A field with no value is left out.
 
@@ -39,7 +39,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 | 13 | `format` | `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`, when text was kept |
 | 14 | `byte_length` | The size of the document, after compression is undone |
 | 15 | `fingerprint` | The SHA-256 of the document, when text was kept |
-| 16 | `peer` | The public key of the peer that fetched it |
+| 16 | `peer` | The peer id of the peer that fetched it |
 
 The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
 

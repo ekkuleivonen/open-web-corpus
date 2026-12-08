@@ -3,25 +3,29 @@ id: 37
 title: "A member has a key of their own"
 status: decided
 topics: [peers, admin, flags]
-summary: "A member key for the person and a group key for their peers, both made from one member secret. One vote per member, however many peers they run."
+summary: "One member key, kept by the member, makes two public ids: a member id for what they do and a group id for their peers. One vote per member, however many peers they run."
 ---
 
 # 37. A member has a key of their own
 
-A member is a person, and has a **member key**. It signs what the person does: crawl requests, queries, flags and principles. A member has one vote, however many peers they run.
+**A key is kept, and an id is shown.** A key is a secret that whoever made it keeps. An id is the public name made from it, which others see and check signatures against.
 
-A member runs one peer or many. Together they are the member's **group**, and the group has a **group key**. It signs the membership pass of each of the member's peers. Each peer still makes a peer key of its own, which signs its captures and its other work (decision 34).
+A member is a person, and has one **member key**. It is made when their first peer starts, and it is the one thing a member has to keep safe. Two ids are made from it, and nothing in them shows that they belong together:
 
-Both keys are made from one **member secret**, created when the member's first peer starts. It is the one thing a member has to keep safe. Nothing in the two keys shows that they belong together.
+- The **member id** is what the person acts under. Crawl requests, queries, flags and principles are signed with the member key and public under the member id. A member has one vote, however many peers they run.
+- The **group id** is what the member's peers carry. A member runs one peer or many, and together they are the member's **group**. Each peer's membership pass is signed with the member key and names the group id.
 
-An admin approves a member by signing both keys, one of them without seeing it (a blind signature). So the admins know that every group belongs to a member they approved, and that each member has one group. Neither they nor anyone else can tell which group is whose.
+Each peer still makes a **peer key** of its own, which signs its captures and its other work, and shows a **peer id** (decision 34).
+
+An admin approves a member by signing both ids, one of them without seeing it (a blind signature). So the admins know that every group belongs to a member they approved, and that each member has one group. Neither they nor anyone else can tell which group is whose.
 
 What follows:
 
-- A peer's key, its group and its network address are visible to the peers it connects to. They say nothing about what its member asks for, flags or votes.
-- A member's crawl requests, flags and principles are public under the member key, as before. Nothing ties them to a peer or a network address.
+- A peer's id, its group id and its network address are visible to the peers it connects to. They say nothing about what its member asks for, flags or votes.
+- A member's crawl requests, flags and principles are public under the member id, as before. Nothing ties them to a peer or a network address.
 - Anyone can see which peers form a group, so the network does not treat them as independent of each other.
-- A peer is added from a machine that holds the member secret, with a one-time code. The new peer makes its own peer key and the group key signs its pass. No admin is involved and no secret moves.
-- Admins remove a member by the member key, and a group by the group key. Removing one does not remove the other.
+- **Every peer of a member holds the member key.** So the member can ask, flag and query from any of their machines, and each one is a backup of the key. Keeping those machines safe is the member's own responsibility: whoever holds one of them is that member.
+- A peer is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved.
+- Admins remove a member by the member id, and a group by the group id. Removing one does not remove the other.
 
-Not settled: which of the two keys an admin sees, which of a member's machines hold the member secret, and how the minimum to query and a later budget are checked when nobody can tie a member to their group.
+Not settled: which of the two ids an admin sees, and how the minimum to query and a later budget are checked when nobody can tie a member to their group.
