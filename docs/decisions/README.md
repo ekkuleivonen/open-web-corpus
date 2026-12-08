@@ -47,6 +47,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
 - [36. How a crawl runs on one peer](036-how-a-crawl-runs.md)
+- [40. Protecting the connection a peer runs on](040-protecting-the-connection.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 

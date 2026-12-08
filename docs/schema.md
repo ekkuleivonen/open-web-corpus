@@ -216,6 +216,7 @@ One row per peer.
 | `online_share` | number | The share of time it has been online |
 | `reliable` | boolean | Whether it counts as a reliable peer |
 | `last_seen` | timestamp | When it was last online |
+| `has_browser` | boolean | Whether it has a browser it can use |
 | `captures_made` | integer | Fetches it has made |
 
 ### `members`
@@ -225,7 +226,7 @@ One row per member.
 | Column | Type | Meaning |
 |---|---|---|
 | `member` | text | The member id |
-| `admitted_at` | timestamp | When an admin approved them |
+| `first_seen_at` | timestamp | When the member id first appeared in the network |
 | `is_admin` | boolean | Whether they are an admin |
 
 ### `crawl_requests`

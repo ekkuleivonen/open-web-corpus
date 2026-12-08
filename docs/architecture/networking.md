@@ -22,7 +22,7 @@ A member shows the network two things that nobody can tie together. One is the *
 | You flag content, or set your principles | The reliable peers, and anyone who queries `flags` or `principles`: the flag, your verdicts, your member id |
 | Your peer announces its resources | The reliable peers, and anyone who queries `peers`: what it offers, its group, and how it can be reached |
 | Your peer passes on something for another member | Your peer learns nothing of what it says. The first peer on the way sees the network address it came from, and the second sees where it is going. |
-| You ask to join | The admins: one of your two ids, and what your peer offers. *(Open: which id.)* |
+| You ask to join | The admins: your group id, and what your peers offer. Not your member id, which they sign without seeing it. |
 
 What a member is interested in is public within the network, under their member id. We do not claim anonymity. What the design keeps apart is the member id and the network address. Other members can see that some member wants something, and that some household runs OWC, and not that the two are the same. *(Decided)*
 
@@ -83,7 +83,7 @@ Four numbers say how well direct connections are working. They are not a test to
 3. **How many tries a read or a copy needs** before it finds a holder that answers.
 4. **How much traffic lands on the open peers.** This decides how many of them a network needs.
 
-The first is in the `peers` table, because peers announce how they can be reached. How the other three are recorded, so that a query can read them like everything else, is not designed yet.
+The first is in the `peers` table, because peers announce how they can be reached. How the other three are recorded, so that a query can read them like everything else, is not designed yet. A command such as `owc stats --24h` would show all four for a stretch of time.
 
 The lab can say what each mix of open, easy and hard peers costs. It cannot say what the mix will be among real members.
 
