@@ -8,7 +8,7 @@ summary: "The capture record has one fixed CBOR encoding. Its SHA-256 is the cap
 
 # 34. Every capture is signed
 
-Every peer makes an Ed25519 key pair on its first run. The public key is the peer's identity.
+Every peer makes an Ed25519 key pair on its first run. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**, the peer's identity.
 
 A capture record has exactly one encoding: deterministic CBOR, a map with small integer keys in ascending order, definite lengths, and absent values left out. Headers are a list of name and value byte strings in the order they were received, so repeated headers survive. Times are whole nanoseconds since 1970 in UTC. The record carries the fingerprint of its document, never the document itself.
 

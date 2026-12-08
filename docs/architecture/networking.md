@@ -10,26 +10,26 @@ How peers reach each other, and what each of your actions shows to whom. Data mo
 
 ## What others can see
 
-A member shows the network two things that nobody can tie together. One is the **member key**, under which what they ask for and how they vote is public. The other is their **group** of peers, whose network addresses other peers see (decision 37).
+A member shows the network two things that nobody can tie together. One is the **member id**, under which what they ask for and how they vote is public. The other is their **group** of peers, whose network addresses other peers see (decision 37).
 
 | Your action | Who learns what |
 |---|---|
 | Your peer fetches a page | That site: your network address, and how the request presented itself. A site may respond by blocking that address or by showing it more "prove you are human" checks, which also affects ordinary browsing from the same connection. |
-| Your peer connects to other peers | Those peers: its peer key, its group and your network address. Not your member key. |
+| Your peer connects to other peers | Those peers: its peer id, its group id and your network address. Not your member id. |
 | Your peer captures a page that prints its visitor's address or city | Every member: that page content, in a capture that names your peer |
-| You ask for a crawl of a pattern | That site's bookkeepers, and anyone who queries `crawl_requests`: the pattern, under your member key. Not the peer or the network address it came from. |
-| You run a query | The peers that answer parts of it: those parts, and your member key |
-| You flag content, or set your principles | The reliable peers, and anyone who queries `flags` or `principles`: the flag, your verdicts, your member key |
+| You ask for a crawl of a pattern | That site's bookkeepers, and anyone who queries `crawl_requests`: the pattern, under your member id. Not the peer or the network address it came from. |
+| You run a query | The peers that answer parts of it: those parts, and your member id |
+| You flag content, or set your principles | The reliable peers, and anyone who queries `flags` or `principles`: the flag, your verdicts, your member id |
 | Your peer announces its resources | The reliable peers, and anyone who queries `peers`: what it offers, its group, and how it can be reached |
 | Your peer passes on what another member signed | Your peer learns nothing of what it says. The first peer on the way sees the network address it came from, and the second sees where it is going. |
-| You ask to join | The admins: one of your two keys, and what your peer offers. *(Open: which key.)* |
+| You ask to join | The admins: one of your two ids, and what your peer offers. *(Open: which id.)* |
 
-What a member is interested in is public within the network, under their member key. We do not claim anonymity. What the design keeps apart is the member key and the network address. Other members can see that some member wants something, and that some household runs OWC, and not that the two are the same. *(Decided)*
+What a member is interested in is public within the network, under their member id. We do not claim anonymity. What the design keeps apart is the member id and the network address. Other members can see that some member wants something, and that some household runs OWC, and not that the two are the same. *(Decided)*
 
 **Your network address.** Two kinds of onlooker learn it.
 
 - **Sites always see it.** A fetch comes from the member's own connection, and nothing in the network changes that. A member who does not want their home address used runs their peer somewhere else, or behind a VPN of their own. Sites block such addresses more often, so those peers will fail more of their share.
-- **Other peers see it too.** Peers connect directly, so every peer yours exchanges data with learns its network address, beside its peer key and its group. That shows which internet provider you use and roughly where you are, and that you run OWC. *(Decided: see decision 38.)*
+- **Other peers see it too.** Peers connect directly, so every peer yours exchanges data with learns its network address, beside its peer id and its group id. That shows which internet provider you use and roughly where you are, and that you run OWC. *(Decided: see decision 38.)*
 
 ## How peers connect
 
@@ -53,7 +53,7 @@ What a member is interested in is public within the network, under their member 
 | Easy | Not open. Its router shows the same outside address to everyone the peer talks to. Most home routers are this kind. | Open peers, and most easy ones |
 | Hard | Not open. Its router shows a different outside address to each destination. Mobile networks, and providers that share one address among many customers, are this kind. | Open peers |
 
-**A changed address.** Many home connections get a new network address now and then. The peer's open lines drop, it calls out again, and it signs and announces the new address. Its peer key and its pass stay the same.
+**A changed address.** Many home connections get a new network address now and then. The peer's open lines drop, it calls out again, and it signs and announces the new address. Its peer id and its pass stay the same.
 
 **Starting.** A new peer needs the address of at least one open peer. The program ships with a list, and every peer remembers many others it has seen, so the list matters only the first time a peer starts. *(Proposed)*
 
@@ -63,7 +63,7 @@ The library proposed, libp2p, has a part for each of these: asking the router, f
 
 ## How what a member signs travels
 
-Whatever is signed with a member key never goes straight from the member's peer to where it is going: a crawl request, a flag, a change of principles, a query. The receiving peer would see the member key and a network address together. *(Decided: see decision 39.)*
+Whatever is signed with a member key never goes straight from the member's peer to where it is going: a crawl request, a flag, a change of principles, a query. The receiving peer would see the member id and a network address together. *(Decided: see decision 39.)*
 
 - **Two peers in between.** It is sealed in layers, one for each peer on the way. The first sees your network address and not where it is going. The second sees where it is going and not your address. Neither can read it.
 - **From different groups.** The sending peer picks the two from different groups, and from a different group than the destination, so no one member sits at two points on the way.

@@ -31,15 +31,15 @@ What will this computer offer? Press Enter to accept each default.
   online     [24 hours per day]:
 
 
-Created your member secret in ~/.owc/member-secret. Keep a copy somewhere safe:
-it is the only proof that you are this member.
-  your member key            member-4be2…91c0
-  this computer's peer key   peer-7f3a…c21e
+Created your member key in ~/.owc/member-key. Keep a copy somewhere safe:
+whoever holds it is you, and it cannot be replaced.
+  your member id            member-4be2…91c0
+  this computer's peer id   peer-7f3a…c21e
 Other peers can call this computer: your router opened a port when asked.
 Access request sent to owc-main. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. The member secret is made with the first peer, and the member key and the group key are made from it. There is no email: `owc status` is how you hear back.*
+*Guesses: the defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. The member key is made with the first peer, and the member id and the group id are made from it. There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
@@ -318,7 +318,7 @@ $ owc members make-admin member-a11c…90de
 member-a11c…90de is now an admin of owc-main.
 ```
 
-*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote. The admin sees the member key here and signs the group key without seeing it. Which of the two an admin sees is not settled. A removed member's peers stay in the network, because nobody knows which group is theirs.*
+*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote. The admin sees the member id here and signs the group id without seeing it. Which of the two an admin sees is not settled. A removed member's peers stay in the network, because nobody knows which group is theirs.*
 
 ## 15. Adding a second computer
 
@@ -336,8 +336,8 @@ On the new one:
 $ owc init --code 7F3K-92QD
   storage    [100 GB]: 1000
   ...
-Created this computer's peer key: peer-c7d0…4e18
-It has joined your group. No approval is needed.
+This computer's peer id: peer-c7d0…4e18
+It has joined your group and holds a copy of your member key. No approval is needed.
 Other peers cannot call this computer. It keeps a line open to 3 peers that can be called.
 ```
 
@@ -353,7 +353,7 @@ group       group-52c1…0b7e, 2 peers
 ...
 ```
 
-*Guesses: the new computer makes its own peer key, and the group key signs its membership pass. The member secret does not move, so the new computer crawls and stores but cannot query or flag. Whether the secret can be copied to it as well is not settled. You still have one vote.*
+*Guesses: the new computer makes its own peer key, and its membership pass names your group id. The code also carries your member key across, so you can query and flag from either computer. Whoever holds one of them is you, so both have to be kept safe. You still have one vote.*
 
 ## What this session does not show
 

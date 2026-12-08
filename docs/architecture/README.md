@@ -41,7 +41,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
 | 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
 | 9 | Direct connections between peers: making a peer open, open lines for those that are not, and passing on what members sign through two peers | [networking](networking.md) | Build on libp2p | N1a |
-| 10 | Network record, member list, member keys, group keys and membership passes | [admin](admin.md) | Build | N1a |
+| 10 | Network record, member list, member keys, member ids, group ids and membership passes | [admin](admin.md) | Build | N1a |
 | 11 | Crawl request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
 | 13 | Parts and segments, placement, copies in pieces, repair, storing unchanged pages once | [storage](storage.md) | Build | N1a |

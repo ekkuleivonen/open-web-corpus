@@ -103,7 +103,7 @@ One row per fetch.
 | `byte_length` | integer | Size of the text |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `crawl` | text | The crawl the fetch was part of |
-| `peer` | text | The key of the peer that made the fetch |
+| `peer` | text | The id of the peer that made the fetch |
 
 ### `links`
 
@@ -205,8 +205,8 @@ One row per peer.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `peer` | text | The peer's key |
-| `group_key` | text | The key of the group it belongs to |
+| `peer` | text | The peer's id |
+| `group_id` | text | The id of the group it belongs to |
 | `reach` | text | How other peers can connect to it: `open`, `easy` or `hard` |
 | `storage_offered` | integer | Storage it offers |
 | `storage_used` | integer | Storage it is using |
@@ -224,7 +224,7 @@ One row per member.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `member` | text | The member key |
+| `member` | text | The member id |
 | `admitted_at` | timestamp | When an admin approved them |
 | `is_admin` | boolean | Whether they are an admin |
 
@@ -239,7 +239,7 @@ One row per crawl request. This is where the progress of a crawl is seen.
 | `site` | text | The site the pattern belongs to |
 | `limit` | integer | The most pages to capture, if one was set |
 | `from_url` | text | The starting page, if one was named |
-| `requested_by` | text | The key of the member who asked |
+| `requested_by` | text | The id of the member who asked |
 | `requested_at` | timestamp | When |
 | `crawl` | text | The crawl that serves it |
 | `state` | text | `waiting`, `crawling`, `paused` or `done` |
@@ -257,7 +257,7 @@ One row per flag. A flag stays after the content is gone.
 | `target_kind` | text | `capture`, `page` or `host` |
 | `claim` | integer | The number of the claim made |
 | `note` | text | The flagger's note, up to 280 characters |
-| `flagged_by` | text | The key of the member who flagged |
+| `flagged_by` | text | The id of the member who flagged |
 | `flagged_at` | timestamp | When |
 | `state` | text | `removed`, or `open` if most members were not for removal |
 | `votes_for` | integer | Members whose principles were for removal |
@@ -271,7 +271,7 @@ One row per member per flag. Votes are worked out from `principles`, not stored.
 | Column | Type | Meaning |
 |---|---|---|
 | `flag_id` | text | The flag |
-| `member` | text | The member key |
+| `member` | text | The member id |
 | `verdict` | text | `for` or `against` removal |
 
 ### `principles`
@@ -280,7 +280,7 @@ One row per member, per claim, per change.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `member` | text | The member key |
+| `member` | text | The member id |
 | `claim` | integer | The claim's number |
 | `verdict` | text | `for` or `against` removal |
 | `changed_at` | timestamp | When the member set it |
@@ -299,7 +299,7 @@ One row per removed capture and crawl request that asked for it. Nothing else of
 
 ## One function
 
-`me()` is the asking member's own key, for queries such as `WHERE requested_by = me()`.
+`me()` is the asking member's own id, for queries such as `WHERE requested_by = me()`.
 
 ## Not in the first version
 

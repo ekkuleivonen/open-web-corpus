@@ -19,13 +19,13 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Command line | SQL and every other action. |
 | Local catalog | A small embedded database (SQLite) for settings, work in progress and notes. |
 
-**Identity.** Every installation creates an Ed25519 key pair on first run. The public key is the peer's identity, its **peer key**. Captures and the peer's other work are signed with it, each under a label that says what is signed. *(Decided: see decision 34.)*
+**Identity.** Every installation creates an Ed25519 key pair on first run. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**, the peer's identity. Captures and the peer's other work are signed with the peer key, each under a label that says what is signed. *(Decided: see decision 34.)*
 
-**A peer belongs to a member's group.** A member is a person, with a **member key** that signs what the person does: crawl requests, queries, flags and principles. A member runs one peer or many. Together they are a **group**, with a **group key** that signs each peer's membership pass. Both keys are made from one **member secret**, and nothing shows that they belong together. So a peer's key and its network address say nothing about what its member asks for or how they vote. *(Decided: see decision 37.)*
+**A peer belongs to a member's group.** A member is a person, with one **member key** that they keep. Two public ids are made from it. The **member id** is what the person acts under: crawl requests, queries, flags and principles. The **group id** is what their peers carry: a member runs one peer or many, together they are a **group**, and each peer's membership pass names the group id. Nothing shows that a member id and a group id belong together. So a peer's id and its network address say nothing about what its member asks for or how they vote. *(Decided: see decision 37.)*
 
-- **The first peer.** It creates the member secret, and with it the two keys. [Admin](admin.md) says how they are approved.
-- **Another peer.** It is added from a machine that holds the member secret, with a one-time code. The new peer makes its own peer key, and the group key signs its pass. No admin is involved and no secret moves. *(Decided)*
-- **What a peer needs.** Its peer key and its pass are enough to crawl, store and serve. Asking for a crawl, flagging and querying need the member key. Which of a member's machines hold the member secret is open: every copy is a backup, and every copy is the whole person if that machine is stolen. *(Open)*
+- **The first peer.** It creates the member key, and with it the two ids. [Admin](admin.md) says how they are approved.
+- **Another peer.** It is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved. *(Decided)*
+- **Every peer holds the member key.** So a member can ask for a crawl, flag and query from any of their machines, and each one is a backup of the key. Keeping the machines safe is the member's own responsibility: whoever holds one of them is that member. *(Decided)*
 - **One group is one person's.** Peers of a group are not treated as independent of each other. They do not hold every copy of a part or keep the same site's books together, and a peer whose work is checked is checked by a peer of another group. *(Proposed)*
 
 **A peer belongs to one network.** To join another it leaves the one it is in, and that network's data stays behind in its own folder. *(Decided)*
@@ -36,8 +36,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 
 | Who | Holds |
 |---|---|
-| Every peer | Its own peer key and membership pass, the admins' keys, the short list of removed keys, a few open peers to start from, and the parts of the corpus placed on it. |
-| A machine the member works at | Also the member secret. |
+| Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the short list of removed ids, a few open peers to start from, and the parts of the corpus placed on it. |
 | Reliable peers | Also the shared state: the network record, the member list, the list of reliable peers, everyone's principles, the flags, and a short summary of every site. And the books of the sites they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
 
@@ -50,4 +49,4 @@ Named, and not built against until they are seen. *(Decided)*
 | Weakness | What we would do if it is misused |
 |---|---|
 | The reliable peers count the votes and keep the books. A peer that does not check their count is trusting it, and a bad bookkeeper can stall or misreport one site's crawl. | None. Everything they hold is signed, so anyone can check. |
-| Whoever gets hold of a member secret is that member: their vote, and crawl requests and flags in their name. | None. The member asks the admins to remove the old key and approve a new one. |
+| Whoever gets hold of one of a member's machines has the member key, and is that member: their vote, and crawl requests and flags in their name. That includes a company the member rents a server from. | None. The member asks the admins to remove the old id and approve a new one. |

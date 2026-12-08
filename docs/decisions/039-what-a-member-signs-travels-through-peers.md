@@ -8,7 +8,7 @@ summary: "Whatever the member key signs is sealed in layers and passed through t
 
 # 39. What a member signs travels through other peers
 
-Whatever a member signs with the member key never goes straight from their peer to where it is going: a crawl request, a flag, a change of principles, a query. If it did, the peer receiving it would see the member key and a network address together, and decision 37 would protect nothing.
+Whatever a member signs with the member key never goes straight from their peer to where it is going: a crawl request, a flag, a change of principles, a query. If it did, the peer receiving it would see the member id and a network address together, and decision 37 would protect nothing.
 
 It is sealed in layers and passed through two other peers first. The first sees the network address it came from and not where it is going. The second sees where it is going and not where it came from. Neither can read it. The two come from different groups, and from a different group than the destination.
 

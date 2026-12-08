@@ -39,7 +39,7 @@ The [mock session](docs/mock-session.md) walks through joining, querying, reques
 
 - **You join by asking.** A network's admins approve new members, and each member's computers offer some storage, bandwidth and computing.
 - **Your computer does some of the fetching.** Pages are fetched from members' own connections, within rate limits that protect each site, so the sites your computer fetches see its address.
-- **Other members' computers see yours.** They exchange data with it directly, so they see its address too. What you ask for and how you vote is kept under a key of your own, which nobody can tie to your computers.
+- **Other members' computers see yours.** They exchange data with it directly, so they see its address too. What you ask for and how you vote is public under an id of your own, which nobody can tie to your computers.
 - **A network's data is shared.** Everything it captures is open to all its members.
 - **It reads the public web.** If a person can see a page without logging in or paying, code may fetch it. The first network will not follow robots.txt.
 - **Text first.** HTML, CSV, JSON and the like. Pages that need a browser, and pages behind bot blockers, come later.
