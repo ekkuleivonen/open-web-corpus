@@ -14,7 +14,7 @@ One rule runs through the names: a **key** is kept secret by whoever made it, an
 
 ## Access request
 
-What a person's first peer sends to a network's admins in order to join, with the resources it offers. An admin approves it by signing the member id and the group id, one of them without seeing it.
+What a person's first peer sends to a network's admins in order to join: its group id and the resources it offers, with the member id sealed inside. An admin approves it by signing the group id, and the member id without seeing it.
 
 - **It is not** a crawl request, which asks for a crawl.
 - **Use instead of:** application, sign-up, join request.
@@ -51,7 +51,7 @@ A reliable peer doing a chore for one site: keeping its to-do list, handing out 
 
 Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
 
-- **It is not** a choice a peer makes. A member does everything its network does, or does not join.
+- **It is not** a choice a peer makes. A member does everything its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one.
 - **Use instead of:** feature, option, mode, per-peer setting.
 
 ## Capture
@@ -221,7 +221,7 @@ What shows that an id belongs to a network. A member's is an admin's signature o
 
 ## Minimum resources
 
-The least storage, bandwidth, cores, memory and time online a peer must offer to belong to a network and to query it. Each network also sets defaults, which setup proposes.
+The least storage, bandwidth, cores and memory a peer must offer, and the least time it must be online, to belong to a network and to query it. Each network also sets defaults, which setup proposes.
 
 - **It is not** checked, at first, against what a peer actually delivers. It is not a budget either: it limits what you must give, not what you may ask.
 - **Use instead of:** quota, entry fee, requirement.
@@ -235,7 +235,7 @@ The peers that share one corpus and all the work of keeping it, under the config
 
 ## Network record
 
-The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, claims, default principles, member list and admins.
+The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, claims, default principles and admins.
 
 - **It is not** part of the program. Each network writes its own.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
@@ -332,7 +332,7 @@ More than half. A site's active bookkeeper must be able to reach at least one of
 
 ## Rate limit
 
-The most requests per second sent to one site, by one peer and by the whole network. Both are ceilings, and the network slows below them when a site shows strain.
+The most requests per second sent to one site, by one peer and by the whole network. Peers that share a network address share the first. Both are ceilings, and the network slows below them when a site shows strain.
 
 - **It is not** a limit on members. Nothing limits how much a member requests or queries yet.
 - **Use instead of:** throttle, politeness delay, crawl delay.
@@ -380,7 +380,7 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What the reliable peers hold for everyone: the network record with its member list, the list of reliable peers, everyone's principles, the flags and what they removed, and a short summary of every site.
+What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers, everyone's principles, the flags and what they removed, and a short summary of every site.
 
 - **It is not** the corpus, and it is not copied to every peer. An ordinary peer fetches what it needs from it.
 - **Use instead of:** metadata, control plane, ledger, global state.

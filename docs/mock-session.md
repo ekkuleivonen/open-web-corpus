@@ -19,7 +19,10 @@ Network to join [owc-main, the main network]:
 >
 
 owc-main does not honour robots.txt. Your computer will fetch public web pages for the network.
-The sites it fetches will see this computer's network address.
+  - The sites it fetches, and other members' computers, will see this computer's network address.
+  - A site may block that address, or show it more "prove you are human" checks. Everyone who
+    shares this connection would get them too.
+  - A complaint from a site goes to whoever provides this connection.
 
 What will this computer offer? Press Enter to accept each default.
   storage    [100 GB]: 200
@@ -28,7 +31,8 @@ What will this computer offer? Press Enter to accept each default.
   memory     [8 GB]: 2
       owc-main needs at least 4 GB of memory.
   memory     [8 GB]: 8
-  online     [24 hours per day]:
+
+With these, this computer will fetch from about 5 sites at once.
 
 
 Created your member key in ~/.owc/member-key. Keep a copy somewhere safe:
@@ -39,7 +43,7 @@ Other peers can call this computer: your router opened a port when asked.
 Access request sent to owc-main. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. The member key is made with the first peer, and the member id and the group id are made from it. There is no email: `owc status` is how you hear back.*
+*Guesses: the risks are said before anything is sent. Setup asks only for hardware and bandwidth, and works out the rest. The defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. The member key is made with the first peer, and the member id and the group id are made from it. There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
@@ -49,7 +53,7 @@ network     owc-main (413 members, 1,120 peers)
 member      member-4be2…91c0, approved
 group       group-52c1…0b7e, 1 peer
 this peer   peer-7f3a…c21e, open
-offering    200 GB storage, 50 GB per day, 4 cores, 8 GB memory, 24 h per day
+offering    200 GB storage, 50 GB per day, 4 cores, 8 GB memory
 doing now   crawling 3 sites, holding 0.2 GB, 0 queries answered today
 done so far 0.2 GB stored, 310 captures made
 crawls      none
@@ -290,10 +294,10 @@ Admins use the `owc members` family of commands.
 
 ```
 $ owc members requests
-member             offers                                   asked
-member-4be2…91c0   200 GB, 50 GB/day, 4 cores, 8 GB, 24 h   2 hours ago
+group             offers                             asked
+group-52c1…0b7e   200 GB, 50 GB/day, 4 cores, 8 GB   2 hours ago
 
-$ owc members approve member-4be2…91c0
+$ owc members approve group-52c1…0b7e
 Approved. The member will see it in `owc status`.
 ```
 
@@ -318,7 +322,7 @@ $ owc members make-admin member-a11c…90de
 member-a11c…90de is now an admin of owc-main.
 ```
 
-*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote. The admin sees the member id here and signs the group id without seeing it. Which of the two an admin sees is not settled. A removed member's peers stay in the network, because nobody knows which group is theirs.*
+*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote. An admin sees a newcomer's group id and what it offers, and signs their member id without seeing it. A removed member's peers stay in the network, because nobody knows which group is theirs.*
 
 ## 15. Adding a second computer
 

@@ -225,7 +225,7 @@ One row per member.
 | Column | Type | Meaning |
 |---|---|---|
 | `member` | text | The member id |
-| `admitted_at` | timestamp | When an admin approved them |
+| `first_seen_at` | timestamp | When the member id first appeared in the network |
 | `is_admin` | boolean | Whether they are an admin |
 
 ### `crawl_requests`

@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40]
 ---
 
 # Peers
@@ -39,6 +39,8 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the short list of removed ids, a few open peers to start from, and the parts of the corpus placed on it. |
 | Reliable peers | Also the shared state: the network record, the member list, the list of reliable peers, everyone's principles, the flags, and a short summary of every site. And the books of the sites they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
+
+**What a member states.** Hardware and bandwidth, and nothing else: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. *(Decided: see decision 40.)*
 
 **No query without the minimum.** A peer answers queries only from members whose peers offer the network's minimum. Nothing checks, at first, that a peer delivers what it offers. *(Decided: the rule.)* Nobody can tie a member to their group, so how the rule is checked is open. The simplest reading is that every group must offer the minimum to keep its passes. *(Open)*
 

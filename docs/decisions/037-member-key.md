@@ -17,7 +17,7 @@ A member is a person, and has one **member key**. It is made when their first pe
 
 Each peer still makes a **peer key** of its own, which signs its captures and its other work, and shows a **peer id** (decision 34).
 
-An admin approves a member by signing both ids, one of them without seeing it (a blind signature). So the admins know that every group belongs to a member they approved, and that each member has one group. Neither they nor anyone else can tell which group is whose.
+A person asks to join with their group id and what their peers offer. An admin sees that, and signs the group id. The admin also signs the member id, without seeing it (a blind signature). The request shows nothing that other peers do not see anyway, so it goes to the admins directly. So the admins know that every group belongs to a member they approved, and that each member has one group. Neither they nor anyone else can tell which group is whose.
 
 What follows:
 
@@ -28,4 +28,4 @@ What follows:
 - A peer is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved.
 - Admins remove a member by the member id, and a group by the group id. Removing one does not remove the other.
 
-Not settled: which of the two ids an admin sees, and how the minimum to query and a later budget are checked when nobody can tie a member to their group.
+Not settled: how the minimum to query and a later budget are checked when nobody can tie a member to their group.
