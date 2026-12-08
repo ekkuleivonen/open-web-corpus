@@ -51,4 +51,4 @@ Named, and not built against until they are seen. *(Decided)*
 | Weakness | What we would do if it is misused |
 |---|---|
 | The reliable peers keep the books and the shared state. A bad bookkeeper can stall or misreport one site's crawl. | None. Everything they hold is signed, so anyone can check. |
-| Whoever gets hold of one of a member's machines has the member key, and is that member: crawl requests and queries in their name, and for an admin, approvals and removals. That includes a company the member rents a server from. | None. The member asks the admins to remove the old id and approve a new one. |
+| Whoever gets hold of one of a member's machines has the member key, and is that member: crawl requests and queries in their name, and for an admin, approvals and removals. That includes a company the member rents a server from. | None. The member asks an admin to remove the old member id and approve a new one. For an admin, an owner takes the admin role away first. A stolen owner's key cannot be undone (see [admin](admin.md)). |

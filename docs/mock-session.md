@@ -256,6 +256,7 @@ It holds parts of 4 sites that no longer qualify. It gives up each one once anot
 $ owc leave
 You are leaving owc-main.
   - This computer holds parts of 41 sites. 3 of them have too few copies elsewhere, and are copied to another peer first.
+  - No other peer is willing to hold small-forum.example. It leaves the network with this computer.
   - The port your router opened for OWC will be closed.
   - The network's data stays on this computer in ~/.owc/networks/owc-main/ and is no longer shared or updated.
 Leave? [y/N] y
@@ -266,7 +267,7 @@ Started a network of one. You are its first owner.
 Write its rules and settings in ~/.owc/networks/<name>/network.toml, publish them with `owc network publish`, then share its address so others can ask to join.
 ```
 
-*Guesses: leaving is graceful. The peer tells the network, makes sure what it holds has copies elsewhere, and undoes the one change it made to the router.*
+*Guesses: leaving is graceful. The peer tells the network, makes sure what it holds has copies elsewhere where another peer is willing, and undoes the one change it made to the router.*
 
 ## 13. The admin's side
 
@@ -290,9 +291,9 @@ Removed the page and all 4 of its captures. It will not be fetched again.
 $ owc remove --capture cap-88e1…03bb             # one capture only
 $ owc remove --host leaks.example.net            # everything from a host
 
-$ owc sql "SELECT target, target_kind, removed_by, removed_at FROM removals ORDER BY removed_at DESC LIMIT 1"
+$ owc sql "SELECT target, target_kind, removed_by, removed_at FROM removals WHERE target_kind = 'page' AND removed_by = me()"
 target                                  target_kind  removed_by         removed_at
-https://forum.example.net/thread/9912   page         member-a11c…90de   2026-12-08 10:02
+https://forum.example.net/thread/9912   page         member-c3f0…5d21   2026-12-08 10:02
 (1 row, 0.1 s)
 ```
 

@@ -77,7 +77,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 **How many copies.** The network record says how many copies of each part are kept, three to start with. That is the aim, not a condition for crawling. *(Decided: see decision 42.)*
 
 - **Safe at two.** The peer that fetched a page keeps its capture until two peers have stored it. The sealing peer passes each capture to a second holder at once, and confirms only when both have it. A third holder copies the sealed segment afterwards.
-- **Fewer when it must be.** A part is held only by peers whose site minimums the site meets (see [crawling](crawling.md)). When only two are willing it has two copies, and when only the asking member's own peer is willing it has one. The crawl runs all the same, and `owc status` says how many copies there are.
+- **Fewer when it must be.** A part is held only by peers whose site minimums the site meets, and by the peers of the members who asked for the site (see [crawling](crawling.md)). When only two are willing it has two copies. When only the asking member's own peer is willing it has one, and that peer confirms a capture once it has stored it itself. The crawl runs all the same, and `owc status` says how many copies there are. A peer that leaves the network while it holds the only copy of a part takes that part with it, and is told so first.
 - **Topped up.** On a regular round, a site's bookkeeper looks for a willing peer for every part that has fewer copies than the network asks for. The one routine covers a copy that was lost, a site whose numbers rose, and a peer that joined or changed its site minimums. To start with, the round runs once a day and whenever a crawl of the site finishes. *(Decided: the routine. Proposed: the pace.)*
 
 **Where copies go.** *(Proposed)*
@@ -91,7 +91,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 
 There are no private copies and no private data. Nothing is dropped to make room.
 
-**When the network is full, it stops.** Full means the reliable peers' storage, where the lasting copies live. Spare disk on laptops does not help. Some of it is always kept free for making new copies when a peer leaves. When the rest is used up, new crawls do not start and running crawls pause, keeping their unfinished work, until space returns. A member's status says which resource the network is short of, and anyone can see it in `peers`. That is the signal to bring in more members. This is a community effort, and a network grows by its members growing it. *(Decided: stop when full. Proposed: the rest.)*
+**When the network is full, it stops.** Full means the reliable peers' storage, where the lasting copies live. Spare disk on laptops does not help. Some of it is always kept free for making new copies when a peer leaves. When the rest is used up, new crawls do not start and running crawls pause, keeping their unfinished work, until space returns. A site that no reliable peer is willing to hold is the exception: its crawl pauses when the peers that are willing to hold it are full. A member's status says which resource the network is short of, and anyone can see it in `peers`. That is the signal to bring in more members. This is a community effort, and a network grows by its members growing it. *(Decided: stop when full. Proposed: the rest.)*
 
 ## Weaknesses accepted on purpose
 

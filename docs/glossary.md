@@ -338,7 +338,7 @@ The short signed list of member ids that admins have removed from a network.
 
 ## Sealing peer
 
-The one reliable holder of a part that packs incoming captures into segments. The other holders copy what it seals, so all copies are identical.
+The one holder of a part that packs incoming captures into segments, a reliable peer where one is willing to hold the site. The other holders copy what it seals, so all copies are identical.
 
 - **It is not** a bookkeeper, and it holds no more of the data than the other holders do.
 - **Use instead of:** writer, primary, packer.

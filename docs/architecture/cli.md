@@ -21,7 +21,7 @@ The [mock session](../mock-session.md) shows each of them in use. In short: inst
 | `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of patterns. In S1 it runs the crawl on this peer, with `--data` naming where the store is, and logs every HTTP request (decision 36). |
 | `owc offer` | Changes what the peer offers, such as `--storage 500GB`, and its site minimums, with `--linking-sites <number>` and `--asking-members <number>`. |
 | `owc stats` | Shows the numbers a network watches about its connections, such as `owc stats --24h` for the last day. |
-| `owc leave` | Leaves the network gracefully: tells the network, hands the data only this peer holds to other holders, closes the router port if the program opened it, and stops. The network's data stays behind in its own folder. |
+| `owc leave` | Leaves the network gracefully: tells the network, makes sure each part it holds has a copy on another willing peer, closes the router port if the program opened it, and stops. Where no other peer is willing to hold a part, it says so first, and that part leaves the network with the peer. The network's data stays behind in its own folder. |
 
 ## For admins
 
