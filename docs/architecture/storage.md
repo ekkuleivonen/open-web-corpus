@@ -39,7 +39,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 | 13 | `format` | `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`, when text was kept |
 | 14 | `byte_length` | The size of the document, after compression is undone |
 | 15 | `fingerprint` | The SHA-256 of the document, when text was kept |
-| 16 | `peer` | The id of the peer that fetched it, which is its public key |
+| 16 | `peer` | The peer id of the peer that fetched it |
 
 The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
 

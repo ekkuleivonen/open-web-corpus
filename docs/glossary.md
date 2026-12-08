@@ -77,7 +77,7 @@ Said of a capture that came back whole and was read fully. `pages` points only a
 
 ## Contribution
 
-The work a member's peers have done for the network: crawling, storing, answering queries, passing on what other members sign, and for reliable peers also keeping books and holding the shared state. It is recorded per group, and may later limit what a member can request.
+The work a member's peers have done for the network: crawling, storing, answering queries, passing on what other members do, and for reliable peers also keeping books and holding the shared state. It is recorded per group, and may later limit what a member can request.
 
 - **It is not** money, and it never buys votes.
 - **Use instead of:** credit, reputation, score, karma, stake.
@@ -255,7 +255,7 @@ The one spelling an address is given before a crawl checks whether it has seen i
 
 ## Note
 
-A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone. A note signed with a member key reaches them through two other peers, never directly.
+A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone. A member's note, which is public under their member id, reaches them through two other peers, never directly.
 
 - **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
 - **Use instead of:** message, event, transaction.
@@ -306,7 +306,7 @@ One running copy of OWC. It always belongs to exactly one network, which may hav
 
 The public name of a peer, made from its peer key. It is on every capture the peer made, and other peers see it beside the peer's network address.
 
-- **It is not** a name, and it says nothing about who runs the peer.
+- **It is not** a name anyone chose, and it says nothing about who runs the peer.
 - **Use instead of:** node id, username, peer public key.
 
 ## Peer key

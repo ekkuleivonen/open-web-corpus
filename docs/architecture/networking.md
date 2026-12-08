@@ -1,12 +1,12 @@
 ---
 topic: networking
-summary: "How peers connect, how what a member signs travels, and what others can see of you."
+summary: "How peers connect, how what a member does travels, and what others can see of you."
 decisions: [37, 38, 39]
 ---
 
 # Networking
 
-How peers reach each other, and what each of your actions shows to whom. Data moves directly between peers, and what a member signs goes through two other peers first.
+How peers reach each other, and what each of your actions shows to whom. Data moves directly between peers, and what a member does under their member id goes through two other peers first.
 
 ## What others can see
 
@@ -21,7 +21,7 @@ A member shows the network two things that nobody can tie together. One is the *
 | You run a query | The peers that answer parts of it: those parts, and your member id |
 | You flag content, or set your principles | The reliable peers, and anyone who queries `flags` or `principles`: the flag, your verdicts, your member id |
 | Your peer announces its resources | The reliable peers, and anyone who queries `peers`: what it offers, its group, and how it can be reached |
-| Your peer passes on what another member signed | Your peer learns nothing of what it says. The first peer on the way sees the network address it came from, and the second sees where it is going. |
+| Your peer passes on something for another member | Your peer learns nothing of what it says. The first peer on the way sees the network address it came from, and the second sees where it is going. |
 | You ask to join | The admins: one of your two ids, and what your peer offers. *(Open: which id.)* |
 
 What a member is interested in is public within the network, under their member id. We do not claim anonymity. What the design keeps apart is the member id and the network address. Other members can see that some member wants something, and that some household runs OWC, and not that the two are the same. *(Decided)*
@@ -61,9 +61,9 @@ What a member is interested in is public within the network, under their member 
 
 The library proposed, libp2p, has a part for each of these: asking the router, finding out whether a peer is open, holding a line open, the call back and the call at the same moment.
 
-## How what a member signs travels
+## How what a member does travels
 
-Whatever is signed with a member key never goes straight from the member's peer to where it is going: a crawl request, a flag, a change of principles, a query. The receiving peer would see the member id and a network address together. *(Decided: see decision 39.)*
+Whatever a member does under their member id never goes straight from their peer to where it is going: a crawl request, a flag, a change of principles, a query. The receiving peer would see the member id and a network address together. A peer's membership pass is different: it names the group id and never the member id, so a peer shows it directly. *(Decided: see decision 39.)*
 
 - **Two peers in between.** It is sealed in layers, one for each peer on the way. The first sees your network address and not where it is going. The second sees where it is going and not your address. Neither can read it.
 - **From different groups.** The sending peer picks the two from different groups, and from a different group than the destination, so no one member sits at two points on the way.
