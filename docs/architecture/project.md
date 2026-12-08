@@ -36,7 +36,7 @@ Test tooling does not have to match. The test server is written in Python with t
 | Saved results, identical reruns and evidence bundles | SQL in, results out. Nothing is stored back into the network. |
 | Private lists of pages, and automatic re-crawling on a timer | One way in: a crawl request, scheduled at once. A new crawl takes a new crawl request. |
 | Budgets for crawl requests | Everyone gets what the network can carry, until someone abuses it (see [crawling](crawling.md)). |
-| Email | Newcomers check `owc status`. Admins work through `owc peers`. |
+| Email | Newcomers check `owc status`. Admins work through `owc members`. |
 | Private data | Everything belongs to the network. |
 | Legal or moral rules, and lists of forbidden content | Each network's policy, and its members' votes. |
 | AI in the tables or in voting | Fixed code only. |

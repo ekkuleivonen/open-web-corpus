@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 39]
 ---
 
 # Crawling
@@ -12,7 +12,7 @@ How a member's crawl request becomes captures: what can be asked for, who hands 
 
 One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
-**A crawl request.** A member requests an address pattern, and their peer sends a signed crawl request note to the bookkeepers of the site it names. It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
+**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, to the bookkeepers of the site it names. It reaches them through two other peers, so they see the member key and not where it came from (decision 39). It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
 
 - `*.example.com/*`: every page on every host of the site, including `example.com` itself.
 - `example.com/*`: every page on that one host.
@@ -44,7 +44,7 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Who does what.** Every member crawls. *(Decided)* How the work is handed out is proposed:
 
-- Each site has a small group of **bookkeepers**, about three: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network.
+- Each site has about three **bookkeepers**: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network. A site's bookkeepers come from different groups, so no one member keeps all of a site's books.
 - A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part. It has no say over content, votes or membership.
 - **How a crawl starts.** The to-do list begins with the crawl's starting address. The first batch is that one page. The peer that fetches it returns the links it found. The bookkeeper keeps the ones that match the pattern, drops the ones already seen, and adds the rest to the list. Batches grow as the list grows.
 - Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper, and its captures to the part's **sealing peer**: one reliable holder of that part of the site. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, checks for unchanged text, and seals segments. The other holders copy the sealed segments, so every copy is identical. A lease is done when both its captures and its links have been accepted.
@@ -54,7 +54,7 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
 
-**Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. Two separate groups cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. If the two standbys can reach each other and not the active bookkeeper, the next in line takes over. *(Decided)*
+**Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. The two sides of a split cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. If the two standbys can reach each other and not the active bookkeeper, the next in line takes over. *(Decided)*
 
 **Losing all three.** If all of a site's bookkeepers are lost at once, its running crawl ends and has to be requested again, and the peers holding its parts report them to the new bookkeepers. *(Proposed)*
 
@@ -84,7 +84,7 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, every member does it. Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text.
 
-**No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's peer has contributed (see the weaknesses below). Nothing has to be prepared for it now: every crawl request names who asked, and every capture names the peer that fetched it, so the numbers will be there when they are needed. *(Decided)*
+**No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's group has contributed (see the weaknesses below). Every crawl request names the member who asked, and every capture names the peer that fetched it, so both numbers will be there. Nobody can tie a member to their group, so how one would be checked against the other is open. *(Decided: no budget for now.)*
 
 ## Weaknesses accepted on purpose
 
@@ -92,6 +92,7 @@ Named, and not built against until they are seen. *(Decided)*
 
 | Weakness | What we would do if it is misused |
 |---|---|
-| A peer can report a page it never saw. | Fetch a share of pages twice, with a second peer chosen at random. |
+| A peer can report a page it never saw. | Fetch a share of pages twice, with a second peer chosen at random from another group. |
 | Rate limits protect a site, not a server. Many small sites on one shared server each get their own limit. | Limit per server address as well. |
-| Nothing limits how much a member requests. | Give each member a budget that grows with what its peer has contributed. |
+| Nothing limits how much a member requests. | Give each member a budget that grows with what their group has contributed. |
+| Two peers behind one network address look like one visitor to a site, and each has its own limit. | Count the limit for one peer per network address. |

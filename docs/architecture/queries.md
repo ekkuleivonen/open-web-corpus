@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 27]
+decisions: [13, 19, 27, 37, 39]
 ---
 
 # Queries
@@ -49,6 +49,8 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 - For a query that combines two tables, receive a compact list of the keys that can match from your peer first, and send back only rows that match.
 - Send results packed column by column and compressed.
 
+**Who sees a query.** A query is signed with the member key. It reaches the bookkeepers and the holders through two other peers, and the answers come back the same way (decision 39). A holder sees the part it answers and the member key, and not the peer or the network address that asked. Every answer then crosses two more peers than it would directly, and two peers that are not open may not be able to connect to each other at all. How the two are chosen for a query, what large answers cost, and what limit keeps it bearable, is open. *(Decided: the path. Open: the rest.)*
+
 **What only your peer can do.** Plan the query, find out which parts hold the data, merge the partial results, finish joins between data held in different places, sort the final answer, and enforce the limits. There is no central server: for any one query, the only meeting points are your own peer and the bookkeepers of the sites it touches, who say which peers hold which parts.
 
 **When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. Lists of keys sent to holders for a join count toward the limit. *(Decided)*
@@ -71,4 +73,4 @@ Named, and not built against until they are seen. *(Decided)*
 | Weakness | What we would do if it is misused |
 |---|---|
 | A peer can return a false count for a query. | Send a query to two holders and compare. |
-| Nothing limits how much query load a member puts on the others. | Give each member a budget that grows with what its peer has contributed. |
+| Nothing limits how much query load a member puts on the others. | Give each member a budget that grows with what their group has contributed. |

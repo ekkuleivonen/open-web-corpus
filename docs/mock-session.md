@@ -31,25 +31,31 @@ What will this computer offer? Press Enter to accept each default.
   online     [24 hours per day]:
 
 
-Created your peer key: peer-7f3a…c21e
+Created your member secret in ~/.owc/member-secret. Keep a copy somewhere safe:
+it is the only proof that you are this member.
+  your member key            member-4be2…91c0
+  this computer's peer key   peer-7f3a…c21e
+Other peers can call this computer: your router opened a port when asked.
 Access request sent to owc-main. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. There is no email: `owc status` is how you hear back.*
+*Guesses: the defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. The member secret is made with the first peer, and the member key and the group key are made from it. There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
 ```
 $ owc status
-network     owc-main (413 members)
-membership  approved
+network     owc-main (413 members, 1,120 peers)
+member      member-4be2…91c0, approved
+group       group-52c1…0b7e, 1 peer
+this peer   peer-7f3a…c21e, open
 offering    200 GB storage, 50 GB per day, 4 cores, 8 GB memory, 24 h per day
 doing now   crawling 3 sites, holding 0.2 GB, 0 queries answered today
 done so far 0.2 GB stored, 310 captures made
 crawls      none
 ```
 
-*Guesses: your peer starts working the moment you are approved. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
+*Guesses: your peer starts working the moment you are approved. The member line is you, and the group is your computers. Nobody else can tell that the two belong together. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
 
 ## 3. First look
 
@@ -170,8 +176,8 @@ crawls      example.org        paused     1,140 pages captured, 2,900 pending; t
             example.com (3)    waiting    the network is short of storage
 
 $ owc sql "SELECT pattern, requested_by, state, captured, pending FROM crawl_requests WHERE site = 'example.org'"
-pattern           requested_by     state    captured  pending
-*.example.org/*   peer-7f3a…c21e   paused      1,140    2,900
+pattern           requested_by       state    captured  pending
+*.example.org/*   member-4be2…91c0   paused      1,140    2,900
 (1 row, 0.3 s)
 ```
 
@@ -222,33 +228,33 @@ $ owc claims
 $ owc flag --page https://forum.example.net/thread/9912 --claim 5 \
       --note "My home address, posted without my consent"
 Flagged the page and all 4 of its captures under claim 5.
-231 of 413 peers' principles are for removal under claim 5. Removed.
+231 of 413 members' principles are for removal under claim 5. Removed.
 
 $ owc flag --capture cap-88e1…03bb --claim 5        # one capture only
 $ owc flag --host leaks.example.net --claim 3       # everything from a host
 ```
 
-*Guesses: one claim per flag. The note is free text, at most 280 characters. If two claims apply, that is two flags. A flag acts at once: under a claim most peers are for, the content is removed immediately and for good.*
+*Guesses: one claim per flag. The note is free text, at most 280 characters. If two claims apply, that is two flags. A flag acts at once: under a claim most members are for, the content is removed immediately and for good.*
 
 ## 11. Look at a vote
 
 ```
-$ owc sql "SELECT target, claim, state, votes_for, votes_against, peers FROM flags WHERE flagged_by = me()"
-target                                  claim  state    votes_for  votes_against  peers
-https://forum.example.net/thread/9912       5  removed        231            182    413
+$ owc sql "SELECT target, claim, state, votes_for, votes_against, members FROM flags WHERE flagged_by = me()"
+target                                  claim  state    votes_for  votes_against  members
+https://forum.example.net/thread/9912       5  removed        231            182      413
 (1 row, 0.1 s)
 
-$ owc sql "SELECT peer, verdict FROM votes WHERE flag_id = 'flag-2c70…e9' LIMIT 3"
-peer             verdict
-peer-19bd…77a0   for
-peer-a11c…90de   for
-peer-0d55…b3f1   against
+$ owc sql "SELECT member, verdict FROM votes WHERE flag_id = 'flag-2c70…e9' LIMIT 3"
+member             verdict
+member-83aa…10f4   for
+member-a11c…90de   for
+member-0d55…b3f1   against
 (3 rows, 0.1 s)
 ```
 
-*Guesses: votes are computed from each peer's published principles, so sleeping peers count and the result is immediate. For and against add up to the number of peers. 231 of 413 is more than half, so the page was removed. The columns are `votes_for` and `votes_against` because `for` alone is a reserved word in SQL.*
+*Guesses: votes are computed from each member's published principles, so members whose peers are asleep count and the result is immediate. For and against add up to the number of members, however many peers each one runs. 231 of 413 is more than half, so the page was removed. The columns are `votes_for` and `votes_against` because `for` alone is a reserved word in SQL.*
 
-## 12. How your own peer votes
+## 12. How you vote
 
 ```
 $ owc principles
@@ -280,15 +286,15 @@ Write its rules and settings in ~/.owc/networks/<name>/network.toml, publish the
 
 ## 14. The admin's side
 
-Admins use the `owc peers` family of commands.
+Admins use the `owc members` family of commands.
 
 ```
-$ owc peers requests
-peer             offers                                   asked
-peer-7f3a…c21e   200 GB, 50 GB/day, 4 cores, 8 GB, 24 h   2 hours ago
+$ owc members requests
+member             offers                                   asked
+member-4be2…91c0   200 GB, 50 GB/day, 4 cores, 8 GB, 24 h   2 hours ago
 
-$ owc peers approve peer-7f3a…c21e
-Approved. The peer will see it in `owc status`.
+$ owc members approve member-4be2…91c0
+Approved. The member will see it in `owc status`.
 ```
 
 Watching for a member whose crawl requests keep leading to removals:
@@ -296,33 +302,58 @@ Watching for a member whose crawl requests keep leading to removals:
 ```
 $ owc sql "SELECT requested_by, count(DISTINCT flag_id) AS flags FROM removed_captures GROUP BY requested_by ORDER BY flags DESC LIMIT 3"
 requested_by        flags
-peer-5c1d…e7a2         14
-peer-19bd…77a0          1
-peer-a11c…90de          1
+member-5c1d…e7a2       14
+member-83aa…10f4        1
+member-a11c…90de        1
 (3 rows, 0.2 s)
 
-$ owc peers remove peer-5c1d…e7a2
+$ owc members remove member-5c1d…e7a2
 Removed from owc-main.
 ```
 
 Sharing the admin role, so the maintainer can leave:
 
 ```
-$ owc peers make-admin peer-a11c…90de
-peer-a11c…90de is now an admin of owc-main.
+$ owc members make-admin member-a11c…90de
+member-a11c…90de is now an admin of owc-main.
 ```
 
-*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote.*
+*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote. The admin sees the member key here and signs the group key without seeing it. Which of the two an admin sees is not settled. A removed member's peers stay in the network, because nobody knows which group is theirs.*
 
-## 15. Running a relay
+## 15. Adding a second computer
+
+On the computer you already use:
 
 ```
-$ owc relay
-This peer is reachable from outside and will now also pass traffic for other peers.
-Relaying is recorded as part of the work this peer does.
+$ owc peers add
+On the other computer, run:   owc init --code 7F3K-92QD
+The code works once, for the next 10 minutes.
 ```
 
-*Guesses: a relay is an ordinary peer with one more job, started from the same program.*
+On the new one:
+
+```
+$ owc init --code 7F3K-92QD
+  storage    [100 GB]: 1000
+  ...
+Created this computer's peer key: peer-c7d0…4e18
+It has joined your group. No approval is needed.
+Other peers cannot call this computer. It keeps a line open to 3 peers that can be called.
+```
+
+Back on the first:
+
+```
+$ owc status
+network     owc-main (413 members, 1,121 peers)
+member      member-4be2…91c0, approved
+group       group-52c1…0b7e, 2 peers
+              peer-7f3a…c21e   this one   online   open       200 GB   crawling 3 sites
+              peer-c7d0…4e18              online   not open   1.0 TB   crawling 1 site
+...
+```
+
+*Guesses: the new computer makes its own peer key, and the group key signs its membership pass. The member secret does not move, so the new computer crawls and stores but cannot query or flag. Whether the secret can be copied to it as well is not settled. You still have one vote.*
 
 ## What this session does not show
 
