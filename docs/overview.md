@@ -50,7 +50,7 @@ WHERE p.site = 'example.com' AND d.name = 'h2';
 
 3. **Ask for a site that is missing or stale.** A *site* is a registered domain, such as `example.com`, with every host under it. You ask for a crawl of an address pattern, such as `*.example.com/*` for the whole site, `en.wikipedia.org/wiki/*` for one part, or a single address, with a limit on the number of pages if you like. A file of patterns works too. The network schedules it at once. To have it crawled again later, you request it again.
 
-Everything else is a command as well: changing what your peer offers, flagging content, changing how you vote.
+Everything else is a command as well, such as changing what your peer offers and which sites it works on.
 
 ### What the network does
 
@@ -61,7 +61,7 @@ Everything else is a command as well: changing what your peer offers, flagging c
 
 ### What you get back
 
-Rows, and nothing you did not ask for. If you want to know how complete or how fresh the data is, who captured a page, or how a vote went, you ask in SQL. All of that is in tables: `hosts` and `pages` for coverage, `captures` for every fetch and which peer made it, `crawl_requests` for crawls in progress, and `flags`, `principles`, `votes` and `removed_captures` for removals.
+Rows, and nothing you did not ask for. If you want to know how complete or how fresh the data is, who captured a page, or what was removed, you ask in SQL. All of that is in tables: `hosts` and `pages` for coverage, `captures` for every fetch and which peer made it, `crawl_requests` for crawls in progress, and `removals` and `removed_captures` for what was removed.
 
 Zero rows describes the corpus, not the web. Checking coverage is one query away, and it is the reader's job to ask.
 
@@ -90,11 +90,11 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 
 **4. Observation, not judgment.** A capture is evidence of what a site said at a moment. It is not a claim that what the site said is true. Nobody judges what members ask, or what they do with the answers.
 
-**5. SQL in, results out.** A query returns what it asked for. Coverage, origin and votes are all there to be queried, and nothing is hidden. But nothing is attached that the member did not ask for.
+**5. SQL in, results out.** A query returns what it asked for. Coverage, origin and removals are all there to be queried, and nothing is hidden. But nothing is attached that the member did not ask for.
 
-**6. In or out.** A network has one set of rules and capabilities, set by its admins: whether robots.txt is honoured, what the rate limits are, what each peer must contribute. A member does all of it, including fetching, or does not join. Data and work are shared without anyone asking. A member whose peers offer the minimum can query as soon as they are approved. There is no limit on crawl requests yet. One tied to what your peers give comes when someone abuses that. A laptop that sleeps and a server that never does are both welcome.
+**6. In or out.** A network has one set of rules and capabilities, set by its admins: whether robots.txt is honoured, what the rate limits are, what each peer must contribute. A member does every kind of work it asks, including fetching, or does not join. The one choice a member has is which sites their own computers work on: two numbers, which by default mean every site. Data and work are shared without anyone asking. A member whose peers offer the minimum can query as soon as they are approved. There is no limit on crawl requests yet. One tied to what your peers give comes when someone abuses that. A laptop that sleeps and a server that never does are both welcome.
 
-**7. Policy belongs to each network, not to the program.** The software carries no legal or moral rules. What leaves a corpus is decided in one place only: any member can flag content under one of the network's claims, each member's published principles decide their vote automatically, each member has one vote however many computers they run, and the majority decides. Because votes are computed, a flag acts at once. No committee and no AI stands above that. A network's admins do not rule on content either, but they approve and remove members and write the claims and starting principles, and so can tip votes. The check on that is leaving. Whoever starts a network is its first admin and can hand the role to others.
+**7. Policy belongs to each network, not to the program.** The software carries no legal or moral rules, and no list of forbidden content. What leaves a corpus is decided in one place only: the network's admins. An admin removes content alone and at once, and every removal is public under their member id. Members do not flag or vote. A member who wants a say works toward becoming an admin, and admins make the reliable ones admins. No AI is involved. The check on a network's admins is leaving. Whoever starts a network is its first owner. Only an owner can take the admin role away, and an owner can only step down.
 
 **8. Free to leave, free to build.** The software is open source. Anyone may leave a network, start another, or build a product or a business on the code. It is published under the MIT licence. If a network turns into something you cannot stand behind, you leave and start one with people you trust. Success is that the technology is used, in one network or in many.
 
@@ -106,7 +106,7 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 - **Not a cryptocurrency.** No tokens, no blockchain.
 - **Not a way past logins or paywalls.**
 - **Not a private scraper.** You can request single pages, but what you capture is shared with the network.
-- **Not a moderator.** The program holds no list of forbidden content. Each network's members decide.
+- **Not a moderator.** The program holds no list of forbidden content. Each network's admins decide.
 - **Not one global archive.** It is a technology for many networks. If they all fit into one, even better.
 
 ## 7. The hard parts, and our position
@@ -118,11 +118,11 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 | **One query, many machines.** A one-row answer about a million pages must not need a million pages. | The peers that hold the data compute, and send back as little as they can. Bulk export works, and only very large exports are refused. |
 | **Latency.** Every crawl request is scheduled at once, but shares capacity and each site's rate limit with everyone else's. | Measured in the first network. The maintainer decides what is bearable. |
 | **Crawling "all" of a site.** Some sites never end, and some are enormous. | Crawl requests carry a pattern and an optional limit, and the network sets a ceiling. `hosts` shows what has been found and captured, not a share of the real site. |
-| **Connecting peers.** Hiding peers' addresses from each other needs middlemen, and middlemen become bottlenecks. | Peers connect directly and see each other's network addresses, and we say so. What a member asks for and how they vote is public under an id of their own, which nobody can tie to their peers, and it travels through two other peers. A peer at home is made callable where its router allows, and otherwise keeps a line open to peers that are. |
-| **Whose connection fetches.** A site sees the internet address of whoever fetched. | Every member fetches. A site may block that address or challenge it, which also affects ordinary browsing from the same connection. Joining a network means accepting what it does. Someone who houses a machine for the maintainer is told what it does, and agrees. |
-| **What should not be kept, and what should.** Prevention is impossible at scale, and claims are taken as stated. | Admins and members flag content. Each member's published principles decide their vote, so nobody has to look at it, and members whose peers are asleep count too. A flag acts at once: under a claim most members are for, one member can remove a page or a whole host for good. That is accepted. The brakes are the claims and defaults admins choose, and removing members who misuse flags. The page's address, the claim and the flagger's member id stay public in `flags`. Flags may later have to carry proof. |
-| **A majority can be wrong.** | Accepted. The check is leaving. |
-| **Cheating.** Invented members can win votes. A flag can rest on a false claim. A peer can report a page it never saw, return a false count, or claim storage it does not give. | Accepted until it is seen. Each has a named remedy that is not built. Networks whose admins approve each member are far less exposed. |
+| **Connecting peers.** Hiding peers' addresses from each other needs middlemen, and middlemen become bottlenecks. | Peers connect directly and see each other's network addresses, and we say so. A member has one id, and their peers show it, so inside a network a member and their network address are known together. A peer at home is made callable where its router allows, and otherwise keeps a line open to peers that are. |
+| **Whose connection fetches.** A site sees the internet address of whoever fetched. | Every member fetches. A site may block that address or challenge it, which also affects ordinary browsing from the same connection. Joining a network means accepting what it does. What a member can set is which sites their own computers work on. Someone who houses a machine for the maintainer is told what it does, and agrees. |
+| **What should not be kept, and what should.** Prevention is impossible at scale. | Any member can ask for any site, and no list says which may be crawled. Each member sets which sites their own computers fetch and keep: how many other sites must link to a site, and how many members must have asked for it. Only admins remove content, each alone and at once. What was removed, by which admin and why, stays public in `removals`. |
+| **An admin can be wrong.** | Accepted. An owner can take the admin role away, and the check on the whole network is leaving. |
+| **Cheating.** A peer can report a page it never saw, return a false count, or claim storage it does not give. A few members together can make a site look more wanted than it is. | Accepted until it is seen. Each has a named remedy that is not built. Networks whose admins approve each member are far less exposed. |
 | **Different laws in different countries.** | Each network's admins answer for the network, and each member for joining it. There is no partial membership. |
 | **One maintainer.** | Everything up to stage N2 runs on the maintainer's own machines, and is worth having if the work stops there. |
 

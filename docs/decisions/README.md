@@ -11,7 +11,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [18. Accepted weaknesses](018-accepted-weaknesses.md)
 - [21. Success is adoption](021-success-is-adoption.md)
 - [22. The project](022-the-project.md)
-- [23. No AI in the tables, the corpus or the votes](023-no-ai.md)
+- [23. No AI in the tables or the corpus](023-no-ai.md)
 - [28. The program is written in Rust](028-rust.md)
 
 **[peers](../architecture/peers.md)**: what a peer is, and what it holds
@@ -27,14 +27,14 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [4. In or out](004-in-or-out.md)
 - [5. Configuration is found by running a network](005-configuration.md)
-- [17. Admins](017-admins.md)
+- [17. Admins and owners](017-admins-and-owners.md)
 - [20. The main network is the default](020-main-network.md)
 
 **[networking](../architecture/networking.md)**: how peers connect, and what others can see
 
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38)
 - [38. Peers connect directly](038-direct-connections.md)
-- [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md)
+- [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, bookkeepers and rate limits
 
@@ -48,6 +48,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
 - [36. How a crawl runs on one peer](036-how-a-crawl-runs.md)
 - [40. Protecting the connection a peer runs on](040-protecting-the-connection.md)
+- [41. Each peer says which sites it works on](041-site-minimums.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
@@ -56,6 +57,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [29. What counts as text, and how it is read](029-text-and-format.md)
 - [31. A redirect is a capture, not a page](031-redirects.md)
 - [33. Captures land in an open file, then a segment](033-open-files-and-segments.md)
+- [42. Three copies is the aim, and fewer are allowed](042-copies.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 
@@ -63,10 +65,10 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [19. No judgment of use](019-no-judgment-of-use.md)
 - [27. Eight corpus tables](027-corpus-tables.md)
 
-**[flags](../architecture/flags.md)**: how content is removed
+**[removal](../architecture/removal.md)**: how content is removed
 
 - [15. Policy is not in the program](015-policy-not-in-program.md)
-- [16. The flag is the trace](016-flag-is-the-trace.md)
+- [16. The removal is the trace](016-removal-is-the-trace.md)
 
 The topics `cli` and `gui` have no decisions of their own yet.
 

@@ -8,12 +8,12 @@ The design is split by area of work. Each file starts with a one-line summary an
 |---|---|
 | [project](project.md) | The design rules, the licence, and what is left out on purpose |
 | [peers](peers.md) | What a peer is, whose it is, the two kinds of peer, and what each one holds |
-| [admin](admin.md) | A network's configuration, its admins, and how members join and are removed |
-| [networking](networking.md) | How peers connect, how what a member does travels, and what others can see of you |
-| [crawling](crawling.md) | Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum |
+| [admin](admin.md) | A network's configuration, its admins and owners, and how members join and are removed |
+| [networking](networking.md) | How peers connect, and what others can see of you |
+| [crawling](crawling.md) | Crawl requests, patterns, crawls, which sites a peer works on, bookkeepers, leases, rate limits and quorum |
 | [storage](storage.md) | Captures, text only, parts, segments, copies, repair, and running full |
 | [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
-| [flags](flags.md) | Claims, principles, flags, votes, removal and the blacklist |
+| [removal](removal.md) | An admin's removal, what is deleted, the trace that stays, and the blacklist |
 | [cli](cli.md) | The commands a member and an admin type |
 
 The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions. A graphical interface is not designed yet, so it has no file.
@@ -40,17 +40,17 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON to `json`, CSV and TSV to `csv`, any other text to `unparsed` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and standard parsers | S2 |
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
 | 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
-| 9 | Direct connections between peers: making a peer open, open lines for those that are not, and passing on what members do through two peers | [networking](networking.md) | Build on libp2p | N1a |
-| 10 | Network record, member list, member keys, member ids, group ids and membership passes | [admin](admin.md) | Build | N1a |
+| 9 | Direct connections between peers: making a peer open, and open lines for those that are not | [networking](networking.md) | Build on libp2p | N1a |
+| 10 | Network record, member list, member keys, member ids and membership passes | [admin](admin.md) | Build | N1a |
 | 11 | Crawl request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
-| 13 | Parts and segments, placement, copies in pieces, repair, storing unchanged pages once | [storage](storage.md) | Build | N1a |
+| 13 | Parts and segments, placement, two holders before a capture is confirmed, copies in pieces, topping up and repair, storing unchanged pages once | [storage](storage.md) | Build | N1a |
 | 14 | Distributed queries: work at holders, merging at the asking peer, join filters; host summaries with `links_to` | [queries](queries.md) | Build on DataFusion | N1b |
 | 15 | Network tables: members, peers, crawl requests | [queries](queries.md) | Build | N1a |
-| 16 | Resource announcement and limits; how each peer can be reached; measuring time online, the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
-| 17 | Claims, published principles, flags, computed votes, removal | [flags](flags.md) | Build | N3 |
+| 16 | Resource announcement and limits; site minimums; how each peer can be reached; measuring time online, the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
+| 17 | Removals by admins, and the blacklist | [removal](removal.md) | Build | N3 |
 | 18 | Installers and update notice | [cli](cli.md) | Build | N3 |
-| 19 | Access requests and the `owc members` admin commands | [admin](admin.md) | Build | N3 |
+| 19 | Access requests, the `owc members` admin commands, and admins and owners | [admin](admin.md) | Build | N3 |
 | 20 | Browser rendering, then getting past bot blockers, as network capabilities | [crawling](crawling.md) | Reuse an installed browser | SX |
 | 21 | Handing the member list to a rule, and starting a network as an ordinary feature | [admin](admin.md) | Build | N4 |
 | 22 | Later, by demand: helper functions, search, an agent interface, an app. See the project's discussions. | [project](project.md) | Build | Later |

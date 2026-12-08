@@ -34,6 +34,10 @@ What will this computer offer? Press Enter to accept each default.
 
 With these, this computer will fetch from about 5 sites at once.
 
+Which sites may this computer fetch and keep? 0 means no minimum.
+  sites that at least this many other sites link to  [0]:
+  sites that at least this many members asked for    [0]:
+This computer will work on every site. Your own crawl requests always run on your own computers.
 
 Created your member key in ~/.owc/member-key. Keep a copy somewhere safe:
 whoever holds it is you, and it cannot be replaced.
@@ -43,7 +47,7 @@ Other peers can call this computer: your router opened a port when asked.
 Access request sent to owc-main. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the risks are said before anything is sent. Setup asks only for hardware and bandwidth, and works out the rest. The defaults and the minimums both come from the network you connect to. Only the defaults are shown. A minimum appears only when you go below it. The member key is made with the first peer, and the member id and the group id are made from it. There is no email: `owc status` is how you hear back.*
+*Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the two site minimums, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimums here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and nothing else. There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
@@ -51,15 +55,16 @@ Access request sent to owc-main. Run `owc status` to see when it is approved.
 $ owc status
 network     owc-main (413 members, 1,120 peers)
 member      member-4be2…91c0, approved
-group       group-52c1…0b7e, 1 peer
+peers       1
 this peer   peer-7f3a…c21e, open
 offering    200 GB storage, 50 GB per day, 4 cores, 8 GB memory
+sites       every site
 doing now   crawling 3 sites, holding 0.2 GB, 0 queries answered today
 done so far 0.2 GB stored, 310 captures made
 crawls      none
 ```
 
-*Guesses: your peer starts working the moment you are approved. The member line is you, and the group is your computers. Nobody else can tell that the two belong together. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
+*Guesses: your peer starts working the moment you are approved. The member line is you, and the peers are your computers. Other members can see which peers are yours. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
 
 ## 3. First look
 
@@ -81,7 +86,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 ```
 $ owc sql "SHOW TABLES"
 hosts  pages  captures  links  dom  json  csv  unparsed
-peers  members  crawl_requests  flags  principles  votes  removed_captures
+peers  members  crawl_requests  removals  removed_captures
 
 $ owc sql "DESCRIBE dom"
 column             type     meaning
@@ -215,114 +220,137 @@ $ owc offer --storage 500GB
 Now offering 500 GB storage.
 ```
 
-## 10. Flag something
-
-You can flag one capture, a page, or a whole host. A flag carries one claim, by its number, and an optional note.
+## 10. A site few peers will work on
 
 ```
-$ owc claims
- #  claim
- 1  Sexual material involving children
- 2  Intimate material about a person, published without their consent
- 3  Its purpose is to get a named private person hurt
- 4  Instructions for killing many people
- 5  Personal information about the private person asking
- 6  A business or public figure wants it gone
+$ owc crawl 'tiny-blog.example/*'
+tiny-blog.example is not in the corpus. No other site links to it, and you are the first member to ask.
+Crawl requested: every page on that host.
 
-$ owc flag --page https://forum.example.net/thread/9912 --claim 5 \
-      --note "My home address, posted without my consent"
-Flagged the page and all 4 of its captures under claim 5.
-231 of 413 members' principles are for removal under claim 5. Removed.
+$ owc status
+...
+crawls      tiny-blog.example  crawling   212 pages captured, 40 pending; 2 copies of 3
 
-$ owc flag --capture cap-88e1…03bb --claim 5        # one capture only
-$ owc flag --host leaks.example.net --claim 3       # everything from a host
-```
-
-*Guesses: one claim per flag. The note is free text, at most 280 characters. If two claims apply, that is two flags. A flag acts at once: under a claim most members are for, the content is removed immediately and for good.*
-
-## 11. Look at a vote
-
-```
-$ owc sql "SELECT target, claim, state, votes_for, votes_against, members FROM flags WHERE flagged_by = me()"
-target                                  claim  state    votes_for  votes_against  members
-https://forum.example.net/thread/9912       5  removed        231            182      413
+$ owc sql "SELECT count(DISTINCT requested_by) AS asking_members FROM crawl_requests WHERE site = 'tiny-blog.example'"
+asking_members
+             1
 (1 row, 0.1 s)
-
-$ owc sql "SELECT member, verdict FROM votes WHERE flag_id = 'flag-2c70…e9' LIMIT 3"
-member             verdict
-member-83aa…10f4   for
-member-a11c…90de   for
-member-0d55…b3f1   against
-(3 rows, 0.1 s)
 ```
 
-*Guesses: votes are computed from each member's published principles, so members whose peers are asleep count and the result is immediate. For and against add up to the number of members, however many peers each one runs. 231 of 413 is more than half, so the page was removed. The columns are `votes_for` and `votes_against` because `for` alone is a reserved word in SQL.*
+*Guesses: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimums, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's bookkeeper looks for more holders on a regular round, and finds them as more sites link to it and more members ask for it.*
 
-## 12. How you vote
+## 11. Which sites this computer works on
 
 ```
-$ owc principles
- #  claim                                                                yours     network default
- 1  Sexual material involving children                                   for       for
- 2  Intimate material about a person, published without their consent    for       for
- 3  Its purpose is to get a named private person hurt                    for       for
- 4  Instructions for killing many people                                 for       for
- 5  Personal information about the private person asking                 for       for
- 6  A business or public figure wants it gone                            against   against
-
-$ owc principles set 4 against
-Claim 4 is now: against. This applies to flags raised from now on.
+$ owc offer --linking-sites 10 --asking-members 3
+This computer now works only on sites that at least 10 other sites link to and at least 3 members have asked for.
+Your own crawl requests still run here.
+It holds parts of 4 sites that no longer qualify. It gives up each one once another peer has it.
 ```
 
-*Guesses: these six claims and their defaults are placeholders for the ones the maintainer will write. "For" always means for removal.*
+*Guesses: the two numbers are set for each computer, and a site must meet both. 0 means no minimum. One member counts once, however often they ask, and links that visitors posted do not count.*
 
-## 13. Leaving
+## 12. Leaving
 
 ```
 $ owc leave
-You are leaving owc-main. Its data stays on this computer in ~/.owc/networks/owc-main/ and is no longer shared or updated.
+You are leaving owc-main.
+  - This computer holds parts of 41 sites. 3 of them have too few copies elsewhere, and are copied to another peer first.
+  - No other peer is willing to hold small-forum.example. It leaves the network with this computer.
+  - The port your router opened for OWC will be closed.
+  - The network's data stays on this computer in ~/.owc/networks/owc-main/ and is no longer shared or updated.
 Leave? [y/N] y
+Copied 3 parts. Closed the port. Left owc-main.
 
 $ owc init --network new
-Started a network of one. You are its first admin.
+Started a network of one. You are its first owner.
 Write its rules and settings in ~/.owc/networks/<name>/network.toml, publish them with `owc network publish`, then share its address so others can ask to join.
 ```
 
-## 14. The admin's side
+*Guesses: leaving is graceful. The peer tells the network, makes sure what it holds has copies elsewhere where another peer is willing, and undoes the one change it made to the router.*
 
-Admins use the `owc members` family of commands.
+## 13. The admin's side
+
+Admins use the `owc members` family of commands, and `owc remove`.
 
 ```
 $ owc members requests
-group             offers                             asked
-group-52c1…0b7e   200 GB, 50 GB/day, 4 cores, 8 GB   2 hours ago
+member             asked
+member-4be2…91c0   2 hours ago
 
-$ owc members approve group-52c1…0b7e
+$ owc members approve member-4be2…91c0
 Approved. The member will see it in `owc status`.
+```
+
+Removing content. Only admins can, and one admin acts alone:
+
+```
+$ owc remove --page https://forum.example.net/thread/9912 --note "A private person's home address"
+Removed the page and all 4 of its captures. It will not be fetched again.
+
+$ owc remove --capture cap-88e1…03bb             # one capture only
+$ owc remove --host leaks.example.net            # everything from a host
+
+$ owc sql "SELECT target, target_kind, removed_by, removed_at FROM removals WHERE target_kind = 'page' AND removed_by = me()"
+target                                  target_kind  removed_by         removed_at
+https://forum.example.net/thread/9912   page         member-c3f0…5d21   2026-12-08 10:02
+(1 row, 0.1 s)
 ```
 
 Watching for a member whose crawl requests keep leading to removals:
 
 ```
-$ owc sql "SELECT requested_by, count(DISTINCT flag_id) AS flags FROM removed_captures GROUP BY requested_by ORDER BY flags DESC LIMIT 3"
-requested_by        flags
-member-5c1d…e7a2       14
-member-83aa…10f4        1
-member-a11c…90de        1
+$ owc sql "SELECT requested_by, count(DISTINCT removal_id) AS removals FROM removed_captures GROUP BY requested_by ORDER BY removals DESC LIMIT 3"
+requested_by        removals
+member-5c1d…e7a2          14
+member-83aa…10f4           1
+member-a11c…90de           1
 (3 rows, 0.2 s)
 
 $ owc members remove member-5c1d…e7a2
-Removed from owc-main.
+Removed from owc-main, with their 2 peers.
 ```
 
-Sharing the admin role, so the maintainer can leave:
+Clearing out members who are gone:
 
 ```
+$ owc sql "SELECT member, max(last_seen) AS last_seen FROM peers GROUP BY member HAVING max(last_seen) < now() - INTERVAL '90 days'"
+member             last_seen
+member-0d55…b3f1   2026-08-14 07:20
+(1 row, 0.1 s)
+
+$ owc members remove member-0d55…b3f1
+Removed from owc-main, with their 1 peer.
+```
+
+Making a reliable member an admin, after reading what they have done:
+
+```
+$ owc sql "SELECT count(*) AS crawl_requests, min(requested_at) AS first FROM crawl_requests WHERE requested_by = 'member-a11c…90de'"
+crawl_requests  first
+           212  2026-03-02 14:11
+(1 row, 0.2 s)
+
 $ owc members make-admin member-a11c…90de
 member-a11c…90de is now an admin of owc-main.
 ```
 
-*Guesses: `removed_captures` has one row per removed capture and crawl request. The query counts flags, not captures, because one flag on a whole host removes thousands of captures. Removing a member is an admin action, not a vote. An admin sees a newcomer's group id and what it offers, and signs their member id without seeing it. A removed member's peers stay in the network, because nobody knows which group is theirs.*
+*Guesses: an admin sees a newcomer's member id and nothing else, and knows from outside the program whose it is. A removal is public under the admin's member id, with their note. `removed_captures` has one row per removed capture and crawl request, and the query counts removals, not captures, because one removal of a whole host deletes thousands of captures. Removing a member removes all their peers. Nothing removes a member who is gone: an admin does it by hand.*
+
+## 14. The owner's side
+
+```
+$ owc members remove-admin member-83aa…10f4
+member-83aa…10f4 is no longer an admin of owc-main.
+
+$ owc members make-owner member-a11c…90de
+member-a11c…90de is now an owner of owc-main. Nobody can take that away.
+
+$ owc members step-down
+You are no longer an owner of owc-main. You are still an admin.
+```
+
+*Guesses: whoever starts a network is its first owner. Only an owner takes the admin role away or makes another owner. An owner cannot be removed, and can only step down, so the first owner can hand the network on and leave.*
 
 ## 15. Adding a second computer
 
@@ -341,7 +369,7 @@ $ owc init --code 7F3K-92QD
   storage    [100 GB]: 1000
   ...
 This computer's peer id: peer-c7d0…4e18
-It has joined your group and holds a copy of your member key. No approval is needed.
+It is now one of your peers and holds a copy of your member key. No approval is needed.
 Other peers cannot call this computer. It keeps a line open to 3 peers that can be called.
 ```
 
@@ -351,13 +379,13 @@ Back on the first:
 $ owc status
 network     owc-main (413 members, 1,121 peers)
 member      member-4be2…91c0, approved
-group       group-52c1…0b7e, 2 peers
+peers       2
               peer-7f3a…c21e   this one   online   open       200 GB   crawling 3 sites
               peer-c7d0…4e18              online   not open   1.0 TB   crawling 1 site
 ...
 ```
 
-*Guesses: the new computer makes its own peer key, and its membership pass names your group id. The code also carries your member key across, so you can query and flag from either computer. Whoever holds one of them is you, so both have to be kept safe. You still have one vote.*
+*Guesses: the new computer makes its own peer key, and its membership pass names your member id. The code also carries your member key across, so you can ask for crawls and query from either computer. Whoever holds one of them is you, so both have to be kept safe.*
 
 ## 16. How the connections are doing
 

@@ -1,7 +1,7 @@
 ---
 topic: crawling
-summary: "Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 39, 40]
+summary: "Crawl requests, patterns, crawls, which sites a peer works on, bookkeepers, leases, rate limits and quorum."
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 40, 41, 42]
 ---
 
 # Crawling
@@ -12,7 +12,7 @@ How a member's crawl request becomes captures: what can be asked for, who hands 
 
 One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
-**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, to the bookkeepers of the site it names. It reaches them through two other peers, so they see the member id and not where it came from (decision 39). It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
+**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, straight to the bookkeepers of the site it names. It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
 
 - `*.example.com/*`: every page on every host of the site, including `example.com` itself.
 - `example.com/*`: every page on that one host.
@@ -42,15 +42,28 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Many sites at once.** Crawls of different sites run in parallel. How much capacity each gets depends on how many members requested it and on the rate limits, since a site can never be crawled faster than its limit however much capacity is free. *(Decided)*
 
+**Which sites a peer works on.** Any member can ask for a crawl of any site, and it is scheduled at once. No list says which sites may be crawled. What differs is which peers do the work. *(Decided: see decision 41.)*
+
+- Each peer has two **site minimums**: how many other sites must link to a site, and how many members must have asked for a crawl of it. The peer fetches and keeps a site only when the site meets both.
+- 0 means no minimum, and both are 0 by default, which is every site. The defaults are in the network record, `owc init` proposes them, and `owc offer` changes them. A cautious member sets higher numbers.
+- **A member's own peers always take the member's own crawl requests,** whatever their site minimums: they fetch for them and keep what was fetched. So a member can always bring in a new site.
+- **One member counts once,** however many peers they run and however often they ask. A member who wants a site crawled more widely asks for it too.
+- **Links that visitors posted do not count.** Pages mark them, with `rel="ugc"`, `"nofollow"` or `"sponsored"`. Otherwise posting links on a forum would raise a site's count.
+- A site few peers will work on is crawled more slowly and has fewer copies (see [storage](storage.md)). It gains helpers as more sites link to it and more members ask for it.
+- Keeping a site's books is not covered. A bookkeeper holds a site's list of addresses, never its pages.
+- A peer whose minimums are raised stops taking work for the sites that no longer meet them, and gives up each part it holds of them once another peer has it. *(Proposed)*
+
+Both of a site's numbers can be read from the tables: the members who asked are in `crawl_requests`, and the sites that link to it are in `hosts.links_to`. Where the count of linking sites is kept without the links that visitors posted, so that every bookkeeper has it and any member can check it, is open. *(Open)*
+
 **Who does what.** Every member crawls. *(Decided)* How the work is handed out is proposed:
 
-- Each site has about three **bookkeepers**: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network. A site's bookkeepers come from different groups, so no one member keeps all of a site's books.
-- A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part. It has no say over content, votes or membership.
+- Each site has about three **bookkeepers**: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network. A site's bookkeepers belong to different members, so no one member keeps all of a site's books.
+- A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part, topping up the parts that have too few copies (see [storage](storage.md)). It has no say over content or membership.
 - **How a crawl starts.** The to-do list begins with the crawl's starting address. The first batch is that one page. The peer that fetches it returns the links it found. The bookkeeper keeps the ones that match the pattern, drops the ones already seen, and adds the rest to the list. Batches grow as the list grows.
-- Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper, and its captures to the part's **sealing peer**: one reliable holder of that part of the site. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, checks for unchanged text, and seals segments. The other holders copy the sealed segments, so every copy is identical. A lease is done when both its captures and its links have been accepted.
+- Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper, and its captures to the part's **sealing peer**: one holder of that part of the site, a reliable peer where one is willing to hold it. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, checks for unchanged text, and seals segments. It passes each capture to a second holder at once, and confirms it to the fetching peer only when both have stored it. Until then the fetching peer keeps the capture. Where a part has only one willing holder, the sealing peer confirms once it has stored the capture itself (decision 42). The other holders copy the sealed segments, so every copy is identical. A lease is done when both its captures and its links have been accepted.
 - A lease not returned in time goes to another peer. If the first peer returns late, its captures are dropped. So each page has one capture per crawl, but a site may occasionally see a page fetched twice.
 - Peers do not pass found links straight to each other, because two things need one place that sees everything: the list of pages already seen, so that nothing is fetched twice, and the rate at which the whole network is hitting the site.
-- Work goes to peers by suitability: spare capacity, a connection not already fetching that site, and whether the peer already holds that site's data. A peer that fails its share of a site is probably not the right peer for it, and its work goes to another. *(Decided)*
+- Work goes only to peers whose site minimums the site meets, and to the peers of the members who asked for the site. Among those it goes by suitability: spare capacity, a connection not already fetching that site, and whether the peer already holds that site's data. A peer that fails its share of a site is probably not the right peer for it, and its work goes to another. *(Decided)*
 
 **Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
 
@@ -78,7 +91,7 @@ When a peer's own address is in trouble, with blocks or "prove you are human" ch
 
 No setting turns the limits off. Separate networks do not know about each other, so their loads add up, and we say so.
 
-**What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, including a user name or password written in an address, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [flags](flags.md)).
+**What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, including a user name or password written in an address, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [removal](removal.md)).
 
 **How the program introduces itself.** Every request sends `User-Agent: OWCBot/<version> (https://github.com/ekkuleivonen/open-web-corpus)`, in the form the Wikimedia User-Agent Policy asks for, and `Accept-Encoding: gzip`. It never pretends to be a browser. *(Decided)*
 
@@ -86,7 +99,7 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, it is on for the whole network. A peer says whether it has a browser it can use, as it says how much memory it has, and work that needs one goes to the peers that have one (decision 40). Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text. What a rate limit counts for a rendered page, which loads many files, is open.
 
-**No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's group has contributed (see the weaknesses below). Every crawl request names the member who asked, and every capture names the peer that fetched it, so both numbers will be there. Nobody can tie a member to their group, so how one would be checked against the other is open. *(Decided: no budget for now.)*
+**No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's peers have contributed (see the weaknesses below). Every crawl request names the member who asked, every capture names the peer that fetched it, and every peer names its member, so both numbers are there to compare. *(Decided: no budget for now.)*
 
 ## Weaknesses accepted on purpose
 
@@ -94,6 +107,7 @@ Named, and not built against until they are seen. *(Decided)*
 
 | Weakness | What we would do if it is misused |
 |---|---|
-| A peer can report a page it never saw. | Fetch a share of pages twice, with a second peer chosen at random from another group. |
+| A peer can report a page it never saw. | Fetch a share of pages twice, with a second peer chosen at random from another member's. |
 | Rate limits protect a site, not a server. Many small sites on one shared server each get their own limit. | Limit per server address as well. |
-| Nothing limits how much a member requests. | Give each member a budget that grows with what their group has contributed. |
+| Nothing limits how much a member requests. | Give each member a budget that grows with what their peers have contributed. |
+| A few members acting together can lift a site past a low site minimum, and someone who controls several sites can link to one from all of them. | Count only links from sites that themselves meet a minimum. |

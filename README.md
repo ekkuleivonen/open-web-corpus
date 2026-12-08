@@ -17,7 +17,7 @@ OWC does that work once, together. Pages become tables, and a network of ordinar
 - **Ask for a site, or a part of one.** The network follows its links and captures the pages. Ask again later and history builds up.
 - **Query all of it.** Any member can query everything the network holds, in plain SQL. The computers that hold the data do the work, so a count over a million pages comes back as one row. You can export rows too. Only very large exports are refused, because the network is there to do that computing for you.
 - **Share the work.** Your computer takes a share of the crawling, storing and computing. Many small contributions add up to something no single member could run.
-- **Decide together.** What stays in a network is up to its members. Anyone can flag content, and each member's vote follows rules they set in advance.
+- **Choose what your computer works on.** Anyone can ask for any site. You set which sites your own computer fetches and keeps, and by default that is all of them.
 - **Start your own.** OWC is a technology for many networks. Anyone can start one with its own rules, and anyone can leave.
 
 ## What it would look like
@@ -33,17 +33,17 @@ ycombinator.com   news.ycombinator.com  150,000  2026-12-01 22:31
 python.org        docs.python.org        48,210  2026-12-04 09:12
 ```
 
-The [mock session](docs/mock-session.md) walks through joining, querying, requesting, flagging and running a network.
+The [mock session](docs/mock-session.md) walks through joining, querying, requesting and running a network.
 
 ## Good to know
 
 - **You join by asking.** A network's admins approve new members, and each member's computers offer some storage, bandwidth and computing.
 - **Your computer does some of the fetching.** Pages are fetched from members' own connections, within rate limits that protect each site, so the sites your computer fetches see its address.
-- **Other members' computers see yours.** They exchange data with it directly, so they see its address too. What you ask for and how you vote is public under an id of your own, which nobody can tie to your computers.
+- **Other members' computers see yours.** They exchange data with it directly, so they see its address too. The crawls you ask for are public under an id of your own, and your computers show that id.
 - **A network's data is shared.** Everything it captures is open to all its members.
 - **It reads the public web.** If a person can see a page without logging in or paying, code may fetch it. The first network will not follow robots.txt.
 - **Text first.** HTML, CSV, JSON and the like. Pages that need a browser, and pages behind bot blockers, come later.
-- **Removal is quick.** If most members' rules agree with a flag, the content is removed at once.
+- **Admins remove content.** Only a network's admins can, and every removal is public under the admin's id.
 
 The [overview](docs/overview.md) is frank about the hard parts, including what we have chosen not to solve yet.
 
