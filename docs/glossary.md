@@ -42,7 +42,7 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 
 ## Bookkeeper
 
-A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
+A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
 
 - **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimums: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** coordinator, leader, tracker, scheduler, master.
@@ -200,14 +200,14 @@ What shows that an id belongs to a network. A member's is an admin's signature o
 
 ## Minimum resources
 
-The least storage, bandwidth, cores and memory a peer must offer, and the least time it must be online, to belong to a network and to query it. Each network also sets defaults, which setup proposes.
+The least storage, bandwidth, cores and memory a peer must offer to belong to a network and to query it. Each network also sets defaults, which setup proposes.
 
-- **It is not** checked, at first, against what a peer actually delivers. Time online is measured, and what a peer loses by falling below its minimum, beyond the chores of a reliable peer, is not settled. It is not a budget either: it limits what you must give, not what you may ask.
+- **It is not** checked, at first, against what a peer actually delivers. It says nothing about time online either: no peer has to be online for a set share of the time, and time online only decides which peers are reliable. It is not a budget: it limits what you must give, not what you may ask.
 - **Use instead of:** quota, entry fee, requirement.
 
 ## Network
 
-The peers that share one corpus and all the work of keeping it, under the configuration its admins set.
+The peers that share one corpus and all the work of keeping it, under the configuration its owners set.
 
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.

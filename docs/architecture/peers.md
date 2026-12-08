@@ -35,9 +35,9 @@ A peer is one running copy of OWC. It is a single program with these parts.
 **Which peers are reliable.** The top of a ranking, not the peers that pass a fixed bar. A bar such as "online 95% of the time" fails where a whole network is unreliable: nobody passes it, and the network has no bookkeepers. *(Decided: see decision 43.)*
 
 - **The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. The score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly.
-- **The line.** The top third of the ranking are the reliable peers. Where a network has at least three peers, it never has fewer than three reliable ones.
+- **The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top third are the reliable peers, and never fewer than three where there are three.
 - **Who measures.** A few reliable peers ask each peer whether it is there, at random moments, and sign what they saw. A peer never reports its own time online, and anyone can add up the same reports.
-- **The list.** The reliable peers are named in a numbered, signed **list of reliable peers**, published every 6 hours. A peer that answered no check since the last list is left off the next one, so a dead peer does not keep a place. Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts. So two peers never work from different lists without noticing.
+- **The list.** The reliable peers are named in a numbered, signed **list of reliable peers**, published every 6 hours. Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts. So two peers never work from different lists without noticing.
 - **Who publishes it.** An admin's peer, by itself, with no person involved. If every admin's peer is off, the last list keeps working and does not change. *(Proposed)*
 - The two periods, the share and how often the list is published are settings in the network record. `owc stats` shows where the line falls, so a network's admins can see when its reliable peers are weak.
 

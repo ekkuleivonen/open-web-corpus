@@ -1,7 +1,7 @@
 ---
 topic: cli
 summary: "The commands a member and an admin type."
-decisions: [13, 15, 17, 37, 38, 40, 41]
+decisions: [13, 15, 17, 37, 38, 40, 41, 43]
 ---
 
 # Command line

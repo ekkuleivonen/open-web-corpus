@@ -12,11 +12,11 @@ A fixed bar, such as "online 95% of the time", fails where a whole network is un
 
 **The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. Its score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly.
 
-**The line.** The top share of the ranking are the reliable peers: a third, to start with. Where a network has at least three peers, it never has fewer than three reliable ones, because a site needs three bookkeepers.
+**The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top share are the reliable peers: a third, to start with, and never fewer than three where there are three, because a site needs three bookkeepers.
 
 **Who measures.** A few reliable peers ask each peer whether it is there, at random moments, and sign what they saw. A peer never reports its own time online.
 
-**The list.** The reliable peers are named in a numbered, signed list, published every 6 hours to start with. A peer that answered no check since the last list is left off the next one, so a dead peer does not keep a place. Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts.
+**The list.** The reliable peers are named in a numbered, signed list, published every 6 hours to start with. Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts.
 
 The two periods, the share and how often the list is published are settings in the network record.
 

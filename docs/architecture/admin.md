@@ -1,7 +1,7 @@
 ---
 topic: admin
 summary: "A network's configuration, its admins and owners, and how members join and are removed."
-decisions: [4, 5, 17, 20, 37, 40]
+decisions: [4, 5, 17, 20, 26, 37, 40, 43]
 ---
 
 # Admin
@@ -15,11 +15,11 @@ A network has a signed, numbered **network record**. It holds the network's conf
 - its name, and its **rules** in plain words, which the program does not read
 - its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser and whether bot blockers are got past
 - its **limits**: the rate per site for one peer, the rate per site for the whole network, and the most pages one crawl may capture
-- its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Also the least time a peer must be online, which is measured and not asked. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
+- its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
 - its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, and how often the list of reliable peers is published (see [peers](peers.md))
-- how long a site's bookkeepers wait before they replace one of their three (see [crawling](crawling.md))
+- how long a site's bookkeepers wait before they replace a stuck active one, and before they bring in a new third (see [crawling](crawling.md))
 - its other settings: how much storage is kept free, how much computing a peer needs per amount of data, and the limits on queries
 - its **admins** and its **owners**
 
