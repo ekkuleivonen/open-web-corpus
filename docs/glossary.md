@@ -14,9 +14,9 @@ One rule runs through the names: a **key** is kept secret by whoever made it, an
 
 ## Access request
 
-What a person's first peer sends to a network's admins in order to join: its group id and the resources it offers, with the member id sealed inside. An admin approves it by signing the group id, and the member id without seeing it.
+What a person's first peer sends to a network's admins in order to join: their member id, and nothing else. An admin approves it by signing the member id.
 
-- **It is not** a crawl request, which asks for a crawl.
+- **It is not** a crawl request, which asks for a crawl. It does not say what the person's peers offer either: they announce that themselves once they are in.
 - **Use instead of:** application, sign-up, join request.
 
 ## Address
@@ -28,31 +28,31 @@ What the documents call a URL: where one page is found, such as `https://example
 
 ## Admin
 
-A member who can approve requests to join, remove members and groups, change the network record and make other members admins. Whoever starts a network is its first admin.
+A member who can approve requests to join, remove members, remove content, change the network record and make other members admins.
 
-- **It is not** someone who removes content. Content leaves only by a vote. An admin does not own the corpus either.
-- **Use instead of:** founder, owner, moderator.
+- **It is not** an owner, who can also take the admin role away. An admin does not own the corpus.
+- **Use instead of:** moderator, maintainer.
 
 ## Blacklist
 
-The pages and hosts a network has removed by vote. They are never fetched again.
+The pages and hosts a network's admins have removed. They are never fetched again, unless an admin lifts the removal.
 
-- **It is not** written in advance. Nothing is on it until a flag has removed it. It is not the removed list either, which holds the ids of removed members and groups.
+- **It is not** written in advance. Nothing is on it until a removal has put it there. It is not the removed list either, which holds the ids of removed members.
 - **Use instead of:** blocklist, denylist, forbidden list.
 
 ## Bookkeeper
 
-A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, counting flags on its content, and knowing which peers hold which part. Each site has about three, one active and the others standing by, worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum.
+A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has about three, one active and the others standing by, worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum.
 
-- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites. It has no say over content, votes or membership.
+- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimums: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** coordinator, leader, tracker, scheduler, master.
 
 ## Capability
 
 Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
 
-- **It is not** a choice a peer makes. A member does everything its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one.
-- **Use instead of:** feature, option, mode, per-peer setting.
+- **It is not** a choice a peer makes. A member does every kind of work its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one. Which sites a peer works on is a different thing: its site minimums.
+- **Use instead of:** feature, option, mode.
 
 ## Capture
 
@@ -60,13 +60,6 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 - **It is not** a page. A page is an address, and it has many captures over time. A failed fetch is a capture too.
 - **Use instead of:** snapshot, crawl result, observation, fetch record.
-
-## Claim
-
-One of the numbered things a network lets its members say about content when flagging it, such as "personal information about the private person asking". A network's claims are in its network record, and a claim is referred to by its number.
-
-- **It is not** checked by anyone, and it is not a vote. The flagger says it, and the members' principles answer it.
-- **Use instead of:** category, reason, label.
 
 ## Complete
 
@@ -77,9 +70,9 @@ Said of a capture that came back whole and was read fully. `pages` points only a
 
 ## Contribution
 
-The work a member's peers have done for the network: crawling, storing, answering queries, passing on what other members do, and for reliable peers also keeping books and holding the shared state. It is recorded per group, and may later limit what a member can request.
+The work a member's peers have done for the network: crawling, storing, answering queries, and for reliable peers also keeping books and holding the shared state. Every peer names its member, so it can be added up per member, and may later limit what a member can request.
 
-- **It is not** money, and it never buys votes.
+- **It is not** money.
 - **Use instead of:** credit, reputation, score, karma, stake.
 
 ## Corpus
@@ -98,7 +91,7 @@ The work of serving one or more crawl requests for a site: it starts from a page
 
 ## Crawl request
 
-A member's note, signed with their member key and public under their member id, asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
+A member's note, signed with their member key and naming their member id, asking for one crawl of an address pattern, with an optional limit on pages and an optional starting page. A file of up to 10,000 patterns can be requested at once. It is the one way anything gets crawled, and it is scheduled at once. `owc crawl` makes one.
 
 - **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new crawl request. It is not an HTTP request, which a peer sends to a site when it fetches a page.
 - **Use instead of:** request, job, crawl job, order, subscription, collection.
@@ -128,13 +121,6 @@ A short value computed from some bytes, which changes if they change. OWC uses S
 - **It is not** a way to recognise a browser or a person.
 - **Use instead of:** hash, checksum, digest.
 
-## Flag
-
-A member's statement, signed with their member key and public under their member id, that a capture, a page or a whole host should be removed, with one claim number and an optional short note. It acts at once: if most members' principles are for removal under that claim, the content is removed. The flag stays afterwards as the record of what was removed.
-
-- **It is not** a vote, and it is not a message to the admins. Nobody reviews it.
-- **Use instead of:** report, complaint, takedown request, removal request.
-
 ## Format
 
 How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. Decided at capture, from the bytes where they prove it, otherwise from the media type.
@@ -148,20 +134,6 @@ For one site and one crawl, the pages found and not yet fetched: the bookkeepers
 
 - **It is not** a table. Its size is the `pending` column of `crawl_requests`.
 - **Use instead of:** queue, backlog, crawl list.
-
-## Group
-
-One member's peers, taken together. Each peer's membership pass names its group, so anyone can see which peers belong together, and the network does not treat them as independent of each other.
-
-- **It is not** a network. It does not show whose it is either: nothing ties a group id to a member id.
-- **Use instead of:** fleet, household, team.
-
-## Group id
-
-The public name of a member's group, made from the member key. Each peer's membership pass names it, and an admin's signature on it shows the group belongs to an approved member.
-
-- **It is not** the member id. Nobody can tell that the two belong together, which is the reason for having both.
-- **Use instead of:** group key, peers key, fleet id.
 
 ## Host
 
@@ -193,30 +165,30 @@ The type a server declares for a response, such as `text/html` or `application/j
 
 ## Member
 
-A person in a network, known to it by their member id. A member has one vote, and runs one peer or many.
+A person in a network, known to it by their member id. A member runs one peer or many.
 
 - **It is not** a peer. The member is the person, and a peer is a copy of the program that they run. A member has no account, name or email.
 - **Use instead of:** user, participant, operator, account.
 
 ## Member id
 
-The public name of a member, made from their member key. Their crawl requests, queries, flags and principles are public under it, and an admin's signature on it shows the member was approved.
+The public name of a member, made from their member key. Their crawl requests name it, each of their peers shows it in its membership pass, and an admin's signature on it shows the member was approved.
 
-- **It is not** shown by the member's peers when they connect, and nothing ties it to a peer or a network address. It is not the group id.
+- **It is not** kept apart from the member's network address. A peer that connects to one of the member's peers sees both.
 - **Use instead of:** user id, account, username, member public key.
 
 ## Member key
 
-The secret a member keeps. It is made when their first peer starts, and every one of their peers holds a copy. Two ids are made from it, the member id and the group id. It signs what the member does, and the membership passes of their peers.
+The secret a member keeps. It is made when their first peer starts, and every one of their peers holds a copy. The member id is made from it. It signs what the member does, and the membership passes of their peers.
 
-- **It is not** shown to anyone. Others see only the two ids. It cannot be replaced either: whoever holds it is that member, so keeping their machines safe is the member's own responsibility.
+- **It is not** shown to anyone. Others see only the member id. It cannot be replaced either: whoever holds it is that member, so keeping their machines safe is the member's own responsibility.
 - **Use instead of:** member secret, seed, recovery phrase, master key, password.
 
 ## Membership pass
 
-What shows that an id belongs to a network. A member's is an admin's signature on their member id. A peer's is a signature on its peer id that checks against its group id, together with an admin's signature on that group id. Anyone can check either knowing only the admins' ids.
+What shows that an id belongs to a network. A member's is an admin's signature on their member id. A peer's is a signature on its peer id made with its member's key, together with that admin's signature on the member id. Anyone can check either knowing only the admins' ids.
 
-- **It is not** a password or a secret. It can be shown to anyone. A peer's pass does not name its member.
+- **It is not** a password or a secret. It can be shown to anyone.
 - **Use instead of:** certificate, token, invite, credential, licence.
 
 ## Minimum resources
@@ -228,14 +200,14 @@ The least storage, bandwidth, cores and memory a peer must offer, and the least 
 
 ## Network
 
-The peers that share one corpus and all the work of keeping it, under the configuration its admins set and the votes its members cast.
+The peers that share one corpus and all the work of keeping it, under the configuration its admins set.
 
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.
 
 ## Network record
 
-The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, claims, default principles and admins.
+The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimums, the number of copies, admins and owners.
 
 - **It is not** part of the program. Each network writes its own.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
@@ -255,9 +227,9 @@ The one spelling an address is given before a crawl checks whether it has seen i
 
 ## Note
 
-A signed statement other than a capture: a crawl request, a flag, a change of principles, a change to the network record. A note goes to the peers that need it and can be fetched from them by anyone. A member's note, which is public under their member id, reaches them through two other peers, never directly.
+A signed statement other than a capture: a crawl request, a removal, a change to the network record. A note goes straight to the peers that need it and can be fetched from them by anyone.
 
-- **It is not** the free text on a flag, which is always called "the flag's note". A vote is not a note either, because votes are computed.
+- **It is not** the short text an admin may attach to a removal, which is always called "the removal's note".
 - **Use instead of:** message, event, transaction.
 
 ## Open file
@@ -273,6 +245,13 @@ A peer that other peers can call. The program tries to make every peer one witho
 
 - **It is not** a reliable peer. One is about being called, the other about being online, and a peer can be either without the other.
 - **Use instead of:** reachable peer, callable peer, public peer, listening node.
+
+## Owner
+
+An admin who can also take the admin role away from an admin, and make an admin an owner. Whoever starts a network is its first owner, and a network can have many.
+
+- **It is not** a role anyone can take away. An owner can only step down. An owner does not own the corpus either.
+- **Use instead of:** founder, superadmin, root.
 
 ## Page
 
@@ -297,16 +276,16 @@ An address with optional `*` wildcards, which match anything including slashes. 
 
 ## Peer
 
-One running copy of OWC. It always belongs to exactly one network, which may have no other members, and to one member's group.
+One running copy of OWC. It always belongs to exactly one network, which may have no other members, and to one member.
 
 - **It is not** a person. That is a member. It is not a server with special standing either: every peer runs the same program.
 - **Use instead of:** node, client, instance, machine, worker.
 
 ## Peer id
 
-The public name of a peer, made from its peer key. It is on every capture the peer made, and other peers see it beside the peer's network address.
+The public name of a peer, made from its peer key. It is on every capture the peer made, and other peers see it beside the peer's network address and its member id.
 
-- **It is not** a name anyone chose, and it says nothing about who runs the peer.
+- **It is not** a name anyone chose. Whose peer it is shows in its membership pass.
 - **Use instead of:** node id, username, peer public key.
 
 ## Peer key
@@ -316,18 +295,11 @@ The secret a copy of OWC makes on its first run and never shares. It signs that 
 - **It is not** the member key, which signs what the member does. A peer holds both.
 - **Use instead of:** node key, machine key, peer private key.
 
-## Principles
-
-A member's standing verdicts, for or against removal, one per claim. They are published under the member id, and they vote on the member's behalf.
-
-- **It is not** the network's rules, which are plain words in the network record that the program does not read. A member does not decide flag by flag either: their principles are set in advance.
-- **Use instead of:** preferences, stance, voting profile.
-
 ## Quorum
 
-More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or counts a flag. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
+More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or passes on a removal. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
 
-- **It is not** about members' votes. It concerns only a site's bookkeepers.
+- **It is not** about members. It concerns only a site's bookkeepers.
 - **Use instead of:** majority, consensus.
 
 ## Rate limit
@@ -345,16 +317,23 @@ The part of a host name that its owner registered, such as `example.com` for `sh
 
 ## Reliable peer
 
-A peer measured as online nearly all the time. Reliable peers keep sites' books, hold the shared state, count votes, and hold the copies that must survive.
+A peer measured as online nearly all the time. Reliable peers keep sites' books, hold the shared state, and hold the copies that must survive.
 
 - **It is not** a rank that admins hand out. It is measured, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
 - **Use instead of:** server, supernode, full node, core peer, validator.
 
+## Removal
+
+An admin's signed note that takes a capture, a page or a whole host out of the corpus, with an optional short text saying why. One admin acts alone, and it takes effect at once. The removal stays afterwards as the record of what was removed, and another admin can lift it.
+
+- **It is not** something a member can make or ask for in the program. It is not the removing of a member either, which puts a member id on the removed list.
+- **Use instead of:** flag, report, takedown, deletion, moderation.
+
 ## Removed list
 
-The short signed list of member ids and group ids that admins have removed from a network.
+The short signed list of member ids that admins have removed from a network.
 
-- **It is not** the blacklist, which holds pages and hosts removed by vote.
+- **It is not** the blacklist, which holds pages and hosts that admins removed.
 - **Use instead of:** ban list, kick list, revocation list.
 
 ## Sealing peer
@@ -366,7 +345,7 @@ The one reliable holder of a part that packs incoming captures into segments. Th
 
 ## Segment
 
-A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. It is the unit that is copied between peers. Each holder builds the rows from the text itself. Once sealed it never changes, except when a vote removes something from it.
+A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. It is the unit that is copied between peers. Each holder builds the rows from the text itself. Once sealed it never changes, except when a removal takes something out of it.
 
 - **It is not** a part. A part is a series of segments.
 - **Use instead of:** chunk, block, file, batch.
@@ -380,7 +359,7 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers, everyone's principles, the flags and what they removed, and a short summary of every site.
+What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers, what each peer announced, the removals, and a short summary of every site.
 
 - **It is not** the corpus, and it is not copied to every peer. An ordinary peer fetches what it needs from it.
 - **Use instead of:** metadata, control plane, ledger, global state.
@@ -392,9 +371,16 @@ A registered domain, such as `example.com`, with every host under it. Crawl requ
 - **It is not** a host. `shop.example.com` is a host of the site `example.com`. It is not always one publisher's website either: a domain that hosts many people's pages, such as `wordpress.com`, is one site.
 - **Use instead of:** domain, website.
 
+## Site minimums
+
+The two numbers that say which sites a peer fetches and keeps: how many other sites must link to a site, and how many members must have asked for a crawl of it. A site must meet both. 0 means no minimum, and both are 0 by default, which is every site. A member sets them for each of their peers.
+
+- **It is not** a list of sites, and nobody else sets it. It does not stop a crawl either: a member's own peers always take the member's own crawl requests. It is not the minimum resources, which say what a peer must offer.
+- **Use instead of:** whitelist, allowlist, risk level, site filter.
+
 ## Site summary
 
-The rows of `hosts` for one site, published by its bookkeepers to the reliable peers when a crawl finishes.
+The rows of `hosts` for one site, published by its bookkeepers to the reliable peers when a crawl finishes and after a removal.
 
 - **It is not** updated while a crawl is running. Progress is in `crawl_requests`.
 - **Use instead of:** site stats, site index, host metadata.
@@ -411,10 +397,3 @@ The rule that decides whether a response is kept: its document must have no cont
 
 - **It is not** the format, which is decided only for documents that pass.
 - **Use instead of:** binary check, text detection.
-
-## Vote
-
-A member's verdict on a flag, for or against removal: their published principle for the flag's claim, as it stands when the flag is counted.
-
-- **It is not** cast, sent or stored. It is worked out from principles. It is counted per member, however many peers they run.
-- **Use instead of:** ballot, poll.

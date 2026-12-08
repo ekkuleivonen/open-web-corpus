@@ -10,9 +10,9 @@ summary: "Data moves straight between peers, with no relays. Every peer is made 
 
 Data moves straight from one peer to another. Nothing carries it in between, so there is no relay to build or to run, and no `owc relay`. This replaces decision 14.
 
-Peers therefore see each other's network addresses, and we say so plainly. It is why what a member does is public under an id that nobody can tie to their peers (decision 37), and why what a member does under that id does not travel directly (decision 39).
+Peers therefore see each other's network addresses, beside their peer ids and their member ids, and we say so plainly (decision 37).
 
-**Callable first.** A home router lets a peer call out and stops others calling in. The program first tries to make its peer callable without the member doing anything: it asks the router to open a port, and uses an address of the peer's own where the connection gives it one. A peer that others can call is an **open peer**.
+**Callable first.** A home router lets a peer call out and stops others calling in. The program first tries to make its peer callable without the member doing anything: it asks the router to open a port, and uses an address of the peer's own where the connection gives it one. A peer that others can call is an **open peer**. When the peer leaves the network, the program closes a port it opened.
 
 **An open line as the fallback.** A peer that cannot be made open calls out to a few open peers and keeps those lines open. Others reach it down such a line: with something small, with a request to call back, or to arrange for both sides to call each other at the same moment, which gets through most home routers.
 

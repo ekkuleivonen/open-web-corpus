@@ -3,7 +3,7 @@ id: 40
 title: "Protecting the connection a peer runs on"
 status: decided
 topics: [crawling, peers]
-summary: "The risks are said at joining, a member states only hardware and bandwidth, the limit for one peer is counted per network address, and a peer slows down everywhere when its address is in trouble."
+summary: "The risks are said at joining, a member states hardware and bandwidth, the limit for one peer is counted per network address, and a peer slows down everywhere when its address is in trouble."
 ---
 
 # 40. Protecting the connection a peer runs on
@@ -12,7 +12,7 @@ A peer fetches over its member's own connection. A block or a "prove you are hum
 
 **Say it plainly at joining.** Setup states the risks, and what the member's choices will use, before the access request is sent.
 
-**A member states hardware and bandwidth, and nothing else.** The program works out the rest, such as how many sites a peer fetches at once and how many pages it renders at once. There is no setting for which sites or which kinds of work, so in or out still holds (decision 4).
+**A member states hardware and bandwidth.** The program works out the rest, such as how many sites a peer fetches at once and how many pages it renders at once. There is no setting for which kinds of work, so in or out still holds (decision 4). Which sites a peer works on is the one other thing a member sets (decision 41).
 
 **A browser is hardware.** A peer says whether it has a browser it can use, as it says how much memory it has. Work that needs a browser goes to peers that have one.
 

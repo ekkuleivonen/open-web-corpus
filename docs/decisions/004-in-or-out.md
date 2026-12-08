@@ -3,9 +3,11 @@ id: 4
 title: "In or out"
 status: decided
 topics: [admin]
-summary: "Admins set a network's configuration, and a member does all of it or does not join."
+summary: "Admins set a network's configuration, and a member does every kind of work it asks or does not join. Which sites a peer works on is the one choice a member has."
 ---
 
 # 4. In or out
 
-A network's admins set its configuration, including whether robots.txt is honoured. A member does all of it or does not join. Nobody declines to fetch.
+A network's admins set its configuration, including whether robots.txt is honoured. A member does every kind of work the network does, or does not join. Nobody declines to fetch.
+
+The one choice a member has is which sites their peers work on (decision 41).

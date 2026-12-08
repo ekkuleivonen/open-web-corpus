@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42]
 ---
 
 # Storage
@@ -14,7 +14,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 |---|---|
 | Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
 | Document | The text that came back: the response body after any compression is undone, and before any decoding of characters. Its fingerprint covers exactly those bytes. |
-| Note | A signed statement made later: a crawl request, a flag, a change of principles, a change to the network record. Votes are computed, so they are not notes. |
+| Note | A signed statement made later: a crawl request, a removal, a change to the network record. |
 | Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV, and `unparsed` for any other text. Each row carries the version of the parser that made it. |
 
 A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
@@ -41,7 +41,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 | 15 | `fingerprint` | The SHA-256 of the document, when text was kept |
 | 16 | `peer` | The peer id of the peer that fetched it |
 
-The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed by vote, the whole record goes, and the flag keeps the trace (see [flags](flags.md)).
+The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed, the whole record goes, and the removal keeps the trace (see [removal](removal.md)).
 
 **Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. The bytes decide, never the media type the server declared, because servers often declare the wrong one. A document is text if it has no control bytes (`0x00–0x08`, `0x0B`, `0x0E–0x1A`, `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard) anywhere in it. An empty document is text. For anything else, the capture is recorded with the error `not_text`, its media type and its size, and the body is not kept. No character decoding is needed for the check: UTF-8 and the older encodings never use those bytes for text. *(Decided)*
 
@@ -62,7 +62,7 @@ Accepted for now: a text document with one stray control byte is not kept, nor i
 
 ## How it is kept
 
-**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every crawl, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same peers, as many as the network record asks for. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
+**A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every crawl, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same peers, as many as the network record asks for where that many are willing. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
 
 Keeping a page's history together is what makes several things cheap: finding the latest version of a page, comparing it with the one before, and storing an unchanged page only once.
 
@@ -72,14 +72,20 @@ Keeping a page's history together is what makes several things cheap: finding th
 
 **Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a crawl ends. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
 
-**Segments never change, except by removal.** A segment is named by the fingerprint of its capture ids in sequence order, so any copy is as good as any other, whatever its file bytes, and a query can use whichever holder answers. A removal by vote rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
+**Segments never change, except by removal.** A segment is named by the fingerprint of its capture ids in sequence order, so any copy is as good as any other, whatever its file bytes, and a query can use whichever holder answers. A removal rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
+
+**How many copies.** The network record says how many copies of each part are kept, three to start with. That is the aim, not a condition for crawling. *(Decided: see decision 42.)*
+
+- **Safe at two.** The peer that fetched a page keeps its capture until two peers have stored it. The sealing peer passes each capture to a second holder at once, and confirms only when both have it. A third holder copies the sealed segment afterwards.
+- **Fewer when it must be.** A part is held only by peers whose site minimums the site meets (see [crawling](crawling.md)). When only two are willing it has two copies, and when only the asking member's own peer is willing it has one. The crawl runs all the same, and `owc status` says how many copies there are.
+- **Topped up.** On a regular round, a site's bookkeeper looks for a willing peer for every part that has fewer copies than the network asks for. The one routine covers a copy that was lost, a site whose numbers rose, and a peer that joined or changed its site minimums. To start with, the round runs once a day and whenever a crawl of the site finishes. *(Decided: the routine. Proposed: the pace.)*
 
 **Where copies go.** *(Proposed)*
 
 - A peer is given no more data than it can compute on. Each network sets how much computing a peer needs per amount of data held. *(Decided)*
-- The copies that must survive sit on peers that are reliably online, and are repaired when lost. Copies on peers that come and go are extras that make queries faster. They are never repaired.
-- One of a part's lasting copies sits on an open peer, so that any peer can reach it, whatever its own connection. *(Proposed)*
-- Copies are spread across different groups, so no one member holds every copy of a part, and across different places and regions where possible.
+- The copies that must survive sit on peers that are reliably online, and are repaired when lost. Copies on peers that come and go are extras that make queries faster. They are never repaired. Where no reliable peer is willing to hold a site, its copies sit on the willing peers there are, and one of them seals.
+- One copy of every part sits on an open peer, where one is willing to hold it, so that any peer can reach it, whatever its own connection. If too much data piles up on the open peers, this rule changes. *(Decided: see decision 42.)*
+- Copies are spread across different members' peers, so no one member holds every copy of a part, and across different places and regions where possible. A site that only one member's peers will hold is the exception.
 - A new copy is pulled in small pieces from every other holder at once, as BitTorrent does, so repair speeds up as holders are added and no single peer carries it. A holder that cannot be connected to is left out, and the pieces come from the others.
 - How soon a missing copy is replaced depends on how many are left. With most copies still there, the network waits, because the holder is probably asleep. With one lasting copy left, it repairs at once. The waiting times are found in practice, in N1a. *(Decided: be careful not to lose data. Proposed: the rule.)*
 

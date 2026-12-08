@@ -8,7 +8,7 @@ The design is in the repository:
 
 - `README.md`: what the project is, for a newcomer.
 - `docs/overview.md`: the idea, the commitments and the hard parts. Start here.
-- `docs/architecture/`: the design, one file per topic: project, peers, admin, networking, crawling, storage, queries, flags, cli. Its `README.md` is the index, with the numbered parts list. Each file marks its choices as decided, proposed or open. Open only the topics your task touches.
+- `docs/architecture/`: the design, one file per topic: project, peers, admin, networking, crawling, storage, queries, removal, cli. Its `README.md` is the index, with the numbered parts list. Each file marks its choices as decided, proposed or open. Open only the topics your task touches.
 - `docs/schema.md`: the tables a member can query, column by column.
 - `docs/decisions/`: the choices that are settled, one small file each. Its `README.md` is the index, grouped by the same topics. Each file's front matter has a one-line summary. Open only the decisions your task touches.
 - `docs/glossary.md`: every term, with what it is, what it is not, and the other words it replaces.

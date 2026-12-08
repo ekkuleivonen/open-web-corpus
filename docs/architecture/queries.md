@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 27, 37, 39]
+decisions: [13, 19, 27, 37]
 ---
 
 # Queries
@@ -22,7 +22,7 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `json` | Value in a JSON response |
 | `csv` | Record in a CSV or TSV response |
 | `unparsed` | Kept capture that no parser reads, with its text |
-| `peers`, `members`, `crawl_requests`, `flags`, `votes`, `principles`, `removed_captures` | The network's own state |
+| `peers`, `members`, `crawl_requests`, `removals`, `removed_captures` | The network's own state |
 
 `links`, `dom`, `json`, `csv` and `unparsed` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
@@ -38,7 +38,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 
 **The point is to work where the data is.** A query is split so that each peer holding the data does as much of the work as it can and sends back as little as it can: aggregates, summaries, shortlists. Rows can be exported too, in bulk. Only very large exports are refused, because the network is there to compute what you need, not to be copied down. *(Decided)*
 
-**Where the small tables come from.** Nothing is kept on every peer just in case. Any reliable peer answers `hosts` for the whole network from the site summaries, which each site's bookkeepers publish to the reliable peers when a crawl finishes and after a removal. So `hosts` describes finished crawls. A running crawl's progress is in `crawl_requests`, answered by that site's bookkeepers. `links_to` can be large, so it is kept with each site's own holders and fetched when a query asks for it. Any reliable peer also answers `members`, `peers`, `principles`, `flags`, `votes` and `removed_captures`. Votes are computed, never stored. The site a query needs is worked out from its `site`, `host` or `url` conditions.
+**Where the small tables come from.** Nothing is kept on every peer just in case. Any reliable peer answers `hosts` for the whole network from the site summaries, which each site's bookkeepers publish to the reliable peers when a crawl finishes and after a removal. So `hosts` describes finished crawls. A running crawl's progress is in `crawl_requests`, answered by that site's bookkeepers. `links_to` can be large, so it is kept with each site's own holders and fetched when a query asks for it. Any reliable peer also answers `members`, `peers`, `removals` and `removed_captures`. The site a query needs is worked out from its `site`, `host` or `url` conditions.
 
 **What the holders do.** *(Decided: where the result stays exact.)*
 
@@ -49,7 +49,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 - For a query that combines two tables, receive a compact list of the keys that can match from your peer first, and send back only rows that match.
 - Send results packed column by column and compressed.
 
-**Who sees a query.** A query is signed with the member key. It reaches the bookkeepers and the holders through two other peers, and the answers come back the same way (decision 39). A holder sees the part it answers and the member id, and not the peer or the network address that asked. Every answer then crosses two more peers than it would directly, and two peers that are not open may not be able to connect to each other at all. How the two are chosen for a query, what large answers cost, and what limit keeps it bearable, is open. *(Decided: the path. Open: the rest.)*
+**Who sees a query.** A query is signed with the member key, and goes straight to the bookkeepers and the holders it needs. Each of them sees the part it answers, the member id, and the network address of the peer that asked. Queries are in no table, so nobody else sees them. *(Decided: see decision 37.)*
 
 **What only your peer can do.** Plan the query, find out which parts hold the data, merge the partial results, finish joins between data held in different places, sort the final answer, and enforce the limits. There is no central server: for any one query, the only meeting points are your own peer and the bookkeepers of the sites it touches, who say which peers hold which parts.
 
@@ -73,4 +73,4 @@ Named, and not built against until they are seen. *(Decided)*
 | Weakness | What we would do if it is misused |
 |---|---|
 | A peer can return a false count for a query. | Send a query to two holders and compare. |
-| Nothing limits how much query load a member puts on the others. | Give each member a budget that grows with what their group has contributed. |
+| Nothing limits how much query load a member puts on the others. | Give each member a budget that grows with what their peers have contributed. |

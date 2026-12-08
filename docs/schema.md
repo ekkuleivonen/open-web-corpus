@@ -206,7 +206,7 @@ One row per peer.
 | Column | Type | Meaning |
 |---|---|---|
 | `peer` | text | The peer's id |
-| `group_id` | text | The id of the group it belongs to |
+| `member` | text | The member id of the member it belongs to |
 | `reach` | text | How other peers can connect to it: `open`, `easy` or `hard` |
 | `storage_offered` | integer | Storage it offers |
 | `storage_used` | integer | Storage it is using |
@@ -217,6 +217,8 @@ One row per peer.
 | `reliable` | boolean | Whether it counts as a reliable peer |
 | `last_seen` | timestamp | When it was last online |
 | `has_browser` | boolean | Whether it has a browser it can use |
+| `min_linking_sites` | integer | Its first site minimum: how many other sites must link to a site before it works on it |
+| `min_asking_members` | integer | Its second site minimum: how many members must have asked for a site before it works on it |
 | `captures_made` | integer | Fetches it has made |
 
 ### `members`
@@ -226,8 +228,8 @@ One row per member.
 | Column | Type | Meaning |
 |---|---|---|
 | `member` | text | The member id |
-| `first_seen_at` | timestamp | When the member id first appeared in the network |
-| `is_admin` | boolean | Whether they are an admin |
+| `approved_at` | timestamp | When an admin approved them |
+| `role` | text | `member`, `admin` or `owner` |
 
 ### `crawl_requests`
 
@@ -247,44 +249,20 @@ One row per crawl request. This is where the progress of a crawl is seen.
 | `captured` | integer | Pages captured so far |
 | `pending` | integer | Pages found and not yet fetched |
 
-### `flags`
+### `removals`
 
-One row per flag. A flag stays after the content is gone.
+One row per removal. A removal stays after the content is gone.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `flag_id` | text | The flag's id |
-| `target` | text | What was flagged: a capture id, an address or a host |
+| `removal_id` | text | The removal's id |
+| `target` | text | What was removed: a capture id, an address or a host |
 | `target_kind` | text | `capture`, `page` or `host` |
-| `claim` | integer | The number of the claim made |
-| `note` | text | The flagger's note, up to 280 characters |
-| `flagged_by` | text | The id of the member who flagged |
-| `flagged_at` | timestamp | When |
-| `state` | text | `removed`, or `open` if most members were not for removal |
-| `votes_for` | integer | Members whose principles were for removal |
-| `votes_against` | integer | Members whose principles were against |
-| `members` | integer | Members on the member list when it was counted |
-
-### `votes`
-
-One row per member per flag. Votes are worked out from `principles`, not stored.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `flag_id` | text | The flag |
-| `member` | text | The member id |
-| `verdict` | text | `for` or `against` removal |
-
-### `principles`
-
-One row per member, per claim, per change.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `member` | text | The member id |
-| `claim` | integer | The claim's number |
-| `verdict` | text | `for` or `against` removal |
-| `changed_at` | timestamp | When the member set it |
+| `note` | text | The admin's note, up to 280 characters, if they wrote one |
+| `removed_by` | text | The member id of the admin who removed it |
+| `removed_at` | timestamp | When |
+| `lifted_by` | text | The member id of the admin who lifted it, if one did |
+| `lifted_at` | timestamp | When it was lifted |
 
 ### `removed_captures`
 
@@ -292,7 +270,7 @@ One row per removed capture and crawl request that asked for it. Nothing else of
 
 | Column | Type | Meaning |
 |---|---|---|
-| `flag_id` | text | The flag that removed it |
+| `removal_id` | text | The removal that deleted it |
 | `url` | text | Its address |
 | `peer` | text | The peer that had fetched it |
 | `observed_at` | timestamp | When it had been fetched |
