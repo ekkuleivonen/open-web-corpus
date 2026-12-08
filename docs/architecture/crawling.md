@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 39]
 ---
 
 # Crawling
@@ -44,7 +44,7 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Who does what.** Every member crawls. *(Decided)* How the work is handed out is proposed:
 
-- Each site has a small group of **bookkeepers**, about three: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network. A site's bookkeepers come from different groups, so no one member keeps all of a site's books.
+- Each site has about three **bookkeepers**: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network. A site's bookkeepers come from different groups, so no one member keeps all of a site's books.
 - A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part. It has no say over content, votes or membership.
 - **How a crawl starts.** The to-do list begins with the crawl's starting address. The first batch is that one page. The peer that fetches it returns the links it found. The bookkeeper keeps the ones that match the pattern, drops the ones already seen, and adds the rest to the list. Batches grow as the list grows.
 - Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper, and its captures to the part's **sealing peer**: one reliable holder of that part of the site. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, checks for unchanged text, and seals segments. The other holders copy the sealed segments, so every copy is identical. A lease is done when both its captures and its links have been accepted.
@@ -54,7 +54,7 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
 
-**Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. Two separate groups cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. If the two standbys can reach each other and not the active bookkeeper, the next in line takes over. *(Decided)*
+**Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. The two sides of a split cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. If the two standbys can reach each other and not the active bookkeeper, the next in line takes over. *(Decided)*
 
 **Losing all three.** If all of a site's bookkeepers are lost at once, its running crawl ends and has to be requested again, and the peers holding its parts report them to the new bookkeepers. *(Proposed)*
 

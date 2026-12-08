@@ -50,7 +50,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 16 | Resource announcement and limits; how each peer can be reached; measuring time online, the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
 | 17 | Claims, published principles, flags, computed votes, removal | [flags](flags.md) | Build | N3 |
 | 18 | Installers and update notice | [cli](cli.md) | Build | N3 |
-| 19 | Access requests and the `owc peers` admin commands | [admin](admin.md) | Build | N3 |
+| 19 | Access requests and the `owc members` admin commands | [admin](admin.md) | Build | N3 |
 | 20 | Browser rendering, then getting past bot blockers, as network capabilities | [crawling](crawling.md) | Reuse an installed browser | SX |
 | 21 | Handing the member list to a rule, and starting a network as an ordinary feature | [admin](admin.md) | Build | N4 |
 | 22 | Later, by demand: helper functions, search, an agent interface, an app. See the project's discussions. | [project](project.md) | Build | Later |

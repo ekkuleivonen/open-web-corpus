@@ -16,4 +16,6 @@ Every peer passes these on for others. It is one more chore that nobody declines
 
 Where nothing is urgent, as with a crawl request, a flag or a change of principles, the sending peer waits a short random time first, so that the moment something appears in a public table says less about where it came from.
 
-A query's answer comes back the same way. What that costs is not settled.
+A query's answer comes back the same way.
+
+Not settled: what that costs, and what a network does while it has too few groups for such a path.

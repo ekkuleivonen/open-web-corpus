@@ -37,15 +37,15 @@ What a member is interested in is public within the network, under their member 
 
 **Callable first.** A home router lets a machine inside call out, and lets in only answers to something that went out. So by default nobody can call a peer at home. The program first tries to change that without the member doing anything: it asks the router to open a port, and where the connection gives the peer an address of its own (IPv6) it uses that. A peer that others can call is an **open peer**. `owc status` says whether this peer is open, and what to do if it is not. *(Decided)*
 
-**An open line as the fallback.** A peer that cannot be made open calls out to a few open peers when it starts, and keeps those lines alive. If one drops, it calls another at once. It announces which peers it can be reached through. Others use such a line in three ways. *(Decided: the fallback. Proposed: the rest.)*
+**An open line as the fallback.** A peer that cannot be made open calls out to a few open peers when it starts, and keeps those lines alive. If one drops, it calls another at once. It announces which peers it can be reached through. Others use such a line in three ways. *(Decided: the fallback and its three uses. Proposed: how many lines a peer keeps, and how it announces them.)*
 
 - To send the peer something small, such as a lease or something to pass on.
 - To ask it to call back. This always works when the asker is open.
 - When neither side is open, to tell each the other's outside address, so that both call at the same moment. Each router sees an outgoing call and lets the other side in as its answer.
 
-**When two peers cannot connect,** whoever wanted the data gets it from another holder. One copy of every part sits on a reliable peer, so a read never depends on two peers at home reaching each other. *(Decided)*
+**When two peers cannot connect,** whoever wanted the data gets it from another holder. *(Decided)* For that to always work, one of a part's lasting copies sits on an open peer. A reliable peer is not always open, so this is a rule of its own for where copies go (see [storage](storage.md)). *(Proposed)*
 
-**How a peer can be reached.** Each peer finds this out soon after it starts and announces it, so the network knows which pairs are worth trying. *(Proposed. The kinds will change once we see what the library can tell us about a real connection.)*
+**How a peer can be reached.** Each peer finds this out soon after it starts and announces it, so the network knows which pairs are worth trying. *(Decided: finding it out and announcing it. Proposed: the kinds below, which will change once we see what the library can tell us about a real connection.)*
 
 | Kind | What it means | Connects directly with |
 |---|---|---|
@@ -69,9 +69,10 @@ Whatever is signed with a member key never goes straight from the member's peer 
 - **From different groups.** The sending peer picks the two from different groups, and from a different group than the destination, so no one member sits at two points on the way.
 - **Every peer passes these on.** It is a chore nobody declines, and a peer that is not open does it over its open lines. Because every peer does it, the peer that hands one over may have written it or may be passing it on.
 - **A short wait.** Where nothing is urgent, as with a crawl request, a flag or a change of principles, the sending peer waits a short random time first. The moment something appears in a public table then says less about where it came from.
-- **A query's answer comes back the same way.** This is the one place the path carries more than a few bytes. What it costs, and what limit keeps it bearable, is open. *(Open)*
+- **A query's answer comes back the same way.** This is the one place the path carries more than a few bytes, and an open line is meant for small things: two peers that are not open may not be able to pass a large answer between them. How the two peers are chosen for a query, what it costs, and what limit keeps it bearable, is open. *(Open)*
+- **A network too small for such a path.** The path needs peers from three groups besides the sender's. A network of one has none, and a new network has few. What it does until then is open. *(Open)*
 
-The number of peers in between is a setting, two to begin with. *(Proposed)*
+Two peers in between is decided. Making the number a setting in the network record, so that a network can raise it, is proposed. *(Proposed)*
 
 ## What is measured first
 

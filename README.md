@@ -43,7 +43,7 @@ The [mock session](docs/mock-session.md) walks through joining, querying, reques
 - **A network's data is shared.** Everything it captures is open to all its members.
 - **It reads the public web.** If a person can see a page without logging in or paying, code may fetch it. The first network will not follow robots.txt.
 - **Text first.** HTML, CSV, JSON and the like. Pages that need a browser, and pages behind bot blockers, come later.
-- **Removal is quick.** If most computers' rules agree with a flag, the content is removed at once.
+- **Removal is quick.** If most members' rules agree with a flag, the content is removed at once.
 
 The [overview](docs/overview.md) is frank about the hard parts, including what we have chosen not to solve yet.
 
