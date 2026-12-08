@@ -223,7 +223,7 @@ What shows that an id belongs to a network. A member's is an admin's signature o
 
 The least storage, bandwidth, cores and memory a peer must offer, and the least time it must be online, to belong to a network and to query it. Each network also sets defaults, which setup proposes.
 
-- **It is not** checked, at first, against what a peer actually delivers. It is not a budget either: it limits what you must give, not what you may ask.
+- **It is not** checked, at first, against what a peer actually delivers. Time online is measured, and what a peer loses by falling below its minimum, beyond the chores of a reliable peer, is not settled. It is not a budget either: it limits what you must give, not what you may ask.
 - **Use instead of:** quota, entry fee, requirement.
 
 ## Network

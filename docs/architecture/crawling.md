@@ -60,7 +60,7 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Rate limits.** Two apply to every fetch. *(Decided)*
 
-- **Per peer, per site.** One peer never sends more than this to one site. It is counted per network address, because that is how a site counts visitors: peers that share an address, such as two of a member's machines at home, share one allowance (decision 40).
+- **Per peer, per site.** One peer never sends more than this to one site. It is counted per network address, because that is how a site counts visitors: peers that share an address, such as two of a member's machines at home, share one allowance (decision 40). How peers find out that they share an address, and how they split the allowance, is open.
 - **Per network, per site.** All peers together never send more than this. The site's active bookkeeper enforces it, and each lease carries its pace, so the limit governs actual fetches and not only how fast work is handed out. Because a bookkeeper needs a quorum to hand out work, a split network cannot double the load.
 
 So adding peers does speed up one site, until the network's limit for that site is reached. After that, more peers only help other sites.
@@ -84,7 +84,7 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **What a network decides.** Whether robots.txt is honoured. The main network will not honour it: the public web is whatever a person can see without logging in or paying, and what a person may open in a browser, their code may open too. *(Decided)*
 
-**Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, every member does it. Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text. A peer says whether it has a browser it can use, as it says how much memory it has, and work that needs one goes to peers that have one (decision 40). What a rate limit counts for a rendered page, which loads many files, is open.
+**Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, it is on for the whole network. A peer says whether it has a browser it can use, as it says how much memory it has, and work that needs one goes to the peers that have one (decision 40). Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text. What a rate limit counts for a rendered page, which loads many files, is open.
 
 **No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's group has contributed (see the weaknesses below). Every crawl request names the member who asked, and every capture names the peer that fetched it, so both numbers will be there. Nobody can tie a member to their group, so how one would be checked against the other is open. *(Decided: no budget for now.)*
 

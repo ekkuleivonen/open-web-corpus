@@ -18,6 +18,6 @@ A peer fetches over its member's own connection. A block or a "prove you are hum
 
 **One visitor's pace.** A peer sends one site what a single visitor might: one request a second, one at a time, until a network record sets another ceiling (decision 32). The ceiling does not rise because a network has many peers.
 
-**Counted per network address.** A site counts visitors by network address. Peers that share one, such as two of a member's machines at home, share one allowance for a site (decision 10).
+**Counted per network address.** A site counts visitors by network address. Peers that share one, such as two of a member's machines at home, share one allowance for a site (decision 10). How peers find out that they share an address is not settled.
 
 **Slow down when in trouble.** A peer already slows down for a site that shows strain. When its own address is in trouble, with blocks or "prove you are human" checks from many sites at once, it slows down for every site. The rules for telling that are not settled.

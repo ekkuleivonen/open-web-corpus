@@ -216,6 +216,7 @@ One row per peer.
 | `online_share` | number | The share of time it has been online |
 | `reliable` | boolean | Whether it counts as a reliable peer |
 | `last_seen` | timestamp | When it was last online |
+| `has_browser` | boolean | Whether it has a browser it can use |
 | `captures_made` | integer | Fetches it has made |
 
 ### `members`

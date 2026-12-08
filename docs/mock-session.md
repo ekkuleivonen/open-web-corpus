@@ -359,6 +359,18 @@ group       group-52c1…0b7e, 2 peers
 
 *Guesses: the new computer makes its own peer key, and its membership pass names your group id. The code also carries your member key across, so you can query and flag from either computer. Whoever holds one of them is you, so both have to be kept safe. You still have one vote.*
 
+## 16. How the connections are doing
+
+```
+$ owc stats --24h
+peers                1,121: 402 open, 588 easy, 131 hard
+direct connections   between peers that are not open: 71% at the first try, 74% after retries
+reads and copies     1.2 tries on average before a holder answered
+open peers           carried 38% of the data that moved
+```
+
+*Guesses: these are the four numbers a network watches about its connections. Open, easy and hard are placeholders for how a peer can be reached.*
+
 ## What this session does not show
 
 - An AI agent. It would run exactly these commands.
