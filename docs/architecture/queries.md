@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 27, 37]
+decisions: [13, 19, 26, 27, 37]
 ---
 
 # Queries
@@ -52,6 +52,8 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 **Who sees a query.** A query is signed with the member key, and goes straight to the bookkeepers and the holders it needs. Each of them sees the part it answers, the member id, and the network address of the peer that asked. Queries are in no table, so nobody else sees them. *(Decided: see decision 37.)*
 
 **What only your peer can do.** Plan the query, find out which parts hold the data, merge the partial results, finish joins between data held in different places, sort the final answer, and enforce the limits. There is no central server: for any one query, the only meeting points are your own peer and the bookkeepers of the sites it touches, who say which peers hold which parts.
+
+**Finding the holders.** Any one of a site's three bookkeepers answers, active or not, because all three keep the same list (decision 26). Your peer remembers the answer and goes straight to the holders next time, and asks a bookkeeper again only when a remembered holder does not answer. So a query needs a bookkeeper only the first time it touches a site. What must never be out of date is the list of a site's parts: a part your peer does not know of would be left out without a word. How that is ruled out is open. *(Decided: any of the three, and remembering. Open: the list of parts.)*
 
 **When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. Lists of keys sent to holders for a join count toward the limit. *(Decided)*
 

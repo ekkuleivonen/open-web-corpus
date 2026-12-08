@@ -10,7 +10,7 @@ A network is the peers that share one corpus. Whoever starts it is its first **o
 
 ## The network record
 
-The admins publish a signed, numbered **network record**. It holds the network's configuration. Admins choose every value in it, within the technical limits the program enforces, and the right values are found by running a network.
+A network has a signed, numbered **network record**. It holds the network's configuration. Its owners choose every setting in it, within the technical limits the program enforces, and the right values are found by running a network.
 
 - its name, and its **rules** in plain words, which the program does not read
 - its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser and whether bot blockers are got past
@@ -18,7 +18,9 @@ The admins publish a signed, numbered **network record**. It holds the network's
 - its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Also the least time a peer must be online, which is measured and not asked. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
-- its other settings: how reliable a peer must be to count as reliable, how much storage is kept free, how much computing a peer needs per amount of data, and the limits on queries
+- its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, and how often the list of reliable peers is published (see [peers](peers.md))
+- how long a site's bookkeepers wait before they replace one of their three (see [crawling](crawling.md))
+- its other settings: how much storage is kept free, how much computing a peer needs per amount of data, and the limits on queries
 - its **admins** and its **owners**
 
 ## Admins
@@ -33,18 +35,18 @@ What admins do. *(Decided: see decisions 17 and 37.)*
 - **Remove content.** Only admins can (see [removal](removal.md)).
 - **Make other members admins.** What a member has done is public under their member id: their crawl requests, what their peers offer and have done, and how long they have been a member. An admin reads that and decides. An admin signs with their member key, and is known by their member id.
 - Admins do all of this with the `owc members` and `owc remove` commands.
-- Each change to the network record is a new version of it, signed by an admin. Approving and removing do not change it. A change names the version it builds on. If two admins publish changes to the same version, the one whose member id sorts first stands, and the other admin is told to redo theirs on top of it. *(Proposed)*
+- Each change to the network record is a new version of it, signed by whoever may make that change: an owner for the settings, and for the lists of admins and owners whoever the table below allows. Approving and removing members do not change it. A change names the version it builds on. If two changes are published to the same version, the one whose signer's member id sorts first stands, and the other is redone on top of it. *(Proposed)*
 
 ## Owners
 
-An owner is an admin who can do two things more. *(Decided: see decision 17.)*
+An owner is an admin who can do three things more. *(Decided: see decision 17.)*
 
 | | Member | Admin | Owner |
 |---|---|---|---|
 | Ask for crawls, query, set their own peers' site minimums | yes | yes | yes |
 | Approve and remove members | | yes | yes |
 | Remove content | | yes | yes |
-| Change the network record's settings | | yes | yes |
+| Change the network record's settings | | | yes |
 | Make a member an admin | | yes | yes |
 | Take the admin role away | | | yes |
 | Make an admin an owner | | | yes |

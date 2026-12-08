@@ -213,8 +213,9 @@ One row per peer.
 | `bandwidth_offered` | integer | Bandwidth it offers per day |
 | `cores` | integer | Processor cores it offers |
 | `memory` | integer | Memory it offers |
-| `online_share` | number | The share of time it has been online |
-| `reliable` | boolean | Whether it counts as a reliable peer |
+| `online_30d` | number | The share of the last 30 days it was online |
+| `online_7d` | number | The share of the last 7 days it was online |
+| `reliable` | boolean | Whether it is on the current list of reliable peers |
 | `last_seen` | timestamp | When it was last online |
 | `has_browser` | boolean | Whether it has a browser it can use |
 | `min_linking_sites` | integer | Its first site minimum: how many other sites must link to a site before it works on it |

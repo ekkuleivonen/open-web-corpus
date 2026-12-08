@@ -202,16 +202,16 @@ offered   used
 38.0 TB   37.6 TB
 (1 row, 0.1 s)
 
-$ owc sql "SELECT peer, storage_offered, storage_used, cores, online_share, reliable, last_seen FROM peers ORDER BY storage_offered DESC LIMIT 4"
-peer             storage_offered  storage_used  cores  online_share  reliable  last_seen
-peer-19bd…77a0   2.0 TB           2.0 TB           32  100%          yes       now
-peer-a11c…90de   1.0 TB           1.0 TB           16  100%          yes       now
-peer-7f3a…c21e   200 GB           0.2 GB            4  100%          no        now
-peer-e402…1c9f   100 GB           98 GB             4   31%          no        6 hours ago
+$ owc sql "SELECT peer, storage_offered, storage_used, cores, online_30d, online_7d, reliable, last_seen FROM peers ORDER BY storage_offered DESC LIMIT 4"
+peer             storage_offered  storage_used  cores  online_30d  online_7d  reliable  last_seen
+peer-19bd…77a0   2.0 TB           2.0 TB           32  100%        100%       yes       now
+peer-a11c…90de   1.0 TB           1.0 TB           16  100%        100%       yes       now
+peer-7f3a…c21e   200 GB           0.2 GB            4  7%          29%        no        now
+peer-e402…1c9f   100 GB           98 GB             4  31%         24%        no        6 hours ago
 (4 rows, 0.1 s)
 ```
 
-*Guesses: `peers` has one row per peer, with what it offers and uses and how much of the time it is online. What counts for "full" is the storage of reliable peers, the ones online nearly all the time. A new peer is not counted as reliable until it has been online for a while. `owc status` already said in words what the network is short of.*
+*Guesses: `peers` has one row per peer, with what it offers and uses and how much of the time it is online. What counts for "full" is the storage of reliable peers: the top third of the network when peers are ranked by their time online over the last 30 and the last 7 days. A new peer starts at the bottom of that ranking and climbs. Yours has been online the whole 2 days since it joined, which is 7% of the last 30. `owc status` already said in words what the network is short of.*
 
 ## 9. Change what you offer
 
@@ -395,9 +395,10 @@ peers                1,121: 402 open, 588 easy, 131 hard
 direct connections   between peers that are not open: 71% at the first try, 74% after retries
 reads and copies     1.2 tries on average before a holder answered
 open peers           carried 38% of the data that moved
+reliable peers       374 of 1,121; the lowest was online 97% of the last 30 days and 99% of the last 7
 ```
 
-*Guesses: these are the four numbers a network watches about its connections. Open, easy and hard are placeholders for how a peer can be reached.*
+*Guesses: the first four lines are the numbers a network watches about its connections. Open, easy and hard are placeholders for how a peer can be reached. The last line shows where the line for reliable peers falls: they are the top third of a ranking, so in a network of machines that come and go this line is the warning.*
 
 ## What this session does not show
 

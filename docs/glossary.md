@@ -28,9 +28,9 @@ What the documents call a URL: where one page is found, such as `https://example
 
 ## Admin
 
-A member who can approve requests to join, remove members, remove content, change the network record and make other members admins.
+A member who can approve requests to join, remove members, remove content and make other members admins.
 
-- **It is not** an owner, who can also take the admin role away. An admin does not own the corpus.
+- **It is not** an owner, who can also change the network's settings and take the admin role away. An admin does not own the corpus.
 - **Use instead of:** moderator, maintainer.
 
 ## Blacklist
@@ -42,7 +42,7 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 
 ## Bookkeeper
 
-A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has about three, one active and the others standing by, worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum.
+A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
 
 - **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimums: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** coordinator, leader, tracker, scheduler, master.
@@ -149,6 +149,13 @@ A short-lived permission to fetch a few pages of one site, at a set pace.
 - **It is not** a standing assignment. A lease not returned in time goes to another peer.
 - **Use instead of:** ticket, task, assignment, work order.
 
+## List of reliable peers
+
+The numbered, signed list that names a network's reliable peers. It is published every few hours, 6 to start with, from what peers measured of each other. Every peer works out each site's bookkeepers from it, and every message about a site's books names the number of the list it was worked out from.
+
+- **It is not** the member list, which names everyone an admin approved. It is not part of the network record either.
+- **Use instead of:** core list, validator set, roster.
+
 ## Main network
 
 The first network, started by this project. A new installation asks to join it by default.
@@ -207,9 +214,9 @@ The peers that share one corpus and all the work of keeping it, under the config
 
 ## Network record
 
-The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimums, the number of copies, admins and owners.
+The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimums, the number of copies, the settings for the reliable peers, admins and owners. Its owners change the settings.
 
-- **It is not** part of the program. Each network writes its own.
+- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which is published by itself every few hours.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
 
 ## Node
@@ -248,7 +255,7 @@ A peer that other peers can call. The program tries to make every peer one witho
 
 ## Owner
 
-An admin who can also take the admin role away from an admin, and make an admin an owner. Whoever starts a network is its first owner, and a network can have many.
+An admin who can also change the settings in the network record, take the admin role away from an admin, and make an admin an owner. Whoever starts a network is its first owner, and a network can have many.
 
 - **It is not** a role anyone can take away. An owner can only step down. An owner does not own the corpus either.
 - **Use instead of:** founder, superadmin, root.
@@ -297,9 +304,9 @@ The secret a copy of OWC makes on its first run and never shares. It signs that 
 
 ## Quorum
 
-More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or passes on a removal. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
+More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active bookkeeper, or to bring in a new third. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
 
-- **It is not** about members. It concerns only a site's bookkeepers.
+- **It is not** about members. It concerns only a site's bookkeepers. Saying which peers hold a site needs no quorum: any one of the three answers.
 - **Use instead of:** majority, consensus.
 
 ## Rate limit
@@ -317,9 +324,9 @@ The part of a host name that its owner registered, such as `example.com` for `sh
 
 ## Reliable peer
 
-A peer measured as online nearly all the time. Reliable peers keep sites' books, hold the shared state, and hold the copies that must survive.
+A peer in the top share of its network's ranking by time online, counted over the last 30 and the last 7 days. The share is a third to start with. Reliable peers keep sites' books, hold the shared state, and hold the copies that must survive.
 
-- **It is not** a rank that admins hand out. It is measured, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
+- **It is not** a peer that passed a fixed bar: in a network of machines that come and go, the reliable peers are the best of those. It is not a rank that admins hand out either. It is measured by other peers, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
 - **Use instead of:** server, supernode, full node, core peer, validator.
 
 ## Removal

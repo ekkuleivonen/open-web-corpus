@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, which sites a peer works on, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 40, 41, 42]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 40, 41, 42, 43]
 ---
 
 # Crawling
@@ -12,7 +12,7 @@ How a member's crawl request becomes captures: what can be asked for, who hands 
 
 One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
-**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, straight to the bookkeepers of the site it names. It is not sent to every peer. A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
+**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, straight to the three bookkeepers of the site it names. It is not sent to every peer. The member waits only for their receipt, not for the crawl. If fewer than two of the three can be reached, the peer keeps the note and tries again until two have it. *(Proposed: the retry.)* A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
 
 - `*.example.com/*`: every page on every host of the site, including `example.com` itself.
 - `example.com/*`: every page on that one host.
@@ -57,7 +57,8 @@ Both of a site's numbers can be read from the tables: the members who asked are 
 
 **Who does what.** Every member crawls. *(Decided)* How the work is handed out is proposed:
 
-- Each site has about three **bookkeepers**: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election. Each site has different bookkeepers, so no peer is in charge of the network. A site's bookkeepers belong to different members, so no one member keeps all of a site's books.
+- Each site has three **bookkeepers**: one active, the others standing by. They are worked out from the site name and the list of reliable peers, so every peer reaches the same answer with no election: the site ranks the reliable peers by a fingerprint of its name and each peer id, and the first three keep its books. Each site has different bookkeepers, so no peer is in charge of the network. When one peer leaves the list, only the sites it kept change, and each by one bookkeeper. *(Proposed: the ranking by fingerprint.)*
+- **A site's three bookkeepers belong to three different members,** so no one member keeps all of a site's books. *(Decided: see decision 26.)*
 - A bookkeeper does three chores for its site: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part, topping up the parts that have too few copies (see [storage](storage.md)). It has no say over content or membership.
 - **How a crawl starts.** The to-do list begins with the crawl's starting address. The first batch is that one page. The peer that fetches it returns the links it found. The bookkeeper keeps the ones that match the pattern, drops the ones already seen, and adds the rest to the list. Batches grow as the list grows.
 - Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper, and its captures to the part's **sealing peer**: one holder of that part of the site, a reliable peer where one is willing to hold it. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, checks for unchanged text, and seals segments. It passes each capture to a second holder at once, and confirms it to the fetching peer only when both have stored it. Until then the fetching peer keeps the capture. Where a part has only one willing holder, the sealing peer confirms once it has stored the capture itself (decision 42). The other holders copy the sealed segments, so every copy is identical. A lease is done when both its captures and its links have been accepted.
@@ -67,7 +68,17 @@ Both of a site's numbers can be read from the tables: the members who asked are 
 
 **Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
 
-**Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. The two sides of a split cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. If the two standbys can reach each other and not the active bookkeeper, the next in line takes over. *(Decided)*
+**Quorum.** A bookkeeper hands out work only while it can reach at least one of the site's other bookkeepers: two of three, which is a quorum, the rule clusters of servers use. The two sides of a split cannot both hold two of three, so if the network splits, at most one side keeps handing out work, and the site's crawl pauses on the other until they can reach each other again. *(Decided)*
+
+Two of the three can also act together. *(Decided: see decision 26. Proposed: the waiting times.)*
+
+- **A stuck active bookkeeper is replaced.** The next in line takes over when the two standbys cannot reach the active one, or when they see in their copy of the books that it has handed out no work for some minutes while pages wait. A full disk or a fault can leave a bookkeeper online and doing nothing, and this covers it.
+- **A missing bookkeeper is replaced.** When one of the three has not answered for an hour, the other two bring in the next peer in the site's ranking, with a note that both sign, and give it a copy of the books. Nobody chooses the newcomer, and any peer that sees the note accepts it. If the missing one comes back, it copies the books and takes its place again, and the newcomer steps out. The site keeps working throughout, because two of three answer.
+- **One bookkeeper alone does neither.** It cannot tell whether the other two are gone or whether it is the one cut off.
+
+**Reading needs no quorum.** Any one of the three says which peers hold a site. An old answer does no harm: a holder that is gone does not answer, and the asking peer tries another. *(Decided)*
+
+**Losing two at once.** If two of a site's bookkeepers are lost within the same hour, the one that is left cannot bring anyone in. The crawl pauses, and it keeps the books. The next list of reliable peers leaves the lost ones out, within 6 to 12 hours, and the new bookkeepers take the books from it. *(Proposed)*
 
 **Losing all three.** If all of a site's bookkeepers are lost at once, its running crawl ends and has to be requested again, and the peers holding its parts report them to the new bookkeepers. *(Proposed)*
 
@@ -109,5 +120,7 @@ Named, and not built against until they are seen. *(Decided)*
 |---|---|
 | A peer can report a page it never saw. | Fetch a share of pages twice, with a second peer chosen at random from another member's. |
 | Rate limits protect a site, not a server. Many small sites on one shared server each get their own limit. | Limit per server address as well. |
+| A bookkeeper can lie: hold work back while reporting progress, or hand out work faster than the site's limit. It cannot forge a crawl request, a capture or a removal, because each is signed by someone else. | Have the standbys compare a sample of the books with what the holders have. Until then a lie shows in `captures`, to whoever looks, and an admin removes the bookkeeper's member. |
+| A member can aim at a site: make peer keys until one ranks among the site's first three, and keep that peer online until it is reliable. It gets one seat of three. | Rank members instead of peers, by a fingerprint of the site name and the admin's signature on the member id, which nobody can know in advance. |
 | Nothing limits how much a member requests. | Give each member a budget that grows with what their peers have contributed. |
 | A few members acting together can lift a site past a low site minimum, and someone who controls several sites can link to one from all of them. | Count only links from sites that themselves meet a minimum. |
