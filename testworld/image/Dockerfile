@@ -1,0 +1,4 @@
+FROM debian:trixie-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 iproute2 nftables ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY router.sh canary.py fetch.py /opt/
+RUN chmod +x /opt/router.sh && ln -s /target/debug/owc /usr/local/bin/owc

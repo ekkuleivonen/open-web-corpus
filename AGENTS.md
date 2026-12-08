@@ -17,12 +17,14 @@ The design is in the repository:
 
 The program is in Rust, one Cargo workspace:
 
-- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1, all built. `owc crawl` runs a crawl on this peer.
+- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1, all built. `owc crawl` runs a crawl on this peer. `crates/test_server.rs` starts the test server for the Rust tests of every crate.
 - `make test` runs every test, Rust and Python. `make lint` checks formatting and runs clippy. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host; CI runs them nightly when `main` has changed.
+- `make world-test` runs the tests of the program as shipped, in the test world. They need Docker, and `make test` does not.
 
 The test tooling is next to it:
 
 - `testserver/`: a test server that imitates slow, broken and hostile sites and replays saved real responses. Its `README.md` lists every host and path.
+- `testworld/`: a test world. It runs the test server, a home router and peers with the real `owc` on a fake internet in Docker, to act on by hand with `make world-up` and to test in. Its `README.md` lists every command.
 - `testdata/`: real responses from the public web, one compressed batch at a time. Its `README.md` describes the layout.
 
 The plan is on GitHub:

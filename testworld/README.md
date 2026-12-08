@@ -1,0 +1,152 @@
+# Test world
+
+The [test server](../testserver/README.md), a home router and a peer that runs the real `owc`, on a fake internet inside Docker. It is started in the background, acted on by hand, and used by tests of the program as shipped.
+
+The tests of single parts, such as the fetcher and the crawl, do not use it. They run on your own machine with `make test`, and need no Docker.
+
+```
+  laptop-1  ─────────  router-1  ─────────  server
+  192.168.1.11         192.168.1.1          30.77.0.10
+                       30.77.0.20
+
+      the home network        the fake internet
+```
+
+- **`server`** is the test server, on port 80. Every test name leads to it.
+- **`router-1`** is a home router. It passes its peers' traffic on to the fake internet under its own address, and drops what nobody inside asked for.
+- **`laptop-1`** is a peer. It holds `owc` as built from your working tree, and reaches the fake internet only through its router.
+
+Nothing in a world can reach the real internet or your machine.
+
+## What you need
+
+- Docker with Compose, running, and permission to use it.
+- Python 3.9 or newer, with nothing to install.
+- On Linux, Rust, because `owc` is built on your machine. On a Mac it is built in a container, so Rust is not needed.
+
+`make world-up` checks for these and says what is missing.
+
+## Commands
+
+```sh
+make world-up                                 # start a fresh world in the background
+make world-status                             # the test server, the router and the peers
+make world-owc ARGS="crawl 'http://big.test/*' --limit 5"
+make world-logs                               # what owc printed on each peer
+make world-requests                           # what the test server saw
+make world-down
+make world-test                               # every world test, each in a world of its own
+make world-test TEST=crawl_behind_a_router KEEP=1
+```
+
+| Setting | What it does | Default |
+|---|---|---|
+| `WORLD=name` | Which world a command acts on. Several can be up at once | `default` |
+| `PEERS=2` | With `world-up`: how many peers the world has, all behind the one router | 1 |
+| `PEER=laptop-2` | With `world-owc` and `world-logs`: which peer | `laptop-1`, and every peer for `world-logs` |
+| `ARGS="…"` | With `world-owc`: what to hand to `owc`. It is split the way a shell splits it, so a `*` inside quotes reaches `owc` untouched | |
+| `TEST=text` | With `world-test`: run only the tests with this text in their name | every test |
+| `KEEP=1` | With `world-test`: leave the world of a failed test up | |
+| `BUILD=container` | Build `owc` in a container, or with `BUILD=host` on your machine | `host` on Linux, `container` elsewhere |
+
+Good to know:
+
+- **Every command prints what it ran underneath,** each line starting with `$`. `world-owc` and `world-requests` also print the line a test would use for the same thing.
+- **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
+- **Crawls are slow on purpose.** The real program fetches one page a second from a site (decision 32), so 20 pages take 20 seconds.
+- **`make world-up` always starts fresh.** A world of the same name is taken down first, and its peers' stores go with it.
+- **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
+
+## What is in a world
+
+| Thing | Where |
+|---|---|
+| The fake internet | `30.77.0.0/24`. The real program counts these addresses as public |
+| The home network | `192.168.1.0/24` |
+| Every test name from the test server's `GET /hosts` | In each peer's hosts file, leading to the test server |
+| `home-router.test` | In each peer's hosts file, leading to the peer's own router |
+| A canary beside each peer | On that peer's own `127.0.0.1` and `[::1]`, port 8082 |
+| A canary on the router | On the router's home address, port 80 |
+
+A canary is a listener that the program must never reach. Each one prints a line for every visit, and `canary_visits()` reads them.
+
+A second world gets the next ranges, `30.77.1.0/24` and `192.168.2.0/24`, because Docker refuses two networks on one range. `make world-status` shows the addresses of a world.
+
+Saved real responses are not served in a world, so the names under `replay.test` lead nowhere.
+
+## Turning a session into a test
+
+1. **Find it by hand** with the commands above.
+2. **Write it down** as a test in `testworld/tests/`. Each test gets a fresh world:
+
+```python
+from testworld.world import World, WorldTest
+
+
+class CrawlBehindARouter(WorldTest):
+    world = World(peers=1)
+
+    def test_a_peer_behind_a_home_router_crawls_a_site_it_finds_by_name(self):
+        printed = self.world.owc("laptop-1", "crawl", "http://big.test/*", "--limit", "5")
+        captured = self.world.captured(printed)
+        self.assertEqual(len(captured), 5, printed)
+        self.assertLessEqual(captured, self.world.expected("http://big.test/*"))
+```
+
+3. **Run it alone** with `make world-test TEST=crawl_behind_a_router`.
+4. **From then on `make world-test` runs it,** on your machine and in CI.
+
+What a test can use:
+
+| On `self.world` | What it gives |
+|---|---|
+| `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed |
+| `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
+| `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
+| `requests()` | The test server's request log, one entry per request |
+| `hosts()` | The test server's `GET /hosts`: its names, and the private addresses it knows |
+| `canary_visits()` | The visits each canary logged, by peer and router |
+| `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |
+| `router_address`, `router_outside`, `server_address` | The addresses of this world |
+
+What keeps a world test giving the same answer every time:
+
+- **A fresh world for every test,** with address ranges of its own.
+- **Nothing waits a fixed time.** A world counts as up when every container says it is ready.
+- **The test server's pages come from a seed,** and it knows what a crawl must capture. For a crawl with a limit it cannot say which pages, so such a test checks the count, and that every captured address is on the list.
+
+Every test must be able to catch a mistake that no faster test catches. The two here:
+
+- **`test_crawl_behind_a_router.py`** catches a program whose own name lookup or own connection only works with the stand-ins the Rust tests hand it.
+- **`test_refuses_private_addresses.py`** catches a program that reaches its own machine or its own router. It first shows that every canary can be reached, so it cannot pass because a canary was down.
+
+## When a test fails
+
+- **What its world printed is kept** in `target/test-world/<name>/`: what `owc` printed on each peer, the test server's request log, and what each container printed. CI keeps that folder with the run.
+- **With `KEEP=1` the world itself stays up.** The test prints the commands to look around in it, such as `make world-status WORLD=refuses-private-addresses`. Take it down when you are done.
+
+A world's name is its test class's name, in small letters with hyphens.
+
+## How it is built
+
+| File | What is in it |
+|---|---|
+| `world.py` | A world: its Compose file, its addresses, and every action. `WorldTest` is what a test builds on |
+| `__main__.py` | The `make` commands |
+| `image/` | The one image every container uses, with the router's rules and the canary |
+| `tests/` | The world tests |
+
+- **A world is one Docker Compose file,** written to `target/test-world/<name>/compose.yaml`. It is written as JSON, which Compose reads as it reads YAML, so Python needs no extra library.
+- **Both networks are Docker macvlan networks in closed mode.** Docker's ordinary closed network drops a router's traffic, and lets a container reach your machine.
+- **A peer has no extra rights.** A helper container sets the peer's route to its router when the world starts.
+- **Docker's own names do not reach a peer behind a router,** so the names are lines in the peer's hosts file.
+- **`owc` is the build from your working tree.** Every `make world-up` and `make world-test` builds it again first, which takes under a second when nothing changed.
+
+On a Mac, and anywhere with `BUILD=container`, the build is kept between runs in two Docker volumes. To remove them: `docker volume rm owc-world-target owc-world-cargo`.
+
+## Not here yet
+
+- Commands that break things: a peer that sleeps, a cut link, a slow link, a deleted peer. Each comes with the networking part it tests.
+- Home routers of each kind, and a router that opens a port when a peer asks.
+- More than one home, and peers with no router.
+- Saved real responses, and names under `replay.test`.
