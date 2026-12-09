@@ -20,6 +20,8 @@ The rows a parser makes are extra: `dom` and `links` for HTML and XML, `json` fo
 
 JSON has no limit of its own on depth beyond the 128 that [decision 49](049-json-rows.md) fixes.
 
+**When it is counted.** While the document is read, so that reading can stop the moment a limit is passed. An HTML parser sometimes makes a node and then drops it, or moves it to a shallower place, as a browser does with misplaced elements. Such a node still counts, at the depth it was first placed. So in rare cases a page whose finished tree is just under a limit has no rows.
+
 **It costs no storage.** The store keeps every document. The `text` column is that document turned into characters by the rule for its format ([decision 44](044-how-a-document-becomes-characters.md)). The parsers start from the same characters. What they build can differ: where the text of a page has `&amp;`, `dom` has `&`.
 
 This replaces the `unparsed` table, which held the text only of captures that no parser read. The format `unparsed` keeps its name.
