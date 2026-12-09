@@ -17,11 +17,15 @@ Most JSON on the web sits inside pages: the facts a page states about itself, su
 
 **Which source a row came from** is in `node_index`: the `dom` node of the script, and empty for a JSON document. `value_index` counts through the whole capture, script after script, so a capture id and a `value_index` name one row.
 
-**As written.** `raw` keeps each value exactly as it was written, so a number is never rounded and a name that appears twice in an object gives two rows. Members of an object keep their order.
+**As written.** `raw` keeps each string, number, `true`, `false` and `null` exactly as it was written, so a number is never rounded. It is empty for an object or an array. A name that appears twice in an object gives two rows, and the members of an object keep their order.
+
+**`path`** is written one way: a JSON array with no spaces, in which a name is a JSON string with only `"`, `\` and control characters escaped, and a step into an array is `null`. The top value has the path `[]` and no parent. Positions in an array count from zero.
+
+**Half a character.** JSON lets a string hold half of a pair of characters, written as an escape such as `\ud800`, which cannot be written as text. Such a document is still JSON. That string has an empty `string_value`, and a name like it keeps the escape in `path`, in lower case.
 
 **One reader.** The same reader proves at capture that a document is JSON and builds the rows. Two readers could disagree, and then a capture would say `json` and have no rows.
 
-**Limits.** Nesting goes no deeper than 128. A script over that, or over the row limit of [decision 45](045-the-whole-text-is-always-there.md), gets no rows, and its text stays in `dom`.
+**Limits.** JSON nested deeper than 128 is not JSON by the proof: a document that deep has the format `unparsed`, and a script that deep gets no rows. The limits of [decision 45](045-the-whole-text-is-always-there.md) count all of a capture's `json` rows together, from every script. A script's text stays in `dom` either way.
 
 **Left out, and named:**
 

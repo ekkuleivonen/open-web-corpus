@@ -16,13 +16,17 @@ summary: "One row per link in a document that points to an http or https address
 
 **In XML**, a link is one of:
 
-- an XHTML element that would be a link in HTML;
-- a `<loc>` in a sitemap or a sitemap index, with the sitemap namespace or with none, since many sitemaps leave it out;
-- a `<link>` with an `href` in an Atom feed;
-- a `<link>` under a `channel` or an `item` in an RSS feed.
+- an element in the XHTML namespace that would be a link in HTML;
+- a `<loc>` in a sitemap, at `urlset/url/loc`, or in a sitemap index, at `sitemapindex/sitemap/loc`, with all three elements in the sitemap namespace or all three in none, since many sitemaps leave it out;
+- a `<link>` in the Atom namespace that has an `href`, wherever it sits, so also inside an RSS feed;
+- a `<link>` directly under a `channel` or an `item` in an RSS feed: with no namespace under an `rss` root, or in the RSS 1.0 namespace under an `rdf:RDF` root.
 
 A link written as text, as in `<loc>` and RSS `<link>`, is the element's own text joined with nothing between its pieces. An address is not prose, so the one-space rule of [decision 47](047-what-dom-holds.md) does not apply.
 
-**`anchor_text`** is the text inside an `<a>`, with every run of whitespace turned into one space, the ends trimmed, and cut at 512 characters, counted as Unicode code points. It is empty for every other kind of link.
+**`raw_href`** is the link before it is resolved. For a link in an attribute, it is the attribute's value as the tree has it: character references are already read, so `&amp;` is `&`, and whitespace is untouched. For a `<meta>` refresh, it is the address part of its `content`. For a link written as text, it is that text.
+
+**`anchor_text`** is the `text` of an `<a>` as `dom` has it, with every run of whitespace, as Unicode defines whitespace, turned into one space, the ends trimmed, and cut at 512 characters, counted as Unicode code points. It is empty for every other kind of link.
+
+**Accepted for now:** `xml:base` is not read. A link in XML is read against the capture's address. None of the saved feeds has a link that would come out different.
 
 **Named, not built:** a crawl does not go looking for a site's sitemap. A sitemap is read when a crawl reaches it by a link or a member names its address.

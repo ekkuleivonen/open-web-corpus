@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, which sites a peer works on, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 40, 41, 42, 43]
+decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48]
 ---
 
 # Crawling

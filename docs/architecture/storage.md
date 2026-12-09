@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50]
 ---
 
 # Storage
@@ -72,8 +72,8 @@ Keeping a page's history together is what makes several things cheap: finding th
 **How a document is read.** *(Decided: decisions 44 to 50.)*
 
 - **Characters first.** Each format has one fixed order for finding its character set: the byte order mark, the header, what the document says of itself, then UTF-8. Nothing is guessed from the bytes (decision 44).
-- **The whole text is always there.** Every kept capture has a row in `documents`. What a parser makes of it is extra. A document its parser refuses, or one that would make more rows than the limit for its format, has only that row (decision 45). The limits are set in S2, from the saved responses. *(Proposed: the numbers.)*
-- **HTML and XML become a tree** in `dom`, as a browser with scripting on builds it. XML is read strictly and may declare no entities, so a document cannot make the parser read a file, fetch an address or expand without end. A node's text is a slice of the page's text (decision 47).
+- **The whole text is always there.** Every kept capture has a row in `documents`. What a parser makes of it is extra. A document its parser refuses, or one over a limit on its rows, has no rows from that parser (decision 45). The limits are set in S2, from the saved responses. *(Open: the numbers.)*
+- **HTML and XML become a tree** in `dom`. HTML is read the way a browser with scripting on builds it. XML is read strictly and may declare no entities, so a document cannot make the parser read a file, fetch an address or expand without end. A node's text is a slice of the page's text (decision 47).
 - **Links** come from the same parser the crawl uses: from HTML, XHTML, sitemaps and feeds, and only those that point to an `http` or `https` address (decision 48).
 - **JSON becomes one row per value**, as written, for a JSON document and for every script in a page whose whole text is JSON. One reader proves JSON at capture and builds the rows (decision 49).
 - **CSV and TSV are read strictly**, with no header, no types and no guessed delimiter (decision 50).

@@ -3,7 +3,7 @@ id: 44
 title: "How a document becomes characters"
 status: decided
 topics: [storage]
-summary: "Each format has one fixed order for finding its character set: the byte order mark, the header, what the document says of itself, then UTF-8. Nothing is guessed from the bytes."
+summary: "Each format has one fixed order for finding its character set, ending in UTF-8. HTML and XML look at the byte order mark, the header, then what the document says of itself. JSON is always UTF-8. Nothing is guessed from the bytes."
 ---
 
 # 44. How a document becomes characters
@@ -19,7 +19,11 @@ A document is bytes. Before a parser reads it, the bytes are turned into charact
 
 Character sets go by the names in the WHATWG Encoding Standard, and a name that is not on its list is skipped. Nothing is guessed from the bytes.
 
-Bytes that do not decode are replaced. XML is the exception: its parser refuses a document with such bytes ([decision 47](047-what-dom-holds.md)).
+**The header** is the first `Content-Type` header of the response, the one the media type is taken from, and the first `charset` in it.
+
+**The `<meta>`** is found by the steps the HTML Standard gives for this, "prescan a byte stream to determine its encoding", run over the first 1024 bytes. So `<meta charset>` and `<meta http-equiv="Content-Type">` both count, the first one that names a known character set wins, and one inside a comment does not count.
+
+**Bytes that do not decode are replaced** in the `text` of `documents`, for every format. The XML parser is stricter: it refuses a document with such bytes ([decision 47](047-what-dom-holds.md)). That document has no rows in `dom`, and its row in `documents` shows the bytes replaced.
 
 The header is in the signed capture record and the document is kept as it came, so every holder gets the same characters.
 

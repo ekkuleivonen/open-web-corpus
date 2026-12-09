@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 26, 27, 37]
+decisions: [13, 19, 26, 27, 37, 45, 49]
 ---
 
 # Queries

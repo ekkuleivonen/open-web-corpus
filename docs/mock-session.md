@@ -98,8 +98,8 @@ sibling_index      integer  place among its siblings
 depth              integer  how deep in the tree
 kind               text     document, element, text, comment ...
 name               text     h1, p, a, td ... for an element
-namespace          text     for XML
-value              text     for a text or comment node
+namespace          text     the namespace an element belongs to
+value              text     for a text, cdata or comment node
 attributes         map      an element's attributes
 text_direct        text     the text directly under this node
 text               text     the text of everything inside it

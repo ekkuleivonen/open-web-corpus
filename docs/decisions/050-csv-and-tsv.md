@@ -14,6 +14,7 @@ summary: "CSV is read by its standard, with commas and double quotes. TSV is spl
 
 - No header row is assumed, and no types are worked out.
 - Records may have different numbers of cells. An empty line is a record with one empty cell.
+- An empty document has no records. A line ending at the very end of a document does not start another record: `a` followed by one line ending is one record, and followed by two it is two, the second one empty.
 - `raw` is the record as written, without its line ending.
 - A CSV document whose quoting breaks the standard is refused and gets no rows in `csv` ([decision 45](045-the-whole-text-is-always-there.md)). All the saved CSV and TSV responses pass.
 
