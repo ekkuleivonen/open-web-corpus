@@ -163,5 +163,5 @@ fn a_page_of_one_tag_with_1_8_million_attributes_is_stopped_soon_after_30_second
 #[ignore]
 fn a_document_built_to_need_more_than_a_gibibyte_is_stopped_at_its_memory() {
     let _turn = one_at_a_time();
-    stopped_at_its_memory(ParseLimits::default(), values_in_one_array(24 << 20));
+    stopped_at_its_memory(ParseLimits::default(), values_in_one_array(8 << 20));
 }

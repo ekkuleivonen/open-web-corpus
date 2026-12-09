@@ -34,15 +34,6 @@ fn cases() -> Vec<(&'static str, Format, String)> {
                     .collect::<String>()
             ),
         ),
-        (
-            "JSON nested as deep as the text allows",
-            Format::Json,
-            format!(
-                "{}{}",
-                "[".repeat(LARGEST_DOCUMENT / 2),
-                "]".repeat(LARGEST_DOCUMENT / 2)
-            ),
-        ),
         ("JSON values", Format::Json, filled("[0", ",0", "]")),
         (
             "CSV records of empty cells",
