@@ -58,12 +58,7 @@ fn corrupt(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-fn check_row(
-    row: &Row,
-    part: &Part,
-    sequence: u64,
-    with_document: bool,
-) -> Result<CaptureRecord, String> {
+fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, String> {
     let at = format!("{part} capture {}", row.sequence);
     if row.part != part.to_string() {
         return Err(format!("{at} names the part {}", row.part));
@@ -84,6 +79,17 @@ fn check_row(
             record.version
         ));
     }
+    Ok(record)
+}
+
+fn check_row(
+    row: &Row,
+    part: &Part,
+    sequence: u64,
+    with_document: bool,
+) -> Result<CaptureRecord, String> {
+    let at = format!("{part} capture {}", row.sequence);
+    let record = check_record(row, part, sequence)?;
     if !signature_holds(&record.peer, &signed_message(&row.record), &row.signature) {
         return Err(format!("{at} has a signature that does not hold"));
     }
@@ -169,24 +175,23 @@ pub fn sealed_segments(dir: &Path) -> io::Result<Vec<(Part, PathBuf)>> {
     Ok(found)
 }
 
-pub fn sealed_records(segment: &Path) -> io::Result<Vec<Stored>> {
-    read_segment(segment, false)?
-        .into_iter()
-        .map(|row| {
-            if sha256(&row.record) != row.capture_id {
-                return Err(corrupt(format!(
-                    "{} holds capture {} that does not match its id",
-                    segment.display(),
-                    row.sequence
-                )));
-            }
-            let record = CaptureRecord::decode(&row.record).ok_or_else(|| {
-                corrupt(format!(
-                    "{} holds capture {} that cannot be read",
-                    segment.display(),
-                    row.sequence
-                ))
-            })?;
+pub fn sealed_records(part: &Part, segment: &Path) -> io::Result<Vec<Stored>> {
+    let name = segment
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(SegmentName::parse)
+        .ok_or_else(|| corrupt(format!("{} is not a segment", segment.display())))?;
+    let rows = read_segment(segment, false)?;
+    if SegmentName::of(&rows).as_ref() != Some(&name) {
+        return Err(corrupt(format!(
+            "{} does not hold the captures its name says",
+            segment.display()
+        )));
+    }
+    rows.into_iter()
+        .zip(name.first..)
+        .map(|(row, sequence)| {
+            let record = check_record(&row, part, sequence).map_err(corrupt)?;
             Ok(Stored {
                 sequence: row.sequence,
                 capture_id: row.capture_id,

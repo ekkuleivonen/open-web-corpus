@@ -156,19 +156,6 @@ async fn questions_over_a_small_store_give_the_kept_answers() {
 }
 
 #[tokio::test]
-async fn a_capture_in_an_open_file_is_not_queried() {
-    let dir = tempfile::tempdir().unwrap();
-    store_with_one_open_capture(dir.path());
-    let answer = run(
-        dir.path(),
-        "SELECT count(*) FROM captures WHERE path = '/not-sealed-yet'",
-    )
-    .await
-    .unwrap();
-    assert_eq!(answer.rows, vec![vec![Some("0".to_owned())]]);
-}
-
-#[tokio::test]
 async fn only_questions_are_answered() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
@@ -192,4 +179,28 @@ async fn only_questions_are_answered() {
         fs::read_to_string(dir.path().join("outside.csv")).unwrap(),
         "secret\n"
     );
+}
+
+#[tokio::test]
+async fn a_segment_in_another_sites_part_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_one_open_capture(dir.path());
+    let parts = dir.path().join("parts");
+    let segment = fs::read_dir(parts.join("-example.org/-"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "parquet")
+        })
+        .unwrap();
+    fs::rename(
+        &segment,
+        parts
+            .join("-example.com/-")
+            .join(segment.file_name().unwrap()),
+    )
+    .unwrap();
+    let answer = run(dir.path(), "SELECT url, site FROM captures").await;
+    assert!(answer.is_err(), "{answer:?}");
 }

@@ -70,7 +70,7 @@ impl PartitionStream for Segment {
 }
 
 fn captures_of(part: Part, path: &Path, schema: SchemaRef) -> Result<RecordBatch, DataFusionError> {
-    let rows: Vec<Capture> = sealed_records(path)
+    let rows: Vec<Capture> = sealed_records(&part, path)
         .map_err(|error| DataFusionError::External(Box::new(error)))?
         .into_iter()
         .map(|stored| Capture::new(part.clone(), stored))
