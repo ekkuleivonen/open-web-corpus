@@ -1,235 +1,547 @@
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, ExitCode, Stdio};
+use std::time::Duration;
 
-use clap::{Parser, Subcommand};
-use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, crawl, split_scheme};
-use owc_fetcher::{Capture, Fetcher};
-use owc_store::Store;
-use url::Url;
+use clap::{ArgGroup, Parser, Subcommand};
+use owc::daemon::serve;
+use owc::format::{
+    check_legacy_layout, crawl_summary, list_networks, log_line, network_dir, parse_crawl_request,
+    resolve_data_dir, resolve_network, selected_network, set_selected_network, start_command_hint,
+};
+use owc_control::{Client, ClientError, CrawlArgs, StatusInfo, prepare_run_dir};
+use owc_fetcher::Fetcher;
+use tokio::time::{Instant, sleep, timeout};
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Open Web Corpus: the public web, kept as tables.
 #[derive(Parser)]
 #[command(name = "owc", version)]
 struct Owc {
+    /// Where OWC keeps its data. Defaults to $XDG_DATA_HOME/owc, or ~/.local/share/owc.
+    #[arg(long, global = true)]
+    data: Option<PathBuf>,
+    /// Which network to act on. Defaults to the selected network, or owc-main.
+    #[arg(short = 'n', long, global = true)]
+    network: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Crawl an address pattern on this peer and store what comes back.
+    /// Show the network, your peers, what this peer is doing, and active crawls.
+    Status,
+    /// Run a read-only SQL query over the corpus.
+    #[command(group(
+        ArgGroup::new("sql_input")
+            .required(true)
+            .multiple(false)
+            .args(["query", "file"])
+    ))]
+    Sql {
+        /// The SQL query to run.
+        query: Option<String>,
+        /// A file holding the SQL query.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Ask for a crawl of an address pattern.
+    #[command(group(
+        ArgGroup::new("crawl_input")
+            .required(true)
+            .multiple(false)
+            .args(["pattern", "file"])
+    ))]
     Crawl {
         /// The address pattern, such as '*.example.com/*' or 'http://example.com/docs/*'.
-        pattern: String,
+        pattern: Option<String>,
         /// The page to start from, instead of the pattern's own start.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "file")]
         from: Option<String>,
         /// The most pages to capture, up to 1,000,000.
         #[arg(long)]
         limit: Option<u64>,
-        /// Where the store is kept. Defaults to $XDG_DATA_HOME/owc, or ~/.local/share/owc.
+        /// A file of patterns, one per line.
         #[arg(long)]
-        data: Option<PathBuf>,
+        file: Option<PathBuf>,
+    },
+    /// Show what the network watches about its connections and reliable peers.
+    Stats {
+        /// Show numbers for the last 24 hours.
+        #[arg(long = "24h")]
+        last_24h: bool,
+    },
+    /// Remove a capture, page or host from the corpus, or lift an earlier removal.
+    #[command(group(
+        ArgGroup::new("remove_target")
+            .required(true)
+            .multiple(false)
+            .args(["capture", "page", "host", "lift"])
+    ))]
+    Remove {
+        /// Remove one capture by its capture id.
+        #[arg(long)]
+        capture: Option<String>,
+        /// Remove one page and all its captures.
+        #[arg(long)]
+        page: Option<String>,
+        /// Remove every page and capture from one host.
+        #[arg(long)]
+        host: Option<String>,
+        /// Lift an earlier removal by its removal id.
+        #[arg(long)]
+        lift: Option<String>,
+        /// A short note saying why.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Manage this machine's peer and your other peers in the network.
+    Peer {
+        #[command(subcommand)]
+        command: PeerCommand,
+    },
+    /// Manage networks on this machine and this network's settings.
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommand,
+    },
+    /// Manage members, admins and owners in this network.
+    Member {
+        #[command(subcommand)]
+        command: MemberCommand,
     },
 }
 
-fn data_dir(
-    given: Option<PathBuf>,
-    xdg: Option<String>,
-    home: Option<String>,
-) -> Result<PathBuf, String> {
-    given
-        .or_else(|| {
-            xdg.filter(|xdg| !xdg.is_empty())
-                .map(|xdg| PathBuf::from(xdg).join("owc"))
-        })
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local/share/owc")))
-        .ok_or_else(|| "no --data given, and neither XDG_DATA_HOME nor HOME is set".to_owned())
+#[derive(Subcommand)]
+enum PeerCommand {
+    /// Start this peer in the background and wait until it is ready.
+    Start,
+    /// Run this peer in the foreground and listen on its control socket.
+    Run,
+    /// Stop a running peer cleanly, keeping its membership and data.
+    Stop {
+        /// Target another of your peers in this network by its peer id.
+        #[arg(long)]
+        peer: Option<String>,
+    },
+    /// Set up a peer on this machine, ask to join a network, and start it.
+    #[command(group(
+        ArgGroup::new("join_mode")
+            .required(false)
+            .multiple(false)
+            .args(["address", "code"])
+    ))]
+    Join {
+        /// Address of another network to join, instead of the main network.
+        #[arg(long)]
+        address: Option<String>,
+        /// One-time code from `owc peer add` to link another of your machines.
+        #[arg(long)]
+        code: Option<String>,
+        /// Do not start the peer automatically after joining.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Show a one-time code for adding another machine as one of your peers.
+    Add,
+    /// List your peers in this network.
+    List,
+    /// Change what a peer offers and which sites it works on.
+    Offer {
+        /// Target another of your peers in this network by its peer id.
+        #[arg(long)]
+        peer: Option<String>,
+        /// Storage offered, such as 500GB.
+        #[arg(long)]
+        storage: Option<String>,
+        /// Bandwidth offered, such as 50GB/day.
+        #[arg(long)]
+        bandwidth: Option<String>,
+        /// CPU cores offered.
+        #[arg(long)]
+        cores: Option<u32>,
+        /// Memory offered, such as 8GB.
+        #[arg(long)]
+        memory: Option<String>,
+        /// Minimum other sites linking to a site before this peer works on it.
+        #[arg(long)]
+        linking_sites: Option<u64>,
+        /// Minimum members asking for a site before this peer works on it.
+        #[arg(long)]
+        asking_members: Option<u64>,
+    },
+    /// Leave the network gracefully, handing off parts and closing the router port.
+    Leave {
+        /// Target another of your peers in this network by its peer id.
+        #[arg(long)]
+        peer: Option<String>,
+    },
 }
 
-fn limit(given: Option<u64>) -> Result<u64, String> {
-    match given {
-        None => Ok(CEILING),
-        Some(0) => Err("--limit must be at least 1".to_owned()),
-        Some(limit) if limit > CEILING => Err(format!("--limit can be at most {CEILING}")),
-        Some(limit) => Ok(limit),
-    }
+#[derive(Subcommand)]
+enum NetworkCommand {
+    /// List the networks set up on this machine.
+    List,
+    /// Choose the selected network for commands on this machine.
+    Use {
+        /// Name of an existing network on this machine.
+        name: String,
+    },
+    /// Start a new network of one, making you its first owner, and start its peer.
+    Create {
+        /// Name for the new network.
+        name: String,
+        /// Do not start the peer automatically after creating the network.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Print the current network record.
+    Show,
+    /// Edit the network record, review the change, and publish a new version.
+    Edit {
+        /// Read the updated network record from a file instead of opening an editor.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Publish without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
-fn start(from: &str, pattern: &Pattern) -> Result<Url, String> {
-    let written = if split_scheme(from).is_some() {
-        from.to_owned()
-    } else {
-        format!("{}://{from}", pattern.start().scheme())
-    };
-    let address = Url::parse(&written).map_err(|error| format!("--from {from}: {error}"))?;
-    if !matches!(address.scheme(), "http" | "https") {
-        return Err(format!("--from {from}: only http and https can be crawled"));
-    }
-    Ok(address)
+#[derive(Subcommand)]
+enum MemberCommand {
+    /// List pending access requests.
+    Requests,
+    /// Approve an access request by its member id.
+    Approve {
+        /// Member id to approve.
+        member: String,
+    },
+    /// Remove a member and all of their peers from the network.
+    Remove {
+        /// Member id to remove.
+        member: String,
+    },
+    /// Make a member an admin.
+    MakeAdmin {
+        /// Member id to promote.
+        member: String,
+    },
+    /// Take the admin role away from an admin.
+    RemoveAdmin {
+        /// Admin's member id.
+        member: String,
+    },
+    /// Make an admin an owner.
+    MakeOwner {
+        /// Admin's member id.
+        member: String,
+    },
+    /// Give up your own owner role and remain an admin.
+    StepDown,
 }
 
-fn utc(time: SystemTime) -> String {
-    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = since.as_secs();
-    let days = (seconds / 86_400) as i64;
-    let era = (days + 719_468).div_euclid(146_097);
-    let day_of_era = (days + 719_468) - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        seconds / 3_600 % 24,
-        seconds / 60 % 60,
-        seconds % 60,
-        since.subsec_millis()
-    )
+enum ProbeError {
+    NotRunning,
+    TimedOut,
+    Failed(ClientError),
 }
 
-fn log_line(capture: &Capture) -> String {
-    let outcome = match (capture.http_status, capture.error) {
-        (Some(status), Some(error)) => format!("{status} {}", error.as_str()),
-        (Some(status), None) => status.to_string(),
-        (None, Some(error)) => error.as_str().to_owned(),
-        (None, None) => "-".to_owned(),
-    };
-    format!("{} {outcome} {}", utc(capture.observed_at), capture.url)
-}
-
-async fn run_crawl(
-    pattern: String,
-    from: Option<String>,
-    limit: Option<u64>,
-    data: Option<PathBuf>,
-) -> Result<String, String> {
-    let pattern = Pattern::parse(&pattern).map_err(|error| error.to_string())?;
-    let from = from.map(|from| start(&from, &pattern)).transpose()?;
-    let limit = self::limit(limit)?;
-    let data = data_dir(
-        data,
-        std::env::var("XDG_DATA_HOME").ok(),
-        std::env::var("HOME").ok(),
-    )?;
-    let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-    let request = CrawlRequest {
-        pattern,
-        from,
-        limit,
-    };
-    let fetcher = Fetcher::new();
-    let report = crawl(&fetcher, &mut store, &data, &request, |capture| {
-        eprintln!("{}", log_line(capture))
+async fn probe_status(peer_dir: &Path, limit: Duration) -> Result<StatusInfo, ProbeError> {
+    match timeout(limit, async {
+        Client::connect(peer_dir).await?.status().await
     })
     .await
-    .map_err(|error| error.to_string())?;
-    let how = match report.ending {
-        Ending::Finished => "finished",
-        Ending::Capped => "capped",
+    {
+        Ok(Ok(info)) => Ok(info),
+        Ok(Err(ClientError::NotRunning(_))) => Err(ProbeError::NotRunning),
+        Ok(Err(error)) => Err(ProbeError::Failed(error)),
+        Err(_) => Err(ProbeError::TimedOut),
+    }
+}
+
+fn format_client_error(
+    error: ClientError,
+    data_flag: Option<&Path>,
+    network_flag: Option<&str>,
+) -> String {
+    match error {
+        ClientError::NotRunning(path) => {
+            let hint = start_command_hint(data_flag, network_flag);
+            format!(
+                "peer is not running ({}); start it with `{hint}`",
+                path.display()
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            if let Some(signal) = terminate.as_mut() {
+                signal.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+    }
+}
+
+fn ignore_hangup() {
+    use tokio::signal::unix::{SignalKind, signal};
+    if let Ok(mut hangup) = signal(SignalKind::hangup()) {
+        tokio::spawn(async move { while hangup.recv().await.is_some() {} });
+    }
+}
+
+fn not_built(command: &str) -> Result<Option<String>, String> {
+    Err(format!("{command} is not built yet"))
+}
+
+async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
+    let selected = selected_network(data)?;
+    let names = list_networks(data)?;
+    if names.is_empty() {
+        return Ok(Some(format!("no networks yet (selected: {selected})")));
+    }
+    let mut lines = Vec::with_capacity(names.len());
+    for name in names {
+        let marker = if name == selected { '*' } else { ' ' };
+        let peer_dir = network_dir(data, &name);
+        let state = match probe_status(&peer_dir, PROBE_TIMEOUT).await {
+            Ok(status) => format!(
+                "running  peer {}  active crawls {}",
+                status.peer_id, status.active_crawls
+            ),
+            Err(ProbeError::TimedOut) => "unresponsive".to_owned(),
+            Err(ProbeError::NotRunning | ProbeError::Failed(_)) => "stopped".to_owned(),
+        };
+        lines.push(format!("{marker} {name}  {state}"));
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, String> {
+    let peer_dir = network_dir(data, network);
+    match probe_status(&peer_dir, PROBE_TIMEOUT).await {
+        Ok(_) => return Err(format!("peer for {network} is already running")),
+        Err(ProbeError::TimedOut) => {
+            return Err(format!("peer control socket for {network} is unresponsive"));
+        }
+        Err(ProbeError::NotRunning) => {}
+        Err(ProbeError::Failed(error)) => return Err(error.to_string()),
+    }
+    fs::create_dir_all(&peer_dir).map_err(|error| format!("{}: {error}", peer_dir.display()))?;
+    let run_dir =
+        prepare_run_dir(&peer_dir).map_err(|error| format!("{}: {error}", peer_dir.display()))?;
+    let log_path = run_dir.join("peer.log");
+    let log_offset = fs::metadata(&log_path).map_or(0, |meta| meta.len());
+    let log_stdout = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+        .map_err(|error| format!("{}: {error}", log_path.display()))?;
+    let log_stderr = log_stdout
+        .try_clone()
+        .map_err(|error| format!("{}: {error}", log_path.display()))?;
+    let exe =
+        std::env::current_exe().map_err(|error| format!("finding owc executable: {error}"))?;
+    let mut child = ProcessCommand::new(exe)
+        .arg("--data")
+        .arg(data)
+        .arg("--network")
+        .arg(network)
+        .args(["peer", "run"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_stdout))
+        .stderr(Stdio::from(log_stderr))
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("starting peer: {error}"))?;
+    let child_pid = child.id();
+
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("checking peer process: {error}"))?
+        {
+            let detail = recent_log(&log_path, log_offset);
+            if detail.is_empty() {
+                return Err(format!("peer exited with {status}"));
+            }
+            return Err(format!("peer exited with {status}: {detail}"));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let detail = recent_log(&log_path, log_offset);
+            if detail.is_empty() {
+                return Err(format!("peer for {network} did not become ready in time"));
+            }
+            return Err(format!(
+                "peer for {network} did not become ready in time: {detail}"
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        if let Ok(info) = probe_status(&peer_dir, remaining.min(PROBE_TIMEOUT)).await
+            && info.pid == Some(child_pid)
+        {
+            return Ok(Some(format!(
+                "peer started (network {network}, peer {})",
+                info.peer_id
+            )));
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn recent_log(path: &Path, offset: u64) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
     };
-    let carried = if report.carried_on {
-        ", carried on from an earlier run"
-    } else {
-        ""
-    };
-    let pages = if report.captured == 1 {
-        "page"
-    } else {
-        "pages"
-    };
-    Ok(format!(
-        "crawl {}: {how}, {} {pages} captured{carried}",
-        report.crawl, report.captured
-    ))
+    let start = (offset as usize).min(bytes.len());
+    String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
+}
+
+async fn run_command(cli: Owc) -> Result<Option<String>, String> {
+    let data_flag = cli.data.clone();
+    let network_flag = cli.network.clone();
+    let data = resolve_data_dir(cli.data)?;
+    check_legacy_layout(&data)?;
+    match cli.command {
+        Command::Status => {
+            let network = resolve_network(&data, network_flag.as_deref())?;
+            let peer_dir = network_dir(&data, &network);
+            let status = timeout(PROBE_TIMEOUT, async {
+                Client::connect(&peer_dir).await?.status().await
+            })
+            .await
+            .map_err(|_| format!("peer control socket for {network} timed out"))?
+            .map_err(|error| {
+                format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+            })?;
+            Ok(Some(format!(
+                "network {network}\npeer {}\nstatus running\nactive crawls {}",
+                status.peer_id, status.active_crawls
+            )))
+        }
+        Command::Sql { .. } => not_built("owc sql"),
+        Command::Crawl {
+            pattern,
+            from,
+            limit,
+            file,
+        } => {
+            if file.is_some() {
+                return not_built("owc crawl --file");
+            }
+            let pattern = pattern.expect("clap requires pattern or --file");
+            let args = CrawlArgs {
+                pattern,
+                from,
+                limit,
+            };
+            parse_crawl_request(&args)?;
+            let network = resolve_network(&data, network_flag.as_deref())?;
+            let peer_dir = network_dir(&data, &network);
+            let report = Client::connect(&peer_dir)
+                .await
+                .map_err(|error| {
+                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                })?
+                .crawl(args, |event| eprintln!("{}", log_line(&event)))
+                .await
+                .map_err(|error| {
+                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                })?;
+            let _ = std::io::stderr().flush();
+            Ok(Some(crawl_summary(&report)))
+        }
+        Command::Stats { .. } => not_built("owc stats"),
+        Command::Remove { .. } => not_built("owc remove"),
+        Command::Peer { command } => match command {
+            PeerCommand::Start => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                run_peer_start(&data, &network).await
+            }
+            PeerCommand::Run => {
+                ignore_hangup();
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                serve(peer_dir, Fetcher::new(), shutdown_signal()).await?;
+                Ok(None)
+            }
+            PeerCommand::Stop { peer } => {
+                if peer.is_some() {
+                    return not_built("remote peer control (--peer)");
+                }
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                Client::connect(&peer_dir)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?
+                    .stop()
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                Ok(Some("peer stopped".to_owned()))
+            }
+            PeerCommand::Join { .. } => not_built("owc peer join"),
+            PeerCommand::Add => not_built("owc peer add"),
+            PeerCommand::List => not_built("owc peer list"),
+            PeerCommand::Offer { .. } => not_built("owc peer offer"),
+            PeerCommand::Leave { .. } => not_built("owc peer leave"),
+        },
+        Command::Network { command } => match command {
+            NetworkCommand::List => run_network_list(&data).await,
+            NetworkCommand::Use { name } => {
+                set_selected_network(&data, &name)?;
+                Ok(Some(format!("selected network: {name}")))
+            }
+            NetworkCommand::Create { .. } => not_built("owc network create"),
+            NetworkCommand::Show => not_built("owc network show"),
+            NetworkCommand::Edit { .. } => not_built("owc network edit"),
+        },
+        Command::Member { command } => match command {
+            MemberCommand::Requests => not_built("owc member requests"),
+            MemberCommand::Approve { .. } => not_built("owc member approve"),
+            MemberCommand::Remove { .. } => not_built("owc member remove"),
+            MemberCommand::MakeAdmin { .. } => not_built("owc member make-admin"),
+            MemberCommand::RemoveAdmin { .. } => not_built("owc member remove-admin"),
+            MemberCommand::MakeOwner { .. } => not_built("owc member make-owner"),
+            MemberCommand::StepDown => not_built("owc member step-down"),
+        },
+    }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Command::Crawl {
-        pattern,
-        from,
-        limit,
-        data,
-    } = Owc::parse().command;
-    match run_crawl(pattern, from, limit, data).await {
-        Ok(summary) => {
-            println!("{summary}");
+    match run_command(Owc::parse()).await {
+        Ok(Some(output)) => {
+            println!("{output}");
             ExitCode::SUCCESS
         }
+        Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("owc: {error}");
             ExitCode::FAILURE
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn the_data_folder_follows_the_flag_then_xdg_then_home() {
-        let some = |text: &str| Some(text.to_owned());
-        assert_eq!(
-            data_dir(Some("/given".into()), some("/x"), some("/h")),
-            Ok("/given".into())
-        );
-        assert_eq!(data_dir(None, some("/x"), some("/h")), Ok("/x/owc".into()));
-        assert_eq!(
-            data_dir(None, some(""), some("/h")),
-            Ok("/h/.local/share/owc".into())
-        );
-        assert!(data_dir(None, None, None).is_err());
-    }
-
-    #[test]
-    fn a_limit_must_be_between_one_and_the_ceiling() {
-        assert_eq!(limit(None), Ok(CEILING));
-        assert_eq!(limit(Some(5)), Ok(5));
-        assert_eq!(limit(Some(CEILING)), Ok(CEILING));
-        assert!(limit(Some(0)).is_err());
-        assert!(limit(Some(CEILING + 1)).is_err());
-    }
-
-    #[test]
-    fn a_start_without_a_scheme_takes_the_patterns() {
-        let pattern = Pattern::parse("http://example.com/docs/*").unwrap();
-        assert_eq!(
-            start("example.com/", &pattern).unwrap().as_str(),
-            "http://example.com/"
-        );
-        assert_eq!(
-            start("https://example.com/x", &pattern).unwrap().as_str(),
-            "https://example.com/x"
-        );
-        assert_eq!(
-            start("example.com/a?next=https://other", &pattern)
-                .unwrap()
-                .as_str(),
-            "http://example.com/a?next=https://other"
-        );
-        assert!(start("ftp://example.com/", &pattern).is_err());
-    }
-
-    #[test]
-    fn request_times_are_written_in_utc_to_the_millisecond() {
-        for (since, written) in [
-            (0, "1970-01-01T00:00:00.000Z"),
-            (951_782_400_250, "2000-02-29T00:00:00.250Z"),
-            (1_796_609_108_123, "2026-12-07T02:05:08.123Z"),
-        ] {
-            assert_eq!(utc(UNIX_EPOCH + Duration::from_millis(since)), written);
         }
     }
 }

@@ -34,7 +34,7 @@ What admins do. *(Decided: see decisions 17 and 37.)*
 - **Clear out members who are gone.** Nothing removes a member whose peers have not been seen for a long time. An admin finds them with a query on `peers` and removes them by hand.
 - **Remove content.** Only admins can (see [removal](removal.md)).
 - **Make other members admins.** What a member has done is public under their member id: their crawl requests, what their peers offer and have done, and how long they have been a member. An admin reads that and decides. An admin signs with their member key, and is known by their member id.
-- Admins do all of this with the `owc members` and `owc remove` commands.
+- Admins do all of this with the `owc member` and `owc remove` commands.
 - Each change to the network record is a new version of it, signed by whoever may make that change: an owner for the settings, and for the lists of admins and owners whoever the table below allows. Approving and removing members do not change it. A change names the version it builds on. If two changes are published to the same version, the one whose signer's member id sorts first stands, and the other is redone on top of it. *(Proposed)*
 
 ## Owners

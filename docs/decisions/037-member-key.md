@@ -10,7 +10,7 @@ summary: "One member key, kept by the member, makes one public id, the member id
 
 **A key is kept, and an id is shown.** A key is a secret that whoever made it keeps. An id is the public name made from it, which others see and check signatures against.
 
-A member is a person, and has one **member key**. It is made when their first peer starts, and it is the one thing a member has to keep safe. One id is made from it, the **member id**:
+A member is a person in a network, and has one **member key** per network they join. It is made when their first peer joins that network, and it is the one thing a member has to keep safe for that network. Keeping a separate member key per network keeps member ids distinct across networks (though peers that share a machine still share its network address) and keeps theft of one network's key from granting access to another (though a compromised machine still exposes every network key kept on it). One id is made from each key, the **member id**:
 
 - Crawl requests and queries are signed with the member key, and name the member id.
 - Each peer's membership pass is signed with the member key, and names the member id.

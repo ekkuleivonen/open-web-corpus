@@ -1,0 +1,252 @@
+use std::fs;
+use std::io::Cursor;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener as StdUnixListener;
+
+use minicbor::Encoder;
+use owc_control::{
+    COMMAND_CRAWL, COMMAND_STATUS, CaptureEvent, Client, ClientError, ControlError,
+    ControlListener, CrawlArgs, ErrorCode, FrameError, MAX_FRAME_BYTES, MAX_SOCKET_PATH_BYTES,
+    PROTOCOL_VERSION, RESPONSE_ERROR, RESPONSE_STATUS, Request, Response, StatusInfo, read_frame,
+    socket_path, write_frame,
+};
+use tokio::net::UnixStream;
+
+fn short_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn wire_fixtures_decode_as_specified() {
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x01, 0x01, 0x01];
+    let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(status_request_cbor);
+    let mut reader = Cursor::new(framed);
+    let decoded: Request = read_frame(&mut reader).await.unwrap().unwrap();
+    assert_eq!(decoded, Request::status());
+
+    let mut buffer = Vec::new();
+    let mut encoder = Encoder::new(&mut buffer);
+    encoder.map(3).unwrap();
+    encoder.u32(0).unwrap().u32(PROTOCOL_VERSION).unwrap();
+    encoder.u32(1).unwrap().u32(COMMAND_CRAWL).unwrap();
+    encoder.u32(2).unwrap().map(3).unwrap();
+    encoder
+        .u32(0)
+        .unwrap()
+        .str("https://example.com/*")
+        .unwrap();
+    encoder
+        .u32(1)
+        .unwrap()
+        .str("https://example.com/start")
+        .unwrap();
+    encoder.u32(2).unwrap().u64(25).unwrap();
+    let mut framed = (buffer.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&buffer);
+    let mut reader = Cursor::new(framed);
+    let decoded: Request = read_frame(&mut reader).await.unwrap().unwrap();
+    assert_eq!(
+        decoded,
+        Request::crawl(CrawlArgs {
+            pattern: "https://example.com/*".to_owned(),
+            from: Some("https://example.com/start".to_owned()),
+            limit: Some(25),
+        })
+    );
+}
+
+#[tokio::test]
+async fn unknown_additive_fields_and_error_codes_are_tolerated() {
+    let mut buffer = Vec::new();
+    let mut encoder = Encoder::new(&mut buffer);
+    encoder.map(4).unwrap();
+    encoder.u32(0).unwrap().u32(PROTOCOL_VERSION).unwrap();
+    encoder.u32(1).unwrap().u32(RESPONSE_STATUS).unwrap();
+    encoder.u32(2).unwrap().map(4).unwrap();
+    encoder.u32(0).unwrap().str("abcd").unwrap();
+    encoder.u32(1).unwrap().u32(PROTOCOL_VERSION).unwrap();
+    encoder.u32(2).unwrap().u32(3).unwrap();
+    encoder.u32(99).unwrap().str("future-field").unwrap();
+    encoder.u32(88).unwrap().u64(12345).unwrap();
+    let mut framed = (buffer.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&buffer);
+    let mut reader = Cursor::new(framed);
+    let decoded: Response = read_frame(&mut reader).await.unwrap().unwrap();
+    assert_eq!(
+        decoded,
+        Response::status(StatusInfo {
+            peer_id: "abcd".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            active_crawls: 3,
+            pid: None,
+        })
+    );
+
+    let mut buffer = Vec::new();
+    let mut encoder = Encoder::new(&mut buffer);
+    encoder.map(3).unwrap();
+    encoder.u32(0).unwrap().u32(PROTOCOL_VERSION).unwrap();
+    encoder.u32(1).unwrap().u32(RESPONSE_ERROR).unwrap();
+    encoder.u32(5).unwrap().map(3).unwrap();
+    encoder.u32(0).unwrap().u32(999).unwrap();
+    encoder.u32(1).unwrap().str("future error").unwrap();
+    encoder.u32(77).unwrap().bool(true).unwrap();
+    let mut framed = (buffer.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&buffer);
+    let mut reader = Cursor::new(framed);
+    let decoded: Response = read_frame(&mut reader).await.unwrap().unwrap();
+    let error = decoded.error.unwrap();
+    assert_eq!(error.error_code(), ErrorCode::Unknown(999));
+    assert_eq!(error.message, "future error");
+}
+
+#[tokio::test]
+async fn malformed_empty_and_oversized_frames_are_refused() {
+    let mut empty_header = Cursor::new(0u32.to_be_bytes().to_vec());
+    assert!(matches!(
+        read_frame::<_, Request>(&mut empty_header).await,
+        Err(FrameError::Empty)
+    ));
+
+    let mut huge_header = Cursor::new(((MAX_FRAME_BYTES + 1) as u32).to_be_bytes().to_vec());
+    assert!(matches!(
+        read_frame::<_, Request>(&mut huge_header).await,
+        Err(FrameError::TooLarge { length, max }) if length == MAX_FRAME_BYTES + 1 && max == MAX_FRAME_BYTES
+    ));
+
+    let mut u32_max_header = Cursor::new(u32::MAX.to_be_bytes().to_vec());
+    assert!(matches!(
+        read_frame::<_, Request>(&mut u32_max_header).await,
+        Err(FrameError::TooLarge { .. })
+    ));
+
+    let mut truncated_header = Cursor::new(vec![0u8, 1u8]);
+    assert!(matches!(
+        read_frame::<_, Request>(&mut truncated_header).await,
+        Err(FrameError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+
+    let mut garbage = 3u32.to_be_bytes().to_vec();
+    garbage.extend_from_slice(&[0xff, 0xff, 0xff]);
+    let mut garbage_reader = Cursor::new(garbage);
+    assert!(matches!(
+        read_frame::<_, Request>(&mut garbage_reader).await,
+        Err(FrameError::Decode(_))
+    ));
+
+    let trailing_payload: &[u8] = &[0xa2, 0x00, 0x01, 0x01, 0x01, 0xff];
+    let mut trailing = (trailing_payload.len() as u32).to_be_bytes().to_vec();
+    trailing.extend_from_slice(trailing_payload);
+    let mut trailing_reader = Cursor::new(trailing);
+    assert!(matches!(
+        read_frame::<_, Request>(&mut trailing_reader).await,
+        Err(FrameError::Decode(_))
+    ));
+}
+
+#[tokio::test]
+async fn client_treats_premature_eof_before_crawl_done_as_error() {
+    let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+    let server = tokio::spawn(async move {
+        let _: Request = read_frame(&mut server_stream).await.unwrap().unwrap();
+        let event = CaptureEvent {
+            observed_at_millis: 1_000,
+            http_status: Some(200),
+            error: None,
+            url: "https://example.com/".to_owned(),
+        };
+        write_frame(&mut server_stream, &Response::capture(event))
+            .await
+            .unwrap();
+    });
+
+    let mut seen = Vec::new();
+    let result = Client::from_stream(client_stream)
+        .crawl(
+            CrawlArgs {
+                pattern: "https://example.com/*".to_owned(),
+                from: None,
+                limit: Some(5),
+            },
+            |event| seen.push(event),
+        )
+        .await;
+    server.await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(matches!(result, Err(ClientError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn socket_permissions_non_socket_refusal_and_path_length_limit() {
+    let dir = short_dir();
+    let listener = ControlListener::bind(dir.path()).unwrap();
+    let run_mode = fs::metadata(dir.path().join("run"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(run_mode, 0o700);
+    let sock_mode = fs::metadata(socket_path(dir.path()))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(sock_mode, 0o600);
+    listener.remove().unwrap();
+    assert!(!socket_path(dir.path()).exists());
+
+    fs::write(socket_path(dir.path()), b"keep me").unwrap();
+    let error = ControlListener::bind(dir.path()).err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read(socket_path(dir.path())).unwrap(), b"keep me");
+
+    let symlink_dir = short_dir();
+    let target = short_dir();
+    std::os::unix::fs::symlink(target.path(), symlink_dir.path().join("run")).unwrap();
+    assert_eq!(
+        ControlListener::bind(symlink_dir.path())
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    let deep = dir.path().join("a".repeat(MAX_SOCKET_PATH_BYTES + 10));
+    let bind_err = ControlListener::bind(&deep).err().unwrap();
+    assert_eq!(bind_err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(bind_err.to_string().contains("--data"));
+    let connect_err = Client::connect(&deep).await.err().unwrap();
+    assert!(connect_err.to_string().contains("--data"));
+}
+
+#[tokio::test]
+async fn stale_socket_is_replaced_when_unbound() {
+    let dir = short_dir();
+    let run_dir = dir.path().join("run");
+    fs::create_dir(&run_dir).unwrap();
+    let path = socket_path(dir.path());
+    let stale = StdUnixListener::bind(&path).unwrap();
+    drop(stale);
+    assert!(path.exists());
+
+    let listener = ControlListener::bind(dir.path()).unwrap();
+    let accept = tokio::spawn(async move {
+        let mut stream = listener.accept().await.unwrap();
+        let request: Request = read_frame(&mut stream).await.unwrap().unwrap();
+        assert_eq!(request.command, COMMAND_STATUS);
+        write_frame(&mut stream, &Response::error(ErrorCode::Internal, "ok"))
+            .await
+            .unwrap();
+        listener.remove().unwrap();
+    });
+    let result = Client::connect(dir.path()).await.unwrap().status().await;
+    accept.await.unwrap();
+    assert!(matches!(
+        result,
+        Err(ClientError::Remote(ControlError { code, .. })) if code == ErrorCode::Internal.as_u32()
+    ));
+}

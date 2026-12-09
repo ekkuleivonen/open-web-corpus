@@ -78,7 +78,11 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [15. Policy is not in the program](015-policy-not-in-program.md)
 - [16. The removal is the trace](016-removal-is-the-trace.md)
 
-The topics `cli` and `gui` have no decisions of their own yet.
+**[cli](../architecture/cli.md)**: the commands a member and an admin type
+
+- [51. The peer runs on its own, and commands talk to it](051-peer-process-and-control.md)
+
+The topic `gui` has no decisions of its own yet.
 
 ## Changing the list
 

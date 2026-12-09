@@ -14,7 +14,7 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 - **`server`** is the test server, on port 80. Every test name leads to it.
 - **`router-1`** is a home router. It passes its peers' traffic on to the fake internet under its own address, and drops what nobody inside asked for.
-- **`laptop-1`** is a peer. It holds `owc` as built from your working tree, and reaches the fake internet only through its router.
+- **`laptop-1`** is a peer. It holds `owc` as built from your working tree, runs `owc peer run` as soon as the world is up, and reaches the fake internet only through its router.
 
 Nothing in a world can reach the real internet or your machine.
 

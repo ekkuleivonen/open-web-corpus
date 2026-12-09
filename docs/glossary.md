@@ -75,6 +75,13 @@ The work a member's peers have done for the network: crawling, storing, answerin
 - **It is not** money.
 - **Use instead of:** credit, reputation, score, karma, stake.
 
+## Control socket
+
+The local socket a running peer listens on, inside a private directory in its data folder, so `owc` commands on the same machine can talk to it.
+
+- **It is not** a network port, and no other machine can reach it.
+- **Use instead of:** IPC socket, admin socket, daemon socket, RPC socket.
+
 ## Corpus
 
 Everything the members of one network hold between them. Only observing the web adds to it.
@@ -186,7 +193,7 @@ The public name of a member, made from their member key. Their crawl requests na
 
 ## Member key
 
-The secret a member keeps. It is made when their first peer starts, and every one of their peers holds a copy. The member id is made from it. It signs what the member does, and the membership passes of their peers.
+The secret a member keeps for one network. Each network a person joins gets its own member key, made when their first peer joins that network, and every one of their peers in that network holds a copy. The member id is made from it. It signs what the member does, and the membership passes of their peers in that network.
 
 - **It is not** shown to anyone. Others see only the member id. It cannot be replaced either: whoever holds it is that member, so keeping their machines safe is the member's own responsibility.
 - **Use instead of:** member secret, seed, recovery phrase, master key, password.
@@ -304,7 +311,7 @@ The public name of a peer, made from its peer key. It is on every capture the pe
 
 ## Peer key
 
-The secret a copy of OWC makes on its first run and never shares. It signs that copy's captures and the other work it does as a peer.
+The secret each peer makes on its first run and never shares. It signs that peer's captures and the other work it does as a peer.
 
 - **It is not** the member key, which signs what the member does. A peer holds both.
 - **Use instead of:** node key, machine key, peer private key.

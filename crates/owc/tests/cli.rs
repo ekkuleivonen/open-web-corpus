@@ -1,0 +1,375 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use owc::format::{MAIN_NETWORK, network_dir};
+use owc_control::{ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, socket_path};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::time::sleep;
+
+fn owc_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_owc")
+}
+
+fn short_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+async fn run_cli(args: &[&str]) -> std::process::Output {
+    Command::new(owc_bin()).args(args).output().await.unwrap()
+}
+
+async fn wait_for_status(data: &Path, network: Option<&str>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let data_arg = data.to_str().unwrap();
+    loop {
+        let mut args = vec!["--data", data_arg];
+        if let Some(network) = network {
+            args.extend(["--network", network]);
+        }
+        args.push("status");
+        let output = run_cli(&args).await;
+        if output.status.success() {
+            return String::from_utf8(output.stdout).unwrap();
+        }
+        assert!(Instant::now() < deadline, "owc peer run never became ready");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn cli_peer_run_status_stop_and_lock_contention() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    let sock = socket_path(&network_dir(dir.path(), MAIN_NETWORK));
+
+    let before = run_cli(&["--data", data_arg, "-n", "lab", "status"]).await;
+    assert!(!before.status.success());
+    let stderr = String::from_utf8_lossy(&before.stderr);
+    assert!(stderr.contains("peer is not running"));
+    assert!(stderr.contains(&format!("owc --data {data_arg} -n lab peer start")));
+
+    let mut first = Command::new(owc_bin())
+        .args(["--data", data_arg, "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let status = wait_for_status(dir.path(), None).await;
+    assert!(status.contains("network owc-main"));
+    assert!(status.contains("status running"));
+    assert!(status.contains("active crawls 0"));
+
+    let second = run_cli(&["--data", data_arg, "peer", "run"]).await;
+    assert!(!second.status.success());
+    assert!(sock.exists());
+
+    let still_up = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(still_up.status.success());
+
+    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
+    assert!(stopped.status.success());
+    assert!(first.wait().await.unwrap().success());
+    assert!(!sock.exists());
+
+    let after = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(!after.status.success());
+}
+
+#[tokio::test]
+async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    let sock = socket_path(&network_dir(dir.path(), MAIN_NETWORK));
+
+    let mut crashed = Command::new(owc_bin())
+        .args(["--data", data_arg, "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for_status(dir.path(), None).await;
+
+    crashed.kill().await.unwrap();
+    let _ = crashed.wait().await.unwrap();
+    assert!(sock.exists());
+
+    let dead_status = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(!dead_status.status.success());
+
+    let mut recovered = Command::new(owc_bin())
+        .args(["--data", data_arg, "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for_status(dir.path(), None).await;
+
+    let pid = recovered.id().unwrap().to_string();
+    let kill = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .await
+        .unwrap();
+    assert!(kill.success());
+
+    let exit = recovered.wait().await.unwrap();
+    assert!(exit.success());
+    assert!(!sock.exists());
+}
+
+#[tokio::test]
+async fn cli_runs_two_networks_side_by_side_and_switches_selected() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+
+    let bad_use = run_cli(&["--data", data_arg, "network", "use", "missing"]).await;
+    assert!(!bad_use.status.success());
+    assert!(String::from_utf8_lossy(&bad_use.stderr).contains("no network named"));
+
+    let mut main_peer = Command::new(owc_bin())
+        .args(["--data", data_arg, "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut work_peer = Command::new(owc_bin())
+        .args(["--data", data_arg, "-n", "work", "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let main_status = wait_for_status(dir.path(), Some("owc-main")).await;
+    let work_status = wait_for_status(dir.path(), Some("work")).await;
+    assert!(main_status.contains("network owc-main"));
+    assert!(work_status.contains("network work"));
+    let peer_line = |text: &str| {
+        text.lines()
+            .find(|line| line.starts_with("peer "))
+            .unwrap()
+            .to_owned()
+    };
+    assert_ne!(peer_line(&main_status), peer_line(&work_status));
+
+    let listed = run_cli(&["--data", data_arg, "network", "list"]).await;
+    assert!(listed.status.success());
+    let listed_text = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed_text.contains("* owc-main  running"));
+    assert!(listed_text.contains("  work  running"));
+
+    let switched = run_cli(&["--data", data_arg, "network", "use", "work"]).await;
+    assert!(switched.status.success());
+
+    let selected_status = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(selected_status.status.success());
+    let selected_text = String::from_utf8(selected_status.stdout).unwrap();
+    assert!(selected_text.contains("network work"));
+    assert_eq!(peer_line(&selected_text), peer_line(&work_status));
+
+    let stop_work = run_cli(&["--data", data_arg, "peer", "stop"]).await;
+    assert!(stop_work.status.success());
+    assert!(work_peer.wait().await.unwrap().success());
+
+    let main_still_up = run_cli(&["--data", data_arg, "-n", "owc-main", "status"]).await;
+    assert!(main_still_up.status.success());
+
+    let listed_after = run_cli(&["--data", data_arg, "network", "list"]).await;
+    let listed_after_text = String::from_utf8(listed_after.stdout).unwrap();
+    assert!(listed_after_text.contains("  owc-main  running"));
+    assert!(listed_after_text.contains("* work  stopped"));
+
+    let stop_main = run_cli(&["--data", data_arg, "-n", "owc-main", "peer", "stop"]).await;
+    assert!(stop_main.status.success());
+    assert!(main_peer.wait().await.unwrap().success());
+}
+
+#[tokio::test]
+async fn stubbed_commands_parse_and_conflicting_flags_fail_in_clap() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    for args in [
+        vec!["--data", data_arg, "sql", "SELECT 1"],
+        vec!["--data", data_arg, "stats", "--24h"],
+        vec!["--data", data_arg, "remove", "--host", "example.com"],
+        vec!["--data", data_arg, "peer", "join"],
+        vec!["--data", data_arg, "peer", "add"],
+        vec!["--data", data_arg, "peer", "list"],
+        vec!["--data", data_arg, "peer", "offer", "--storage", "500GB"],
+        vec!["--data", data_arg, "peer", "leave"],
+        vec!["--data", data_arg, "peer", "stop", "--peer", "abcd"],
+        vec!["--data", data_arg, "network", "create", "lab"],
+        vec!["--data", data_arg, "network", "show"],
+        vec!["--data", data_arg, "network", "edit"],
+        vec!["--data", data_arg, "member", "requests"],
+        vec!["--data", data_arg, "member", "approve", "member-1"],
+        vec!["--data", data_arg, "member", "step-down"],
+    ] {
+        let output = run_cli(&args).await;
+        assert!(!output.status.success(), "{args:?} should fail");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("not built yet"),
+            "{args:?} stderr was: {stderr}"
+        );
+    }
+
+    for invalid in [
+        vec!["--data", data_arg, "sql"],
+        vec!["--data", data_arg, "sql", "SELECT 1", "--file", "q.sql"],
+        vec!["--data", data_arg, "crawl"],
+        vec![
+            "--data",
+            data_arg,
+            "crawl",
+            "example.com/*",
+            "--file",
+            "p.txt",
+        ],
+        vec!["--data", data_arg, "remove"],
+        vec!["--data", data_arg, "remove", "--page", "a", "--host", "b"],
+        vec![
+            "--data",
+            data_arg,
+            "peer",
+            "join",
+            "--address",
+            "owc://x",
+            "--code",
+            "1234",
+        ],
+    ] {
+        let output = run_cli(&invalid).await;
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{invalid:?} should fail parsing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    let peer_dir = network_dir(dir.path(), MAIN_NETWORK);
+    let sock = socket_path(&peer_dir);
+
+    let start_args = ["--data", data_arg, "peer", "start"];
+    let (first, second) = tokio::join!(run_cli(&start_args), run_cli(&start_args));
+    let successes = [first.status.success(), second.status.success()]
+        .into_iter()
+        .filter(|ok| *ok)
+        .count();
+    assert_eq!(successes, 1, "exactly one concurrent peer start must win");
+
+    let status = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(status.status.success());
+    assert!(
+        String::from_utf8(status.stdout)
+            .unwrap()
+            .contains("status running")
+    );
+
+    let log_mode = fs::metadata(peer_dir.join(RUN_DIR).join("peer.log"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(log_mode, 0o600);
+
+    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
+    assert!(stopped.status.success());
+    assert!(!sock.exists());
+
+    let mut launcher = Command::new("python3")
+        .args([
+            "-c",
+            "import signal, subprocess, sys, time; \
+             signal.signal(signal.SIGHUP, signal.SIG_DFL); \
+             subprocess.run([sys.argv[1], '--data', sys.argv[2], 'peer', 'start'], check=True, stdout=subprocess.DEVNULL); \
+             print('READY', flush=True); \
+             time.sleep(30)",
+            owc_bin(),
+            data_arg,
+        ])
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut ready_line = String::new();
+    BufReader::new(launcher.stdout.take().unwrap())
+        .read_line(&mut ready_line)
+        .await
+        .unwrap();
+    assert_eq!(ready_line.trim(), "READY");
+    let launcher_pgid = launcher.id().unwrap();
+    let hup = Command::new("kill")
+        .args(["-HUP", "--", &format!("-{launcher_pgid}")])
+        .status()
+        .await
+        .unwrap();
+    assert!(hup.success());
+    let launcher_exit = launcher.wait().await.unwrap();
+    assert!(!launcher_exit.success(), "launcher must die on SIGHUP");
+    sleep(Duration::from_millis(100)).await;
+
+    let survived = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(survived.status.success(), "peer died after launcher SIGHUP");
+
+    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
+    assert!(stopped.status.success());
+    assert!(!sock.exists());
+
+    let deep = dir.path().join("a".repeat(MAX_SOCKET_PATH_BYTES + 10));
+    let failed = run_cli(&["--data", deep.to_str().unwrap(), "peer", "start"]).await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("--data"));
+}
+
+#[tokio::test]
+async fn cli_status_and_network_list_do_not_hang_on_unresponsive_socket() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    let peer_dir = network_dir(dir.path(), MAIN_NETWORK);
+    fs::create_dir_all(&peer_dir).unwrap();
+    let listener = ControlListener::bind(&peer_dir).unwrap();
+    let holder = tokio::spawn(async move {
+        let mut kept = Vec::new();
+        while let Ok(stream) = listener.accept().await {
+            kept.push(stream);
+        }
+    });
+
+    let started = Instant::now();
+    let listed = run_cli(&["--data", data_arg, "network", "list"]).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(listed.status.success());
+    assert!(
+        String::from_utf8(listed.stdout)
+            .unwrap()
+            .contains("unresponsive")
+    );
+
+    let started = Instant::now();
+    let peer_start = run_cli(&["--data", data_arg, "peer", "start"]).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!peer_start.status.success());
+    assert!(String::from_utf8_lossy(&peer_start.stderr).contains("unresponsive"));
+
+    holder.abort();
+}
