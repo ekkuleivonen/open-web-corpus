@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use owc_control::{
-    COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_SEND_DIRECT, COMMAND_SEND_MESSAGE,
-    COMMAND_STATUS, COMMAND_STOP, COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError,
-    ControlListener, CrawlReport, ErrorCode, InboxMessage, LineHolderInfo, PROTOCOL_VERSION,
-    Request, Response, StatusInfo, read_frame, write_frame,
+    COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_PUNCH, COMMAND_SEND_DIRECT,
+    COMMAND_SEND_MESSAGE, COMMAND_STATUS, COMMAND_STOP, COMMAND_TAKE_MESSAGES, CaptureEvent,
+    ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage, LineHolderInfo,
+    PROTOCOL_VERSION, Request, Response, StatusInfo, read_frame, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
-use owc_net::{Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
+use owc_net::{ConnectError, Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
 use owc_parse::ParseProgram;
 use owc_store::Store;
 use tokio::net::UnixStream;
@@ -434,6 +434,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let response = handle_callback(net.as_ref(), request.line_query).await;
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
+        COMMAND_PUNCH => {
+            let response = handle_punch(net.as_ref(), request.line_query).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
         COMMAND_TAKE_MESSAGES => {
             let response = handle_take_messages(net.as_ref()).await;
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
@@ -659,6 +663,57 @@ async fn handle_callback(
     match net.request_callback(via, target).await {
         Ok(()) => Response::ok(),
         Err(error) => Response::error(ErrorCode::Internal, error),
+    }
+}
+
+async fn handle_punch(
+    net: Option<&NetClient>,
+    args: Option<owc_control::LineQueryArgs>,
+) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let Some(args) = args else {
+        return Response::error_with_kind(
+            ErrorCode::InvalidRequest,
+            "invalid",
+            "missing punch arguments",
+        );
+    };
+    let via: Multiaddr = match args.via.parse() {
+        Ok(addr) => addr,
+        Err(error) => {
+            return Response::error_with_kind(
+                ErrorCode::InvalidRequest,
+                "invalid",
+                format!("invalid via address: {error}"),
+            );
+        }
+    };
+    let target = match parse_peer_id(&args.target) {
+        Ok(id) => id,
+        Err(error) => {
+            return Response::error_with_kind(
+                ErrorCode::InvalidRequest,
+                "invalid",
+                error.to_string(),
+            );
+        }
+    };
+    match net.request_punch(via, target).await {
+        Ok(()) => Response::ok(),
+        Err(error) => {
+            let code = match error {
+                ConnectError::Invalid(_) => ErrorCode::InvalidRequest,
+                ConnectError::Overloaded(_) => ErrorCode::Busy,
+                ConnectError::NotHeld(_)
+                | ConnectError::HolderUnavailable(_)
+                | ConnectError::CannotPunch(_)
+                | ConnectError::DirectFailed(_)
+                | ConnectError::Unauthorized(_) => ErrorCode::Internal,
+            };
+            Response::error_with_kind(code, error.kind(), error.message())
+        }
     }
 }
 
