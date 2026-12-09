@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 26, 27, 31, 37, 45, 49, 53, 55]
+decisions: [13, 19, 26, 27, 31, 37, 45, 49, 53, 56]
 ---
 
 # Queries
@@ -38,7 +38,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 
 **The point is to work where the data is.** A query is split so that each peer holding the data does as much of the work as it can and sends back as little as it can: aggregates, summaries, shortlists. Rows can be exported too, in bulk. Only very large exports are refused, because the network is there to compute what you need, not to be copied down. *(Decided)*
 
-**Where the small tables come from.** Nothing is kept on every peer just in case. Any reliable peer answers `hosts` for the whole network from the site summaries, which each site's bookkeepers publish to the reliable peers each time one of the site's segments is placed, rewritten or deleted. So `hosts` shows what is placed, like every other corpus table, and changes a segment at a time while a crawl runs (decision 55). A running crawl's progress, page by page, is in `crawl_requests`, answered by that site's bookkeepers. `links_to` can be large, so it is kept with each site's own holders and fetched when a query asks for it. Any reliable peer also answers `members`, `peers`, `removals` and `removed_captures`. The site a query needs is worked out from its `site`, `host` or `url` conditions.
+**Where the small tables come from.** Nothing is kept on every peer just in case. Any reliable peer answers `hosts` for the whole network from the site summaries, which each site's bookkeepers publish to the reliable peers each time one of the site's segments is placed, rewritten or deleted. So `hosts` shows what is placed, like every other corpus table, and changes a segment at a time while a crawl runs (decision 56). A running crawl's progress, page by page, is in `crawl_requests`, answered by that site's bookkeepers. `links_to` can be large, so it is kept with each site's own holders and fetched when a query asks for it. Any reliable peer also answers `members`, `peers`, `removals` and `removed_captures`. The site a query needs is worked out from its `site`, `host` or `url` conditions.
 
 **What the holders do.** *(Decided: where the result stays exact.)*
 

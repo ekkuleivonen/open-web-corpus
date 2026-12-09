@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 55]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56]
 ---
 
 # Storage

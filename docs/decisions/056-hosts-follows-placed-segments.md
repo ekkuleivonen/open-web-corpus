@@ -1,12 +1,12 @@
 ---
-id: 55
+id: 56
 title: "hosts follows placed segments"
 status: decided
 topics: [queries, storage]
 summary: "hosts is brought up to date each time a segment is placed, rewritten or deleted, not when a crawl finishes, so it shows what is placed like every other corpus table. Each part's share is added up by the site's bookkeepers."
 ---
 
-# 55. `hosts` follows placed segments
+# 56. `hosts` follows placed segments
 
 `hosts` is brought up to date each time a segment is placed with its holders. So it shows the same captures as every other corpus table: what is placed, and nothing still in an open file (decision 33). During a long crawl, its counts change a segment at a time, as `pages` and `captures` do. A host's `pages` count is the number of rows `pages` has for that host, so an address whose latest complete capture is a redirect is not counted (decision 31), and the count can go down when a page starts to redirect.
 

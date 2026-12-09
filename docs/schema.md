@@ -66,7 +66,7 @@ One row per host name in the corpus.
 | `bytes` | integer | Size of the text kept |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links |
 
-`hosts` shows what is placed, like every other table, so while a crawl runs it changes a segment at a time ([decision 55](decisions/055-hosts-follows-placed-segments.md)). A crawl's progress, page by page, is in `crawl_requests`.
+`hosts` shows what is placed, like every other table, so while a crawl runs it changes a segment at a time ([decision 56](decisions/056-hosts-follows-placed-segments.md)). A crawl's progress, page by page, is in `crawl_requests`.
 
 ### `pages`
 
