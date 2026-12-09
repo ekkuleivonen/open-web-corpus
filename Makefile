@@ -2,7 +2,7 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-test
 
-.PHONY: run-test-server test lint slow-test $(WORLD_COMMANDS)
+.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints $(WORLD_COMMANDS)
 
 export WORLD PEERS PEER ARGS TEST KEEP BUILD
 
@@ -19,6 +19,12 @@ lint:
 
 slow-test:
 	cargo test --release --workspace -- --ignored --nocapture
+
+fingerprint-test:
+	cargo test -p owc-parse --test fingerprints
+
+fingerprints:
+	OWC_WRITE_FINGERPRINTS=1 cargo test -p owc-parse --test fingerprints
 
 $(WORLD_COMMANDS):
 	$(PYTHON) -m testworld $(@:world-%=%)
