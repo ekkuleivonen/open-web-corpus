@@ -6,6 +6,7 @@ use serde_json::Value;
 
 pub struct Saved {
     pub id: String,
+    pub url: String,
     pub actual: Option<String>,
     pub declared: Option<String>,
     pub content_type: Option<String>,
@@ -52,6 +53,7 @@ fn read_saved_responses() -> Vec<Saved> {
             let text = |field: &str| entry[field].as_str().map(str::to_owned);
             Saved {
                 id: text("id").unwrap(),
+                url: text("requested_url").unwrap(),
                 actual: text("actual_format"),
                 declared: text("declared_media_type"),
                 content_type: entry["response_headers"]
