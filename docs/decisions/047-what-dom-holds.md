@@ -35,7 +35,7 @@ The exact pieces stay in `value`, so a reader who wants another joining can make
 
 **Names.** An element's `name` is its name without any prefix, and its `namespace` is the namespace it belongs to in the tree: every HTML element has the XHTML namespace, and SVG and MathML inside a page have their own. A prefix is not kept as a column. For a `doctype`, `name` is its name, and for a `processing_instruction`, its target. A doctype's two identifiers are not in the rows.
 
-**Attributes** are a map from name to value. A name with a prefix, such as `xlink:href`, is kept as written, and so are the `xmlns` attributes that say what a prefix stands for.
+**Attributes** are a map from name to value. A name with a prefix, such as `xlink:href`, is kept as written, and so are the `xmlns` attributes that say what a prefix stands for. They all count toward the limit of [decision 45](045-the-whole-text-is-always-there.md) on the attributes of one element.
 
 **Named, not built:**
 
@@ -45,4 +45,4 @@ The exact pieces stay in `value`, so a reader who wants another joining can make
 **Accepted for now:**
 
 - A space appears where the page had none, as in `H<sub>2</sub>O`, which reads `H 2 O`. Telling the two cases apart takes knowing how a page is laid out, which would be guessing.
-- **One tag with very many attributes is slow, and no limit can stop it.** HTML drops an attribute that repeats, so html5ever compares each attribute of a tag with every one before it, before any of the page reaches this reader. The time grows with the square of the number: 128,000 attributes on one tag take about 3 seconds, and a 10 MiB page built for it, with 1.8 million, takes about 16 minutes. No real page comes near that: among 199,419 tags in the saved pages, the most attributes on one is 29. Only a page built on purpose does it, so this must be closed before anyone outside the project can request a crawl.
+- **One tag with very many attributes is slow, and no limit can stop it.** HTML drops an attribute that repeats, so html5ever compares each attribute of a tag with every one before it, before any of the page reaches this reader. The time grows with the square of the number. The limit of decision 45 on attributes bounds what this reader keeps, but not that work: a tag with 100,000 attributes, the most allowed, takes about 2 seconds, and a 10 MiB page with 1.8 million on one tag takes about 16 minutes before it is refused. No real page comes near that: among 199,419 tags in the saved pages, the most attributes on one is 29. Only a page built on purpose does it, so this must be closed before anyone outside the project can request a crawl.
