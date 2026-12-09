@@ -10,14 +10,15 @@ permissions:
   contents: read
 
 jobs:
-  slow-test:
+  changed:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    outputs:
+      run: ${{ steps.changed.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
       - id: changed
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           tested=$(gh run list --workflow nightly.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$tested" != "$GITHUB_SHA" ]; then
@@ -25,9 +26,29 @@ jobs:
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.changed.outputs.run == 'true'
-        run: rustup toolchain install
-      - if: steps.changed.outputs.run == 'true'
-        uses: Swatinem/rust-cache@v2
-      - if: steps.changed.outputs.run == 'true'
-        run: make slow-test
+
+  slow-test:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: make slow-test
+
+  fingerprints:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: make fingerprint-test
