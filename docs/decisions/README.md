@@ -59,12 +59,19 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [31. A redirect is a capture, not a page](031-redirects.md)
 - [33. Captures land in an open file, then a segment](033-open-files-and-segments.md)
 - [42. Three copies is the aim, and fewer are allowed](042-copies.md)
+- [44. How a document becomes characters](044-how-a-document-becomes-characters.md)
+- [46. One parser version](046-one-parser-version.md)
+- [47. What dom holds](047-what-dom-holds.md)
+- [48. What links holds](048-what-links-holds.md)
+- [49. JSON rows, from documents and from scripts in pages](049-json-rows.md)
+- [50. CSV and TSV are read strictly](050-csv-and-tsv.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 
 - [13. SQL in, results out](013-sql-in-results-out.md)
 - [19. No judgment of use](019-no-judgment-of-use.md)
 - [27. Eight corpus tables](027-corpus-tables.md)
+- [45. The whole text of every kept capture is in documents](045-the-whole-text-is-always-there.md)
 
 **[removal](../architecture/removal.md)**: how content is removed
 

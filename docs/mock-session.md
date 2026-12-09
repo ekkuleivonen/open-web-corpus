@@ -85,7 +85,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 
 ```
 $ owc sql "SHOW TABLES"
-hosts  pages  captures  links  dom  json  csv  unparsed
+hosts  pages  captures  documents  links  dom  json  csv
 peers  members  crawl_requests  removals  removed_captures
 
 $ owc sql "DESCRIBE dom"
@@ -96,16 +96,18 @@ parent_index       integer  node_index of the enclosing node
 subtree_end_index  integer  node_index of the last node inside this one
 sibling_index      integer  place among its siblings
 depth              integer  how deep in the tree
-kind               text     element, text, comment ...
-name               text     h1, p, a, td ... for an element
-namespace          text     for XML
-value              text     for a text or comment node
+kind               text     document, element, text, comment ...
+name               text     h1, p, a, td ... for an element, and a doctype's name
+namespace          text     the namespace an element belongs to
+value              text     what a text, cdata or comment node holds
 attributes         map      an element's attributes
-text_direct        text     this node's own text
+text_direct        text     the text directly under this node
 text               text     the text of everything inside it
+text_start         integer  where its text begins in the page's text
+text_end           integer  where its text ends
 ```
 
-*Guesses: `dom`, `links`, `json`, `csv` and `unparsed` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest complete version of each page.*
+*Guesses: `documents`, `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest complete version of each page.*
 
 ## 5. A real question
 

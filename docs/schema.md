@@ -11,19 +11,23 @@ The tables come in two sets:
 
 Types are written plainly: text, integer, timestamp (always UTC), boolean, map, array.
 
+A column that does not apply to a row is empty, which in SQL is `NULL`. That is not the same as a text with nothing in it: an `<a>` with no text has the `anchor_text` `''`, and a link that is not an `<a>` has none.
+
 ## How the corpus tables fit together
 
 ```
-hosts ──< pages ──1 captures ──< dom
+hosts ──< pages ──1 captures ──1 documents
+                         │──< dom
                          │──< links
                          │──< json
-                         │──< csv
-                         └──< unparsed
+                         └──< csv
 ```
 
 - **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest complete capture.
-- **`dom`, `links`, `json`, `csv` and `unparsed` hold what was inside each capture.** They are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
+- **`documents` holds the whole text of each kept capture**, whatever its format.
+- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads, or that its parser refused, has only its `documents` row.
+- All five are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
 
 So a question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -99,29 +103,59 @@ One row per fetch.
 | `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `too_large`, `not_text` or `refused` |
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
-| `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type ([storage](architecture/storage.md)) |
+| `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |
 | `byte_length` | integer | Size of the text |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `crawl` | text | The crawl the fetch was part of |
 | `peer` | text | The id of the peer that made the fetch |
 
+### `documents`
+
+One row per capture whose text was kept: every capture where `has_body` is true.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `capture_id` | text | The capture the text came from |
+| `text` | text | The whole document, turned into characters |
+
+The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
+
+`documents` is always there. What a parser makes of a document is extra, in the four tables below. A capture has no rows there when no parser reads its format, when its parser refused it (XML that is not well formed, CSV with broken quoting), or when it is over the limit for that table.
+
+```sql
+-- which media types no parser reads, and how often
+SELECT media_type, count(*) AS n
+FROM captures
+WHERE format = 'unparsed'
+GROUP BY media_type
+ORDER BY n DESC;
+```
+
+```sql
+-- XML that the parser refused, or that was over a limit
+SELECT c.url
+FROM captures c
+WHERE c.format = 'xml'
+  AND NOT EXISTS (SELECT 1 FROM dom d WHERE d.capture_id = c.capture_id);
+```
+
 ### `links`
 
-One row per link found in an HTML page or a sitemap.
+One row per link that a crawl could follow: one that points to an `http` or `https` address with no user name or password in it, found in an HTML or XHTML page, a sitemap or a feed. A link to anything else, such as `mailto:`, has no row here: it is in `dom`, in the element's attributes.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture it was found in |
 | `node_index` | integer | The `dom` node that is the link |
-| `raw_href` | text | The link as written in the page |
-| `anchor_text` | text | The link's text, up to 512 characters |
-| `target_url` | text | The address it points to, resolved and in its normal form. `raw_href` keeps it as written. |
+| `raw_href` | text | The link before it was resolved: an attribute's value, the address in a `<meta>` refresh, or for a sitemap or an RSS link, the element's text |
+| `anchor_text` | text | For an `<a>`: the text inside it, with each run of whitespace made one space, up to 512 characters. Empty for other links. |
+| `target_url` | text | The address it points to, resolved and in its normal form. `raw_href` keeps it as it was before that. |
 | `target_host` | text | That address's host name |
-| `fragment` | text | The part after `#`, if any |
+| `fragment` | text | The part after `#`. Empty when the link has no `#`. |
 
 ### `dom`
 
-One row per node of an HTML or XML page: every element, run of text and comment.
+One row per node of an HTML or XML page, as the parser built its tree. HTML is read the way a browser with scripting on builds it, so the tree has the `<html>`, `<head>` and `<body>` a page left out.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -131,13 +165,17 @@ One row per node of an HTML or XML page: every element, run of text and comment.
 | `subtree_end_index` | integer | The `node_index` of the last node inside it |
 | `sibling_index` | integer | Its place among its siblings |
 | `depth` | integer | How deep it is in the tree |
-| `kind` | text | `element`, `text`, `comment` and so on |
-| `name` | text | For an element: `h1`, `p`, `a`, `td` and so on |
-| `namespace` | text | For XML |
-| `value` | text | For a text or comment node: its content |
-| `attributes` | map of text to text | For an element: its attributes |
-| `text_direct` | text | The node's own text |
+| `kind` | text | `document`, `doctype`, `element`, `text`, `cdata`, `comment`, `processing_instruction` or `document_fragment` |
+| `name` | text | For an element: `h1`, `p`, `a`, `td` and so on, without any prefix. For a doctype, its name. For a processing instruction, its target. |
+| `namespace` | text | For an element: the namespace it belongs to. Every HTML element has the XHTML namespace. |
+| `value` | text | For a `text`, `cdata`, `comment` or `processing_instruction` node: its content, as written |
+| `attributes` | map of text to text | For an element: its attributes, in order of their names. Empty for other nodes. |
+| `text_direct` | text | The text directly under the node, without what is inside its child elements |
 | `text` | text | The text of everything inside it |
+| `text_start` | integer | Where the node's `text` begins in the page's text, counted in characters (Unicode code points) from zero |
+| `text_end` | integer | Where it ends: the place just after its last character |
+
+The document is node 0, and its `text` is the page's text. Every other node's `text` is the slice of it from `text_start` to `text_end`. Pieces of text that are neighbours under the same parent are joined as they are, and every other join gets exactly one space: `<p>Foo<b>bar</b>baz</p>` reads `Foo bar baz`. The exact pieces are in `value`. What sits in a `<template>` hangs under a `document_fragment` node.
 
 Everything inside a node is the range from its `node_index` to its `subtree_end_index`, so no recursion is needed:
 
@@ -153,49 +191,38 @@ WHERE nav.capture_id = '…' AND nav.name = 'nav';
 
 ### `json`
 
-One row per value in a JSON response. Nothing is guessed: no types are inferred beyond what JSON itself says.
+One row per value in a JSON response, and in every `<script>` of a page whose whole text is JSON. Nothing is guessed: no types are inferred beyond what JSON itself says.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the value came from |
-| `value_index` | integer | Its place in document order |
-| `parent_index` | integer | The `value_index` of the object or array that holds it |
-| `path` | text | Where it sits, as a JSON array such as `["jobs",null,"title"]`, where `null` stands for any position in an array |
-| `array_indices` | array of integer | The actual positions for each `null` in the path |
+| `node_index` | integer | For JSON inside a page: the `dom` node of the script it came from. Empty for a JSON response. |
+| `value_index` | integer | Its place in the capture, in document order, counted through every script of a page |
+| `parent_index` | integer | The `value_index` of the object or array that holds it. Empty for a top value. |
+| `path` | text | Where it sits, as a JSON array with no spaces, such as `["jobs",null,"title"]`, where `null` stands for any position in an array. The top value's path is `[]`. |
+| `array_indices` | array of integer | The actual positions for each `null` in the path, counted from zero. An array with nothing in it when the path has no `null`. |
 | `kind` | text | `object`, `array`, `string`, `number`, `boolean` or `null` |
-| `raw` | text | The value as written. Empty for objects and arrays. |
-| `string_value` | text | For a string: its content, unescaped |
+| `raw` | text | The value as written, a string with its quotes. Empty for objects and arrays. |
+| `string_value` | text | For a string: its content, unescaped. Empty when the string holds half of a pair of characters, which cannot be written as text. |
+
+```sql
+-- every price a site's pages state about themselves, in every version
+SELECT c.url, c.observed_at, j.raw
+FROM json j
+JOIN captures c USING (capture_id)
+WHERE c.site = 'example.com' AND j.path = '["offers","price"]';
+```
 
 ### `csv`
 
-One row per record in a CSV or TSV response. No header row is assumed and no types are inferred.
+One row per record in a CSV or TSV response. No header row is assumed, no types are inferred and no delimiter is guessed: CSV is split on commas and TSV on tabs.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the record came from |
 | `row_index` | integer | Its place in the file |
 | `cells` | array of text | The record's cells |
-| `raw` | text | The record as written |
-
-### `unparsed`
-
-One row per kept capture that no parser reads: plain text, formats without a parser yet, and text sent with the wrong media type. Its `format` in `captures` is `unparsed`.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `capture_id` | text | The capture the text came from |
-| `text` | text | The whole document, decoded into characters |
-
-The characters are decoded by a fixed rule: the byte order mark if there is one, otherwise the charset the server declared, otherwise UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule.
-
-```sql
--- which media types end up unparsed, and how often
-SELECT media_type, count(*) AS n
-FROM captures
-WHERE format = 'unparsed'
-GROUP BY media_type
-ORDER BY n DESC;
-```
+| `raw` | text | The record as written, without its line ending |
 
 ## Network tables
 
@@ -283,4 +310,4 @@ One row per removed capture and crawl request that asked for it. Nothing else of
 
 ## Not in the first version
 
-Helper functions: reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search. Until they exist, a page's text is read through `dom`, `json`, `csv` and `unparsed`.
+Helper functions: reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search. Until they exist, a page's text is read through `documents`, `dom`, `json` and `csv`.

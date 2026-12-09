@@ -10,7 +10,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 
 ## Design rules
 
-1. **Raw text is the record. Tables can be rebuilt.** We keep what the server sent. Tables are computed from it by a fixed parser, so they can be thrown away and rebuilt. No AI is involved. *(Decided)*
+1. **Raw text is the record. Tables can be rebuilt.** We keep what the server sent. Tables are computed from it by fixed parsers, so they can be thrown away and rebuilt. No AI is involved. *(Decided)*
 2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. *(Decided)*
 3. **In or out.** A network has one set of rules and capabilities, written by its owners. A member does every kind of work the network does, or does not join. There are no per-peer options about what kind of work to do, and no opting out of fetching. The one choice a member has is which sites their peers work on (see [crawling](crawling.md)). This is what keeps the rules simple. *(Decided)*
 4. **Everything is shared and distributed by default.** Data, crawling and query computation are spread across the members without anyone asking. Each peer announces how much it offers, and a minimum is required. *(Decided)*

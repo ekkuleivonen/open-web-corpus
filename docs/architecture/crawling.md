@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, which sites a peer works on, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 30, 32, 35, 36, 37, 40, 41, 42, 43]
+decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48]
 ---
 
 # Crawling
@@ -30,7 +30,7 @@ The site is worked out from the pattern. `--from` names a page to start from. `-
 - `--from` names a starting page instead.
 - A starting page that does not match the pattern is fetched only to find links. It is not kept.
 
-From there the crawl follows only links that match the pattern and captures each page once; a link to the `http` or `https` form of a page already seen is not followed (decision 36). A link is whatever a browser would navigate to, on any page, error pages included; decision 36 lists them, and says how a crawl carries on after the program stops. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, each page once per crawl, no intervals, patterns and limits. Proposed: the rest.)*
+From there the crawl follows only links that match the pattern and captures each page once; a link to the `http` or `https` form of a page already seen is not followed (decision 36). A link is whatever a browser would navigate to, on any page, error pages included, and from S2 a link in a sitemap or a feed; decisions 36 and 48 list them, and decision 36 says how a crawl carries on after the program stops. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, each page once per crawl, no intervals, patterns and limits. Proposed: the rest.)*
 
 **One spelling per address.** The same page can be written many ways: `https://EXAMPLE.com:443/shoes?utm_source=mail#reviews` and `https://example.com/shoes` are one page. So every address is put into its **normal form** before the crawl checks whether it has seen it, and the crawl fetches the normal form, once. Patterns are matched against it too. *(Decided)*
 
