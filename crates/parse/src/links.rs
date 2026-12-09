@@ -48,7 +48,6 @@ enum ReadAgainst {
 }
 
 struct Written<'a> {
-    node: &'a Node,
     raw_href: Cow<'a, str>,
     against: ReadAgainst,
     kind: LinkKind,
@@ -60,8 +59,9 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
         .nodes
         .iter()
         .find(|node| node.kind == NodeKind::Element && node.parent_index == Some(0));
-    let mut base = None;
-    let mut written = Vec::new();
+    let base = base(dom, page);
+    let mut rows = Vec::new();
+    let mut text_bytes = 0usize;
     let mut index = 0;
     while let Some(node) = dom.nodes.get(index) {
         if is(node, XHTML, "template") {
@@ -69,27 +69,9 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
             continue;
         }
         index += 1;
-        if base.is_none() && is(node, XHTML, "base") {
-            base = attribute(node, "href");
-        }
-        written.extend(written_link(dom, format, node, root));
-    }
-    let base = base
-        .and_then(|href| page.join(href).ok())
-        .filter(|base| matches!(base.scheme(), "http" | "https"))
-        .unwrap_or_else(|| page.clone());
-    let anchors = written
-        .iter()
-        .filter(|link| link.is_anchor)
-        .flat_map(|link| {
-            let (start, end) = byte_range(dom, link.node);
-            [start, end]
-        })
-        .collect::<Vec<_>>();
-    let collapsed = (!anchors.is_empty()).then(|| Collapsed::new(&dom.text, anchors));
-    let mut rows = Vec::new();
-    let mut text_bytes = 0usize;
-    for link in written {
+        let Some(link) = written_link(dom, format, node, root) else {
+            continue;
+        };
         let against = match link.against {
             ReadAgainst::Base => &base,
             ReadAgainst::Page => page,
@@ -97,14 +79,9 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
         let Some(resolved) = resolve(against, &link.raw_href) else {
             continue;
         };
-        let anchor_text = collapsed
-            .as_ref()
-            .filter(|_| link.is_anchor)
-            .map(|collapsed| collapsed.anchor_text(byte_range(dom, link.node)));
         let target_url = normal_form(&resolved).to_string();
         text_bytes = text_bytes
             .checked_add(link.raw_href.len())?
-            .checked_add(anchor_text.as_ref().map_or(0, String::len))?
             .checked_add(target_url.len())?
             .checked_add(resolved.host_str().map_or(0, str::len))?
             .checked_add(resolved.fragment().map_or(0, str::len))?;
@@ -112,9 +89,9 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
             return None;
         }
         rows.push(LinkRow {
-            node_index: link.node.node_index,
+            node_index: node.node_index,
             raw_href: link.raw_href.into_owned(),
-            anchor_text,
+            anchor_text: link.is_anchor.then(String::new),
             target_url,
             target_host: resolved.host_str().unwrap_or_default().to_owned(),
             fragment: resolved.fragment().map(str::to_owned),
@@ -122,7 +99,49 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
             resolved,
         });
     }
+    let anchors = rows
+        .iter()
+        .filter(|row| row.anchor_text.is_some())
+        .flat_map(|row| {
+            let (start, end) = dom.byte_range(row.node_index);
+            [start, end]
+        })
+        .collect::<Vec<_>>();
+    if anchors.is_empty() {
+        return Some(rows);
+    }
+    let collapsed = Collapsed::new(&dom.text, anchors);
+    for row in rows.iter_mut().filter(|row| row.anchor_text.is_some()) {
+        let anchor_text = collapsed.anchor_text(dom.byte_range(row.node_index));
+        text_bytes = text_bytes.checked_add(anchor_text.len())?;
+        if text_bytes > limits.text_bytes {
+            return None;
+        }
+        row.anchor_text = Some(anchor_text);
+    }
     Some(rows)
+}
+
+fn base(dom: &Dom, page: &Url) -> Url {
+    let mut index = 0;
+    while let Some(node) = dom.nodes.get(index) {
+        if is(node, XHTML, "template") {
+            index = node.subtree_end_index + 1;
+            continue;
+        }
+        index += 1;
+        if !is(node, XHTML, "base") {
+            continue;
+        }
+        if let Some(href) = attribute(node, "href") {
+            return page
+                .join(href)
+                .ok()
+                .filter(|base| matches!(base.scheme(), "http" | "https"))
+                .unwrap_or_else(|| page.clone());
+        }
+    }
+    page.clone()
 }
 
 pub fn resolve(base: &Url, raw_href: &str) -> Option<Url> {
@@ -145,7 +164,6 @@ fn written_link<'a>(
     let name = node.name.as_deref()?;
     let namespace = node.namespace.as_deref();
     let link = |raw_href: Cow<'a, str>, against, kind, is_anchor| Written {
-        node,
         raw_href,
         against,
         kind,
@@ -293,7 +311,7 @@ impl Collapsed {
         wanted.dedup();
         let mut wanted = wanted.into_iter().peekable();
         let mut collapsed = Collapsed {
-            text: String::new(),
+            text: String::with_capacity(text.len()),
             offsets: Vec::new(),
         };
         let mut in_a_run = false;
@@ -334,12 +352,6 @@ impl Collapsed {
             _ => kept.to_owned(),
         }
     }
-}
-
-fn byte_range(dom: &Dom, node: &Node) -> (usize, usize) {
-    let text = dom.text_of(node.node_index);
-    let start = text.as_ptr() as usize - dom.text.as_ptr() as usize;
-    (start, start + text.len())
 }
 
 fn is_ascii_whitespace(character: char) -> bool {

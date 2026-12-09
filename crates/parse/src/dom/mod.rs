@@ -76,4 +76,8 @@ impl Dom {
         let (start, end) = self.byte_ranges[node_index];
         &self.text[start..end]
     }
+
+    pub(crate) fn byte_range(&self, node_index: usize) -> (usize, usize) {
+        self.byte_ranges[node_index]
+    }
 }
