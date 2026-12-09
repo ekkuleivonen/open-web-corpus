@@ -3,7 +3,7 @@ id: 45
 title: "The whole text of every kept capture is in documents"
 status: decided
 topics: [queries, storage]
-summary: "documents has one row per kept capture, with its whole text. What a parser makes of it is extra. A document its parser refuses, or one over a limit, has no rows from that parser."
+summary: "documents has one row per kept capture, with its whole text. What a parser makes of it is extra. A peer limits a document's size, and the memory and time of its parse; a document whose parse is stopped, or that cannot be read, has no rows, and says why."
 ---
 
 # 45. The whole text of every kept capture is in `documents`
@@ -12,22 +12,36 @@ summary: "documents has one row per kept capture, with its whole text. What a pa
 
 The rows a parser makes are extra: `dom` and `links` for HTML and XML, `json` for JSON and for the JSON inside pages, `csv` for CSV and TSV. A capture whose format is `unparsed` has only its `documents` row.
 
-**When a parser cannot read a document.** A document its parser refuses, such as XML that is not well formed or CSV with broken quoting, gets no rows from that parser. Neither does a document that is over a limit. Its text is still in `documents`. A capture whose format is `xml` and that has no rows in `dom` is one the parser did not read. There is no column that says why.
+**Three limits.** A peer puts three limits on one document, so that no document can fill it or stall it:
 
-**The limits.** Each table has limits on how many rows one capture may make and on how much text those rows may hold, and `dom` has one on how deep its tree may go, so that one hostile document cannot fill a peer or stop it. A capture over a limit has no rows in that table: not the first part of them, none. `links` and the JSON in a page's scripts are read from the tree, so a page with no rows in `dom` has none in `links` or `json` either.
+| Limit | Until a network record sets another |
+|---|---|
+| How big a document it fetches | 24 MiB |
+| How much memory one parse may use | 1 GiB |
+| How long one parse may take | 30 seconds |
 
-**The numbers.** The limits are settings of a network, kept in its network record and the same for every peer of that network, so every holder of a document reaches the same verdict. Until a network record sets others, the program uses these, the same for every table: one capture may make up to 1,000,000 rows, holding up to 64 MiB of text, which is 67,108,864 bytes. In `dom`, a node may sit up to 256 levels below the document node.
+Nothing else is limited: not rows, not text, not how deep a tree goes. Limits of that kind stand in for memory and time, and every hostile document we found needed one more of them. Measuring the two real things covers such documents, the ones nobody has built yet included.
 
-- **Where they come from.** The largest saved response makes 50,092 rows in `dom` and holds 4.3 MiB of text, and the deepest saved tree is 32 levels. The densest saved page has a row for every 12 bytes, and the densest saved JSON has 4.6 bytes of counted text for every byte of document. At those rates a document at the 10 MiB limit of a fetch ([decision 32](032-how-a-fetch-is-made.md)) needs about 840,000 rows and 46 MiB of text, which is under the limits. So they refuse documents built to be hostile. Of the real documents under 10 MiB that we went looking for, the largest we could find, they refuse three: map files in JSON, the largest of which needs 1,463,840 rows from 3.5 MiB.
-- **What they cost.** Memory follows rows and time follows depth. With these numbers the worst page we could build takes about 1.1 GiB while it is parsed, and about a second. With no limits, a 10 MiB page can make 5 million rows and take 3.5 GB.
-- **Two things are not counted,** and are left alone because the size of a document already bounds them below that: the cells of a CSV file that have nothing in them, which cost up to 580 MiB, and the attributes of one XML element, up to 250 MiB.
-- **Other limits give other rows.** So each set of rows is kept with the limits it was built under, beside the parser version ([decision 46](046-one-parser-version.md)). The program's own numbers are part of the program, and changing them raises the parser version. A network record that sets other limits does not.
+**Each document is parsed in a process of its own.** The peer stops that process when its time or its memory is used up, wherever the parser is in its work. A parser that crashes takes only its own document with it.
 
-**How text is counted.** Every peer must reach the same verdict, so the count is fixed: the bytes, in UTF-8, of every text value in every row of the table, as a query would read them. A `path` in `json` counts once for each row it is in, and so does a namespace in `dom`. The names and values of attributes count. Two things do not: the fixed words of a `kind`, and the `text` of a node in `dom`, which is a slice of the page's text. The page's text counts once.
+**When a document has no rows.** A parse that is stopped gives no rows: not the first part of them, none. `links` and the JSON in a page's scripts come from the same parse as `dom`, so a page has all of its rows or none. The document keeps its text in `documents`, and `parse_error` there says why it has no rows:
 
-JSON has no limit of its own on depth beyond the 128 that [decision 49](049-json-rows.md) fixes.
+| `parse_error` | What happened |
+|---|---|
+| `parse_timed_out` | The parse was stopped at the time limit |
+| `parse_memory_exceeded` | The parse was stopped at the memory limit |
+| `parse_crashed` | The parser failed, which is a fault of ours to find |
+| `document_malformed` | The parser read it and cannot make rows of it: XML that is not well formed, or CSV with broken quoting |
 
-**When it is counted.** While the document is read, so that reading can stop the moment a limit is passed. An HTML parser sometimes makes a node and then drops it, or moves it to a shallower place, as a browser does with misplaced elements. Such a node still counts, at the depth it was first placed. So in rare cases a page whose finished tree is just under a limit has no rows.
+A document over the fetch limit is not kept at all, so it has no row in `documents`. Its capture says why, with the error `document_too_large`.
+
+**Where the numbers come from.** The smallest peer we plan for has 1 processor and 2 GiB of memory, and one parse may have half of that. We went looking for the largest real documents on the web and measured 192 of them. All 178 that are at most 24 MiB parse in at most 542 MiB, and in at most 0.6 seconds on a fast processor. What 24 MiB leaves out is whole law codes, the largest single-page specifications and package indexes, and large data files.
+
+**If real documents hit a limit.** The limits are settings of a network, so a network can raise them, and what it asks of a peer with them. If memory is what runs out, and not time, the parsers can also be made to write rows out in batches as they go, which costs less memory.
+
+**Looked at, and dropped.** Handing a heavy document to a peer with more memory, and counting what a document would need before parsing it. Both add rules that the three limits make unnecessary.
+
+**Left open.** Time depends on the machine, so in a network a fast peer may finish a document that a slow peer stops, and the two would then hold different rows for it. What holders do about that is a question for the network stages.
 
 **It costs no storage.** The store keeps every document. The `text` column is that document turned into characters by the rule for its format ([decision 44](044-how-a-document-becomes-characters.md)). The parsers start from the same characters. What they build can differ: where the text of a page has `&amp;`, `dom` has `&`.
 
