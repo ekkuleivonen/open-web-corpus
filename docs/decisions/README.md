@@ -30,6 +30,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [5. Configuration is found by running a network](005-configuration.md)
 - [17. Admins and owners](017-admins-and-owners.md)
 - [20. The main network is the default](020-main-network.md)
+- [52. An admin approves every member](052-an-admin-approves-every-member.md)
 
 **[networking](../architecture/networking.md)**: how peers connect, and what others can see
 

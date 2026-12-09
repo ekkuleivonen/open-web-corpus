@@ -30,7 +30,7 @@ The test tooling is next to it:
 
 The plan is on GitHub:
 
-- Milestones are the roadmap: one per stage, in the order S1, S2, N1a, N1b, N2, N3, SX, N4, N5. Each has a "scope and exit test" issue that lists what is built, the test that ends the stage, and the open questions it needs settled.
+- Milestones are the roadmap: one per stage, in the order S1, S2, N1a, N1b, N2, SX, N3. Each has a "scope and exit test" issue that lists what is built, the test that ends the stage, and the open questions it needs settled.
 - Issues are work that can be done now.
 - Discussions are everything that is not ready to build: ideas, and open questions about the design.
 
