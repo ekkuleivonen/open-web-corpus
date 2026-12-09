@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owc_control::{CaptureEvent, CrawlArgs, CrawlReport};
+use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, QueryAnswer};
 use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use owc_fetcher::Capture;
 use url::Url;
@@ -133,6 +133,41 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
         "crawl {}: {how}, {} {pages} captured{carried}",
         report.crawl, report.captured
     )
+}
+
+pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
+    let cell = |value: &Option<String>| value.clone().unwrap_or_else(|| "NULL".to_owned());
+    let mut widths: Vec<usize> = answer
+        .columns
+        .iter()
+        .map(|name| name.chars().count())
+        .collect();
+    for row in &answer.rows {
+        for (width, value) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell(value).chars().count());
+        }
+    }
+    let line = |cells: Vec<String>| {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(text, width)| format!("{text:<width$}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_owned()
+    };
+    let mut lines = vec![line(answer.columns.clone())];
+    lines.extend(
+        answer
+            .rows
+            .iter()
+            .map(|row| line(row.iter().map(cell).collect())),
+    );
+    let count = answer.rows.len();
+    let noun = if count == 1 { "row" } else { "rows" };
+    lines.push(format!("({count} {noun}, {:.1} s)", took.as_secs_f64()));
+    lines.join("\n")
 }
 
 pub fn hex(bytes: &[u8]) -> String {

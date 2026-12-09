@@ -9,4 +9,4 @@ mod store;
 
 pub use part::Part;
 pub use record::{CaptureRecord, header};
-pub use store::{Kept, SEGMENT_DOCUMENT_BYTES, Store, Stored};
+pub use store::{Kept, SEGMENT_DOCUMENT_BYTES, Store, Stored, sealed_records, sealed_segments};

@@ -13,6 +13,7 @@ pub const COMMAND_SEND_DIRECT: u32 = 6;
 pub const COMMAND_CALLBACK: u32 = 7;
 pub const COMMAND_TAKE_MESSAGES: u32 = 8;
 pub const COMMAND_PUNCH: u32 = 9;
+pub const COMMAND_SQL: u32 = 10;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -22,6 +23,7 @@ pub const RESPONSE_ERROR: u32 = 5;
 pub const RESPONSE_OK: u32 = 6;
 pub const RESPONSE_LINES: u32 = 7;
 pub const RESPONSE_MESSAGES: u32 = 8;
+pub const RESPONSE_ANSWER: u32 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -258,6 +260,15 @@ pub struct InboxMessage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
+pub struct QueryAnswer {
+    #[n(0)]
+    pub columns: Vec<String>,
+    #[n(1)]
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 pub struct Request {
     #[n(0)]
     pub version: u32,
@@ -269,6 +280,8 @@ pub struct Request {
     pub line_query: Option<LineQueryArgs>,
     #[n(4)]
     pub message: Option<SendMessageArgs>,
+    #[n(5)]
+    pub sql: Option<String>,
 }
 
 impl Request {
@@ -279,6 +292,7 @@ impl Request {
             crawl: None,
             line_query: None,
             message: None,
+            sql: None,
         }
     }
 
@@ -289,6 +303,7 @@ impl Request {
             crawl: Some(args),
             line_query: None,
             message: None,
+            sql: None,
         }
     }
 
@@ -299,6 +314,7 @@ impl Request {
             crawl: None,
             line_query: None,
             message: None,
+            sql: None,
         }
     }
 
@@ -309,6 +325,7 @@ impl Request {
             crawl: None,
             line_query: Some(args),
             message: None,
+            sql: None,
         }
     }
 
@@ -319,6 +336,7 @@ impl Request {
             crawl: None,
             line_query: None,
             message: Some(args),
+            sql: None,
         }
     }
 
@@ -329,6 +347,7 @@ impl Request {
             crawl: None,
             line_query: None,
             message: Some(args),
+            sql: None,
         }
     }
 
@@ -339,6 +358,18 @@ impl Request {
             crawl: None,
             line_query: Some(args),
             message: None,
+            sql: None,
+        }
+    }
+
+    pub fn sql(sql: String) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_SQL,
+            crawl: None,
+            line_query: None,
+            message: None,
+            sql: Some(sql),
         }
     }
 
@@ -349,6 +380,7 @@ impl Request {
             crawl: None,
             line_query: Some(args),
             message: None,
+            sql: None,
         }
     }
 
@@ -359,6 +391,7 @@ impl Request {
             crawl: None,
             line_query: None,
             message: None,
+            sql: None,
         }
     }
 }
@@ -384,6 +417,8 @@ pub struct Response {
     pub messages: Option<Vec<InboxMessage>>,
     #[n(8)]
     pub reach: Option<String>,
+    #[n(9)]
+    pub answer: Option<QueryAnswer>,
 }
 
 impl Response {
@@ -398,6 +433,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 
@@ -412,6 +448,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 
@@ -426,6 +463,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 
@@ -440,6 +478,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 
@@ -454,6 +493,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 
@@ -468,6 +508,7 @@ impl Response {
             lines: Some(holders),
             messages: None,
             reach: Some(reach),
+            answer: None,
         }
     }
 
@@ -482,6 +523,22 @@ impl Response {
             lines: None,
             messages: Some(items),
             reach: None,
+            answer: None,
+        }
+    }
+
+    pub fn answer(answer: QueryAnswer) -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_ANSWER,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: None,
+            lines: None,
+            messages: None,
+            reach: None,
+            answer: Some(answer),
         }
     }
 
@@ -496,6 +553,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 
@@ -514,6 +572,7 @@ impl Response {
             lines: None,
             messages: None,
             reach: None,
+            answer: None,
         }
     }
 }

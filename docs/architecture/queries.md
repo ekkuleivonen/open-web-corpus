@@ -24,6 +24,8 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `csv` | Record in a CSV or TSV response |
 | `peers`, `members`, `crawl_requests`, `removals`, `removed_captures` | The network's own state |
 
+**What is kept, and what is worked out.** A peer keeps what was observed: the signed capture record and the document. A column that can be worked out from them, such as `host`, `path` or `is_complete`, is worked out when it is read, so changing a column changes no file. A column kept for speed is a copy that can be thrown away and built again from the records, marked with a version as parser rows are. *(Proposed)*
+
 `documents`, `links`, `dom`, `json` and `csv` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
 A bot blocker's page is captured with the error `blocked`, so it is not complete (decision 53). Recognising one by fixed rules is open.

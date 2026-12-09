@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use owc_control::{
     COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_PUNCH, COMMAND_SEND_DIRECT,
-    COMMAND_SEND_MESSAGE, COMMAND_STATUS, COMMAND_STOP, COMMAND_TAKE_MESSAGES, CaptureEvent,
-    ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage, LineHolderInfo,
-    PROTOCOL_VERSION, Request, Response, StatusInfo, read_frame, write_frame,
+    COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_TAKE_MESSAGES,
+    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage,
+    LineHolderInfo, MAX_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo,
+    read_frame, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -51,6 +52,7 @@ impl Default for DaemonOptions {
 
 #[derive(Clone)]
 struct ConnectionContext {
+    data: Arc<PathBuf>,
     peer_id: Arc<String>,
     active_crawls: Arc<AtomicU32>,
     net: Option<NetClient>,
@@ -153,6 +155,7 @@ where
     let mut fatal_error = None;
 
     let conn_ctx = ConnectionContext {
+        data: Arc::clone(&data),
         peer_id: Arc::clone(&peer_id),
         active_crawls: Arc::clone(&active_crawls),
         net: net_client,
@@ -353,6 +356,7 @@ async fn wait_dropped(rx: &mut watch::Receiver<bool>) -> bool {
 
 async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
     let ConnectionContext {
+        data,
         peer_id,
         active_crawls,
         net,
@@ -432,6 +436,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_CALLBACK => {
             let response = handle_callback(net.as_ref(), request.line_query).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_SQL => {
+            let response = handle_sql(&data, request.sql).await;
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_PUNCH => {
@@ -544,6 +552,31 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             .await;
         }
     }
+}
+
+async fn handle_sql(data: &std::path::Path, sql: Option<String>) -> Response {
+    let Some(sql) = sql else {
+        return Response::error(ErrorCode::InvalidRequest, "missing sql");
+    };
+    let answer = match owc_query::run(data, &sql).await {
+        Ok(answer) => answer,
+        Err(error) => return Response::error(ErrorCode::InvalidRequest, error),
+    };
+    let rows = answer.rows.len();
+    let response = Response::answer(QueryAnswer {
+        columns: answer.columns,
+        rows: answer.rows,
+    });
+    let size = minicbor::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
+    if size > MAX_FRAME_BYTES {
+        return Response::error(
+            ErrorCode::InvalidRequest,
+            format!(
+                "the answer has {rows} rows and needs {size} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
+            ),
+        );
+    }
+    response
 }
 
 async fn handle_find_lines(

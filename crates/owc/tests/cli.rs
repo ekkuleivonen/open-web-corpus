@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use owc_control::{
     ControlListener, MAIN_NETWORK, MAX_SOCKET_PATH_BYTES, RUN_DIR, network_dir, socket_path,
 };
+use owc_store::{CaptureRecord, Part, Store};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::sleep;
@@ -83,6 +84,76 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
 
     let after = run_cli(&["--data", data_arg, "status"]).await;
     assert!(!after.status.success());
+}
+
+fn store_with_failed_fetches(peer_dir: &Path) {
+    let mut store = Store::open(peer_dir).unwrap();
+    let part = Part::whole_site("example.com");
+    for (url, status, error) in [
+        ("https://example.com/", Some(200), None),
+        (
+            "https://shop.example.com/pricing",
+            Some(503),
+            Some("http_error"),
+        ),
+        ("https://shop.example.com/cart", None, Some("network_error")),
+    ] {
+        let mut record = CaptureRecord::new(url, 1_780_000_000_000_000_000, "crawl-1");
+        record.http_status = status;
+        record.error = error.map(str::to_owned);
+        store.record(&part, record, None).unwrap();
+    }
+    store.seal(&part).unwrap();
+}
+
+#[tokio::test]
+async fn cli_sql_answers_from_the_running_peers_store() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    store_with_failed_fetches(&network_dir(dir.path(), MAIN_NETWORK));
+    let mut peer = Command::new(owc_bin())
+        .args(["--data", data_arg, "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for_status(dir.path(), None).await;
+
+    let failed = run_cli(&[
+        "--data",
+        data_arg,
+        "sql",
+        "SELECT url, error FROM captures WHERE host = 'shop.example.com' AND NOT is_complete ORDER BY url",
+    ])
+    .await;
+    assert!(failed.status.success(), "{failed:?}");
+    let table = String::from_utf8(failed.stdout).unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "url                               error",
+            "https://shop.example.com/cart     network_error",
+            "https://shop.example.com/pricing  http_error",
+        ]
+    );
+    assert!(lines[3].starts_with("(2 rows, "), "{table}");
+
+    let too_big = run_cli(&["--data", data_arg, "sql", "SELECT repeat('x', 2000000)"]).await;
+    assert!(!too_big.status.success());
+    assert!(
+        String::from_utf8_lossy(&too_big.stderr).contains("narrow the query"),
+        "{too_big:?}"
+    );
+
+    assert!(
+        run_cli(&["--data", data_arg, "peer", "stop"])
+            .await
+            .status
+            .success()
+    );
+    assert!(peer.wait().await.unwrap().success());
 }
 
 #[tokio::test]
@@ -202,7 +273,6 @@ async fn stubbed_commands_parse_and_conflicting_flags_fail_in_clap() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
     for args in [
-        vec!["--data", data_arg, "sql", "SELECT 1"],
         vec!["--data", data_arg, "stats", "--24h"],
         vec!["--data", data_arg, "remove", "--host", "example.com"],
         vec!["--data", data_arg, "peer", "join"],

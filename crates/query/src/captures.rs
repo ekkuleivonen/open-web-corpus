@@ -1,0 +1,58 @@
+use owc_store::{Part, Stored};
+use url::Url;
+
+use crate::column::Column;
+
+pub struct Capture {
+    part: Part,
+    stored: Stored,
+    url: Option<Url>,
+}
+
+impl Capture {
+    pub fn new(part: Part, stored: Stored) -> Capture {
+        let url = Url::parse(&stored.record.url).ok();
+        Capture { part, stored, url }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub const CAPTURES: &[Column<Capture>] = &[
+    Column::Text("capture_id", |c| Some(hex(&c.stored.capture_id))),
+    Column::Text("url", |c| Some(c.stored.record.url.clone())),
+    Column::Text("host", |c| c.url.as_ref()?.host_str().map(str::to_owned)),
+    Column::Text("site", |c| Some(c.part.site.clone())),
+    Column::Text("path", |c| Some(c.url.as_ref()?.path().to_owned())),
+    Column::Text("query", |c| c.url.as_ref()?.query().map(str::to_owned)),
+    Column::Text("requested_url", |c| {
+        Some(c.stored.record.requested_url.clone())
+    }),
+    Column::Text("redirect_url", |c| c.stored.record.redirect_url.clone()),
+    Column::Timestamp("observed_at", |c| Some(c.stored.record.observed_at)),
+    Column::Integer("http_status", |c| {
+        c.stored.record.http_status.map(i64::from)
+    }),
+    Column::Boolean("is_complete", |c| Some(c.stored.record.error.is_none())),
+    Column::Text("error", |c| c.stored.record.error.clone()),
+    Column::Boolean("has_body", |c| Some(c.stored.record.fingerprint.is_some())),
+    Column::Text("media_type", |c| c.stored.record.media_type.clone()),
+    Column::Text("format", |c| c.stored.record.format.clone()),
+    Column::Integer("byte_length", |c| {
+        c.stored
+            .record
+            .byte_length
+            .and_then(|length| i64::try_from(length).ok())
+    }),
+    Column::Text("content_sha256", |c| {
+        c.stored
+            .record
+            .fingerprint
+            .as_ref()
+            .map(|fingerprint| hex(&fingerprint[..]))
+    }),
+    Column::Text("crawl", |c| Some(c.stored.record.crawl.clone())),
+    Column::Text("peer", |c| Some(hex(&c.stored.record.peer[..]))),
+];

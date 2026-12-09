@@ -58,12 +58,7 @@ fn corrupt(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-fn check_row(
-    row: &Row,
-    part: &Part,
-    sequence: u64,
-    with_document: bool,
-) -> Result<CaptureRecord, String> {
+fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, String> {
     let at = format!("{part} capture {}", row.sequence);
     if row.part != part.to_string() {
         return Err(format!("{at} names the part {}", row.part));
@@ -84,6 +79,17 @@ fn check_row(
             record.version
         ));
     }
+    Ok(record)
+}
+
+fn check_row(
+    row: &Row,
+    part: &Part,
+    sequence: u64,
+    with_document: bool,
+) -> Result<CaptureRecord, String> {
+    let at = format!("{part} capture {}", row.sequence);
+    let record = check_record(row, part, sequence)?;
     if !signature_holds(&record.peer, &signed_message(&row.record), &row.signature) {
         return Err(format!("{at} has a signature that does not hold"));
     }
@@ -127,6 +133,75 @@ fn open_files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
+    let root = dir.join("parts");
+    let mut parts = Vec::new();
+    if !root.is_dir() {
+        return Ok(parts);
+    }
+    for site in fs::read_dir(&root)? {
+        let site = site?.path();
+        if !site.is_dir() {
+            continue;
+        }
+        for prefix in fs::read_dir(&site)? {
+            let prefix = prefix?.path();
+            if !prefix.is_dir() {
+                continue;
+            }
+            let name = |path: &Path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+            };
+            let part = name(&site)
+                .zip(name(&prefix))
+                .and_then(|(site, prefix)| Part::from_dir(&site, &prefix))
+                .ok_or_else(|| corrupt(format!("{} is not a part", prefix.display())))?;
+            parts.push(part);
+        }
+    }
+    Ok(parts)
+}
+
+pub fn sealed_segments(dir: &Path) -> io::Result<Vec<(Part, PathBuf)>> {
+    let mut found = Vec::new();
+    for part in parts_on_disk(dir)? {
+        let part_dir = dir.join("parts").join(part.dir());
+        for (_, path) in segments_in(&part_dir)? {
+            found.push((part.clone(), path));
+        }
+    }
+    Ok(found)
+}
+
+pub fn sealed_records(part: &Part, segment: &Path) -> io::Result<Vec<Stored>> {
+    let name = segment
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(SegmentName::parse)
+        .ok_or_else(|| corrupt(format!("{} is not a segment", segment.display())))?;
+    let rows = read_segment(segment, false)?;
+    if SegmentName::of(&rows).as_ref() != Some(&name) {
+        return Err(corrupt(format!(
+            "{} does not hold the captures its name says",
+            segment.display()
+        )));
+    }
+    rows.into_iter()
+        .zip(name.first..)
+        .map(|(row, sequence)| {
+            let record = check_record(&row, part, sequence).map_err(corrupt)?;
+            Ok(Stored {
+                sequence: row.sequence,
+                capture_id: row.capture_id,
+                record,
+                document: None,
+            })
+        })
+        .collect()
+}
+
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Store> {
         Store::open_with(dir, SEGMENT_DOCUMENT_BYTES)
@@ -158,7 +233,7 @@ impl Store {
             parts: BTreeMap::new(),
             broken: false,
         };
-        for part in store.parts_on_disk()? {
+        for part in parts_on_disk(dir)? {
             let state = store.recover(&part)?;
             store.parts.insert(part, state);
         }
@@ -183,37 +258,6 @@ impl Store {
 
     fn part_dir(&self, part: &Part) -> PathBuf {
         self.dir.join("parts").join(part.dir())
-    }
-
-    fn parts_on_disk(&self) -> io::Result<Vec<Part>> {
-        let root = self.dir.join("parts");
-        let mut parts = Vec::new();
-        if !root.is_dir() {
-            return Ok(parts);
-        }
-        for site in fs::read_dir(&root)? {
-            let site = site?.path();
-            if !site.is_dir() {
-                continue;
-            }
-            for prefix in fs::read_dir(&site)? {
-                let prefix = prefix?.path();
-                if !prefix.is_dir() {
-                    continue;
-                }
-                let name = |path: &Path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned)
-                };
-                let part = name(&site)
-                    .zip(name(&prefix))
-                    .and_then(|(site, prefix)| Part::from_dir(&site, &prefix))
-                    .ok_or_else(|| corrupt(format!("{} is not a part", prefix.display())))?;
-                parts.push(part);
-            }
-        }
-        Ok(parts)
     }
 
     fn recover(&self, part: &Part) -> io::Result<PartState> {
