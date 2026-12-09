@@ -27,3 +27,16 @@ jobs:
         with:
           name: test-world
           path: target/test-world
+
+  fingerprints:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: make fingerprint-test
