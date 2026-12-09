@@ -410,6 +410,40 @@ class World:
         output = run("docker", "exec", self.container(ROUTER), "nft", "list", "chain", "inet", "filter", "prerouting_miniupnpd")
         return [line.strip() for line in output.splitlines() if "dnat" in line]
 
+    def control_call(self, peer, *args):
+        if peer not in self.peers:
+            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        return run("docker", "exec", self.container(peer), "python3", "/opt/control_client.py", *args)
+
+    def find_lines(self, peer, via, target):
+        return json.loads(self.control_call(peer, "find-lines", via, target))
+
+    def send_message(self, peer, via, target, text):
+        self.control_call(peer, "send-message", via, target, text)
+
+    def send_direct(self, peer, target, text):
+        self.control_call(peer, "send-direct", target, text)
+
+    def callback(self, peer, via, target):
+        self.control_call(peer, "callback", via, target)
+
+    def take_messages(self, peer):
+        return json.loads(self.control_call(peer, "take-messages"))
+
+    def change_router_outside_ip(self, new_host_octet=21):
+        prefix = f"{internet(self.number)}."
+        old_ip = self.router_outside
+        new_ip = f"{prefix}{new_host_octet}"
+        script = (
+            f"IFACE=$(ip -o -4 addr | awk -v p='{prefix}' 'index($4, p) == 1 {{print $2; exit}}'); "
+            f"ip link set dev \"$IFACE\" down && "
+            f"ip addr del {old_ip}/24 dev \"$IFACE\" && "
+            f"ip addr add {new_ip}/24 dev \"$IFACE\" && "
+            f"ip link set dev \"$IFACE\" up"
+        )
+        run("docker", "exec", self.container(ROUTER), "sh", "-c", script)
+        return new_ip
+
     def canary_visits(self):
         visits = {}
         for service in [*self.router_services(), *self.peers]:

@@ -120,6 +120,8 @@ What a test can use:
 | `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |
 | `send_udp_without_owc(peer, address, port)` | Sends a raw UDP packet from that peer with no rules at all, to show that a UDP canary can be reached |
 | `router_mappings()` | Lists active UPnP DNAT rules on `router-1` |
+| `find_lines(peer, via, target)`, `send_message(...)`, `send_direct(...)`, `callback(...)`, `take_messages(peer)` | Drives open-line lookup, small messages, direct call-backs and inbox reads over the peer's local control socket (`control_client.py`) |
+| `change_router_outside_ip(new_host_octet)` | Moves `router-1`'s outside IPv4 address to simulate an ISP address change |
 | `peer_address(peer)`, `router_address`, `router_outside`, `server_address` | The addresses of this world |
 
 What keeps a world test giving the same answer every time:
@@ -133,6 +135,7 @@ Every test must be able to catch a mistake that no faster test catches. The test
 - **`test_crawl_behind_a_router.py`** catches a program whose own name lookup or own connection only works with the stand-ins the Rust tests hand it.
 - **`test_refuses_private_addresses.py`** catches a program that reaches its own machine or its own router. It first shows that every canary can be reached, so it cannot pass because a canary was down.
 - **`test_open_peer.py`** exercises the shipped `owc` peer against real routers: opening a UPnP port, verifying reachability, accepting a second inbound peer, and removing the mapping on `owc peer stop`; catching CGNAT early with the carrier NAT status and hint; catching a working UPnP mapping whose inbound traffic is blocked; and refusing private UDP seed addresses with zero UDP canary hits.
+- **`test_open_lines.py`** exercises open lines with the shipped `owc` peer over its local control socket: keeping two open lines behind CGNAT, announcing them to other peers, and replacing a stopped open peer while the other line stays up; delivering a small message and establishing a direct call-back that survives stopping the open-line peer; and recovering an open line under the same peer id after the router's outside address changes.
 
 ## When a test fails
 

@@ -89,6 +89,8 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             mapped_port: None,
             connected_peers: None,
             port_map_status: None,
+            open_lines: None,
+            held_lines: None,
         })
     );
 
