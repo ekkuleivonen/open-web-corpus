@@ -3,7 +3,7 @@ id: 47
 title: "What dom holds"
 status: decided
 topics: [storage]
-summary: "The tree as the parser built it, in eight kinds of node. HTML is read with scripting on. XML is read strictly and may declare no entities. A node's text is a slice of the page's text, with one space wherever another node lies between two pieces of text."
+summary: "The tree as the parser built it, in eight kinds of node. HTML is read with scripting on. XML is read strictly and may declare nothing of its own. A node's text is a slice of the page's text, with one space wherever another node lies between two pieces of text."
 ---
 
 # 47. What `dom` holds
@@ -14,7 +14,9 @@ summary: "The tree as the parser built it, in eight kinds of node. HTML is read 
 
 **HTML is read the way a browser with scripting on builds it.** The parser adds the `<html>`, `<head>` and `<body>` a page left out and moves what is misplaced, so the tree is the browser's and not the source text. With scripting on, the content of a `<noscript>` is text and not elements. Reading it as elements lets a common tracking snippet swallow the rest of a page. The cost is that links inside a `<noscript>` are not found.
 
-**XML is read strictly.** A document that is not well formed is refused, and so is one that breaks the rules of namespaces in XML. The `<?xml … ?>` declaration at the start is not a node; any other processing instruction is. So is one that declares an entity: that rules out both the entities that make a parser read a file or fetch an address and the ones that expand without end. A document type declaration is recorded and nothing it points to is read. A refused document has no rows in `dom` ([decision 45](045-the-whole-text-is-always-there.md)).
+**XML is read strictly.** A document that is not well formed is refused, and so is one that breaks the rules of namespaces in XML. The `<?xml … ?>` declaration at the start is not a node; any other processing instruction is.
+
+**A document type declaration may name the type and nothing more.** Its name is recorded, and nothing it points to is read. One that holds declarations of its own, between `[` and `]`, is refused. That rules out the entities that make a reader open a file or fetch an address, and the ones that expand without end. It also rules out the declarations that give elements attributes they did not write, which this reader would not show. A refused document has no rows in `dom` ([decision 45](045-the-whole-text-is-always-there.md)).
 
 **Line endings.** In HTML and in XML, a carriage return, alone or before a line feed, becomes a line feed, as both standards say. So the same page gives the same rows whichever line endings it was saved with.
 
@@ -35,4 +37,12 @@ The exact pieces stay in `value`, so a reader who wants another joining can make
 
 **Attributes** are a map from name to value. A name with a prefix, such as `xlink:href`, is kept as written, and so are the `xmlns` attributes that say what a prefix stands for.
 
-**Accepted for now:** a space appears where the page had none, as in `H<sub>2</sub>O`, which reads `H 2 O`. Telling the two cases apart takes knowing how a page is laid out, which would be guessing.
+**Named, not built:**
+
+- **Entities a document declares for itself.** Honest documents declare a few short ones, such as a feed that declares `&nbsp;`. They could be expanded under the limits of decision 45: the expanded text counts toward the text limit as it is made; each expansion is also charged the bytes of the entity's own text, so that expanding to nothing a billion times is bounded too; an entity that refers to itself is refused; and one that names a file or an address stays refused. It is built once the crawl shows how many documents need it. The text of a refused document is in `documents`, and rows are rebuilt from kept text, so nothing is lost meanwhile.
+- **Entities of the well-known document types.** An XHTML page read as XML may use `&nbsp;` or `&copy;`, which only the file its document type points to declares, and that file is never read. Such a page is refused. A browser reads it with a fixed table for those document types, and so could this reader.
+
+**Accepted for now:**
+
+- A space appears where the page had none, as in `H<sub>2</sub>O`, which reads `H 2 O`. Telling the two cases apart takes knowing how a page is laid out, which would be guessing.
+- **One tag with very many attributes is slow, and no limit can stop it.** HTML drops an attribute that repeats, so html5ever compares each attribute of a tag with every one before it, before any of the page reaches this reader. The time grows with the square of the number: 128,000 attributes on one tag take about 3 seconds, and a 10 MiB page built for it, with 1.8 million, takes about 16 minutes. No real page comes near that: among 199,419 tags in the saved pages, the most attributes on one is 29. Only a page built on purpose does it, so this must be closed before anyone outside the project can request a crawl.
