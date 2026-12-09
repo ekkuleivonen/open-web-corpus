@@ -336,6 +336,13 @@ The most requests per second sent to one site, by one peer and by the whole netw
 - **It is not** a limit on members. Nothing limits how much a member requests or queries yet.
 - **Use instead of:** throttle, politeness delay, crawl delay.
 
+## Reach
+
+How other peers can connect to a peer: `open` (others can call it directly), `easy` (not open, behind a router that shows the same outside network address to different peers), `hard` (not open, behind a router that shows a different outside network address to each destination), or `closed` (not open locally, when fewer than two distinct-address observers are available or the NAT kind cannot be classified yet).
+
+- **It is not** whether the peer is online or reliable. A peer can change reach without changing its peer id.
+- **Use instead of:** NAT type, reachability class, cone NAT, symmetric NAT.
+
 ## Registered domain
 
 The part of a host name that its owner registered, such as `example.com` for `shop.example.com`, worked out with the public list of domain suffixes. It is what a site is.

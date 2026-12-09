@@ -411,7 +411,9 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
     {
         lines.push(format!("listen {}", listen.join(", ")));
     }
-    if status.peer_reach() == Some(PeerReach::Closed) {
+    if let Some(peer_reach) = status.peer_reach()
+        && peer_reach.is_not_open()
+    {
         let hint = match status.port_map_status.as_deref() {
             Some(port_map) if port_map.starts_with("cgnat:") => {
                 let ip = &port_map["cgnat:".len()..];
@@ -427,10 +429,20 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
                 "hint renewing the router port failed; check UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
                     .to_owned()
             }
-            _ => {
-                "hint enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
-                    .to_owned()
-            }
+            _ => match peer_reach {
+                PeerReach::Hard => {
+                    "hint this peer is behind a hard NAT (different outside ports per destination); enable UPnP on your router, forward a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1), or use IPv6"
+                        .to_owned()
+                }
+                PeerReach::Easy => {
+                    "hint this peer is behind an easy NAT; enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
+                        .to_owned()
+                }
+                _ => {
+                    "hint enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
+                        .to_owned()
+                }
+            },
         };
         lines.push(hint);
     }

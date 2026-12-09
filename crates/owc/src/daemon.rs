@@ -566,8 +566,10 @@ async fn handle_find_lines(
         Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
     };
     match net.find_lines(via, target).await {
-        Ok(holders) => Response::lines(
-            holders
+        Ok(lookup) => Response::lines(
+            lookup.reach.as_str().to_owned(),
+            lookup
+                .holders
                 .into_iter()
                 .map(|holder| LineHolderInfo {
                     peer_id: format_peer_id(&holder.peer_id),

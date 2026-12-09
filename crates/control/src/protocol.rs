@@ -97,6 +97,8 @@ pub enum PeerReach {
     Unknown,
     Open,
     Closed,
+    Easy,
+    Hard,
 }
 
 impl PeerReach {
@@ -105,7 +107,13 @@ impl PeerReach {
             PeerReach::Unknown => "unknown",
             PeerReach::Open => "open",
             PeerReach::Closed => "closed",
+            PeerReach::Easy => "easy",
+            PeerReach::Hard => "hard",
         }
+    }
+
+    pub fn is_not_open(self) -> bool {
+        matches!(self, PeerReach::Closed | PeerReach::Easy | PeerReach::Hard)
     }
 
     pub fn parse(raw: &str) -> Option<PeerReach> {
@@ -113,6 +121,8 @@ impl PeerReach {
             "unknown" => Some(PeerReach::Unknown),
             "open" => Some(PeerReach::Open),
             "closed" => Some(PeerReach::Closed),
+            "easy" => Some(PeerReach::Easy),
+            "hard" => Some(PeerReach::Hard),
             _ => None,
         }
     }
@@ -346,6 +356,8 @@ pub struct Response {
     pub lines: Option<Vec<LineHolderInfo>>,
     #[n(7)]
     pub messages: Option<Vec<InboxMessage>>,
+    #[n(8)]
+    pub reach: Option<String>,
 }
 
 impl Response {
@@ -359,6 +371,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -372,6 +385,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -385,6 +399,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -398,6 +413,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -411,10 +427,11 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
-    pub fn lines(holders: Vec<LineHolderInfo>) -> Response {
+    pub fn lines(reach: String, holders: Vec<LineHolderInfo>) -> Response {
         Response {
             version: PROTOCOL_VERSION,
             kind: RESPONSE_LINES,
@@ -424,6 +441,7 @@ impl Response {
             error: None,
             lines: Some(holders),
             messages: None,
+            reach: Some(reach),
         }
     }
 
@@ -437,6 +455,7 @@ impl Response {
             error: None,
             lines: None,
             messages: Some(items),
+            reach: None,
         }
     }
 
@@ -450,6 +469,7 @@ impl Response {
             error: Some(ControlError::new(code, message)),
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 }

@@ -172,7 +172,7 @@ def main():
         if resp.get(1) != RESPONSE_LINES:
             sys.exit(f"unexpected response {resp}")
         holders = [{"peer_id": h[0], "addrs": h[1]} for h in (resp.get(6) or [])]
-        print(json.dumps(holders))
+        print(json.dumps({"reach": resp.get(8), "holders": holders}))
     elif cmd == "send-message":
         resp = call({
             0: PROTOCOL_VERSION,
