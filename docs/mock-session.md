@@ -5,7 +5,7 @@
 Three words used throughout:
 
 - A **site** is a registered domain, such as `example.com`. Each host name under it, such as `shop.example.com`, is a **host**.
-- A **page** is one address on a host. The network knows of it once a link to it is found.
+- A **page** is one address on a host that has at least one complete capture.
 - A **capture** is one fetch of one page. A page has many captures over time.
 
 ## 1. Install and ask to join

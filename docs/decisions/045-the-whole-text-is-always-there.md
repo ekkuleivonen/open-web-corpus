@@ -39,6 +39,8 @@ A document over the fetch limit is not kept at all, so it has no row in `documen
 
 **If real documents hit a limit.** The limits are settings of a network, so a network can raise them, and what it asks of a peer with them. If memory is what runs out, and not time, the parsers can also be made to write rows out in batches as they go, which costs less memory.
 
+**Looked at, and dropped.** Handing a heavy document to a peer with more memory, and counting what a document would need before parsing it. Both add rules that the three limits make unnecessary.
+
 **Left open.** Time depends on the machine, so in a network a fast peer may finish a document that a slow peer stops, and the two would then hold different rows for it. What holders do about that is a question for the network stages.
 
 **It costs no storage.** The store keeps every document. The `text` column is that document turned into characters by the rule for its format ([decision 44](044-how-a-document-becomes-characters.md)). The parsers start from the same characters. What they build can differ: where the text of a page has `&amp;`, `dom` has `&`.
