@@ -9,6 +9,8 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-router": "^1.171.0",
     "@tauri-apps/api": "^2",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",

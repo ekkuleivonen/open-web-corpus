@@ -1,0 +1,660 @@
+[
+  {
+    "name": "hosts",
+    "summary": "One row per host name in the corpus.",
+    "columns": [
+      {
+        "name": "host",
+        "type": "text",
+        "meaning": "The host name, such as shop.example.com"
+      },
+      {
+        "name": "site",
+        "type": "text",
+        "meaning": "The registered domain it belongs to, such as example.com"
+      },
+      {
+        "name": "suffix",
+        "type": "text",
+        "meaning": "The part anyone can register under, such as com or co.uk"
+      },
+      {
+        "name": "pages",
+        "type": "integer",
+        "meaning": "Addresses with at least one complete capture"
+      },
+      {
+        "name": "captures",
+        "type": "integer",
+        "meaning": "Every fetch of this host, failed ones included"
+      },
+      {
+        "name": "first_observed_at",
+        "type": "timestamp",
+        "meaning": "The earliest capture"
+      },
+      {
+        "name": "last_observed_at",
+        "type": "timestamp",
+        "meaning": "The newest capture"
+      },
+      {
+        "name": "bytes",
+        "type": "integer",
+        "meaning": "Size of the text kept"
+      },
+      {
+        "name": "links_to",
+        "type": "map of text to integer",
+        "meaning": "For each other site this host's pages link to, how many links"
+      }
+    ]
+  },
+  {
+    "name": "pages",
+    "summary": "One row per address with at least one complete capture, unless its latest complete capture is a redirect. An address that now redirects is not a page, and its captures stay in captures.",
+    "columns": [
+      {
+        "name": "url",
+        "type": "text",
+        "meaning": "The address, in its normal form"
+      },
+      {
+        "name": "host",
+        "type": "text",
+        "meaning": "Its host name"
+      },
+      {
+        "name": "site",
+        "type": "text",
+        "meaning": "Its registered domain"
+      },
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "Its latest complete capture"
+      },
+      {
+        "name": "observed_at",
+        "type": "timestamp",
+        "meaning": "When that capture was made"
+      },
+      {
+        "name": "last_attempt_at",
+        "type": "timestamp",
+        "meaning": "When the address was last fetched, whatever came of it"
+      },
+      {
+        "name": "last_attempt_http_status",
+        "type": "integer",
+        "meaning": "The status of that last fetch"
+      }
+    ]
+  },
+  {
+    "name": "captures",
+    "summary": "One row per fetch.",
+    "columns": [
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "The capture's id: the SHA-256 of its signed record, in hex"
+      },
+      {
+        "name": "url",
+        "type": "text",
+        "meaning": "The address, in its normal form"
+      },
+      {
+        "name": "host",
+        "type": "text",
+        "meaning": "Its host name"
+      },
+      {
+        "name": "site",
+        "type": "text",
+        "meaning": "Its registered domain"
+      },
+      {
+        "name": "path",
+        "type": "text",
+        "meaning": "The path part of the address"
+      },
+      {
+        "name": "query",
+        "type": "text",
+        "meaning": "The query part of the address"
+      },
+      {
+        "name": "requested_url",
+        "type": "text",
+        "meaning": "The address as it was linked or named, before it was put in its normal form"
+      },
+      {
+        "name": "redirect_url",
+        "type": "text",
+        "meaning": "Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own."
+      },
+      {
+        "name": "observed_at",
+        "type": "timestamp",
+        "meaning": "When the fetch was made, by the fetching peer's clock"
+      },
+      {
+        "name": "http_status",
+        "type": "integer",
+        "meaning": "The status the server returned"
+      },
+      {
+        "name": "is_complete",
+        "type": "boolean",
+        "meaning": "True when the page came back whole and was read fully"
+      },
+      {
+        "name": "error",
+        "type": "text",
+        "meaning": "Why not, when it is not complete: http_error, network_error, document_too_large, not_text, refused or blocked (a [bot blocker](glossary.md#bot-blocker)'s page, not the real page)"
+      },
+      {
+        "name": "has_body",
+        "type": "boolean",
+        "meaning": "True when text was kept"
+      },
+      {
+        "name": "media_type",
+        "type": "text",
+        "meaning": "The media type the server declared"
+      },
+      {
+        "name": "format",
+        "type": "text",
+        "meaning": "How it was read: html, xml, json, csv, tsv, or unparsed. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in .csv or .tsv ([storage](architecture/storage.md))"
+      },
+      {
+        "name": "byte_length",
+        "type": "integer",
+        "meaning": "Size of the text"
+      },
+      {
+        "name": "content_sha256",
+        "type": "text",
+        "meaning": "Fingerprint of the text. Two captures with the same fingerprint have the same text."
+      },
+      {
+        "name": "crawl",
+        "type": "text",
+        "meaning": "The crawl the fetch was part of"
+      },
+      {
+        "name": "peer",
+        "type": "text",
+        "meaning": "The id of the peer that made the fetch"
+      }
+    ]
+  },
+  {
+    "name": "documents",
+    "summary": "One row per capture whose text was kept: every capture where has_body is true.",
+    "columns": [
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "The capture the text came from"
+      },
+      {
+        "name": "text",
+        "type": "text",
+        "meaning": "The whole document, turned into characters"
+      },
+      {
+        "name": "parse_error",
+        "type": "text",
+        "meaning": "Why the document has no rows, when a parser reads its format and made none: parse_timed_out, parse_memory_exceeded, parse_crashed or document_malformed. Empty otherwise."
+      }
+    ]
+  },
+  {
+    "name": "links",
+    "summary": "One row per link that a crawl could follow: one that points to an http or https address with no user name or password in it, found in an HTML or XHTML page, a sitemap or a feed. A link to anything else, such as mailto:, has no row here: it is in dom, in the element's attributes.",
+    "columns": [
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "The capture it was found in"
+      },
+      {
+        "name": "node_index",
+        "type": "integer",
+        "meaning": "The dom node that is the link"
+      },
+      {
+        "name": "raw_href",
+        "type": "text",
+        "meaning": "The link before it was resolved: an attribute's value, the address in a <meta> refresh, or for a sitemap or an RSS link, the element's text"
+      },
+      {
+        "name": "anchor_text",
+        "type": "text",
+        "meaning": "For an <a>: the text inside it, with each run of whitespace made one space, up to 512 characters. Empty for other links."
+      },
+      {
+        "name": "target_url",
+        "type": "text",
+        "meaning": "The address it points to, resolved and in its normal form. raw_href keeps it as it was before that."
+      },
+      {
+        "name": "target_host",
+        "type": "text",
+        "meaning": "That address's host name"
+      },
+      {
+        "name": "fragment",
+        "type": "text",
+        "meaning": "The part after #. Empty when the link has no #."
+      }
+    ]
+  },
+  {
+    "name": "dom",
+    "summary": "One row per node of an HTML or XML page, as the parser built its tree. HTML is read the way a browser with scripting on builds it, so the tree has the <html>, <head> and <body> a page left out.",
+    "columns": [
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "The capture the node came from"
+      },
+      {
+        "name": "node_index",
+        "type": "integer",
+        "meaning": "Its place in document order"
+      },
+      {
+        "name": "parent_index",
+        "type": "integer",
+        "meaning": "The node_index of the node that encloses it"
+      },
+      {
+        "name": "subtree_end_index",
+        "type": "integer",
+        "meaning": "The node_index of the last node inside it"
+      },
+      {
+        "name": "sibling_index",
+        "type": "integer",
+        "meaning": "Its place among its siblings"
+      },
+      {
+        "name": "depth",
+        "type": "integer",
+        "meaning": "How deep it is in the tree"
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "meaning": "document, doctype, element, text, cdata, comment, processing_instruction or document_fragment"
+      },
+      {
+        "name": "name",
+        "type": "text",
+        "meaning": "For an element: h1, p, a, td and so on, without any prefix. For a doctype, its name. For a processing instruction, its target."
+      },
+      {
+        "name": "namespace",
+        "type": "text",
+        "meaning": "For an element: the namespace it belongs to. Every HTML element has the XHTML namespace."
+      },
+      {
+        "name": "value",
+        "type": "text",
+        "meaning": "For a text, cdata, comment or processing_instruction node: its content, as written"
+      },
+      {
+        "name": "attributes",
+        "type": "map of text to text",
+        "meaning": "For an element: its attributes, in order of their names. Empty for other nodes."
+      },
+      {
+        "name": "text_direct",
+        "type": "text",
+        "meaning": "The text directly under the node, without what is inside its child elements"
+      },
+      {
+        "name": "text",
+        "type": "text",
+        "meaning": "The text of everything inside it"
+      },
+      {
+        "name": "text_start",
+        "type": "integer",
+        "meaning": "Where the node's text begins in the page's text, counted in characters (Unicode code points) from zero"
+      },
+      {
+        "name": "text_end",
+        "type": "integer",
+        "meaning": "Where it ends: the place just after its last character"
+      }
+    ]
+  },
+  {
+    "name": "json",
+    "summary": "One row per value in a JSON response, and in every <script> of a page whose whole text is JSON. Nothing is guessed: no types are inferred beyond what JSON itself says.",
+    "columns": [
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "The capture the value came from"
+      },
+      {
+        "name": "node_index",
+        "type": "integer",
+        "meaning": "For JSON inside a page: the dom node of the script it came from. Empty for a JSON response."
+      },
+      {
+        "name": "value_index",
+        "type": "integer",
+        "meaning": "Its place in the capture, in document order, counted through every script of a page"
+      },
+      {
+        "name": "parent_index",
+        "type": "integer",
+        "meaning": "The value_index of the object or array that holds it. Empty for a top value."
+      },
+      {
+        "name": "path",
+        "type": "text",
+        "meaning": "Where it sits, as a JSON array with no spaces, such as [\"jobs\",null,\"title\"], where null stands for any position in an array. The top value's path is []."
+      },
+      {
+        "name": "array_indices",
+        "type": "array of integer",
+        "meaning": "The actual positions for each null in the path, counted from zero. An array with nothing in it when the path has no null."
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "meaning": "object, array, string, number, boolean or null"
+      },
+      {
+        "name": "raw",
+        "type": "text",
+        "meaning": "The value as written, a string with its quotes. Empty for objects and arrays."
+      },
+      {
+        "name": "string_value",
+        "type": "text",
+        "meaning": "For a string: its content, unescaped. Empty when the string holds half of a pair of characters, which cannot be written as text."
+      }
+    ]
+  },
+  {
+    "name": "csv",
+    "summary": "One row per record in a CSV or TSV response. No header row is assumed, no types are inferred and no delimiter is guessed: CSV is split on commas and TSV on tabs.",
+    "columns": [
+      {
+        "name": "capture_id",
+        "type": "text",
+        "meaning": "The capture the record came from"
+      },
+      {
+        "name": "row_index",
+        "type": "integer",
+        "meaning": "Its place in the file"
+      },
+      {
+        "name": "cells",
+        "type": "array of text",
+        "meaning": "The record's cells"
+      },
+      {
+        "name": "raw",
+        "type": "text",
+        "meaning": "The record as written, without its line ending"
+      }
+    ]
+  },
+  {
+    "name": "peers",
+    "summary": "One row per peer.",
+    "columns": [
+      {
+        "name": "peer",
+        "type": "text",
+        "meaning": "The peer's id"
+      },
+      {
+        "name": "member",
+        "type": "text",
+        "meaning": "The member id of the member it belongs to"
+      },
+      {
+        "name": "reach",
+        "type": "text",
+        "meaning": "How other peers can connect to it: open, easy or hard"
+      },
+      {
+        "name": "storage_offered",
+        "type": "integer",
+        "meaning": "Storage it offers"
+      },
+      {
+        "name": "storage_used",
+        "type": "integer",
+        "meaning": "Storage it is using"
+      },
+      {
+        "name": "bandwidth_offered",
+        "type": "integer",
+        "meaning": "Bandwidth it offers per day"
+      },
+      {
+        "name": "cores",
+        "type": "integer",
+        "meaning": "Processor cores it offers"
+      },
+      {
+        "name": "memory",
+        "type": "integer",
+        "meaning": "Memory it offers"
+      },
+      {
+        "name": "online_30d",
+        "type": "number",
+        "meaning": "The share of the last 30 days it was online"
+      },
+      {
+        "name": "online_7d",
+        "type": "number",
+        "meaning": "The share of the last 7 days it was online"
+      },
+      {
+        "name": "reliable",
+        "type": "boolean",
+        "meaning": "Whether it is on the current list of reliable peers"
+      },
+      {
+        "name": "last_seen",
+        "type": "timestamp",
+        "meaning": "When it was last online"
+      },
+      {
+        "name": "has_browser",
+        "type": "boolean",
+        "meaning": "Whether it has a browser it can use"
+      },
+      {
+        "name": "min_linking_sites",
+        "type": "integer",
+        "meaning": "Its first site minimum: how many other sites must link to a site before it works on it"
+      },
+      {
+        "name": "min_asking_members",
+        "type": "integer",
+        "meaning": "Its second site minimum: how many members must have asked for a site before it works on it"
+      },
+      {
+        "name": "captures_made",
+        "type": "integer",
+        "meaning": "Fetches it has made"
+      }
+    ]
+  },
+  {
+    "name": "members",
+    "summary": "One row per member.",
+    "columns": [
+      {
+        "name": "member",
+        "type": "text",
+        "meaning": "The member id"
+      },
+      {
+        "name": "approved_at",
+        "type": "timestamp",
+        "meaning": "When an admin approved them"
+      },
+      {
+        "name": "role",
+        "type": "text",
+        "meaning": "member, admin or owner"
+      }
+    ]
+  },
+  {
+    "name": "crawl_requests",
+    "summary": "One row per crawl request. This is where the progress of a crawl is seen.",
+    "columns": [
+      {
+        "name": "crawl_request_id",
+        "type": "text",
+        "meaning": "The crawl request's id"
+      },
+      {
+        "name": "pattern",
+        "type": "text",
+        "meaning": "The address pattern asked for"
+      },
+      {
+        "name": "site",
+        "type": "text",
+        "meaning": "The site the pattern belongs to"
+      },
+      {
+        "name": "limit",
+        "type": "integer",
+        "meaning": "The most pages to capture, if one was set"
+      },
+      {
+        "name": "from_url",
+        "type": "text",
+        "meaning": "The starting page, if one was named"
+      },
+      {
+        "name": "requested_by",
+        "type": "text",
+        "meaning": "The id of the member who asked"
+      },
+      {
+        "name": "requested_at",
+        "type": "timestamp",
+        "meaning": "When"
+      },
+      {
+        "name": "crawl",
+        "type": "text",
+        "meaning": "The crawl that serves it"
+      },
+      {
+        "name": "state",
+        "type": "text",
+        "meaning": "waiting, crawling, paused or done"
+      },
+      {
+        "name": "captured",
+        "type": "integer",
+        "meaning": "Pages captured so far"
+      },
+      {
+        "name": "pending",
+        "type": "integer",
+        "meaning": "Pages found and not yet fetched"
+      }
+    ]
+  },
+  {
+    "name": "removals",
+    "summary": "One row per removal. A removal stays after the content is gone.",
+    "columns": [
+      {
+        "name": "removal_id",
+        "type": "text",
+        "meaning": "The removal's id"
+      },
+      {
+        "name": "target",
+        "type": "text",
+        "meaning": "What was removed: a capture id, an address or a host"
+      },
+      {
+        "name": "target_kind",
+        "type": "text",
+        "meaning": "capture, page or host"
+      },
+      {
+        "name": "note",
+        "type": "text",
+        "meaning": "The admin's note, up to 280 characters, if they wrote one"
+      },
+      {
+        "name": "removed_by",
+        "type": "text",
+        "meaning": "The member id of the admin who removed it"
+      },
+      {
+        "name": "removed_at",
+        "type": "timestamp",
+        "meaning": "When"
+      },
+      {
+        "name": "lifted_by",
+        "type": "text",
+        "meaning": "The member id of the admin who lifted it, if one did"
+      },
+      {
+        "name": "lifted_at",
+        "type": "timestamp",
+        "meaning": "When it was lifted"
+      }
+    ]
+  },
+  {
+    "name": "removed_captures",
+    "summary": "One row per removed capture and crawl request that asked for it. Nothing else of a removed capture is kept.",
+    "columns": [
+      {
+        "name": "removal_id",
+        "type": "text",
+        "meaning": "The removal that deleted it"
+      },
+      {
+        "name": "url",
+        "type": "text",
+        "meaning": "Its address"
+      },
+      {
+        "name": "peer",
+        "type": "text",
+        "meaning": "The peer that had fetched it"
+      },
+      {
+        "name": "observed_at",
+        "type": "timestamp",
+        "meaning": "When it had been fetched"
+      },
+      {
+        "name": "requested_by",
+        "type": "text",
+        "meaning": "A member whose crawl request it was fetched for"
+      }
+    ]
+  }
+]
