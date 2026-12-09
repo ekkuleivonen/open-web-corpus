@@ -26,7 +26,7 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 
 `documents`, `links`, `dom`, `json` and `csv` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
-A page behind a bot blocker is complete, and `captures.is_blocked` says it is not the real page (decision 53). Recognising one by fixed rules is open.
+A bot blocker's page is captured with the error `blocked`, so it is not complete (decision 53). Recognising one by fixed rules is open.
 
 **Helper functions are deferred.** Reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search will be useful, and none is in the first version. *(Decided)*
 

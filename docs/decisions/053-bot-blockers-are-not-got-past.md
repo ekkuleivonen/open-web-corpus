@@ -10,4 +10,4 @@ summary: "OWC fetches over plain HTTP, and later in a browser, and nothing more.
 
 A peer fetches a page over plain HTTP, and later, where its network turns the capability on, in a browser. It does nothing more to get a page: it never solves a "prove you are human" check, and never hides what it is (decision 32).
 
-A page behind a bot blocker is captured as it came back, and `captures.is_blocked` marks it, so a query can leave it out. How such a response is recognised by fixed rules is an open question; until it is settled, the column is always false.
+A page behind a bot blocker is captured as it came back, with the error `blocked`, so it is not complete and `pages` never points to it. How such a response is recognised by fixed rules is an open question.

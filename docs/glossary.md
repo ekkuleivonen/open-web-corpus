@@ -42,9 +42,8 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 
 ## Bot blocker
 
-What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, and `captures.is_blocked` marks it.
+What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, with the error `blocked`.
 
-- **It is not** an error. The fetch worked and the capture can be complete; what came back is just not the page.
 - **Use instead of:** bot wall, challenge page, captcha page, anti-bot.
 
 ## Bookkeeper
@@ -72,7 +71,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
 
-- **It is not** a promise that the server sent the real page. A bot blocker's page that came back whole is complete, and `is_blocked` tells the two apart.
+- **It is not** a promise that the server sent the real page. A bot blocker's page is not complete: it carries the error `blocked`. Recognising one by fixed rules is an open question, and until then such a page counts as complete.
 - **Use instead of:** successful, ok, valid.
 
 ## Contribution
