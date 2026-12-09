@@ -66,7 +66,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 - If the first holder asked is slow, your peer asks another holder of the same part and takes whichever answers first.
 - If no holder of some needed part can be reached, the query fails loudly, with a message naming what it could not reach. It never returns partial rows as if they were complete, and it does not wait. *(Decided)*
 
-**Speed.** Expect seconds to minutes. A query that names sites is the fastest. A query that names no site reaches every holder in the network, is the slowest, and fails if any one part cannot be reached, so on a large network it is expected to be rare. A new capture can be queried once its segment is sealed and placed. How long that takes, and whether it is bearable, is something the first networks will teach us. *(Decided)*
+**Speed.** Expect seconds to minutes. A query that names sites is the fastest. A query that names no site reaches every holder in the network, is the slowest, and fails if any one part cannot be reached, so on a large network it is expected to be rare. A new capture can be queried once its segment is sealed and placed, and not before, on any peer: the one that fetched it reads no rows from its open file (decision 33). How long that takes, and whether it is bearable, is something the first networks will teach us. *(Decided)*
 
 ## Weaknesses accepted on purpose
 

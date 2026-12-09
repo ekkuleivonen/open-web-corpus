@@ -248,7 +248,7 @@ A signed statement other than a capture: a crawl request, a removal, a change to
 
 ## Open file
 
-The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there. Queries can read it at once.
+The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there. Queries do not read it: a capture can be queried once its open file is sealed.
 
 - **It is not** a segment: it grows, and a segment never changes.
 - **Use instead of:** log, journal, write-ahead log, buffer.
