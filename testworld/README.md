@@ -42,7 +42,9 @@ make world-test TEST=crawl_behind_a_router KEEP=1
 | Setting | What it does | Default |
 |---|---|---|
 | `WORLD=name` | Which world a command acts on. Several can be up at once | `default` |
-| `PEERS=2` | With `world-up`: how many peers the world has, all behind the one router | 1 |
+| `PEERS=2` | With `world-up`: how many peers the world has behind the home router (`laptop-1`, ...) | 1 |
+| `OPEN_PEERS=1` | With `world-up`: how many peers sit directly on the fake internet (`open-1`, ...) | 0 |
+| `ROUTER=upnp` | With `world-up`: router mode: `closed`, `upnp`, `cgnat`, or `upnp_blocked` | `closed` |
 | `PEER=laptop-2` | With `world-owc` and `world-logs`: which peer | `laptop-1`, and every peer for `world-logs` |
 | `ARGS="…"` | With `world-owc`: what to hand to `owc`. It is split the way a shell splits it, so a `*` inside quotes reaches `owc` untouched | |
 | `TEST=text` | With `world-test`: run only the tests with this text in their name | every test |
@@ -63,10 +65,18 @@ Good to know:
 |---|---|
 | The fake internet | `30.77.0.0/24`. The real program counts these addresses as public |
 | The home network | `192.168.1.0/24` |
+| Carrier NAT network (`ROUTER=cgnat`) | `100.64.0.0/24`, between `router-1` and `carrier-1` |
 | Every test name from the test server's `GET /hosts` | In each peer's hosts file, leading to the test server |
 | `home-router.test` | In each peer's hosts file, leading to the peer's own router |
-| A canary beside each peer | On that peer's own `127.0.0.1` and `[::1]`, port 8082 |
-| A canary on the router | On the router's home address, port 80 |
+| A canary beside each peer | On that peer's own `127.0.0.1` and `[::1]`, TCP and UDP port 8082 |
+| A canary on each router | On the router's inside address, TCP and UDP port 80 |
+
+Router modes:
+
+- **`closed`** drops all unsolicited inbound traffic and runs no UPnP service.
+- **`upnp`** runs `miniupnpd` over nftables so a peer behind `router-1` can ask the router to forward a UDP port and remove it on shutdown.
+- **`cgnat`** puts `router-1` (with UPnP enabled) behind `carrier-1` on `100.64.x.0/24`, so the home router's outside address is a carrier NAT address.
+- **`upnp_blocked`** runs `miniupnpd` on `router-1` so local port mapping succeeds, while the router firewall still drops unsolicited inbound traffic on that mapped port.
 
 A canary is a listener that the program must never reach. Each one prints a line for every visit, and `canary_visits()` reads them.
 
@@ -101,13 +111,16 @@ What a test can use:
 | On `self.world` | What it gives |
 |---|---|
 | `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed. The test fails if `owc` ends with an error |
+| `start_peer(peer, *extra_args)` | Starts `owc peer run` with extra flags on a peer (when `World(..., auto_start=False)`) and waits until `owc status` answers |
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
 | `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
 | `requests()` | The test server's request log, one entry per request |
 | `hosts()` | The test server's `GET /hosts`: its names, and the private addresses it knows |
 | `canary_visits()` | The visits each canary logged, by peer and router |
 | `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |
-| `router_address`, `router_outside`, `server_address` | The addresses of this world |
+| `send_udp_without_owc(peer, address, port)` | Sends a raw UDP packet from that peer with no rules at all, to show that a UDP canary can be reached |
+| `router_mappings()` | Lists active UPnP DNAT rules on `router-1` |
+| `peer_address(peer)`, `router_address`, `router_outside`, `server_address` | The addresses of this world |
 
 What keeps a world test giving the same answer every time:
 
@@ -115,10 +128,11 @@ What keeps a world test giving the same answer every time:
 - **Nothing waits a fixed time.** A world counts as up when every container says it is ready.
 - **The test server's pages come from a seed,** and it knows what a crawl must capture. For a crawl with a limit it cannot say which pages, so such a test checks the count, and that every captured address is on the list.
 
-Every test must be able to catch a mistake that no faster test catches. The two here:
+Every test must be able to catch a mistake that no faster test catches. The tests here:
 
 - **`test_crawl_behind_a_router.py`** catches a program whose own name lookup or own connection only works with the stand-ins the Rust tests hand it.
 - **`test_refuses_private_addresses.py`** catches a program that reaches its own machine or its own router. It first shows that every canary can be reached, so it cannot pass because a canary was down.
+- **`test_open_peer.py`** exercises the shipped `owc` peer against real routers: opening a UPnP port, verifying reachability, accepting a second inbound peer, and removing the mapping on `owc peer stop`; catching CGNAT early with the carrier NAT status and hint; catching a working UPnP mapping whose inbound traffic is blocked; and refusing private UDP seed addresses with zero UDP canary hits.
 
 ## When a test fails
 
@@ -147,6 +161,5 @@ On a Mac, and anywhere with `BUILD=container`, the build is kept between runs in
 ## Not here yet
 
 - Commands that break things: a peer that sleeps, a cut link, a slow link, a deleted peer. Each comes with the networking part it tests.
-- Home routers of each kind, and a router that opens a port when a peer asks.
-- More than one home, and peers with no router.
+- IPv6 home routers and more than one home network.
 - Saved real responses, and names under `replay.test`.
