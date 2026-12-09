@@ -13,7 +13,7 @@ summary: "json has one row per value, as written, for every JSON document and fo
 - **A JSON document:** a capture whose format is `json`.
 - **A script in a page:** an HTML `<script>` element, in an HTML or XHTML document and not inside a `<template>`, whose whole text parses as JSON, with an object or an array at the top. Its whole text is its own `text` and `cdata` nodes joined with nothing between them. This is the proof [decision 29](029-text-and-format.md) uses for a whole document, and as there, what the script declares as its `type` is not looked at.
 
-Most JSON on the web sits inside pages: the facts a page states about itself, such as a product and its price, and the data a page's own JavaScript starts from. In the saved responses, 105 of 1,244 scripts are JSON by this proof.
+Most JSON on the web sits inside pages: the facts a page states about itself, such as a product and its price, and the data a page's own JavaScript starts from. In the saved responses, 105 of 1,236 scripts are JSON by this proof.
 
 **Which source a row came from** is in `node_index`: the `dom` node of the script, and empty for a JSON document. `value_index` counts through the whole capture, script after script, so a capture id and a `value_index` name one row.
 
