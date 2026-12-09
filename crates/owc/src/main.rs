@@ -381,6 +381,16 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
     if let Some(peers) = status.connected_peers {
         lines.push(format!("peers {peers}"));
     }
+    if let Some(open_lines) = status.open_lines.as_deref()
+        && !open_lines.is_empty()
+    {
+        lines.push(format!("open lines {}", open_lines.join(", ")));
+    }
+    if let Some(held) = status.held_lines
+        && held > 0
+    {
+        lines.push(format!("holding lines {held}"));
+    }
     if let Some(port) = status.mapped_port {
         lines.push(format!("mapped port {port}"));
     }
