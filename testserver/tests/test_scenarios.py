@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 import unittest
+import xml.etree.ElementTree as ElementTree
+from urllib.parse import urljoin, urlsplit
 
 from testserver import scenarios
 from testserver.tests.util import ROOT, Running, control, control_json, fetch, log_lines, server
@@ -94,7 +96,7 @@ class Core(unittest.TestCase):
         hosts = control_json("/hosts")
         self.assertEqual(hosts["ports"], {"main": server().port, "control": server().control, "canary": server().canary})
         names = {h["host"] for h in hosts["hosts"]}
-        self.assertTrue({"big.test", "docs.big.test", "small.co.uk", "trap.test", "formats.test", "status.test",
+        self.assertTrue({"big.test", "docs.big.test", "small.co.uk", "trap.test", "formats.test", "feeds.test", "status.test",
                          "slow.test", "size.test", "load.rate.test", "strict.rate.test", "replay.test"} <= names)
         self.assertEqual(hosts["host_suffixes"], [{"suffix": ".replay.test", "scenario": "replay"}])
 
@@ -128,6 +130,34 @@ class Formats(unittest.TestCase):
         self.assertTrue(reply.body.startswith(b"%PDF-1.4"))
         self.assertIn(b"/FlateDecode", reply.body)
         self.assertTrue(any(byte < 0x09 for byte in reply.body))
+
+
+class Feeds(unittest.TestCase):
+    def named_in(self, target: str, body: bytes):
+        base = f"http://feeds.test:{server().port}{target}"
+        for element in ElementTree.fromstring(body).iter():
+            name = element.tag.rsplit("}", 1)[-1]
+            written = element.get("href") if name == "link" and element.get("href") else element.text
+            if name in ("loc", "link") and written:
+                yield urljoin(base, written.strip())
+
+    def test_every_page_off_the_front_page_is_named_only_by_a_sitemap_or_a_feed(self):
+        front = fetch("feeds.test", "/").body.decode()
+        named = set()
+        for target, (_, content_type) in scenarios.FEEDS.items():
+            reply = fetch(f"feeds.test:{server().port}", target)
+            self.assertEqual(reply.status, 200, target)
+            self.assertEqual(reply.header("content-type"), content_type, target)
+            for address in self.named_in(target, reply.body):
+                self.assertTrue(address.startswith(f"http://feeds.test:{server().port}/"), address)
+                path = urlsplit(address).path
+                self.assertEqual(fetch("feeds.test", path).status, 200, address)
+                named.add(path)
+        pages = {f"/from/{page}" for page in scenarios.FEED_PAGES}
+        self.assertEqual(named, pages | {"/", "/sitemap.xml", "/plain-sitemap.xml", "/atom.xml", "/rss2.xml"})
+        for path in pages:
+            self.assertNotIn(path, front)
+        self.assertEqual(fetch("feeds.test", "/from/atom/2").status, 404)
 
 
 class Status(unittest.TestCase):

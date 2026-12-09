@@ -78,6 +78,38 @@ async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
 }
 
 #[tokio::test]
+async fn the_links_in_sitemaps_and_feeds_are_followed() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    let report = server
+        .crawl(&mut peer, "feeds.test/*", None, CEILING)
+        .await
+        .unwrap();
+    assert_eq!(report.ending, Ending::Finished);
+    let expected: BTreeSet<String> = [
+        "/",
+        "/sitemap-index.xml",
+        "/sitemap.xml",
+        "/plain-sitemap.xml",
+        "/atom.xml",
+        "/rss2.xml",
+        "/rss1.rdf",
+        "/from/sitemap/1",
+        "/from/sitemap/2",
+        "/from/plain-sitemap/1",
+        "/from/atom/1",
+        "/from/rss2/1",
+        "/from/rss1/1",
+    ]
+    .iter()
+    .map(|path| server.url(&format!("feeds.test{path}")).to_string())
+    .collect();
+    let captures = peer.stored("feeds.test");
+    assert_eq!(complete(&captures), expected);
+    assert_eq!(captures.len(), expected.len());
+}
+
+#[tokio::test]
 async fn a_start_outside_the_pattern_is_read_for_links_and_not_kept() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();

@@ -43,6 +43,7 @@ In this file a megabyte is 1,048,576 bytes.
 | `small.co.uk`, `news.small.co.uk` | A site of 120 pages under a two-part suffix, for quick tests |
 | `trap.test` | A calendar that never ends |
 | `formats.test` | One small file per format, and three mislabelled ones |
+| `feeds.test` | Sitemaps and feeds, and pages that only they link to |
 | `status.test` | Status codes, redirects, and links and redirects to private addresses |
 | `slow.test` | Slow and failing responses |
 | `size.test` | Large bodies and compression |
@@ -106,6 +107,22 @@ A limit on pages is not part of this list. Which pages a capped crawl captures d
 | `/mislabelled/csv-as-text.csv` | The CSV file, sent as `text/plain; charset=utf-8` from an address that ends in `.csv` |
 
 Generated hosts send the right headers. Apart from the last three rows, wrong headers come from the real responses under `replay.test`.
+
+### `feeds.test`
+
+The front page links to the sitemap index and the three feeds. Each page under `/from/` is named only by a sitemap or a feed, so a crawl finds it only if it reads them. A crawl of `feeds.test/*` captures all thirteen addresses below.
+
+| Path | Sent as | What it names |
+|---|---|---|
+| `/sitemap-index.xml` | `application/xml` | A sitemap index of the two sitemaps |
+| `/sitemap.xml` | `application/xml` | A sitemap in the sitemap namespace: `/from/sitemap/1`, and `/from/sitemap/2` with whitespace around it |
+| `/plain-sitemap.xml` | `text/xml; charset=utf-8` | A sitemap with no namespace, its one address in CDATA: `/from/plain-sitemap/1` |
+| `/atom.xml` | `application/atom+xml` | An Atom feed: itself, the front page, and `/from/atom/1` written relative to the feed |
+| `/rss2.xml` | `application/rss+xml` | An RSS 2.0 feed: the front page, itself in an Atom `<link>`, and `/from/rss2/1` |
+| `/rss1.rdf` | `application/rdf+xml` | An RSS 1.0 feed: the front page and `/from/rss1/1` |
+| `/from/sitemap/1`, `/from/sitemap/2`, `/from/plain-sitemap/1`, `/from/atom/1`, `/from/rss2/1`, `/from/rss1/1` | `text/html; charset=utf-8` | The front page |
+
+Addresses written in full carry the port the request came in on.
 
 ### `status.test`
 
@@ -224,12 +241,12 @@ Requests to the control port are not logged.
 | `core.py` | Reading requests and writing responses by hand, and the request log. There is no web framework on purpose: a framework repairs wrong lengths, cut-off bodies and bad compression, and those are what this server has to send |
 | `app.py` | The listeners, which host gets which scenario, and the control port |
 | `gen.py` | The generated sites, the pattern rules, the expected list, and the calendar |
-| `scenarios.py` | Formats, status codes, slow and failing, size, rates, private addresses |
+| `scenarios.py` | Formats, sitemaps and feeds, status codes, slow and failing, size, rates, private addresses |
 | `replay.py` | Loading a batch and replaying it |
 | `fixtures/` | The small format files |
 | `tests/` | One test for each thing the server is meant to do |
 
 ## Not here yet
 
-- With the parser: sitemaps and feeds, more character sets, `<base href>`.
+- With the parser: more character sets, `<base href>`.
 - Later: TLS and broken certificates, pages that change between crawls, JavaScript and CSS files, and routes that need a browser.

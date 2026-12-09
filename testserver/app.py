@@ -98,6 +98,7 @@ class App:
                 hosts[host] = (site.name, self._site(site))
         hosts["trap.test"] = ("trap", self._trap)
         hosts["formats.test"] = ("formats", scenarios.formats)
+        hosts["feeds.test"] = ("feeds", scenarios.feeds)
         hosts["status.test"] = ("status", scenarios.make_status(self))
         hosts["slow.test"] = ("slow", scenarios.slow)
         hosts["size.test"] = ("size", scenarios.size)
