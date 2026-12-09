@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use encoding_rs::Encoding;
 use owc_fetcher::text::{Format, format, is_text};
+use owc_parse::characters;
 use serde_json::Value;
 
 const BINARY_FORMATS: [&str; 5] = ["pdf", "jpeg", "zip", "ico", "png"];
@@ -28,6 +30,8 @@ struct Saved {
     id: String,
     actual: Option<String>,
     declared: Option<String>,
+    content_type: Option<String>,
+    charset: Option<String>,
     tags: Vec<String>,
     body: Vec<u8>,
 }
@@ -49,6 +53,18 @@ fn read_saved_responses() -> Vec<Saved> {
                 id: text("id").unwrap(),
                 actual: text("actual_format"),
                 declared: text("declared_media_type"),
+                content_type: entry["response_headers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|header| {
+                        header[0]
+                            .as_str()
+                            .unwrap()
+                            .eq_ignore_ascii_case("content-type")
+                    })
+                    .map(|header| header[1].as_str().unwrap().to_owned()),
+                charset: text("charset_actual"),
                 tags: entry["tags"]
                     .as_array()
                     .unwrap()
@@ -132,4 +148,29 @@ fn every_saved_text_response_gets_the_format_decision_29_gives_it() {
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn every_saved_text_response_comes_out_in_the_characters_its_bytes_are_in() {
+    let mut compared = 0;
+    let wrong: Vec<&str> = saved_responses()
+        .iter()
+        .filter(|response| is_text(&response.body))
+        .filter_map(|response| {
+            let charset = response.charset.as_deref()?;
+            compared += 1;
+            let bytes = response
+                .body
+                .strip_prefix(b"\xEF\xBB\xBF")
+                .unwrap_or(&response.body);
+            let (expected, _) = Encoding::for_label(charset.as_bytes())
+                .unwrap()
+                .decode_without_bom_handling(bytes);
+            let format = format(&response.body, response.declared.as_deref());
+            let got = characters(&response.body, format, response.content_type.as_deref());
+            (got.text != expected).then_some(response.id.as_str())
+        })
+        .collect();
+    assert!(compared > 200, "{compared}");
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

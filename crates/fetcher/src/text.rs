@@ -1,27 +1,6 @@
 use serde::de::IgnoredAny;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Html,
-    Xml,
-    Json,
-    Csv,
-    Tsv,
-    Unparsed,
-}
-
-impl Format {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Format::Html => "html",
-            Format::Xml => "xml",
-            Format::Json => "json",
-            Format::Csv => "csv",
-            Format::Tsv => "tsv",
-            Format::Unparsed => "unparsed",
-        }
-    }
-}
+pub use owc_parse::Format;
 
 pub fn is_text(document: &[u8]) -> bool {
     !document.iter().any(|&byte| is_binary_data_byte(byte))
