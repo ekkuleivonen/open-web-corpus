@@ -46,7 +46,6 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 - Count, sum, find the smallest and largest, and group, sending one row per group instead of the rows behind it.
 - Keep only their own top rows when the query asks for the top N, and sort what they send, so your peer only merges sorted piles.
 - Work on a page's whole history, such as its latest version or what changed since the crawl before, because a page's captures all sit in one part.
-- For a query that combines two tables, receive a compact list of the keys that can match from your peer first, and send back only rows that match.
 - Send results packed column by column and compressed.
 
 **Who sees a query.** A query is signed with the member key, and goes straight to the bookkeepers and the holders it needs. Each of them sees the part it answers, the member id, and the network address of the peer that asked. Queries are in no table, so nobody else sees them. *(Decided: see decision 37.)*
@@ -55,7 +54,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 
 **Finding the holders.** Any one of a site's three bookkeepers answers, active or not, because all three keep the same list (decision 26). Your peer remembers the answer and goes straight to the holders next time, and asks a bookkeeper again only when a remembered holder does not answer. So a query needs a bookkeeper only the first time it touches a site. What must never be out of date is the list of a site's parts: a part your peer does not know of would be left out without a word. How that is ruled out is open. *(Decided: any of the three, and remembering. Open: the list of parts.)*
 
-**When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. Lists of keys sent to holders for a join count toward the limit. *(Decided)*
+**When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. *(Decided)*
 
 **Exact answers only.** Counting distinct values is exact, by merging the values each holder sends. When there are too many distinct values for that, the query reaches its limit and says so. Approximate functions are not offered until a real need appears. *(Decided)*
 

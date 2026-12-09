@@ -42,7 +42,7 @@ The [mock session](docs/mock-session.md) walks through joining, querying, reques
 - **Other members' computers see yours.** They exchange data with it directly, so they see its address too. The crawls you ask for are public under an id of your own, and your computers show that id.
 - **A network's data is shared.** Everything it captures is open to all its members.
 - **It reads the public web.** If a person can see a page without logging in or paying, code may fetch it. The first network will not follow robots.txt.
-- **Text first.** HTML, CSV, JSON and the like. Pages that need a browser, and pages behind bot blockers, come later.
+- **Text first.** HTML, CSV, JSON and the like. Pages that need a browser come later. Pages behind bot blockers are not got past.
 - **Admins remove content.** Only a network's admins can, and every removal is public under the admin's id.
 
 The [overview](docs/overview.md) is frank about the hard parts, including what we have chosen not to solve yet.
@@ -60,7 +60,7 @@ The [overview](docs/overview.md) is frank about the hard parts, including what w
 
 ## Roadmap
 
-The plan is a series of stages, each ending in a test that has to pass before the next begins: one peer that crawls a site, then tables and SQL, then several peers in one lab, then the first outside members, invited a few at a time, then pages that need a browser, then scale. The stages, their tests and the work in each are tracked as [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues.
+The plan is a series of stages, each ending in a test that has to pass before the next begins: one peer that crawls a site, then tables and SQL, then several peers in one lab, then the first outside members, invited a few at a time, then pages that need a browser. After that, work is chosen by measurement. The stages, their tests and the work in each are tracked as [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues.
 
 ## Contributing
 

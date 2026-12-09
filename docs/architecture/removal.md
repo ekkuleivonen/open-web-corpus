@@ -13,7 +13,7 @@ Only a network's admins remove content. This is the only way content leaves a co
 - **How it travels.** The admin's peer sends the removal to the bookkeepers of the site. The active bookkeeper tells the peers holding the content to delete it, and publishes the removal to the reliable peers. It does this only while it has a quorum. *(Proposed)*
 - **What a member can do.** Nothing in the program. A member who finds something that should go reaches an admin outside it. A member who wants a say works toward becoming an admin (see [admin](admin.md)).
 
-When content is removed, every peer that holds it deletes the captures, their text and their rows. Text that a remaining unchanged capture still points to is kept until none does. A peer that was away checks for removals before it serves anything. *(Decided)*
+When content is removed, every peer that holds it deletes the captures, their text and their rows. A peer that was away checks for removals before it serves anything. *(Decided)*
 
 - **The removal is the trace.** It stays after the content is gone, and records what was removed, which admin removed it, their note, and for each removed capture who requested it, which peer fetched it and when. Removals are a table, so anyone can inspect any of them. *(Decided: see decision 16.)*
 - **Removals are the blacklist.** A removed page or host is never fetched again, and is skipped inside any later crawl of its site. Removing a single capture does not blacklist its page. *(Decided: the blacklist. Proposed: what each kind of removal covers.)*

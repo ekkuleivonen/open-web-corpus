@@ -49,7 +49,7 @@ A reliable peer doing a chore for one site: keeping its to-do list, handing out 
 
 ## Capability
 
-Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
+Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, and rendering pages in a browser.
 
 - **It is not** a choice a peer makes. A member does every kind of work its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one. Which sites a peer works on is a different thing: its site minimums.
 - **Use instead of:** feature, option, mode.

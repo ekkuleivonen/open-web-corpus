@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, which sites a peer works on, bookkeepers, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48]
+decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48, 53]
 ---
 
 # Crawling
@@ -40,7 +40,7 @@ From there the crawl follows only links that match the pattern and captures each
 
 The address as it was linked is kept beside the normal form, so a wrong rule shows in the data. A site that adds other session ids to every link makes new addresses without end, and the page cap ends that crawl.
 
-**Many sites at once.** Crawls of different sites run in parallel. How much capacity each gets depends on how many members requested it and on the rate limits, since a site can never be crawled faster than its limit however much capacity is free. *(Decided)*
+**Many sites at once.** Crawls of different sites run in parallel. Each is crawled as fast as its rate limit and the free capacity allow. *(Decided)*
 
 **Which sites a peer works on.** Any member can ask for a crawl of any site, and it is scheduled at once. No list says which sites may be crawled. What differs is which peers do the work. *(Decided: see decision 41.)*
 
@@ -110,7 +110,9 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **What a network decides.** Whether robots.txt is honoured. The main network will not honour it: the public web is whatever a person can see without logging in or paying, and what a person may open in a browser, their code may open too. *(Decided)*
 
-**Later capabilities.** Rendering pages in a browser, and getting past bot blockers, become capabilities in the network record (stage SX). When a network turns one on, it is on for the whole network. A peer says whether it has a browser it can use, as it says how much memory it has, and work that needs one goes to the peers that have one (decision 40). Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text. What a rate limit counts for a rendered page, which loads many files, is open.
+**Later capability.** Rendering pages in a browser becomes a capability in the network record (stage SX). When a network turns it on, it is on for the whole network. A peer says whether it has a browser it can use, as it says how much memory it has, and work that needs one goes to the peers that have one (decision 40). Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text. What a rate limit counts for a rendered page, which loads many files, is open.
+
+**Bot blockers are not got past.** OWC fetches over plain HTTP, and later in a browser, and nothing more. A page behind a bot blocker or a "prove you are human" check is captured as it came back, and marked so. How such a response is recognised is open. *(Decided: see decision 53.)*
 
 **No budget for crawl requests, for now.** Any member may request as much as the network can carry. If someone abuses that, the remedy is a budget that grows with what a member's peers have contributed (see the weaknesses below). Every crawl request names the member who asked, every capture names the peer that fetched it, and every peer names its member, so both numbers are there to compare. *(Decided: no budget for now.)*
 
