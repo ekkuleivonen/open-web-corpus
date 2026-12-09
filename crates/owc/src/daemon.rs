@@ -11,6 +11,7 @@ use owc_control::{
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
+use owc_net::{Multiaddr, NetConfig, NetStatus};
 use owc_store::Store;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -21,6 +22,41 @@ use crate::format::{capture_event, hex, parse_crawl_request};
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug)]
+pub struct NetOptions {
+    pub listen: Vec<Multiaddr>,
+    pub seeds: Vec<Multiaddr>,
+    pub enable_igd: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DaemonOptions {
+    pub progress_capacity: usize,
+    pub write_timeout: Duration,
+    pub net: Option<NetOptions>,
+}
+
+impl Default for DaemonOptions {
+    fn default() -> DaemonOptions {
+        DaemonOptions {
+            progress_capacity: DEFAULT_PROGRESS_CAPACITY,
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
+            net: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ConnectionContext {
+    peer_id: Arc<String>,
+    active_crawls: Arc<AtomicU32>,
+    net_status: Option<watch::Receiver<NetStatus>>,
+    progress_capacity: usize,
+    write_timeout: Duration,
+    stop_tx: mpsc::UnboundedSender<UnixStream>,
+    crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
+}
 
 struct CrawlSubmission {
     request: CrawlRequest,
@@ -54,21 +90,13 @@ where
     C: AddressCheck + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
-    serve_with(
-        data,
-        fetcher,
-        DEFAULT_PROGRESS_CAPACITY,
-        DEFAULT_WRITE_TIMEOUT,
-        shutdown,
-    )
-    .await
+    serve_with_options(data, fetcher, DaemonOptions::default(), shutdown).await
 }
 
-pub async fn serve_with<L, C, F>(
+pub async fn serve_with_options<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
-    progress_capacity: usize,
-    write_timeout: Duration,
+    options: DaemonOptions,
     shutdown: F,
 ) -> Result<(), String>
 where
@@ -76,10 +104,35 @@ where
     C: AddressCheck + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
+    let DaemonOptions {
+        progress_capacity,
+        write_timeout,
+        net,
+    } = options;
     let store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
-    let listener =
-        ControlListener::bind(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    let net_handle = match net {
+        Some(settings) => {
+            let mut config = NetConfig::new(store.peer_secret());
+            if !settings.listen.is_empty() {
+                config.listen = settings.listen;
+            }
+            config.seeds = settings.seeds;
+            config.enable_igd = settings.enable_igd;
+            Some(owc_net::start(config).await?)
+        }
+        None => None,
+    };
+    let net_status = net_handle.as_ref().map(|handle| handle.subscribe());
+    let listener = match ControlListener::bind(&data) {
+        Ok(listener) => listener,
+        Err(error) => {
+            if let Some(handle) = net_handle {
+                let _ = handle.shutdown().await;
+            }
+            return Err(format!("{}: {error}", data.display()));
+        }
+    };
     let crawl_store = Arc::new(CrawlStore::new(store));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
@@ -94,6 +147,16 @@ where
     let mut conn_tasks = JoinSet::new();
     let mut stop_waiters = Vec::new();
     let mut fatal_error = None;
+
+    let conn_ctx = ConnectionContext {
+        peer_id: Arc::clone(&peer_id),
+        active_crawls: Arc::clone(&active_crawls),
+        net_status,
+        progress_capacity,
+        write_timeout,
+        stop_tx: stop_tx.clone(),
+        crawl_req_tx: crawl_req_tx.clone(),
+    };
 
     tokio::pin!(shutdown);
 
@@ -135,21 +198,9 @@ where
             accepted = listener.accept() => {
                 match accepted {
                     Ok(stream) => {
-                        let peer_id = Arc::clone(&peer_id);
-                        let active_crawls = Arc::clone(&active_crawls);
-                        let stop_tx = stop_tx.clone();
-                        let crawl_req_tx = crawl_req_tx.clone();
+                        let ctx = conn_ctx.clone();
                         conn_tasks.spawn(async move {
-                            handle_connection(
-                                stream,
-                                peer_id,
-                                active_crawls,
-                                progress_capacity,
-                                write_timeout,
-                                stop_tx,
-                                crawl_req_tx,
-                            )
-                            .await;
+                            handle_connection(stream, ctx).await;
                         });
                     }
                     Err(error) => {
@@ -183,6 +234,12 @@ where
     })
     .await;
     conn_tasks.abort_all();
+
+    if let Some(handle) = net_handle
+        && let Err(error) = handle.shutdown().await
+    {
+        eprintln!("owc: {error}");
+    }
 
     let remove_result = listener.remove();
     drop(crawl_store);
@@ -290,15 +347,16 @@ async fn wait_dropped(rx: &mut watch::Receiver<bool>) -> bool {
     rx.wait_for(|dropped| *dropped).await.is_ok()
 }
 
-async fn handle_connection(
-    mut stream: UnixStream,
-    peer_id: Arc<String>,
-    active_crawls: Arc<AtomicU32>,
-    progress_capacity: usize,
-    write_timeout: Duration,
-    stop_tx: mpsc::UnboundedSender<UnixStream>,
-    crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
-) {
+async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
+    let ConnectionContext {
+        peer_id,
+        active_crawls,
+        net_status,
+        progress_capacity,
+        write_timeout,
+        stop_tx,
+        crawl_req_tx,
+    } = ctx;
     let request: Request = match timeout(write_timeout, read_frame(&mut stream)).await {
         Ok(Ok(Some(request))) => request,
         Ok(Ok(None)) | Err(_) => return,
@@ -331,11 +389,18 @@ async fn handle_connection(
 
     match request.command {
         COMMAND_STATUS => {
+            let net = net_status.as_ref().map(|rx| rx.borrow().clone());
             let info = StatusInfo {
                 peer_id: (*peer_id).clone(),
                 protocol_version: PROTOCOL_VERSION,
                 active_crawls: active_crawls.load(Ordering::Relaxed),
                 pid: Some(std::process::id()),
+                reach: net.as_ref().map(|status| status.reach.as_str().to_owned()),
+                listen_addresses: net.as_ref().map(|status| status.listen_addresses.clone()),
+                external_addresses: net.as_ref().map(|status| status.external_addresses.clone()),
+                mapped_port: net.as_ref().and_then(|status| status.mapped_port),
+                connected_peers: net.as_ref().map(|status| status.connected_peers),
+                port_map_status: net.as_ref().and_then(|status| status.port_map.status_tag()),
             };
             let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
         }

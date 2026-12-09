@@ -7,13 +7,14 @@ use std::process::{Command as ProcessCommand, ExitCode, Stdio};
 use std::time::Duration;
 
 use clap::{ArgGroup, Parser, Subcommand};
-use owc::daemon::serve;
+use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
 use owc::format::{
     check_legacy_layout, crawl_summary, list_networks, log_line, network_dir, parse_crawl_request,
     resolve_data_dir, resolve_network, selected_network, set_selected_network, start_command_hint,
 };
-use owc_control::{Client, ClientError, CrawlArgs, StatusInfo, prepare_run_dir};
+use owc_control::{Client, ClientError, CrawlArgs, PeerReach, StatusInfo, prepare_run_dir};
 use owc_fetcher::Fetcher;
+use owc_net::Multiaddr;
 use tokio::time::{Instant, sleep, timeout};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -121,9 +122,29 @@ enum Command {
 #[derive(Subcommand)]
 enum PeerCommand {
     /// Start this peer in the background and wait until it is ready.
-    Start,
+    Start {
+        /// QUIC multiaddr to listen on (repeatable).
+        #[arg(long)]
+        listen: Vec<String>,
+        /// Seed open peer QUIC multiaddr to connect to (repeatable).
+        #[arg(long)]
+        seed: Vec<String>,
+        /// Do not ask the router to open a port when connecting to seeds.
+        #[arg(long)]
+        no_port_map: bool,
+    },
     /// Run this peer in the foreground and listen on its control socket.
-    Run,
+    Run {
+        /// QUIC multiaddr to listen on (repeatable).
+        #[arg(long)]
+        listen: Vec<String>,
+        /// Seed open peer QUIC multiaddr to connect to (repeatable).
+        #[arg(long)]
+        seed: Vec<String>,
+        /// Do not ask the router to open a port when connecting to seeds.
+        #[arg(long)]
+        no_port_map: bool,
+    },
     /// Stop a running peer cleanly, keeping its membership and data.
     Stop {
         /// Target another of your peers in this network by its peer id.
@@ -332,7 +353,85 @@ async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
     Ok(Some(lines.join("\n")))
 }
 
-async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, String> {
+fn parse_multiaddrs(flag: &str, values: &[String]) -> Result<Vec<Multiaddr>, String> {
+    values
+        .iter()
+        .map(|value| {
+            value
+                .parse::<Multiaddr>()
+                .map_err(|error| format!("invalid {flag} address {value}: {error}"))
+        })
+        .collect()
+}
+
+fn format_status(network: &str, status: &StatusInfo) -> String {
+    let mut lines = vec![
+        format!("network {network}"),
+        format!("peer {}", status.peer_id),
+        "status running".to_owned(),
+    ];
+    if let Some(reach) = status.reach.as_deref() {
+        lines.push(format!("reach {reach}"));
+    }
+    if let Some(peers) = status.connected_peers {
+        lines.push(format!("peers {peers}"));
+    }
+    if let Some(port) = status.mapped_port {
+        lines.push(format!("mapped port {port}"));
+    }
+    if let Some(port_map) = status.port_map_status.as_deref() {
+        if let Some(ip) = port_map.strip_prefix("cgnat:") {
+            lines.push(format!("router carrier NAT ({ip})"));
+        } else if let Some(reason) = port_map.strip_prefix("renewal_failed:") {
+            lines.push(format!("router port renewal failed ({reason})"));
+        }
+    }
+    if let Some(external) = status.external_addresses.as_deref()
+        && !external.is_empty()
+    {
+        lines.push(format!("external {}", external.join(", ")));
+    }
+    if let Some(listen) = status.listen_addresses.as_deref()
+        && !listen.is_empty()
+    {
+        lines.push(format!("listen {}", listen.join(", ")));
+    }
+    if status.peer_reach() == Some(PeerReach::Closed) {
+        let hint = match status.port_map_status.as_deref() {
+            Some(port_map) if port_map.starts_with("cgnat:") => {
+                let ip = &port_map["cgnat:".len()..];
+                format!(
+                    "hint your router's outside address ({ip}) is behind carrier NAT (CGNAT); forwarding ports on your router will not open this peer, so use IPv6 or ask your ISP for a public address"
+                )
+            }
+            Some("mapped") => {
+                "hint your router opened a UDP port, but incoming traffic did not reach this peer; check upstream firewalls or carrier NAT, or use IPv6"
+                    .to_owned()
+            }
+            Some(port_map) if port_map.starts_with("renewal_failed:") => {
+                "hint renewing the router port failed; check UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
+                    .to_owned()
+            }
+            _ => {
+                "hint enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
+                    .to_owned()
+            }
+        };
+        lines.push(hint);
+    }
+    lines.push(format!("active crawls {}", status.active_crawls));
+    lines.join("\n")
+}
+
+async fn run_peer_start(
+    data: &Path,
+    network: &str,
+    listen: &[String],
+    seed: &[String],
+    no_port_map: bool,
+) -> Result<Option<String>, String> {
+    parse_multiaddrs("--listen", listen)?;
+    parse_multiaddrs("--seed", seed)?;
     let peer_dir = network_dir(data, network);
     match probe_status(&peer_dir, PROBE_TIMEOUT).await {
         Ok(_) => return Err(format!("peer for {network} is already running")),
@@ -358,12 +457,23 @@ async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, St
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
     let exe =
         std::env::current_exe().map_err(|error| format!("finding owc executable: {error}"))?;
-    let mut child = ProcessCommand::new(exe)
+    let mut command = ProcessCommand::new(exe);
+    command
         .arg("--data")
         .arg(data)
         .arg("--network")
         .arg(network)
-        .args(["peer", "run"])
+        .args(["peer", "run"]);
+    for addr in listen {
+        command.arg("--listen").arg(addr);
+    }
+    for addr in seed {
+        command.arg("--seed").arg(addr);
+    }
+    if no_port_map {
+        command.arg("--no-port-map");
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_stdout))
         .stderr(Stdio::from(log_stderr))
@@ -434,10 +544,7 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             .map_err(|error| {
                 format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
             })?;
-            Ok(Some(format!(
-                "network {network}\npeer {}\nstatus running\nactive crawls {}",
-                status.peer_id, status.active_crawls
-            )))
+            Ok(Some(format_status(&network, &status)))
         }
         Command::Sql { .. } => not_built("owc sql"),
         Command::Crawl {
@@ -474,15 +581,31 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
         Command::Stats { .. } => not_built("owc stats"),
         Command::Remove { .. } => not_built("owc remove"),
         Command::Peer { command } => match command {
-            PeerCommand::Start => {
+            PeerCommand::Start {
+                listen,
+                seed,
+                no_port_map,
+            } => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
-                run_peer_start(&data, &network).await
+                run_peer_start(&data, &network, &listen, &seed, no_port_map).await
             }
-            PeerCommand::Run => {
+            PeerCommand::Run {
+                listen,
+                seed,
+                no_port_map,
+            } => {
                 ignore_hangup();
+                let options = DaemonOptions {
+                    net: Some(NetOptions {
+                        listen: parse_multiaddrs("--listen", &listen)?,
+                        seeds: parse_multiaddrs("--seed", &seed)?,
+                        enable_igd: !no_port_map,
+                    }),
+                    ..DaemonOptions::default()
+                };
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 let peer_dir = network_dir(&data, &network);
-                serve(peer_dir, Fetcher::new(), shutdown_signal()).await?;
+                serve_with_options(peer_dir, Fetcher::new(), options, shutdown_signal()).await?;
                 Ok(None)
             }
             PeerCommand::Stop { peer } => {

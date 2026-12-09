@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{serve, serve_with};
+use owc::daemon::{DaemonOptions, serve, serve_with_options};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, read_frame,
     socket_path, write_frame,
@@ -532,9 +532,18 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve_with(data, fetcher, 1, Duration::from_millis(100), async {
-            let _ = shutdown_rx.await;
-        })
+        serve_with_options(
+            data,
+            fetcher,
+            DaemonOptions {
+                progress_capacity: 1,
+                write_timeout: Duration::from_millis(100),
+                net: None,
+            },
+            async {
+                let _ = shutdown_rx.await;
+            },
+        )
         .await
     });
     wait_ready(dir.path()).await;
@@ -597,4 +606,12 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
         .await
         .unwrap();
     daemon.await.unwrap().unwrap();
+}
+
+#[test]
+fn peer_key_matches_between_store_and_net() {
+    let dir = short_dir();
+    let store = Store::open(dir.path()).unwrap();
+    let keypair = owc_net::keypair_from_secret(store.peer_secret()).unwrap();
+    assert_eq!(owc_net::public_key_bytes(&keypair), Some(store.peer()));
 }

@@ -21,7 +21,11 @@ def the_world():
 
 
 def up():
-    world = World(peers=int(setting("PEERS", "1")))
+    world = World(
+        peers=int(setting("PEERS", "1")),
+        open_peers=int(setting("OPEN_PEERS", "0")),
+        router=setting("ROUTER", "closed"),
+    )
     world.up(setting("WORLD", "default"))
     print(world.status())
     print(f"\nTry: make world-owc{world.setting} ARGS=\"crawl 'http://big.test/*' --limit 5\"")

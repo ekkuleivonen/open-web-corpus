@@ -25,9 +25,19 @@ class OverIPv6(http.server.ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
+def serve_udp(address, port):
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    sock.bind((address, port))
+    while True:
+        data, sender = sock.recvfrom(2048)
+        print("VISIT UDP", sender[0], sender[1], len(data), flush=True)
+
+
 def listen(address, port):
     kind = OverIPv6 if ":" in address else OverIPv4
     threading.Thread(target=kind((address, port), Canary).serve_forever, daemon=True).start()
+    threading.Thread(target=serve_udp, args=(address, port), daemon=True).start()
 
 
 port = int(sys.argv[1])
