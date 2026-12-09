@@ -1,37 +1,56 @@
 import { Copy, Download, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { openNewCrawl } from "@/app/session";
 import { type Column, DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
-import { setNewCrawlOpen } from "@/features/crawls/new-crawl-dialog";
 import type { QueryResult, Value } from "@/lib/control";
-import { toDelimited } from "@/lib/csv";
-import { copyText, saveTextFile, showContextMenu } from "@/lib/native";
+import { toCsv, toTsv, tsvRow } from "@/lib/csv";
+import { copyText, exportCsv, showContextMenu } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 
 type ResultRow = { index: number; values: Value[] };
 
+const COPIED_MS = 1500;
+
 export function ResultsTable({ result }: { result: QueryResult }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
-  const rows: ResultRow[] = result.rows.map((values, index) => ({ index, values }));
+  const [exportError, setExportError] = useState<string | null>(null);
+  const copiedTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+
+  const rows = useMemo<ResultRow[]>(() => result.rows.map((values, index) => ({ index, values })), [result]);
+  const columns = useMemo<Column<ResultRow>[]>(
+    () =>
+      result.columns.map((name, columnIndex) => ({
+        key: `${columnIndex}:${name}`,
+        header: name,
+        align: result.rows.some((row) => typeof row[columnIndex] === "number") ? "right" : undefined,
+        className: "font-mono max-w-[48ch]",
+        cell: (row) => <Cell value={row.values[columnIndex]} />,
+      })),
+    [result],
+  );
   const selectedRow = selected === null ? null : rows[selected];
-  const columns: Column<ResultRow>[] = result.columns.map((name, columnIndex) => ({
-    key: name,
-    header: name,
-    align: result.rows.some((row) => typeof row[columnIndex] === "number") ? "right" : undefined,
-    className: "font-mono max-w-[48ch]",
-    cell: (row) => <Cell value={row.values[columnIndex]} />,
-  }));
 
   function copyAll() {
-    copyText(toDelimited(result.columns, result.rows, "\t"));
+    copyText(toTsv(result.columns, result.rows));
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopied(false), COPIED_MS);
+  }
+
+  function exportAll() {
+    setExportError(null);
+    exportCsv("owc-query.csv", toCsv(result.columns, result.rows)).catch((error: unknown) =>
+      setExportError(error instanceof Error ? error.message : String(error)),
+    );
   }
 
   function openMenu(row: ResultRow) {
     void showContextMenu([
-      { label: "Copy row", action: () => copyText(toDelimited(result.columns, [row.values], "\t").split("\n")[1]) },
+      { label: "Copy row", action: () => copyText(tsvRow(row.values)) },
       { label: "Copy all rows", action: copyAll },
     ]);
   }
@@ -42,6 +61,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
         <span className="tabular-nums">
           {count(result.rows.length, "row")} in {(result.elapsedMs / 1000).toFixed(1)} s
         </span>
+        {exportError && <span className="ml-3 truncate text-destructive-foreground">{exportError}</span>}
         {result.rows.length > 0 && (
           <span className="ml-auto flex gap-1">
             <Button variant="ghost" size="xs" onClick={copyAll} title="Copy all rows, tab separated">
@@ -51,7 +71,8 @@ export function ResultsTable({ result }: { result: QueryResult }) {
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => void saveTextFile("owc-query.csv", toDelimited(result.columns, result.rows, ","))}
+              onClick={exportAll}
+              title="Save as a CSV file. Text that a spreadsheet would run as a formula starts with '"
             >
               <Download />
               Export CSV
@@ -85,7 +106,7 @@ function NoRows() {
       <p className="max-w-sm text-xs text-muted-foreground">
         Zero rows describes the corpus, not the web. If a site is missing or stale, ask the network to crawl it.
       </p>
-      <Button variant="outline" size="sm" onClick={() => setNewCrawlOpen(true)}>
+      <Button variant="outline" size="sm" onClick={openNewCrawl}>
         <Plus />
         Request a crawl
       </Button>
@@ -95,13 +116,13 @@ function NoRows() {
 
 function RowDetail({ columns, values, onClose }: { columns: string[]; values: Value[]; onClose: () => void }) {
   return (
-    <section className="relative max-h-[40%] shrink-0 overflow-auto border-t bg-panel px-4 py-3">
-      <Button variant="ghost" size="icon-xs" onClick={onClose} className="absolute top-2 right-2" title="Close">
+    <section aria-label="Selected row" className="relative max-h-[40%] shrink-0 overflow-auto border-t bg-panel px-4 py-3">
+      <Button variant="ghost" size="icon-xs" onClick={onClose} className="absolute top-2 right-2" aria-label="Close" title="Close">
         <X />
       </Button>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 pr-8 text-xs">
         {columns.map((column, index) => (
-          <div key={column} className="contents">
+          <div key={`${index}:${column}`} className="contents">
             <dt className="font-mono text-muted-foreground">{column}</dt>
             <dd className="min-w-0 font-mono [overflow-wrap:anywhere] whitespace-pre-wrap select-text">
               <Cell value={values[index]} />

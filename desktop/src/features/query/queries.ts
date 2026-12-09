@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { control } from "@/lib/control";
 
 export const queryKeys = {
@@ -7,8 +7,4 @@ export const queryKeys = {
 
 export function useTables() {
   return useQuery({ queryKey: queryKeys.tables, queryFn: control.tables, staleTime: Infinity });
-}
-
-export function useRunSql() {
-  return useMutation({ mutationFn: control.sql });
 }

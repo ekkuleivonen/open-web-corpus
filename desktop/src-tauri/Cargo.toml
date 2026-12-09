@@ -27,7 +27,7 @@ owc-control = { path = "../../crates/control" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-tokio = { version = "1.54.1", features = ["time", "fs"] }
+tokio = { version = "1.54.1", features = ["time", "fs", "sync"] }
 
 [profile.release]
 codegen-units = 1

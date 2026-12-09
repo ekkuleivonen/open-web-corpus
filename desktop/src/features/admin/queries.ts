@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { networkKeys } from "@/features/network/queries";
+import { membershipKey } from "@/app/membership";
 import { control } from "@/lib/control";
 
 export const adminKeys = {
@@ -9,8 +9,8 @@ export const adminKeys = {
   record: ["network-record"] as const,
 };
 
-export function useAccessRequests() {
-  return useQuery({ queryKey: adminKeys.accessRequests, queryFn: control.accessRequests });
+export function useAccessRequests({ enabled = true }: { enabled?: boolean } = {}) {
+  return useQuery({ queryKey: adminKeys.accessRequests, queryFn: control.accessRequests, enabled });
 }
 
 export function useApprove() {
@@ -60,7 +60,7 @@ export function useSetRole() {
     onSuccess: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: adminKeys.members }),
-        queryClient.invalidateQueries({ queryKey: networkKeys.membership }),
+        queryClient.invalidateQueries({ queryKey: membershipKey }),
       ]),
   });
 }

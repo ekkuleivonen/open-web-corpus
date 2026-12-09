@@ -34,8 +34,18 @@ export type * from "./types";
 const SAMPLE_DELAY_MS = 250;
 const SAMPLE_QUERY_MS = { least: 4000, most: 9000 };
 
-function sample<T>(value: T, delay = SAMPLE_DELAY_MS): Promise<T> {
-  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), delay));
+function sample<T>(value: T, delay = SAMPLE_DELAY_MS, signal?: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(structuredClone(value)), delay);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
 }
 
 export const control = {
@@ -47,9 +57,9 @@ export const control = {
     return sample(undefined);
   },
   tables: (): Promise<TableInfo[]> => sample(sampleTables),
-  sql: (_query: string): Promise<QueryResult> => {
+  sql: (_query: string, signal?: AbortSignal): Promise<QueryResult> => {
     const delay = SAMPLE_QUERY_MS.least + Math.random() * (SAMPLE_QUERY_MS.most - SAMPLE_QUERY_MS.least);
-    return sample({ ...sampleQueryResult, elapsedMs: Math.round(delay) }, delay);
+    return sample({ ...sampleQueryResult, elapsedMs: Math.round(delay) }, delay, signal);
   },
   crawls: (): Promise<CrawlRequest[]> => sample(sampleCrawls),
   requestCrawl: (crawl: NewCrawl): Promise<CrawlRequest> => {

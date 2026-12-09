@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useRequestCrawl } from "./queries";
@@ -65,6 +66,7 @@ export function CrawlForm({ onDone }: { onDone: () => void }) {
           />
         </div>
       </div>
+      <FormError error={requestCrawl.error} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onDone}>
           Cancel

@@ -1,33 +1,24 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { setNewCrawlOpen } from "@/features/crawls/new-crawl-dialog";
-import { type MenuCommand, useMenuCommands } from "@/lib/native";
-
-const destinations = {
-  "go-query": "/",
-  "go-crawls": "/crawls",
-  "go-peers": "/peers",
-  "go-requests": "/admin/requests",
-  "go-removals": "/admin/removals",
-  "go-members": "/admin/members",
-  "go-record": "/admin/record",
-} as const;
+import { useMenuEvents } from "@/lib/native";
+import { destinationFor } from "./navigation";
+import { openNewCrawl } from "./session";
 
 export function MenuCommands() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  useMenuCommands((command: MenuCommand) => {
-    switch (command) {
-      case "refresh":
-        void queryClient.invalidateQueries();
-        return;
-      case "new-crawl":
-        setNewCrawlOpen(true);
-        return;
-      default:
-        void navigate({ to: destinations[command] });
+  useMenuEvents((id) => {
+    if (id === "refresh") {
+      void queryClient.invalidateQueries();
+      return;
     }
+    if (id === "new-crawl") {
+      openNewCrawl();
+      return;
+    }
+    const destination = destinationFor(id);
+    if (destination) void navigate({ to: destination.to });
   });
 
   return null;

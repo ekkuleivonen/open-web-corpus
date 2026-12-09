@@ -16,8 +16,6 @@ const routeTree = rootRoute.addChildren([
     path: "/",
     component: QueryScreen,
     staticData: { sampleData: true },
-    validateSearch: (search: Record<string, unknown>): { sql?: string } =>
-      typeof search.sql === "string" ? { sql: search.sql } : {},
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen, staticData: { sampleData: true } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/peers", component: PeersScreen, staticData: { sampleData: true } }),

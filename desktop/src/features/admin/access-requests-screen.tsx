@@ -1,11 +1,12 @@
 import { Check } from "lucide-react";
-import { useState } from "react";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import type { AccessRequest } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
 import { count } from "@/lib/text";
+import { useSelection } from "@/lib/use-selection";
 import { AdminOnly } from "./admin-only";
 import { useAccessRequests, useApprove } from "./queries";
 
@@ -30,10 +31,10 @@ export function AccessRequestsScreen() {
 }
 
 function AccessRequests() {
-  const requests = useAccessRequests().data ?? [];
+  const requestsQuery = useAccessRequests();
+  const requests = requestsQuery.data ?? [];
   const approve = useApprove();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = requests.find((request) => request.memberId === selectedId) ?? requests[0];
+  const { selected, selectedKey, select } = useSelection(requests, (request) => request.memberId);
 
   function openMenu(request: AccessRequest) {
     void showContextMenu([
@@ -67,6 +68,7 @@ function AccessRequests() {
                   <Check />
                   Approve
                 </Button>
+                <FormError error={approve.error} />
               </InspectorSection>
             </>
           ) : (
@@ -75,16 +77,19 @@ function AccessRequests() {
         </Inspector>
       }
     >
-      {requests.length === 0 ? (
+      {requestsQuery.isError ? (
+        <EmptyState>Could not read the access requests: {requestsQuery.error.message}</EmptyState>
+      ) : requestsQuery.isPending ? null : requests.length === 0 ? (
         <EmptyState>Nobody is waiting to join.</EmptyState>
       ) : (
         <DataTable
           label="Access requests"
+          rememberWidthsAs="access-requests"
           rows={requests}
           columns={columns}
           rowKey={(request) => request.memberId}
-          selectedKey={selected?.memberId}
-          onSelect={(request) => setSelectedId(request.memberId)}
+          selectedKey={selectedKey}
+          onSelect={select}
           onContextMenu={openMenu}
         />
       )}

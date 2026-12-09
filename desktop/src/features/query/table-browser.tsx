@@ -67,7 +67,7 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
         >
           <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
           <span className="truncate">{table.name}</span>
-          <span className="ml-auto pr-1 font-sans text-[11px] text-muted-foreground tabular-nums group-hover/entry:hidden">
+          <span className="ml-auto pr-1 font-sans text-[11px] text-muted-foreground tabular-nums">
             {table.columns.length}
           </span>
         </button>
@@ -75,7 +75,8 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
           type="button"
           onClick={onPreview}
           title={`Replace the query with a preview of ${table.name}`}
-          className="mr-1 hidden size-5 items-center justify-center rounded text-muted-foreground group-hover/entry:flex hover:bg-foreground/10 hover:text-foreground"
+          aria-label={`Preview ${table.name}`}
+          className="mr-1 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 group-hover/entry:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100"
         >
           <Play className="size-3" />
         </button>

@@ -1,14 +1,17 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Play, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
+import { queryDraft } from "@/app/session";
 import type { CodeEditorHandle } from "@/components/code-editor";
 import { EmptyState, Inspector, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { TableInfo } from "@/lib/control";
-import { useRunSql, useTables } from "./queries";
+import { shortcut } from "@/lib/native";
+import { useStore } from "@/lib/store";
+import { useTables } from "./queries";
 import { QueryProgress } from "./query-progress";
 import { ResultsTable } from "./results-table";
+import { cancelQuery, queryRun, runQuery } from "./run";
 import { SqlEditor } from "./sql-editor";
 import { previewQuery, starterQueries } from "./sql-templates";
 import { TableBrowser } from "./table-browser";
@@ -16,25 +19,13 @@ import { TableBrowser } from "./table-browser";
 const NO_TABLES: TableInfo[] = [];
 
 export function QueryScreen() {
-  const search = useSearch({ from: "/" });
-  const navigate = useNavigate();
-  const [sql, setSql] = useState(search.sql ?? starterQueries[0].sql);
+  const sql = useStore(queryDraft) ?? starterQueries[0].sql;
+  const run = useStore(queryRun);
   const editor = useRef<CodeEditorHandle>(null);
-  const run = useRunSql();
   const tables = useTables().data;
 
-  useEffect(() => {
-    if (search.sql === undefined) return;
-    setSql(search.sql);
-    void navigate({ to: "/", search: {}, replace: true });
-  }, [search.sql, navigate]);
-
-  const runQuery = () => {
-    if (sql.trim() !== "") run.mutate(sql);
-  };
-
   const pickStarter = (starter: string) => {
-    setSql(starter);
+    queryDraft.set(starter);
     editor.current?.focus();
   };
 
@@ -43,36 +34,36 @@ export function QueryScreen() {
       title="Query"
       subtitle="Read-only SQL over everything the network holds"
       actions={
-        run.isPending ? (
-          <Button variant="outline" size="sm" onClick={run.reset}>
+        run.status === "running" ? (
+          <Button variant="outline" size="sm" onClick={cancelQuery}>
             <Square />
             Cancel
             <Kbd>esc</Kbd>
           </Button>
         ) : (
-          <Button size="sm" onClick={runQuery} disabled={sql.trim() === ""}>
+          <Button size="sm" onClick={() => runQuery(sql)} disabled={sql.trim() === ""}>
             <Play />
             Run
-            <Kbd>⌘↩</Kbd>
+            <Kbd>{shortcut("↩")}</Kbd>
           </Button>
         )
       }
       inspector={
         <Inspector>
           <TableBrowser
-            onPreview={(table) => setSql(previewQuery(table.name))}
+            onPreview={(table) => queryDraft.set(previewQuery(table.name))}
             onInsert={(text) => editor.current?.insert(text)}
           />
         </Inspector>
       }
     >
-      <SqlEditor ref={editor} value={sql} onChange={setSql} onRun={runQuery} tables={tables ?? NO_TABLES} />
-      {run.isPending ? (
-        <QueryProgress startedAt={run.submittedAt} onCancel={run.reset} />
-      ) : run.isError ? (
-        <EmptyState className="text-destructive-foreground">{String(run.error)}</EmptyState>
-      ) : run.data ? (
-        <ResultsTable result={run.data} />
+      <SqlEditor ref={editor} value={sql} onChange={queryDraft.set} onRun={() => runQuery(sql)} tables={tables ?? NO_TABLES} />
+      {run.status === "running" ? (
+        <QueryProgress startedAt={run.startedAt} onCancel={cancelQuery} />
+      ) : run.status === "failed" ? (
+        <EmptyState className="text-destructive-foreground">{run.message}</EmptyState>
+      ) : run.status === "done" ? (
+        <ResultsTable key={run.id} result={run.result} />
       ) : (
         <Starters onPick={pickStarter} />
       )}
@@ -83,7 +74,7 @@ export function QueryScreen() {
 function Starters({ onPick }: { onPick: (sql: string) => void }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8">
-      <p className="text-xs text-muted-foreground">Press ⌘↩ to run the query, or start from one of these</p>
+      <p className="text-xs text-muted-foreground">Press {shortcut("↩")} to run the query, or start from one of these</p>
       <ul className="grid w-full max-w-xl grid-cols-2 gap-2">
         {starterQueries.map((starter) => (
           <li key={starter.title}>

@@ -3,7 +3,9 @@ import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useMembership } from "@/features/network/queries";
+import { useMembership } from "@/app/membership";
+import { FormError } from "@/components/ui/form-error";
+import { useSelection } from "@/lib/use-selection";
 import type { Member, Membership, Role } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
 import { Tag } from "@/components/ui/tag";
@@ -26,21 +28,24 @@ export function MembersScreen() {
 
 function Members() {
   const viewer = useMembership().data;
-  const members = [...(useMembers().data ?? [])].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
+  const membersQuery = useMembers();
+  const members = [...(membersQuery.data ?? [])].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
   const setRole = useSetRole();
   const removeMember = useRemoveMember();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const busy = setRole.isPending || removeMember.isPending;
   const [pending, setPending] = useState<Pending | null>(null);
-  const selected = members.find((member) => member.memberId === selectedId) ?? members[0];
+  const { selected, selectedKey, select } = useSelection(members, (member) => member.memberId);
   const owners = members.filter((member) => member.role === "owner").length;
   const admins = members.filter((member) => member.role === "admin").length;
 
-  function perform(member: Member, action: MemberAction) {
-    if (action.kind === "remove") removeMember.mutate(member.memberId);
-    else setRole.mutate({ memberId: member.memberId, role: action.role });
+  function perform(member: Member, action: MemberAction, onSuccess?: () => void) {
+    if (action.kind === "remove") removeMember.mutate(member.memberId, { onSuccess });
+    else setRole.mutate({ memberId: member.memberId, role: action.role }, { onSuccess });
   }
 
   function request(member: Member, action: MemberAction) {
+    setRole.reset();
+    removeMember.reset();
     if (action.confirm) setPending({ member, action });
     else perform(member, action);
   }
@@ -49,7 +54,7 @@ function Members() {
     if (!viewer) return;
     const actions = memberActions(viewer, member);
     void showContextMenu([
-      ...actions.map((action) => ({ label: action.label, enabled: action.enabled, action: () => request(member, action) })),
+      ...actions.map((action) => ({ label: action.label, enabled: action.enabled && !busy, action: () => request(member, action) })),
       ...(actions.length > 0 ? (["separator"] as const) : []),
       { label: "Copy member id", action: () => copyText(member.memberId) },
     ]);
@@ -82,35 +87,55 @@ function Members() {
       inspector={
         <Inspector>
           {selected && viewer ? (
-            <MemberDetails member={selected} viewer={viewer} onAction={(action) => request(selected, action)} />
+            <MemberDetails
+              member={selected}
+              viewer={viewer}
+              busy={busy}
+              error={pending ? null : (setRole.error ?? removeMember.error)}
+              onAction={(action) => request(selected, action)}
+            />
           ) : (
             <EmptyState className="h-full">No member selected</EmptyState>
           )}
         </Inspector>
       }
     >
-      <DataTable
-        label="Members"
-        rows={members}
-        columns={columns}
-        rowKey={(member) => member.memberId}
-        selectedKey={selected?.memberId}
-        onSelect={(member) => setSelectedId(member.memberId)}
-        onContextMenu={openMenu}
-      />
+      {membersQuery.isError ? (
+        <EmptyState>Could not read the members: {membersQuery.error.message}</EmptyState>
+      ) : membersQuery.isPending ? null : (
+        <DataTable
+          label="Members"
+          rememberWidthsAs="members"
+          rows={members}
+          columns={columns}
+          rowKey={(member) => member.memberId}
+          selectedKey={selectedKey}
+          onSelect={select}
+          onContextMenu={openMenu}
+        />
+      )}
       <ConfirmAction
         pending={pending}
+        busy={busy}
+        error={pending ? (setRole.error ?? removeMember.error) : null}
         onCancel={() => setPending(null)}
         onConfirm={() => {
-          if (pending) perform(pending.member, pending.action);
-          setPending(null);
+          if (pending) perform(pending.member, pending.action, () => setPending(null));
         }}
       />
     </Screen>
   );
 }
 
-function MemberDetails({ member, viewer, onAction }: { member: Member; viewer: Membership; onAction: (action: MemberAction) => void }) {
+type MemberDetailsProps = {
+  member: Member;
+  viewer: Membership;
+  busy: boolean;
+  error: Error | null;
+  onAction: (action: MemberAction) => void;
+};
+
+function MemberDetails({ member, viewer, busy, error, onAction }: MemberDetailsProps) {
   const actions = memberActions(viewer, member);
 
   return (
@@ -137,7 +162,7 @@ function MemberDetails({ member, viewer, onAction }: { member: Member; viewer: M
                   size="sm"
                   variant={action.kind === "remove" ? "destructive-outline" : "outline"}
                   className="w-full"
-                  disabled={!action.enabled}
+                  disabled={!action.enabled || busy}
                   onClick={() => onAction(action)}
                 >
                   {action.label}
@@ -145,6 +170,7 @@ function MemberDetails({ member, viewer, onAction }: { member: Member; viewer: M
                 {action.reason && <p className="text-[11px] text-muted-foreground">{action.reason}</p>}
               </div>
             ))}
+            <FormError error={error} />
           </div>
         )}
       </InspectorSection>
@@ -152,7 +178,15 @@ function MemberDetails({ member, viewer, onAction }: { member: Member; viewer: M
   );
 }
 
-function ConfirmAction({ pending, onCancel, onConfirm }: { pending: Pending | null; onCancel: () => void; onConfirm: () => void }) {
+type ConfirmActionProps = {
+  pending: Pending | null;
+  busy: boolean;
+  error: Error | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+};
+
+function ConfirmAction({ pending, busy, error, onCancel, onConfirm }: ConfirmActionProps) {
   return (
     <Dialog open={pending !== null} onOpenChange={(open) => !open && onCancel()}>
       <DialogContent className="sm:max-w-sm">
@@ -162,11 +196,18 @@ function ConfirmAction({ pending, onCancel, onConfirm }: { pending: Pending | nu
           </DialogTitle>
           <DialogDescription>{pending?.action.confirm}</DialogDescription>
         </DialogHeader>
+        <FormError error={error} />
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onCancel}>
             Cancel
           </Button>
-          <Button variant={pending?.action.kind === "remove" ? "destructive" : "default"} size="sm" onClick={onConfirm} autoFocus>
+          <Button
+            variant={pending?.action.kind === "remove" ? "destructive" : "default"}
+            size="sm"
+            onClick={onConfirm}
+            disabled={busy}
+            autoFocus
+          >
             {pending?.action.label}
           </Button>
         </DialogFooter>

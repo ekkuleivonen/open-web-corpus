@@ -1,11 +1,26 @@
 import type { Value } from "@/lib/control";
 
-function field(value: Value, separator: string) {
-  const text = value === null ? "" : String(value);
-  if (separator === "\t") return text.replace(/[\t\n\r]/g, " ");
-  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+function csvField(value: Value) {
+  if (value === null) return "";
+  if (typeof value !== "string") return String(value);
+  const text = FORMULA_START.test(value) ? `'${value}` : value;
+  return /[",\n\r']/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-export function toDelimited(columns: string[], rows: Value[][], separator: "," | "\t") {
-  return [columns, ...rows].map((row) => row.map((value) => field(value, separator)).join(separator)).join("\n");
+function tsvField(value: Value) {
+  return value === null ? "" : String(value).replace(/[\t\n\r]/g, " ");
+}
+
+export function tsvRow(values: Value[]) {
+  return values.map(tsvField).join("\t");
+}
+
+export function toTsv(columns: string[], rows: Value[][]) {
+  return [columns, ...rows].map(tsvRow).join("\n");
+}
+
+export function toCsv(columns: string[], rows: Value[][]) {
+  return [columns, ...rows].map((row) => row.map(csvField).join(",")).join("\n");
 }

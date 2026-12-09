@@ -1,6 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
 import { Plus, SquareTerminal } from "lucide-react";
-import { useState } from "react";
 import { Breakable } from "@/components/breakable";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
@@ -9,10 +8,11 @@ import { TileProgress } from "@/components/tile-progress";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { CrawlRequest, CrawlState } from "@/lib/control";
-import { copyText, showContextMenu } from "@/lib/native";
+import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
+import { openNewCrawl, openQuery } from "@/app/session";
 import { siteQuery } from "@/features/query/sql-templates";
-import { setNewCrawlOpen } from "./new-crawl-dialog";
+import { useSelection } from "@/lib/use-selection";
 import { useCrawls, useRequestCrawl } from "./queries";
 
 const stateTone: Record<CrawlState, Tone> = {
@@ -38,14 +38,17 @@ const columns: Column<CrawlRequest>[] = [
 ];
 
 export function CrawlsScreen() {
-  const crawls = useCrawls().data ?? [];
+  const crawlsQuery = useCrawls();
+  const crawls = crawlsQuery.data ?? [];
   const requestCrawl = useRequestCrawl();
   const navigate = useNavigate();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = crawls.find((crawl) => crawl.id === selectedId) ?? crawls[0];
+  const { selected, selectedKey, select } = useSelection(crawls, (crawl) => crawl.id);
   const running = crawls.filter((crawl) => crawl.state === "crawling").length;
 
-  const querySite = (crawl: CrawlRequest) => void navigate({ to: "/", search: { sql: siteQuery(crawl.site) } });
+  const querySite = (crawl: CrawlRequest) => {
+    openQuery(siteQuery(crawl.site));
+    void navigate({ to: "/" });
+  };
   const requestAgain = (crawl: CrawlRequest) => requestCrawl.mutate({ pattern: crawl.pattern, from: null, limit: crawl.limit });
 
   function openMenu(crawl: CrawlRequest) {
@@ -62,10 +65,10 @@ export function CrawlsScreen() {
       title="Crawls"
       subtitle={`${count(crawls.length, "request")}, ${formatNumber(running)} crawling`}
       actions={
-        <Button variant="outline" size="sm" onClick={() => setNewCrawlOpen(true)}>
+        <Button variant="outline" size="sm" onClick={openNewCrawl}>
           <Plus />
           New crawl
-          <Kbd>⌘N</Kbd>
+          <Kbd>{shortcut("N")}</Kbd>
         </Button>
       }
       inspector={
@@ -78,16 +81,19 @@ export function CrawlsScreen() {
         </Inspector>
       }
     >
-      {crawls.length === 0 ? (
-        <EmptyState>You have not asked for any crawls yet. Press ⌘N to ask for one.</EmptyState>
+      {crawlsQuery.isError ? (
+        <EmptyState>Could not read your crawl requests: {crawlsQuery.error.message}</EmptyState>
+      ) : crawlsQuery.isPending ? null : crawls.length === 0 ? (
+        <EmptyState>You have not asked for any crawls yet. Press {shortcut("N")} to ask for one.</EmptyState>
       ) : (
         <DataTable
           label="Crawl requests"
+          rememberWidthsAs="crawls"
           rows={crawls}
           columns={columns}
           rowKey={(crawl) => crawl.id}
-          selectedKey={selected?.id}
-          onSelect={(crawl) => setSelectedId(crawl.id)}
+          selectedKey={selectedKey}
+          onSelect={select}
           onContextMenu={openMenu}
         />
       )}

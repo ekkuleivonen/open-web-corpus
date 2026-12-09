@@ -1,9 +1,9 @@
-import { useState } from "react";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
 import { Tag } from "@/components/ui/tag";
 import { count } from "@/lib/text";
+import { useSelection } from "@/lib/use-selection";
 import type { NetworkStatus, OwnPeer } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
 import { useOwnPeers, useStatus } from "./queries";
@@ -46,10 +46,13 @@ const columns: Column<PeerRow>[] = [
 
 export function PeersScreen() {
   const status = useStatus();
-  const ownPeers = useOwnPeers().data ?? [];
-  const rows = [...thisMachineRow(status.data), ...ownPeers.filter((peer) => !peer.thisMachine).map(sampleRow)];
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = rows.find((row) => row.peerId === selectedId) ?? rows[0];
+  const ownPeers = useOwnPeers();
+  const rows = [
+    ...thisMachineRow(status.data),
+    ...(ownPeers.data ?? []).filter((peer) => !peer.thisMachine).map(sampleRow),
+  ];
+  const { selected, selectedKey, select } = useSelection(rows, (peer) => peer.peerId);
+  const notRunning = status.data !== undefined && status.data.peer === null;
 
   function openMenu(peer: PeerRow) {
     void showContextMenu([{ label: "Copy peer id", action: () => copyText(peer.peerId) }]);
@@ -65,20 +68,24 @@ export function PeersScreen() {
         </Inspector>
       }
     >
+      {notRunning && (
+        <p className="shrink-0 border-b bg-panel px-4 py-2 text-xs text-muted-foreground">
+          This computer's peer is not running. Start it with <code className="font-mono text-foreground">owc peer start</code>.
+        </p>
+      )}
       {status.isError ? (
-        <EmptyState>Could not reach the peer: {String(status.error)}</EmptyState>
-      ) : rows.length === 0 && !status.isPending ? (
-        <EmptyState>
-          No peer is running. Start one with <code className="mx-1 font-mono">owc peer start</code>.
-        </EmptyState>
-      ) : (
+        <EmptyState>Could not reach the peer: {status.error.message}</EmptyState>
+      ) : ownPeers.isError ? (
+        <EmptyState>Could not read your peers: {ownPeers.error.message}</EmptyState>
+      ) : status.isPending || ownPeers.isPending || rows.length === 0 ? null : (
         <DataTable
           label="Your peers"
+          rememberWidthsAs="peers"
           rows={rows}
           columns={columns}
           rowKey={(peer) => peer.peerId}
-          selectedKey={selected?.peerId}
-          onSelect={(peer) => setSelectedId(peer.peerId)}
+          selectedKey={selectedKey}
+          onSelect={select}
           onContextMenu={openMenu}
         />
       )}

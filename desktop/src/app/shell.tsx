@@ -1,6 +1,7 @@
 import { Outlet } from "@tanstack/react-router";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { MenuCommands } from "./menu-commands";
+import { NetworkScope } from "./network-scope";
 import { Sidebar } from "./sidebar";
 import { StatusBar } from "./status-bar";
 
@@ -13,6 +14,7 @@ export function Shell() {
         <StatusBar />
       </main>
       <MenuCommands />
+      <NetworkScope />
       <NewCrawlDialog />
     </div>
   );

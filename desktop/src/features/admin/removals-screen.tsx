@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
+import { useSelection } from "@/lib/use-selection";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { Breakable } from "@/components/breakable";
@@ -31,10 +32,10 @@ export function RemovalsScreen() {
 }
 
 function Removals() {
-  const removals = useRemovals().data ?? [];
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const removalsQuery = useRemovals();
+  const removals = removalsQuery.data ?? [];
+  const { selected, selectedKey, select } = useSelection(removals, (removal) => removal.id);
   const [creating, setCreating] = useState(false);
-  const selected = removals.find((removal) => removal.id === selectedId) ?? removals[0];
 
   function openMenu(removal: Removal) {
     void showContextMenu([{ label: "Copy target", action: () => copyText(removal.target) }]);
@@ -82,16 +83,19 @@ function Removals() {
         </Inspector>
       }
     >
-      {removals.length === 0 ? (
+      {removalsQuery.isError ? (
+        <EmptyState>Could not read the removals: {removalsQuery.error.message}</EmptyState>
+      ) : removalsQuery.isPending ? null : removals.length === 0 ? (
         <EmptyState>Nothing has been removed.</EmptyState>
       ) : (
         <DataTable
           label="Content removals"
+          rememberWidthsAs="removals"
           rows={removals}
           columns={columns}
           rowKey={(removal) => removal.id}
-          selectedKey={selected?.id}
-          onSelect={(removal) => setSelectedId(removal.id)}
+          selectedKey={selectedKey}
+          onSelect={select}
           onContextMenu={openMenu}
         />
       )}

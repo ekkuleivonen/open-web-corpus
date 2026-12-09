@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 const PHRASES = [
@@ -26,46 +26,45 @@ const cells = Array.from({ length: COLUMNS * ROWS }, (_, index) => {
 });
 
 export function QueryProgress({ startedAt, onCancel }: { startedAt: number; onCancel: () => void }) {
-  const [now, setNow] = useState(() => Date.now());
   const [firstPhrase] = useState(() => Math.floor(Math.random() * PHRASES.length));
+  const [step, setStep] = useState(0);
+  const cancel = useEffectEvent(onCancel);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 100);
+    const timer = window.setInterval(() => setStep((current) => current + 1), PHRASE_SECONDS * 1000);
     return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
     const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      cancel();
     };
     window.addEventListener("keydown", cancelOnEscape);
     return () => window.removeEventListener("keydown", cancelOnEscape);
-  }, [onCancel]);
+  }, []);
 
-  const seconds = Math.max(0, (now - startedAt) / 1000);
-  const step = Math.floor(seconds / PHRASE_SECONDS);
   const phrase = PHRASES[(firstPhrase + step) % PHRASES.length];
   const previous = step > 0 ? PHRASES[(firstPhrase + step - 1) % PHRASES.length] : null;
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-6 p-8" role="status" aria-live="polite">
-      <div
-        aria-hidden
-        className="grid gap-1.5"
-        style={{ gridTemplateColumns: `repeat(${COLUMNS}, 10px)` }}
-      >
+    <div className="flex flex-1 flex-col items-center justify-center gap-6 p-8">
+      <span role="status" className="sr-only">
+        Running query
+      </span>
+      <div aria-hidden className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${COLUMNS}, 10px)` }}>
         {cells.map((cell, index) => (
           <span
             key={index}
-            className="size-2.5 rounded-[2px] bg-foreground animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite]"
+            className="size-2.5 rounded-[2px] bg-foreground animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite] motion-reduce:animate-none motion-reduce:opacity-30"
             style={{ ["--cell-duration" as string]: `${cell.duration}s`, animationDelay: `${cell.delay}s` }}
           />
         ))}
       </div>
-      <div className="flex flex-col items-center gap-1.5">
+      <div aria-hidden className="flex flex-col items-center gap-1.5">
         <span className="relative h-5 w-56 overflow-hidden text-center font-mono text-xs leading-5 text-muted-foreground">
           {previous && (
-            <span key={`out-${step}`} aria-hidden className="absolute inset-0 animate-[owc-roll-out_450ms_ease-in_forwards]">
+            <span key={`out-${step}`} className="absolute inset-0 animate-[owc-roll-out_450ms_ease-in_forwards]">
               {previous}
             </span>
           )}
@@ -73,7 +72,7 @@ export function QueryProgress({ startedAt, onCancel }: { startedAt: number; onCa
             {phrase}
           </span>
         </span>
-        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{seconds.toFixed(1)} s</span>
+        <Elapsed since={startedAt} />
       </div>
       <Button variant="ghost" size="xs" onClick={onCancel}>
         Cancel
@@ -81,4 +80,15 @@ export function QueryProgress({ startedAt, onCancel }: { startedAt: number; onCa
       </Button>
     </div>
   );
+}
+
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 100);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{(Math.max(0, now - since) / 1000).toFixed(1)} s</span>;
 }

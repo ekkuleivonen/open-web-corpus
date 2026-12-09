@@ -19,11 +19,13 @@ type DataTableProps<T> = {
   onSelect?: (row: T) => void;
   onContextMenu?: (row: T) => void;
   label: string;
+  rememberWidthsAs?: string;
   animateArrival?: boolean;
 };
 
 const ARRIVAL_STAGGER_MS = 18;
 const ARRIVAL_STAGGERED_ROWS = 15;
+const PAGE_ROWS = 10;
 
 export function DataTable<T>({
   rows,
@@ -33,17 +35,18 @@ export function DataTable<T>({
   onSelect,
   onContextMenu,
   label,
+  rememberWidthsAs,
   animateArrival = false,
 }: DataTableProps<T>) {
   const body = useRef<HTMLTableSectionElement>(null);
   const headers = useRef<Record<string, HTMLTableCellElement | null>>({});
-  const { widths, update, reset } = useColumnWidths(label);
+  const { widths, update, commit, replace } = useColumnWidths(rememberWidthsAs ?? null);
   const fixed = columns.every((column) => widths[column.key] !== undefined);
   const total = columns.reduce((sum, column) => sum + (widths[column.key] ?? 0), 0);
   const selectedIndex = rows.findIndex((row) => rowKey(row) === selectedKey);
 
   useEffect(() => {
-    body.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    body.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selectedKey]);
 
   const measured = (key: string) => widths[key] ?? headers.current[key]?.offsetWidth ?? MIN_COLUMN_WIDTH;
@@ -54,18 +57,32 @@ export function DataTable<T>({
   }
 
   function resetColumns() {
-    const others = Object.fromEntries(Object.entries(widths).filter(([key]) => !columns.some((column) => column.key === key)));
-    if (Object.keys(others).length === 0) reset();
-    else update(others);
+    replace(Object.fromEntries(Object.entries(widths).filter(([key]) => !columns.some((column) => column.key === key))));
   }
 
-  function moveSelection(event: KeyboardEvent) {
-    if (!onSelect || rows.length === 0) return;
-    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if (step === 0) return;
+  function handleKey(event: KeyboardEvent) {
+    if (rows.length === 0) return;
+    const selected = selectedIndex < 0 ? null : rows[selectedIndex];
+    if (selected && onContextMenu && (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) {
+      event.preventDefault();
+      onContextMenu(selected);
+      return;
+    }
+    if (!onSelect) return;
+    const last = rows.length - 1;
+    const from = selectedIndex < 0 ? -1 : selectedIndex;
+    const targets: Record<string, number> = {
+      ArrowDown: Math.min(last, from + 1),
+      ArrowUp: Math.max(0, from - 1),
+      Home: 0,
+      End: last,
+      PageDown: Math.min(last, from + PAGE_ROWS),
+      PageUp: Math.max(0, from - PAGE_ROWS),
+    };
+    const target = targets[event.key];
+    if (target === undefined) return;
     event.preventDefault();
-    const next = selectedIndex < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, selectedIndex + step));
-    onSelect(rows[next]);
+    onSelect(rows[target]);
   }
 
   function openContextMenu(event: MouseEvent, row: T) {
@@ -76,8 +93,11 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="group/table min-h-0 flex-1 overflow-auto outline-none" tabIndex={0} onKeyDown={moveSelection} aria-label={label}>
+    <div className="group/table min-h-0 flex-1 overflow-auto outline-none" tabIndex={0} onKeyDown={handleKey}>
       <table
+        role="grid"
+        aria-label={label}
+        aria-rowcount={rows.length + 1}
         className="w-full border-separate border-spacing-0 text-xs"
         style={fixed ? { tableLayout: "fixed", width: `max(100%, ${total}px)` } : undefined}
       >
@@ -107,6 +127,7 @@ export function DataTable<T>({
                   edge="right"
                   size={() => measured(column.key)}
                   onResize={(width) => resizeColumn(column.key, width)}
+                  onCommit={commit}
                   onReset={resetColumns}
                   label={`Resize ${column.header}`}
                 />
@@ -122,8 +143,10 @@ export function DataTable<T>({
             return (
               <tr
                 key={key}
-                data-selected={selected}
-                onMouseDown={() => onSelect?.(row)}
+                aria-selected={selected}
+                onMouseDown={(event) => {
+                  if (event.button === 0) onSelect?.(row);
+                }}
                 onContextMenu={(event) => openContextMenu(event, row)}
                 style={
                   animateArrival
@@ -133,7 +156,7 @@ export function DataTable<T>({
                 className={cn(
                   "h-8 hover:bg-foreground/4",
                   animateArrival && "animate-[owc-row-in_240ms_ease-out_both] motion-reduce:animate-none",
-                  "data-[selected=true]:bg-foreground/7 group-focus-within/table:data-[selected=true]:bg-foreground/12",
+                  "aria-selected:bg-foreground/7 group-focus-within/table:aria-selected:bg-foreground/12",
                 )}
               >
                 {columns.map((column) => (

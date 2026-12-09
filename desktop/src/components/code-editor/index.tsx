@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, Prec, Transaction } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, keymap, placeholder as placeholderText } from "@codemirror/view";
-import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 import { cn } from "cn";
 import { editorTheme } from "./theme";
 
@@ -14,6 +14,7 @@ type CodeEditorProps = {
   ref?: Ref<CodeEditorHandle>;
   value: string;
   onChange: (value: string) => void;
+  onSubmit?: () => void;
   label: string;
   extensions?: Extension;
   readOnly?: boolean;
@@ -24,10 +25,15 @@ type CodeEditorProps = {
 
 const NO_EXTENSIONS: Extension = [];
 
+function attributes(label: string): Extension {
+  return EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false", autocorrect: "off", autocapitalize: "off" });
+}
+
 export function CodeEditor({
   ref,
   value,
   onChange,
+  onSubmit,
   label,
   extensions = NO_EXTENSIONS,
   readOnly = false,
@@ -37,20 +43,32 @@ export function CodeEditor({
 }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const extraSlot = useRef(new Compartment());
-  const readOnlySlot = useRef(new Compartment());
-  const changed = useRef(onChange);
-  changed.current = onChange;
-
-  useImperativeHandle(ref, () => ({
-    insert: (text) => {
-      const editor = view.current;
-      if (!editor) return;
-      editor.dispatch(editor.state.replaceSelection(text));
-      editor.focus();
-    },
-    focus: () => view.current?.focus(),
+  const [slots] = useState(() => ({
+    extra: new Compartment(),
+    readOnly: new Compartment(),
+    label: new Compartment(),
+    placeholder: new Compartment(),
   }));
+  const changed = useEffectEvent((text: string) => onChange(text));
+  const submit = useEffectEvent(() => {
+    if (!onSubmit) return false;
+    onSubmit();
+    return true;
+  });
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insert: (text) => {
+        const editor = view.current;
+        if (!editor) return;
+        editor.dispatch(editor.state.replaceSelection(text));
+        editor.focus();
+      },
+      focus: () => view.current?.focus(),
+    }),
+    [],
+  );
 
   useEffect(() => {
     if (!host.current) return;
@@ -62,13 +80,15 @@ export function CodeEditor({
           highlightActiveLine(),
           drawSelection({ cursorBlinkRate: 0 }),
           history(),
-          extraSlot.current.of(extensions),
-          readOnlySlot.current.of(EditorState.readOnly.of(readOnly)),
-          placeholder ? placeholderText(placeholder) : [],
+          slots.extra.of(extensions),
+          slots.readOnly.of(EditorState.readOnly.of(readOnly)),
+          slots.label.of(attributes(label)),
+          slots.placeholder.of(placeholder ? placeholderText(placeholder) : []),
+          Prec.highest(keymap.of([{ key: "Mod-Enter", run: () => submit() }])),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-          EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) changed.current(update.state.doc.toString());
+            const fromOutside = update.transactions.some((transaction) => transaction.annotation(Transaction.remote));
+            if (update.docChanged && !fromOutside) changed(update.state.doc.toString());
           }),
           editorTheme,
         ],
@@ -86,17 +106,28 @@ export function CodeEditor({
   }, []);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: extraSlot.current.reconfigure(extensions) });
-  }, [extensions]);
+    view.current?.dispatch({ effects: slots.extra.reconfigure(extensions) });
+  }, [extensions, slots]);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: readOnlySlot.current.reconfigure(EditorState.readOnly.of(readOnly)) });
-  }, [readOnly]);
+    view.current?.dispatch({ effects: slots.readOnly.reconfigure(EditorState.readOnly.of(readOnly)) });
+  }, [readOnly, slots]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: slots.label.reconfigure(attributes(label)) });
+  }, [label, slots]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: slots.placeholder.reconfigure(placeholder ? placeholderText(placeholder) : []) });
+  }, [placeholder, slots]);
 
   useEffect(() => {
     const editor = view.current;
     if (!editor || editor.state.doc.toString() === value) return;
-    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: value } });
+    editor.dispatch({
+      changes: { from: 0, to: editor.state.doc.length, insert: value },
+      annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)],
+    });
   }, [value]);
 
   return <div ref={host} className={cn("min-h-0 overflow-hidden select-text", className)} />;
