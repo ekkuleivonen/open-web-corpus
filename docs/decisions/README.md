@@ -84,7 +84,9 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [51. The peer runs on its own, and commands talk to it](051-peer-process-and-control.md)
 
-The topic `gui` has no decisions of its own yet.
+**[gui](../architecture/gui.md)**: the desktop app
+
+- [54. The desktop app is a control client](054-the-desktop-app-is-a-control-client.md)
 
 ## Changing the list
 

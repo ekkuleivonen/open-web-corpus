@@ -6,7 +6,7 @@ decisions: [13, 15, 17, 20, 36, 37, 38, 40, 41, 43, 51]
 
 # Command line
 
-Everything a member does is a command at the command line, and an AI agent uses the same commands. An agent interface and an app can come later. *(Decided)* One `owc` binary runs both each peer (`owc peer run`) and the short-lived commands that talk to it over its control socket ([decision 51](../decisions/051-peer-process-and-control.md)). *(Decided)*
+Everything a member does is a command at the command line, and an AI agent uses the same commands. The [desktop app](gui.md) talks to a peer the same way. *(Decided)* One `owc` binary runs both each peer (`owc peer run`) and the short-lived commands that talk to it over its control socket ([decision 51](../decisions/051-peer-process-and-control.md)). *(Decided)*
 
 Every command accepts two global flags:
 

@@ -109,6 +109,13 @@ A member's note, signed with their member key and naming their member id, asking
 - **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new crawl request. It is not an HTTP request, which a peer sends to a site when it fetches a page.
 - **Use instead of:** request, job, crawl job, order, subscription, collection.
 
+## Desktop app
+
+The window a member opens on their own computer to see and use their network: the same things `owc` commands do, shown on screen. It talks to a running peer over its control socket.
+
+- **It is not** a peer, and closing it does not stop one. It is not a web page that others can reach.
+- **Use instead of:** GUI, graphical interface, app, frontend, dashboard.
+
 ## Deterministic
 
 Giving the same output for the same input, every time, on every machine.

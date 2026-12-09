@@ -15,8 +15,9 @@ The design is split by area of work. Each file starts with a one-line summary an
 | [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
 | [removal](removal.md) | An admin's removal, what is deleted, the trace that stays, and the blacklist |
 | [cli](cli.md) | The commands a member and an admin type |
+| [gui](gui.md) | The desktop app, and how it talks to a peer |
 
-The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions. A graphical interface is not designed yet, so it has no file.
+The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions.
 
 ## How choices are marked
 
