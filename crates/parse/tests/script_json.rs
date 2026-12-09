@@ -119,6 +119,7 @@ fn html(page: &str) -> Dom {
         &Characters {
             text: page.to_owned(),
             replaced: false,
+            character_set: encoding_rs::UTF_8,
         },
         &NO_LIMITS,
     )
@@ -130,6 +131,7 @@ fn xml(page: &str) -> Dom {
         &Characters {
             text: page.to_owned(),
             replaced: false,
+            character_set: encoding_rs::UTF_8,
         },
         &NO_LIMITS,
     )

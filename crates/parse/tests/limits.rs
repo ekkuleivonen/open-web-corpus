@@ -193,6 +193,7 @@ fn dom_under_limits_is_refused_or_the_same_tree() {
         let characters = Characters {
             text,
             replaced: false,
+            character_set: encoding_rs::UTF_8,
         };
         let read = if is_html { dom::html } else { dom::xml };
         let Some(full) = read(&characters, &NO_LIMITS) else {
@@ -242,6 +243,7 @@ fn script_json_limits_agree_with_the_unlimited_answer() {
         let characters = Characters {
             text: random.text(&pieces, 10),
             replaced: false,
+            character_set: encoding_rs::UTF_8,
         };
         let page = dom::html(&characters, &NO_LIMITS).unwrap();
         let ScriptJsonOutcome::Rows(full) = script_json_rows(&page, &NO_LIMITS) else {

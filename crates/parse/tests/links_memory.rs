@@ -1,6 +1,6 @@
 use std::alloc::System;
 
-use owc_parse::{Characters, Format, Limits, dom, links};
+use owc_parse::{Characters, Limits, dom, links};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use url::Url;
 
@@ -22,6 +22,7 @@ fn memory_to_refuse(rows: usize, text_bytes: usize) -> usize {
             "prose ".repeat(500_000)
         ),
         replaced: false,
+        character_set: encoding_rs::UTF_8,
     };
     let tree = dom::html(&characters, &NO_LIMITS).unwrap();
     let limits = Limits {
@@ -30,7 +31,7 @@ fn memory_to_refuse(rows: usize, text_bytes: usize) -> usize {
         depth: usize::MAX,
     };
     let region = Region::new(COUNTING);
-    assert_eq!(links(&tree, Format::Html, &page, &limits), None);
+    assert_eq!(links(&tree, &page, &limits), None);
     region.change().bytes_allocated
 }
 

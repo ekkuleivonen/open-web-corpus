@@ -50,13 +50,14 @@ fn read(text: &str, format: Format) -> (Dom, Vec<LinkRow>) {
     let characters = Characters {
         text: text.to_owned(),
         replaced: false,
+        character_set: encoding_rs::UTF_8,
     };
     let tree = match format {
         Format::Html => dom::html(&characters, &NO_LIMITS),
         _ => dom::xml(&characters, &NO_LIMITS),
     }
     .expect("the document is read");
-    let found = links(&tree, format, &Url::parse(PAGE).unwrap(), &NO_LIMITS).unwrap();
+    let found = links(&tree, &Url::parse(PAGE).unwrap(), &NO_LIMITS).unwrap();
     (tree, found)
 }
 
@@ -162,7 +163,7 @@ fn what_a_crawl_could_not_follow_has_no_row() {
             r#"<a href="mailto:a@example.com">m</a><a href="javascript:void(0)">j</a><a href="tel:+1">t</a>"#,
             r#"<a href="ftp://example.com/f">f</a><a href="http://[bad">b</a>"#,
             r#"<!-- <a href="/commented">c</a> -->"#,
-            r#"<meta http-equiv="refresh" content="30"><meta http-equiv="refresh" content="0; url=">"#,
+            r#"<meta http-equiv="refresh" content="30">"#,
             r#"<meta name="refresh" content="0; url=/not-http-equiv">"#,
         ))
         .is_empty()
@@ -179,12 +180,6 @@ fn a_link_with_a_user_name_or_password_has_no_row() {
             r#"<a href="http://example.com/d">d</a>"#,
         ))),
         ["http://example.com/d"]
-    );
-    assert_eq!(
-        targets(&html(
-            r#"<base href="http://user@example.com/"><a href="e">e</a><a href="//example.com/f">f</a>"#
-        )),
-        ["http://example.com/f"]
     );
 }
 
@@ -241,7 +236,13 @@ fn the_first_base_with_an_href_applies_to_every_link_even_earlier_ones() {
 
 #[test]
 fn a_first_base_that_cannot_be_used_leaves_the_pages_address_and_hides_later_ones() {
-    for unusable in ["javascript:void(0)", "ftp://files.example/", "http://[bad"] {
+    for unusable in [
+        "javascript:void(0)",
+        "ftp://files.example/",
+        "http://[bad",
+        "http://user@base.example/",
+        "http://:secret@base.example/",
+    ] {
         let text = format!(
             r#"<base href="{unusable}"><base href="http://second.example/"><a href="real">r</a>"#
         );
@@ -304,15 +305,18 @@ fn an_svg_a_is_a_link_in_html_and_its_xlink_href_is_not_read() {
 }
 
 #[test]
-fn in_xml_only_xhtml_elements_are_read_as_html_links() {
+fn in_xml_the_elements_that_are_links_in_html_are_read() {
     assert_eq!(
         xml(concat!(
             r#"<doc xmlns:h="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg">"#,
+            r#"<doc xmlns:x="http://www.w3.org/1999/xlink">"#,
             r#"<a href="/plain">p</a><h:a href="x">h</h:a><h:base href="/b/"/><s:a href="/svg">s</s:a>"#,
+            r#"<s:a x:href="/xlink">old</s:a><s:base href="/not-a-base/"/></doc>"#,
             r#"<h:iframe src="f"/><h:meta http-equiv="refresh" content="1;url=m"/></doc>"#,
         )),
         [
             row("a", "x", Some("h"), "http://example.com/b/x"),
+            row("a", "/svg", Some("s"), "http://example.com/svg"),
             row("iframe", "f", None, "http://example.com/b/f"),
             row("meta", "m", None, "http://example.com/b/m"),
         ]
@@ -495,12 +499,11 @@ fn the_row_limit_counts_rows_and_not_the_links_that_give_none() {
     let characters = Characters {
         text: text.to_owned(),
         replaced: false,
+        character_set: encoding_rs::UTF_8,
     };
     let tree = dom::html(&characters, &NO_LIMITS).unwrap();
     let page = Url::parse(PAGE).unwrap();
-    let at = |rows| {
-        links(&tree, Format::Html, &page, &Limits { rows, ..NO_LIMITS }).map(|found| found.len())
-    };
+    let at = |rows| links(&tree, &page, &Limits { rows, ..NO_LIMITS }).map(|found| found.len());
     assert_eq!(at(2), Some(2));
     assert_eq!(at(1), None);
 }
@@ -522,7 +525,7 @@ fn each_limit_takes_every_row_from_a_saved_page_that_passes_it() {
             continue;
         };
         let page = Url::parse(&saved.url).unwrap();
-        let full = links(&tree, format, &page, &NO_LIMITS).unwrap();
+        let full = links(&tree, &page, &NO_LIMITS).unwrap();
         if full.len() < 2 {
             continue;
         }
@@ -530,7 +533,6 @@ fn each_limit_takes_every_row_from_a_saved_page_that_passes_it() {
         let with = |rows, text_bytes| {
             links(
                 &tree,
-                format,
                 &page,
                 &Limits {
                     rows,
@@ -553,6 +555,62 @@ fn each_limit_takes_every_row_from_a_saved_page_that_passes_it() {
 }
 
 #[test]
+fn a_refresh_whose_address_is_written_and_empty_is_a_link_to_the_page_itself() {
+    assert_eq!(
+        html(r#"<meta http-equiv="refresh" content="0; url=">"#),
+        [row("meta", "", None, PAGE)]
+    );
+}
+
+fn in_windows_1252(text: &str, format: Format) -> Vec<String> {
+    let (document, _, _) = encoding_rs::WINDOWS_1252.encode(text);
+    resolved(&document, format, "text/html; charset=windows-1252")
+}
+
+fn resolved(document: &[u8], format: Format, content_type: &str) -> Vec<String> {
+    let characters = characters(document, format, Some(content_type));
+    let tree = match format {
+        Format::Html => dom::html(&characters, &NO_LIMITS),
+        _ => dom::xml(&characters, &NO_LIMITS),
+    }
+    .unwrap();
+    links(&tree, &Url::parse(PAGE).unwrap(), &NO_LIMITS)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.resolved.to_string())
+        .collect()
+}
+
+#[test]
+fn only_the_query_of_a_link_is_written_in_the_documents_character_set() {
+    assert_eq!(
+        in_windows_1252(
+            "<a href='/h\u{e4}ku?q=\u{e4}iti#\u{e4}'>x</a><a href='?q=\u{65e5}'>y</a>",
+            Format::Html
+        ),
+        [
+            "http://example.com/h%C3%A4ku?q=%E4iti#%C3%A4",
+            "http://example.com/dir/page.html?q=%26%2326085%3B",
+        ]
+    );
+    assert_eq!(
+        in_windows_1252(
+            "<urlset><url><loc>http://example.com/?q=\u{e4}</loc></url></urlset>",
+            Format::Xml
+        ),
+        ["http://example.com/?q=%E4"]
+    );
+    assert_eq!(
+        resolved(
+            "\u{feff}<a href='?q=\u{e4}'>x</a>".as_bytes(),
+            Format::Html,
+            "text/html; charset=windows-1252"
+        ),
+        ["http://example.com/dir/page.html?q=%C3%A4"]
+    );
+}
+
+#[test]
 fn a_refresh_is_read_by_the_html_standards_steps() {
     for (content, address) in [
         ("0; url=http://x.example/", Some("http://x.example/")),
@@ -572,8 +630,10 @@ fn a_refresh_is_read_by_the_html_standards_steps() {
         ("0;;/second-semicolon", Some(";/second-semicolon")),
         ("30", None),
         ("30;", None),
-        ("0; url=", None),
-        ("0; url=''", None),
+        ("0; ", None),
+        ("0; url=", Some("")),
+        ("0; url=''", Some("")),
+        ("0; ''", Some("")),
         ("", None),
         ("; url=/no-time", None),
         ("abc", None),

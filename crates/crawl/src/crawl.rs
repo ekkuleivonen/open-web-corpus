@@ -253,7 +253,7 @@ fn in_document(record: &CaptureRecord, document: &[u8], page: &Url) -> Found {
         Format::Html => dom::html(&characters, &LINK_LIMITS),
         _ => dom::xml(&characters, &LINK_LIMITS),
     };
-    let rows = tree.and_then(|tree| links(&tree, format, page, &LINK_LIMITS));
+    let rows = tree.and_then(|tree| links(&tree, page, &LINK_LIMITS));
     for row in rows.into_iter().flatten() {
         match row.kind {
             LinkKind::Refresh => found.jumps.push(row.resolved),

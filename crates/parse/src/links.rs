@@ -1,10 +1,11 @@
 use std::borrow::Cow;
 
+use encoding_rs::{EncoderResult, Encoding, UTF_8};
 use url::Url;
 
 use crate::dom::XHTML;
 use crate::normal::normal_form;
-use crate::{Dom, Format, Limits, Node, NodeKind};
+use crate::{Dom, Limits, Node, NodeKind};
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const ATOM: &str = "http://www.w3.org/2005/Atom";
@@ -54,7 +55,7 @@ struct Written<'a> {
     is_anchor: bool,
 }
 
-pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<Vec<LinkRow>> {
+pub fn links(dom: &Dom, page: &Url, limits: &Limits) -> Option<Vec<LinkRow>> {
     let root = dom
         .nodes
         .iter()
@@ -69,14 +70,14 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
             continue;
         }
         index += 1;
-        let Some(link) = written_link(dom, format, node, root) else {
+        let Some(link) = written_link(dom, node, root) else {
             continue;
         };
         let against = match link.against {
             ReadAgainst::Base => &base,
             ReadAgainst::Page => page,
         };
-        let Some(resolved) = resolve(against, &link.raw_href) else {
+        let Some(resolved) = resolve_in(against, &link.raw_href, dom.character_set) else {
             continue;
         };
         let target_url = normal_form(&resolved).to_string();
@@ -134,30 +135,56 @@ fn base(dom: &Dom, page: &Url) -> Url {
             continue;
         }
         if let Some(href) = attribute(node, "href") {
-            return page
-                .join(href)
-                .ok()
-                .filter(|base| matches!(base.scheme(), "http" | "https"))
-                .unwrap_or_else(|| page.clone());
+            return resolve_in(page, href, dom.character_set).unwrap_or_else(|| page.clone());
         }
     }
     page.clone()
 }
 
 pub fn resolve(base: &Url, raw_href: &str) -> Option<Url> {
-    let address = base.join(raw_href).ok()?;
+    resolve_in(base, raw_href, UTF_8)
+}
+
+fn resolve_in(base: &Url, raw_href: &str, character_set: &'static Encoding) -> Option<Url> {
+    let in_the_character_set: &dyn for<'a> Fn(&'a str) -> Cow<'a, [u8]> =
+        &|query| query_bytes(query, character_set);
+    let address = Url::options()
+        .base_url(Some(base))
+        .encoding_override(Some(in_the_character_set))
+        .parse(raw_href)
+        .ok()?;
     let followable = matches!(address.scheme(), "http" | "https")
         && address.username().is_empty()
         && address.password().is_none();
     followable.then_some(address)
 }
 
-fn written_link<'a>(
-    dom: &'a Dom,
-    format: Format,
-    node: &'a Node,
-    root: Option<&Node>,
-) -> Option<Written<'a>> {
+fn query_bytes<'a>(query: &'a str, character_set: &'static Encoding) -> Cow<'a, [u8]> {
+    if character_set.output_encoding() == UTF_8 {
+        return Cow::Borrowed(query.as_bytes());
+    }
+    let mut encoder = character_set.new_encoder();
+    let mut bytes = Vec::new();
+    let mut rest = query;
+    loop {
+        let room = encoder
+            .max_buffer_length_from_utf8_without_replacement(rest.len())
+            .expect("a query is far shorter than the address space");
+        bytes.reserve(room);
+        let (result, read) =
+            encoder.encode_from_utf8_to_vec_without_replacement(rest, &mut bytes, true);
+        rest = &rest[read..];
+        match result {
+            EncoderResult::Unmappable(character) => {
+                bytes.extend(format!("%26%23{}%3B", character as u32).bytes());
+            }
+            EncoderResult::InputEmpty => return Cow::Owned(bytes),
+            EncoderResult::OutputFull => {}
+        }
+    }
+}
+
+fn written_link<'a>(dom: &'a Dom, node: &'a Node, root: Option<&Node>) -> Option<Written<'a>> {
     if node.kind != NodeKind::Element {
         return None;
     }
@@ -180,7 +207,6 @@ fn written_link<'a>(
         })
     };
     match (namespace, name) {
-        (Some(SVG), "a") if format != Format::Html => None,
         (Some(XHTML | SVG), "a") => attribute(node, "href").map(|href| {
             link(
                 Cow::Borrowed(href),
@@ -350,6 +376,9 @@ pub fn refresh_address(content: &str) -> Option<&str> {
         rest = rest.strip_prefix([';', ',']).unwrap_or(rest);
         rest = rest.trim_start_matches(is_ascii_whitespace);
     }
+    if rest.is_empty() {
+        return None;
+    }
     let quoted = if rest.starts_with(['u', 'U']) {
         match after_url_equals(rest) {
             Some(after) => after,
@@ -358,11 +387,10 @@ pub fn refresh_address(content: &str) -> Option<&str> {
     } else {
         rest
     };
-    let address = match quoted.chars().next() {
+    Some(match quoted.chars().next() {
         Some(quote @ ('\'' | '"')) => quoted[1..].split(quote).next().unwrap_or_default(),
         _ => quoted,
-    };
-    (!address.is_empty()).then_some(address)
+    })
 }
 
 fn after_url_equals(rest: &str) -> Option<&str> {

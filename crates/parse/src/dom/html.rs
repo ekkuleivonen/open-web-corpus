@@ -44,7 +44,7 @@ pub fn html(characters: &Characters, limits: &Limits) -> Option<Dom> {
     if sink.over.get() {
         return None;
     }
-    rows(&sink.tree.into_inner(), limits)
+    rows(&sink.tree.into_inner(), characters.character_set, limits)
 }
 
 struct Extra {

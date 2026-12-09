@@ -39,7 +39,7 @@ pub fn xml(characters: &Characters, limits: &Limits) -> Option<Dom> {
     if !reader.rooted || !reader.open.is_empty() {
         return None;
     }
-    rows(&reader.tree, limits)
+    rows(&reader.tree, characters.character_set, limits)
 }
 
 struct Open<'a> {

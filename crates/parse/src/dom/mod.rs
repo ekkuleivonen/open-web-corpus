@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use encoding_rs::Encoding;
+
 mod html;
 mod rows;
 mod tree;
@@ -80,6 +82,7 @@ impl Node {
 pub struct Dom {
     pub text: String,
     pub nodes: Vec<Node>,
+    pub character_set: &'static Encoding,
     byte_ranges: Vec<(usize, usize)>,
 }
 

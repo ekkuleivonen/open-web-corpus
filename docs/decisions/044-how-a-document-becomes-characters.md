@@ -33,6 +33,8 @@ Character sets go by the names in the WHATWG Encoding Standard, and a name that 
 
 The header is in the signed capture record and the document is kept as it came, so every holder gets the same characters.
 
+The character set found here is also the one the query of a link in the document is written in ([decision 48](048-what-links-holds.md)).
+
 **Why UTF-8 comes last.** A browser falls back to an older character set that depends on its user's language. Most pages that name no character set are UTF-8, and a rule that depends on who is reading cannot be the same on every machine.
 
 **Accepted for now:** a page in an older character set that names it nowhere comes out garbled. The document is kept as it came, so it can be decoded again by a better rule. UTF-16 is not kept at all ([decision 29](029-text-and-format.md)).

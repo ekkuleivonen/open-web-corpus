@@ -25,6 +25,7 @@ fn characters(text: String) -> Characters {
     Characters {
         text,
         replaced: false,
+        character_set: encoding_rs::UTF_8,
     }
 }
 

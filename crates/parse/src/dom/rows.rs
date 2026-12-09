@@ -1,6 +1,7 @@
 use super::tree::{DOCUMENT, Data, Tree};
 use super::{Dom, Node, NodeKind};
 use crate::Limits;
+use encoding_rs::Encoding;
 
 struct Budget {
     left: usize,
@@ -33,7 +34,7 @@ fn frame(tree: &Tree, node: usize, row: usize) -> Frame {
     }
 }
 
-pub(super) fn rows(tree: &Tree, limits: &Limits) -> Option<Dom> {
+pub(super) fn rows(tree: &Tree, character_set: &'static Encoding, limits: &Limits) -> Option<Dom> {
     if limits.rows == 0 {
         return None;
     }
@@ -75,7 +76,7 @@ pub(super) fn rows(tree: &Tree, limits: &Limits) -> Option<Dom> {
             frames.push(frame(tree, child, index));
         }
     }
-    text(nodes, &mut budget)
+    text(nodes, character_set, &mut budget)
 }
 
 fn held(data: &Data) -> usize {
@@ -163,7 +164,11 @@ struct Open {
     pieces_before: usize,
 }
 
-fn text(mut nodes: Vec<Node>, budget: &mut Budget) -> Option<Dom> {
+fn text(
+    mut nodes: Vec<Node>,
+    character_set: &'static Encoding,
+    budget: &mut Budget,
+) -> Option<Dom> {
     let mut text = String::new();
     let mut characters = 0;
     let mut piece_starts: Vec<(usize, usize)> = Vec::new();
@@ -215,6 +220,7 @@ fn text(mut nodes: Vec<Node>, budget: &mut Budget) -> Option<Dom> {
     Some(Dom {
         text,
         nodes,
+        character_set,
         byte_ranges,
     })
 }

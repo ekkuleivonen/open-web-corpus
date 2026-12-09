@@ -16,6 +16,7 @@ fn page_of_scripts(script: &str, count: usize) -> Dom {
     let characters = Characters {
         text: format!("<script>{script}</script>").repeat(count),
         replaced: false,
+        character_set: encoding_rs::UTF_8,
     };
     dom::html(&characters, &NO_LIMITS).unwrap()
 }
