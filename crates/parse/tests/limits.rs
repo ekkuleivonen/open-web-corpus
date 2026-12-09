@@ -1,13 +1,16 @@
 use owc_parse::{
-    Characters, JsonOutcome, Limits, ScriptJsonOutcome, csv_rows, dom, json_rows, script_json_rows,
-    tsv_rows,
+    Characters, JsonOutcome, LIMITS, Limits, ScriptJsonOutcome, csv_rows, dom, json_rows,
+    script_json_rows, tsv_rows,
 };
 
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 struct Random(u64);
@@ -41,28 +44,33 @@ fn csv_and_tsv_limits_agree_with_the_unlimited_answer() {
         let text = random.text(&pieces, 14);
         let read = if round % 2 == 0 { csv_rows } else { tsv_rows };
         let full = read(&text, &NO_LIMITS);
-        let (rows, bytes, cells) = match &full {
+        let (rows, bytes, cells, all_cells) = match &full {
             Some(rows) => (
                 rows.len(),
                 rows.iter()
                     .map(|row| row.raw.len() + row.cells.iter().map(String::len).sum::<usize>())
                     .sum::<usize>(),
                 rows.iter().map(|row| row.cells.len()).max().unwrap_or(0),
+                rows.iter().map(|row| row.cells.len()).sum::<usize>(),
             ),
-            None => (0, 0, 0),
+            None => (0, 0, 0, 0),
         };
         for _ in 0..4 {
             let limits = Limits {
                 rows: random.below(rows + 3),
                 text_bytes: random.below(bytes + 4),
+                json_rows: 0,
+                json_text_bytes: 0,
                 depth: 0,
                 attributes_or_cells: random.below(cells + 3),
+                csv_cells: random.below(all_cells + 3),
             };
             let got = read(&text, &limits);
             let expected = full.clone().filter(|_| {
                 limits.rows >= rows
                     && limits.text_bytes >= bytes
                     && limits.attributes_or_cells >= cells
+                    && limits.csv_cells >= all_cells
             });
             assert_eq!(got, expected, "{text:?} {limits:?}");
             kept += usize::from(got.is_some());
@@ -113,15 +121,18 @@ fn json_limits_agree_with_the_unlimited_answer() {
             let limits = Limits {
                 rows: random.below(rows + 3),
                 text_bytes: random.below(bytes + 4),
+                json_rows: random.below(rows + 3),
+                json_text_bytes: random.below(bytes + 4),
                 depth: 0,
-                attributes_or_cells: usize::MAX,
+                attributes_or_cells: 0,
+                csv_cells: 0,
             };
             let got = json_rows(&text, first, &limits);
             match &full {
                 JsonOutcome::NotJson => assert_eq!(got, JsonOutcome::NotJson, "{text:?}"),
                 JsonOutcome::OverLimit => unreachable!(),
                 JsonOutcome::Rows(_) => {
-                    if limits.rows >= rows && limits.text_bytes >= bytes {
+                    if limits.json_rows >= rows && limits.json_text_bytes >= bytes {
                         assert_eq!(got, full, "{text:?} {limits:?}");
                         made += 1;
                     } else {
@@ -217,8 +228,11 @@ fn dom_under_limits_is_refused_or_the_same_tree() {
         let limits = Limits {
             rows: random.below(full.nodes.len() * 2 + 2),
             text_bytes: random.below(characters.text.len() * 8 + 64),
+            json_rows: usize::MAX,
+            json_text_bytes: usize::MAX,
             depth: random.below(12),
             attributes_or_cells: random.below(attributes * 2 + 2),
+            csv_cells: usize::MAX,
         };
         match read(&characters, &limits) {
             Some(got) => {
@@ -267,11 +281,14 @@ fn script_json_limits_agree_with_the_unlimited_answer() {
             let limits = Limits {
                 rows: random.below(full.len() + 3),
                 text_bytes: random.below(bytes + 4),
+                json_rows: random.below(full.len() + 3),
+                json_text_bytes: random.below(bytes + 4),
                 depth: 0,
-                attributes_or_cells: usize::MAX,
+                attributes_or_cells: 0,
+                csv_cells: 0,
             };
             let got = script_json_rows(&page, &limits);
-            if limits.rows >= full.len() && limits.text_bytes >= bytes {
+            if limits.json_rows >= full.len() && limits.json_text_bytes >= bytes {
                 assert_eq!(
                     got,
                     ScriptJsonOutcome::Rows(full.clone()),
@@ -291,4 +308,44 @@ fn script_json_limits_agree_with_the_unlimited_answer() {
         }
     }
     assert!(made > 5_000 && over > 5_000, "{made} {over}");
+}
+
+fn page(text: String) -> Characters {
+    Characters {
+        text,
+        replaced: false,
+        character_set: encoding_rs::UTF_8,
+    }
+}
+
+#[test]
+fn a_page_whose_text_sits_512_levels_deep_keeps_its_rows() {
+    let nested = |divs: usize| page(format!("{}x", "<div>".repeat(divs)));
+    let tree = dom::html(&nested(509), &LIMITS).unwrap();
+    assert_eq!(tree.nodes.iter().map(|node| node.depth).max(), Some(512));
+    assert!(dom::html(&nested(510), &LIMITS).is_none());
+}
+
+#[test]
+fn json_over_the_limits_of_the_other_tables_keeps_its_rows() {
+    let rows = 1_500_000;
+    let json = format!(
+        "{}0{}{}",
+        "[".repeat(13),
+        ",0".repeat(rows - 14),
+        "]".repeat(13)
+    );
+    let JsonOutcome::Rows(found) = json_rows(&json, 0, &LIMITS) else {
+        panic!("no rows")
+    };
+    let text_bytes: usize = found.iter().map(|row| row.text_bytes()).sum();
+    assert!(
+        found.len() == rows && text_bytes > LIMITS.text_bytes,
+        "{text_bytes}"
+    );
+    let tree = dom::html(&page(format!("<script>{json}</script>")), &LIMITS).unwrap();
+    let ScriptJsonOutcome::Rows(found) = script_json_rows(&tree, &LIMITS) else {
+        panic!("no rows")
+    };
+    assert_eq!(found.len(), rows);
 }

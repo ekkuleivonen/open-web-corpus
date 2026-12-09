@@ -36,7 +36,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
-            max_document_bytes: 10 * 1024 * 1024,
+            max_document_bytes: 24 * 1024 * 1024,
             connect: Duration::from_secs(10),
             response: Duration::from_secs(30),
         }

@@ -12,15 +12,21 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 const SMALL: Limits = Limits {
     rows: 16,
     text_bytes: 16,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: 16,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 fn characters(text: String) -> Characters {
@@ -122,7 +128,7 @@ fn an_xml_element_of_a_million_attributes_is_refused_in_little_memory() {
         .map(|index| format!(" {}=''", name(index)))
         .collect();
     let document = characters(format!("<a{attributes}/>"));
-    assert!(document.text.len() <= 10 << 20);
+    assert!(document.text.len() <= 24 << 20);
     let used = allocated(|| assert!(dom::xml(&document, &LIMITS).is_none()));
     assert!(used < 8 << 20, "{used}");
 }

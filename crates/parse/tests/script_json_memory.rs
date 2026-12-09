@@ -9,8 +9,11 @@ static COUNTING: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 fn page_of_scripts(script: &str, count: usize) -> Dom {
@@ -30,14 +33,14 @@ fn a_page_over_a_limit_is_refused_without_building_the_rows_of_every_script() {
         (
             page_of_scripts(&many_values, 2_000),
             Limits {
-                rows: 2_000,
+                json_rows: 2_000,
                 ..NO_LIMITS
             },
         ),
         (
             page_of_scripts(&long_string, 2_000),
             Limits {
-                text_bytes: 256 << 10,
+                json_text_bytes: 256 << 10,
                 ..NO_LIMITS
             },
         ),

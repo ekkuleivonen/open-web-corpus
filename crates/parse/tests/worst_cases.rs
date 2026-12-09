@@ -13,7 +13,7 @@ static COUNTING: PeakAlloc = PeakAlloc;
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-const LARGEST_DOCUMENT: usize = 10 << 20;
+const LARGEST_DOCUMENT: usize = 24 << 20;
 const MIB: usize = 1 << 20;
 
 struct Case {
@@ -76,32 +76,73 @@ fn attributes(count: usize, value: &str) -> String {
         .collect()
 }
 
+fn json_nested(depth: usize) -> String {
+    format!(
+        "{}0{}{}",
+        "[".repeat(depth),
+        ",0".repeat(LIMITS.json_rows - depth - 1),
+        "]".repeat(depth)
+    )
+}
+
+fn csv_records(cells: usize, cell: &str) -> String {
+    let record = format!("{}\n", vec![cell; cells].join(","));
+    let records = (LIMITS.csv_cells / cells)
+        .min(LIMITS.rows)
+        .min(LARGEST_DOCUMENT / record.len());
+    record.repeat(records)
+}
+
+const ELEMENTS: &str = "<p a b c d e f g h i j><p a b c d e f g h i j k>";
+
 fn cases() -> Vec<Case> {
     let elements = LIMITS.rows - 10;
+    let deepest_divs = LIMITS.depth - 3;
+    let nested_divs = format!(
+        "{}x{}",
+        "<div>".repeat(deepest_divs),
+        "</div>".repeat(deepest_divs)
+    );
     vec![
         Case {
             name: "elements with as many attributes as fit",
-            document: "<p a b c d><p a b c>".repeat(elements / 2),
+            document: ELEMENTS.repeat(elements / 2),
             read: whole_page,
-            most_memory: 1_000 * MIB,
+            most_memory: 1_700 * MIB,
+        },
+        Case {
+            name: "a script of JSON beside elements with attributes",
+            document: {
+                let script = format!("<script>{}</script>", json_nested(13));
+                let pairs = (LARGEST_DOCUMENT - script.len()) / ELEMENTS.len();
+                format!("{script}{}", ELEMENTS.repeat(pairs))
+            },
+            read: whole_page,
+            most_memory: 2_000 * MIB,
         },
         Case {
             name: "links",
-            document: "<a href=x>".repeat(elements),
+            document: "<a href=xxxxxxxxxxxxxx>".repeat(elements),
             read: whole_page,
-            most_memory: 800 * MIB,
+            most_memory: 750 * MIB,
         },
         Case {
-            name: "a script of JSON",
-            document: format!("<script>[0{}]</script>", ",0".repeat(elements)),
+            name: "divs nested as deep as allowed",
+            document: nested_divs.repeat(LIMITS.rows / (deepest_divs + 1) - 1),
             read: whole_page,
-            most_memory: 500 * MIB,
+            most_memory: 600 * MIB,
+        },
+        Case {
+            name: "a script of JSON nested as deep as the text allows",
+            document: format!("<script>{}</script>", json_nested(13)),
+            read: whole_page,
+            most_memory: 1_300 * MIB,
         },
         Case {
             name: "XML elements",
-            document: format!("<r>{}</r>", "<a/>".repeat(elements)),
+            document: format!("<r>{}</r>", "<aaaaaaaaaaaaaaaaaaaa/>".repeat(elements)),
             read: xml_tree,
-            most_memory: 560 * MIB,
+            most_memory: 540 * MIB,
         },
         Case {
             name: "one HTML tag with as many attributes as are allowed",
@@ -123,26 +164,43 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "JSON nested as deep as the text allows",
-            document: format!(
-                "{}0{}]{}",
-                "[".repeat(13),
-                ",0".repeat(LIMITS.rows - 14),
-                "]".repeat(12)
-            ),
+            document: json_nested(13),
             read: json,
-            most_memory: 480 * MIB,
+            most_memory: 850 * MIB,
         },
         Case {
-            name: "one CSV record of ten million empty cells",
-            document: ",".repeat(10_000_000),
+            name: "JSON under a name as long as the text allows",
+            document: format!(
+                "{{\"{}\":[0{}]}}",
+                "n".repeat(57),
+                ",0".repeat(LIMITS.json_rows - 3)
+            ),
+            read: json,
+            most_memory: 580 * MIB,
+        },
+        Case {
+            name: "one CSV record of empty cells",
+            document: ",".repeat(LARGEST_DOCUMENT),
             read: csv_refused,
             most_memory: 8 * MIB,
         },
         Case {
-            name: "CSV records of empty cells",
-            document: format!("{}\n", ",".repeat(33)).repeat(300_000),
+            name: "CSV records of empty cells, more than are allowed",
+            document: format!("{}\n", ",".repeat(32)).repeat(LARGEST_DOCUMENT / 33),
+            read: csv_refused,
+            most_memory: 400 * MIB,
+        },
+        Case {
+            name: "CSV records of empty cells, as many as are allowed",
+            document: csv_records(17, ""),
             read: csv,
-            most_memory: 580 * MIB,
+            most_memory: 330 * MIB,
+        },
+        Case {
+            name: "CSV records of short cells, as many as are allowed",
+            document: csv_records(9, "xx"),
+            read: csv,
+            most_memory: 370 * MIB,
         },
     ]
 }

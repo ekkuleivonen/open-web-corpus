@@ -4,15 +4,20 @@ mod saved_responses;
 
 use std::time::{Duration, Instant};
 
-use owc_parse::{Format, JsonKind, JsonOutcome, JsonRow, Limits, characters, is_json, json_rows};
+use owc_parse::{
+    Format, JsonKind, JsonOutcome, JsonRow, LIMITS, Limits, characters, is_json, json_rows,
+};
 use saved_responses::{Saved, saved_responses};
 use serde_json::Value;
 
 const UNLIMITED: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: 0,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 fn saved_json() -> Vec<(&'static Saved, String)> {
@@ -149,22 +154,13 @@ fn every_saved_response_the_proof_calls_json_has_rows_and_no_other_does() {
 fn read_in_bounded_time(text: &str) -> Duration {
     let started = Instant::now();
     is_json(text);
-    json_rows(
-        text,
-        0,
-        &Limits {
-            rows: 1_000_000,
-            text_bytes: 64 << 20,
-            depth: 0,
-            attributes_or_cells: usize::MAX,
-        },
-    );
+    json_rows(text, 0, &LIMITS);
     started.elapsed()
 }
 
 #[test]
-fn ten_mebibytes_of_nesting_or_of_values_is_read_in_bounded_time() {
-    let size = 10 << 20;
+fn twenty_four_mebibytes_of_nesting_or_of_values_is_read_in_bounded_time() {
+    let size = 24 << 20;
     let deep = "[".repeat(size);
     assert!(!is_json(&deep));
     let mut wide = String::from("[0");

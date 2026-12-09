@@ -158,6 +158,26 @@ async fn documents_over_the_limit_are_too_large_however_they_arrive() {
 }
 
 #[tokio::test]
+async fn documents_of_twenty_four_mebibytes_are_kept_however_they_arrive() {
+    let server = TestServer::start().await;
+    let limit = 24 * 1024 * 1024;
+    for (path, kept) in [
+        (format!("/over-limit/stated?bytes={limit}"), true),
+        (format!("/over-limit/unstated?bytes={limit}"), true),
+        ("/bomb?mb=24".to_owned(), true),
+        (format!("/over-limit/stated?bytes={}", limit + 1), false),
+        (format!("/over-limit/unstated?bytes={}", limit + 1), false),
+    ] {
+        let capture = server.fetch("size.test", &path).await;
+        let expected = match kept {
+            true => (None, Some(limit)),
+            false => (Some(CaptureError::TooLarge), None),
+        };
+        assert_eq!((capture.error, capture.byte_length), expected, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn a_smaller_limit_is_kept_too() {
     let server = TestServer::start().await;
     let fetcher = server.fetcher_with(Limits {

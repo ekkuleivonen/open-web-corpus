@@ -18,8 +18,8 @@ pub fn script_json_rows(dom: &Dom, limits: &Limits) -> ScriptJsonOutcome {
         }
         if node.is_element(XHTML, "script") {
             let left = Limits {
-                rows: limits.rows - rows.len(),
-                text_bytes: limits.text_bytes - text_bytes,
+                json_rows: limits.json_rows - rows.len(),
+                json_text_bytes: limits.json_text_bytes - text_bytes,
                 ..*limits
             };
             match json_rows(&dom.own_text(index), rows.len(), &left) {

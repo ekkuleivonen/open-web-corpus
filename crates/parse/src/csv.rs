@@ -24,6 +24,7 @@ struct Budget<'a> {
     left: usize,
     used: usize,
     most_cells: usize,
+    cells_left: usize,
 }
 
 impl Budget<'_> {
@@ -37,7 +38,7 @@ impl Budget<'_> {
     }
 
     fn room_for_a_cell(&self, cells: &[String]) -> Option<()> {
-        (cells.len() < self.most_cells).then_some(())
+        (cells.len() < self.most_cells && cells.len() < self.cells_left).then_some(())
     }
 
     fn scan(&self, from: usize, stops: impl Fn(u8) -> bool) -> usize {
@@ -57,6 +58,7 @@ impl Budget<'_> {
 fn rows(text: &str, limits: &Limits, record: Record) -> Option<Vec<CsvRow>> {
     let mut rows = Vec::new();
     let mut left = limits.text_bytes;
+    let mut cells_left = limits.csv_cells;
     let mut start = 0;
     while start < text.len() {
         if rows.len() == limits.rows {
@@ -69,9 +71,11 @@ fn rows(text: &str, limits: &Limits, record: Record) -> Option<Vec<CsvRow>> {
             left,
             used: 0,
             most_cells: limits.attributes_or_cells,
+            cells_left,
         };
         let (cells, end) = record(&mut budget)?;
         left -= end - start + budget.used;
+        cells_left -= cells.len();
         rows.push(CsvRow {
             row_index: rows.len(),
             cells,
@@ -157,8 +161,11 @@ mod tests {
     const NO_LIMITS: Limits = Limits {
         rows: usize::MAX,
         text_bytes: usize::MAX,
+        json_rows: usize::MAX,
+        json_text_bytes: usize::MAX,
         depth: usize::MAX,
         attributes_or_cells: usize::MAX,
+        csv_cells: usize::MAX,
     };
 
     type Reader = fn(&str, &Limits) -> Option<Vec<CsvRow>>;

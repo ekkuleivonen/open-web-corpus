@@ -13,8 +13,11 @@ use saved_responses::saved_responses;
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
@@ -355,12 +358,15 @@ fn a_script_nested_129_deep_gives_no_rows_beside_a_good_one() {
     );
 }
 
-fn limited(rows: usize, text_bytes: usize) -> Limits {
+fn limited(json_rows: usize, json_text_bytes: usize) -> Limits {
     Limits {
-        rows,
-        text_bytes,
+        rows: 0,
+        text_bytes: 0,
+        json_rows,
+        json_text_bytes,
         depth: usize::MAX,
         attributes_or_cells: usize::MAX,
+        csv_cells: usize::MAX,
     }
 }
 

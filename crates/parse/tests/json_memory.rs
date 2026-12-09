@@ -8,10 +8,13 @@ static COUNTING: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn memory_to_refuse(text: &str, text_bytes: usize) -> usize {
     let limits = Limits {
-        rows: usize::MAX,
-        text_bytes,
+        rows: 0,
+        text_bytes: 0,
+        json_rows: usize::MAX,
+        json_text_bytes: text_bytes,
         depth: 0,
         attributes_or_cells: usize::MAX,
+        csv_cells: usize::MAX,
     };
     let region = Region::new(COUNTING);
     assert_eq!(json_rows(text, 0, &limits), JsonOutcome::OverLimit);

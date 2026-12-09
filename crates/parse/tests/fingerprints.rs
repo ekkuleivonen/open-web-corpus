@@ -301,8 +301,15 @@ impl Kept {
         Kept {
             parser_version: PARSER_VERSION.to_string(),
             limits: format!(
-                "rows {} text-bytes {} depth {} attributes-or-cells {}",
-                LIMITS.rows, LIMITS.text_bytes, LIMITS.depth, LIMITS.attributes_or_cells
+                "rows {} text-bytes {} json-rows {} json-text-bytes {} depth {} \
+                 attributes-or-cells {} csv-cells {}",
+                LIMITS.rows,
+                LIMITS.text_bytes,
+                LIMITS.json_rows,
+                LIMITS.json_text_bytes,
+                LIMITS.depth,
+                LIMITS.attributes_or_cells,
+                LIMITS.csv_cells
             ),
             toolchain: toolchain(),
             libraries: libraries(),

@@ -12,8 +12,11 @@ use saved_responses::saved_responses;
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -494,6 +497,8 @@ fn limits_of(dom: &Dom) -> Limits {
     Limits {
         rows: dom.nodes.len(),
         text_bytes: held_bytes(dom),
+        json_rows: 0,
+        json_text_bytes: 0,
         depth: dom.nodes.iter().map(|node| node.depth).max().unwrap(),
         attributes_or_cells: dom
             .nodes
@@ -501,6 +506,7 @@ fn limits_of(dom: &Dom) -> Limits {
             .filter_map(|node| node.attributes.as_ref().map(Vec::len))
             .max()
             .unwrap(),
+        csv_cells: 0,
     }
 }
 

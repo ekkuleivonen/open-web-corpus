@@ -21,8 +21,11 @@ fn memory_to_refuse(reader: Reader, text: &str, text_bytes: usize) -> usize {
     let limits = Limits {
         rows: usize::MAX,
         text_bytes,
+        json_rows: usize::MAX,
+        json_text_bytes: usize::MAX,
         depth: 0,
         attributes_or_cells: usize::MAX,
+        csv_cells: usize::MAX,
     };
     let region = Region::new(COUNTING);
     assert_eq!(reader(text, &limits), None);

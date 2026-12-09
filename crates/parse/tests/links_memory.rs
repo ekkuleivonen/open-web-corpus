@@ -10,8 +10,11 @@ static COUNTING: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 fn memory_to_refuse(rows: usize, text_bytes: usize) -> usize {
@@ -29,8 +32,11 @@ fn memory_to_refuse(rows: usize, text_bytes: usize) -> usize {
     let limits = Limits {
         rows,
         text_bytes,
+        json_rows: usize::MAX,
+        json_text_bytes: usize::MAX,
         depth: usize::MAX,
         attributes_or_cells: usize::MAX,
+        csv_cells: usize::MAX,
     };
     let region = Region::new(COUNTING);
     assert_eq!(links(&tree, &page, &limits), None);

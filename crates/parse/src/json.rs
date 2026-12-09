@@ -109,7 +109,7 @@ struct Builder<'l> {
 
 impl Builder<'_> {
     fn row(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) -> Option<JsonRow> {
-        if self.rows.len() >= self.limits.rows {
+        if self.rows.len() >= self.limits.json_rows {
             return None;
         }
         let value_index = self.first_value_index.checked_add(self.rows.len())?;
@@ -133,7 +133,7 @@ impl Builder<'_> {
             (JsonKind::String, Some(raw)) => string_value_bytes(raw).unwrap_or(0),
             _ => 0,
         };
-        let left = self.limits.text_bytes.saturating_sub(self.text_bytes);
+        let left = self.limits.json_text_bytes.saturating_sub(self.text_bytes);
         let bytes = path_bytes
             .checked_add(raw_bytes)?
             .checked_add(string_bytes)?;
@@ -499,8 +499,11 @@ mod tests {
     const UNLIMITED: Limits = Limits {
         rows: usize::MAX,
         text_bytes: usize::MAX,
+        json_rows: usize::MAX,
+        json_text_bytes: usize::MAX,
         depth: 0,
         attributes_or_cells: usize::MAX,
+        csv_cells: usize::MAX,
     };
 
     type Expected<'a> = (
@@ -705,12 +708,15 @@ mod tests {
         assert!(!proof_and_rows_agree(&arrays(129)));
     }
 
-    fn limited(rows: usize, text_bytes: usize) -> Limits {
+    fn limited(json_rows: usize, json_text_bytes: usize) -> Limits {
         Limits {
-            rows,
-            text_bytes,
+            rows: usize::MAX,
+            text_bytes: usize::MAX,
+            json_rows,
+            json_text_bytes,
             depth: 0,
             attributes_or_cells: usize::MAX,
+            csv_cells: usize::MAX,
         }
     }
 

@@ -4,8 +4,11 @@ use crate::{Characters, Limits};
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";

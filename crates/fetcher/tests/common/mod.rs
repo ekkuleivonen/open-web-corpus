@@ -21,9 +21,9 @@ impl TestServer {
 
 pub fn short_limits() -> Limits {
     Limits {
-        max_document_bytes: 10 * 1024 * 1024,
         connect: Duration::from_secs(1),
         response: Duration::from_secs(2),
+        ..Limits::default()
     }
 }
 

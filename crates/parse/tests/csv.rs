@@ -11,8 +11,11 @@ use saved_responses::{Saved, saved_responses};
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
+    json_rows: usize::MAX,
+    json_text_bytes: usize::MAX,
     depth: usize::MAX,
     attributes_or_cells: usize::MAX,
+    csv_cells: usize::MAX,
 };
 
 const RECORDS_COUNTED_BY_HAND: [(&str, usize); 8] = [
