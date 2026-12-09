@@ -126,3 +126,16 @@ fn an_xml_element_of_a_million_attributes_is_refused_in_little_memory() {
     let used = allocated(|| assert!(dom::xml(&document, &LIMITS).is_none()));
     assert!(used < 8 << 20, "{used}");
 }
+
+#[test]
+fn html_attributes_a_repeated_body_adds_over_the_limit_are_not_copied() {
+    let _turn = one_at_a_time();
+    let attributes: String = (0..40_000).map(|index| format!(" a{index}=x")).collect();
+    let page = characters(format!("<p><body{attributes}>"));
+    let limits = Limits {
+        attributes_or_cells: 16,
+        ..NO_LIMITS
+    };
+    let used = allocated(|| assert!(dom::html(&page, &limits).is_none()));
+    assert!(used < 6 << 20, "{used}");
+}

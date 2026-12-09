@@ -316,11 +316,16 @@ impl TreeSink for Sink {
             .or_insert_with(|| existing.iter().map(|(name, _)| name.clone()).collect());
         for attribute in attributes {
             let name = written(&attribute.name);
-            if present.insert(name.clone()) && self.hold(name.len() + attribute.value.len()) {
-                existing.push((name, attribute.value.to_string()));
+            if !present.insert(name.clone()) {
+                continue;
             }
+            if !self.counts_attributes(existing.len() + 1)
+                || !self.hold(name.len() + attribute.value.len())
+            {
+                return;
+            }
+            existing.push((name, attribute.value.to_string()));
         }
-        self.counts_attributes(existing.len());
     }
 
     fn remove_from_parent(&self, target: &usize) {
