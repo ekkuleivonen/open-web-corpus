@@ -10,12 +10,14 @@ The desktop app is a window for members who do not live in a terminal. It is a c
 
 ## What it does now
 
-A sidebar holds the network, four screens, and whether this computer's peer is running:
+It is laid out like a desktop app rather than a web page. A sidebar holds the network and four screens. Each screen fills the window: a list on the left, and the details of the selected row on the right. A status bar along the bottom shows whether this computer's peer is running, in which network, and what it is doing.
 
 - **Query**, the first screen: a SQL editor, the rows it returns with their count and time, and the tables with their columns.
-- **Crawls**: a form to request a crawl of an address pattern, and the member's crawl requests with their state.
-- **Peers**: the status of the selected network's peer (its peer id, whether it is an open peer, how many peers it is connected to, its running crawls and the addresses it listens on), and the member's other peers. If no peer is running, it says to start one with `owc peer start`.
-- **Admin**, shown only to admins and owners: access requests to approve, and removals.
+- **Crawls**: the member's crawl requests with their state and progress. A new crawl request opens in a sheet.
+- **Peers**: the member's peers. This computer's row shows its real status: its peer id, whether it is an open peer, how many peers it is connected to, its running crawls and the addresses it listens on. If no peer is running, it says to start one with `owc peer start`.
+- **Admin**, a group shown only to admins and owners, with three screens: **Access requests** to approve, each with the newcomer's note, **Content removals**, where an admin sees every removal and removes a page, a host or a capture with an optional public note, and **Members**, where an admin removes a member or makes one an admin, and an owner also makes an admin an owner, takes the admin role away, or steps down. And **Network record**, where an owner edits the network record as text and publishes it as a new version after seeing the change, like `owc network edit`. Admins can read it. Its file format is not settled; the sample is TOML.
+
+The menu bar has Go (⌘1 to ⌘7 for the screens, ⌘R to refresh) and File, New Crawl Request (⌘N). Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, and keep their width. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
 
 Only the peer's status is real. Every other screen shows sample data, marked so, until its control command exists. *(Proposed)*
 

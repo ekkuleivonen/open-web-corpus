@@ -10,7 +10,7 @@ export function TableBrowser({ onPick }: { onPick: (table: TableInfo) => void })
 
   return (
     <div className="space-y-0.5 p-2">
-      <h2 className="px-2 pt-1 pb-2 text-xs font-medium text-muted-foreground">Tables</h2>
+      <h2 className="px-2 pt-1 pb-2 text-[11px] font-medium text-muted-foreground">Tables</h2>
       {tables.map((table) => {
         const expanded = open === table.name;
         return (
@@ -18,7 +18,7 @@ export function TableBrowser({ onPick }: { onPick: (table: TableInfo) => void })
             <div className="group flex items-center rounded-md hover:bg-accent">
               <button
                 type="button"
-                className="flex size-6 shrink-0 cursor-pointer items-center justify-center text-muted-foreground"
+                className="flex size-6 shrink-0 items-center justify-center text-muted-foreground"
                 onClick={() => setOpen(expanded ? null : table.name)}
                 aria-label={expanded ? `Hide columns of ${table.name}` : `Show columns of ${table.name}`}
               >
@@ -26,7 +26,7 @@ export function TableBrowser({ onPick }: { onPick: (table: TableInfo) => void })
               </button>
               <button
                 type="button"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1 pr-2 text-left font-mono text-xs"
+                className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-2 text-left font-mono text-xs"
                 onClick={() => onPick(table)}
                 title={table.summary}
               >

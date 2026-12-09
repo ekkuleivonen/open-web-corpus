@@ -1,104 +1,135 @@
-import { RefreshCw } from "lucide-react";
-import { Notice, Page, Section } from "@/components/layout/page";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { PeerStatus } from "@/lib/control";
+import { useState } from "react";
+import { type Column, DataTable } from "@/components/data-table";
+import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
+import { StateLabel } from "@/components/state-dot";
+import type { NetworkStatus, OwnPeer } from "@/lib/control";
+import { copyText, showContextMenu } from "@/lib/native";
 import { useOwnPeers, useStatus } from "./queries";
+
+type PeerRow = {
+  peerId: string;
+  thisMachine: boolean;
+  online: boolean;
+  reach: string;
+  storage: string;
+  doing: string;
+  details: [string, string][];
+};
+
+const columns: Column<PeerRow>[] = [
+  {
+    key: "peer",
+    header: "Peer",
+    cell: (peer) => (
+      <span className="inline-flex items-center gap-2">
+        <span className="font-mono">{shorten(peer.peerId)}</span>
+        {peer.thisMachine && <span className="text-muted-foreground">this computer</span>}
+      </span>
+    ),
+  },
+  {
+    key: "state",
+    header: "State",
+    cell: (peer) => <StateLabel tone={peer.online ? "success" : "idle"}>{peer.online ? "online" : "offline"}</StateLabel>,
+  },
+  { key: "reach", header: "Reach", cell: (peer) => peer.reach },
+  { key: "storage", header: "Storage", align: "right", cell: (peer) => peer.storage },
+  { key: "doing", header: "Doing", cell: (peer) => <span className="text-muted-foreground">{peer.doing}</span> },
+];
 
 export function PeersScreen() {
   const status = useStatus();
+  const ownPeers = useOwnPeers().data ?? [];
+  const rows = [...thisMachineRow(status.data), ...ownPeers.filter((peer) => !peer.thisMachine).map(sampleRow)];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = rows.find((row) => row.peerId === selectedId);
+
+  function openMenu(peer: PeerRow) {
+    void showContextMenu([{ label: "Copy Peer ID", action: () => copyText(peer.peerId) }]);
+  }
 
   return (
-    <Page
+    <Screen
       title="Peers"
-      description={status.data && `Network ${status.data.network}`}
-      actions={
-        <Button variant="outline" size="sm" onClick={() => status.refetch()} disabled={status.isFetching}>
-          <RefreshCw />
-          Refresh
-        </Button>
+      subtitle={status.data ? `Your computers in ${status.data.network}` : "Your computers"}
+      inspector={
+        <Inspector>
+          {selected ? <PeerDetails peer={selected} /> : <EmptyState className="h-full">No peer selected</EmptyState>}
+        </Inspector>
       }
     >
-      <div className="mx-auto max-w-3xl space-y-8 p-5">
-        <Section title="This computer">
-          {status.isPending ? null : status.isError ? (
-            <Notice>Could not reach the peer: {String(status.error)}</Notice>
-          ) : status.data.peer ? (
-            <PeerDetails peer={status.data.peer} />
-          ) : (
-            <Notice>
-              No peer is running. Start one with <code className="font-mono">owc peer start</code>.
-            </Notice>
-          )}
-        </Section>
-        <OwnPeers />
-      </div>
-    </Page>
+      {status.isError ? (
+        <EmptyState>Could not reach the peer: {String(status.error)}</EmptyState>
+      ) : rows.length === 0 && !status.isPending ? (
+        <EmptyState>
+          No peer is running. Start one with <code className="mx-1 font-mono">owc peer start</code>.
+        </EmptyState>
+      ) : (
+        <DataTable
+          label="Your peers"
+          rows={rows}
+          columns={columns}
+          rowKey={(peer) => peer.peerId}
+          selectedKey={selectedId}
+          onSelect={(peer) => setSelectedId(peer.peerId)}
+          onContextMenu={openMenu}
+        />
+      )}
+    </Screen>
   );
 }
 
-function PeerDetails({ peer }: { peer: PeerStatus }) {
-  const rows: [string, string][] = [
-    ["Peer", peer.peerId],
-    ["Reach", peer.reach ?? "unknown"],
-    ["Connected peers", peer.connectedPeers?.toString() ?? "unknown"],
-    ["Active crawls", peer.activeCrawls.toString()],
-    ["Listening on", peer.listenAddresses.join("\n") || "nothing yet"],
+function PeerDetails({ peer }: { peer: PeerRow }) {
+  return (
+    <>
+      <InspectorSection>
+        <p className="font-mono text-xs break-all select-text">{peer.peerId}</p>
+        <StateLabel tone={peer.online ? "success" : "idle"}>{peer.thisMachine ? "this computer" : "another computer"}</StateLabel>
+      </InspectorSection>
+      <InspectorSection title="Details">
+        <PropertyList rows={peer.details} />
+      </InspectorSection>
+    </>
+  );
+}
+
+function thisMachineRow(status: NetworkStatus | undefined): PeerRow[] {
+  const peer = status?.peer;
+  if (!peer) return [];
+  return [
+    {
+      peerId: peer.peerId,
+      thisMachine: true,
+      online: true,
+      reach: peer.reach ?? "unknown",
+      storage: "",
+      doing: `${peer.activeCrawls} crawls, ${peer.connectedPeers ?? 0} peers connected`,
+      details: [
+        ["Reach", peer.reach ?? "unknown"],
+        ["Connected peers", peer.connectedPeers?.toString() ?? "unknown"],
+        ["Active crawls", peer.activeCrawls.toString()],
+        ["Listening on", peer.listenAddresses.join("\n") || "nothing yet"],
+      ],
+    },
   ];
-  return (
-    <div className="space-y-4 rounded-xl border bg-card p-4 shadow-xs/5">
-      <Badge variant="success">Running</Badge>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-xs">
-        {rows.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="font-mono break-all whitespace-pre-line">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
 }
 
-function OwnPeers() {
-  const peers = useOwnPeers().data ?? [];
+function sampleRow(peer: OwnPeer): PeerRow {
+  return {
+    peerId: peer.peerId,
+    thisMachine: false,
+    online: peer.online,
+    reach: peer.open ? "open" : "not open",
+    storage: peer.storageOffered,
+    doing: peer.doing,
+    details: [
+      ["Reach", peer.open ? "open" : "not open"],
+      ["Storage", peer.storageOffered],
+      ["Doing", peer.doing],
+    ],
+  };
+}
 
-  return (
-    <Section
-      title="Your peers"
-      actions={
-        <Badge variant="warning">Sample data</Badge>
-      }
-    >
-      <div className="rounded-xl border bg-card shadow-xs/5">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Peer</TableHead>
-              <TableHead>State</TableHead>
-              <TableHead>Storage</TableHead>
-              <TableHead>Doing</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {peers.map((peer) => (
-              <TableRow key={peer.peerId}>
-                <TableCell className="font-mono text-xs">
-                  {peer.peerId}
-                  {peer.thisMachine && <span className="ml-2 font-sans text-muted-foreground">this one</span>}
-                </TableCell>
-                <TableCell className="space-x-1">
-                  <Badge variant={peer.online ? "success" : "secondary"}>{peer.online ? "online" : "offline"}</Badge>
-                  <Badge variant="outline">{peer.open ? "open" : "not open"}</Badge>
-                </TableCell>
-                <TableCell>{peer.storageOffered}</TableCell>
-                <TableCell className="text-muted-foreground">{peer.doing}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </Section>
-  );
+function shorten(peerId: string) {
+  return peerId.length > 20 ? `${peerId.slice(0, 8)}…${peerId.slice(-6)}` : peerId;
 }

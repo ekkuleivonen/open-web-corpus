@@ -13,8 +13,16 @@
     "windows": [
       {
         "title": "Open Web Corpus",
-        "width": 900,
-        "height": 640
+        "width": 1100,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 480,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 18,
+          "y": 28
+        }
       }
     ],
     "security": {

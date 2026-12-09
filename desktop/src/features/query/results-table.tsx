@@ -1,43 +1,49 @@
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useState } from "react";
+import { type Column, DataTable } from "@/components/data-table";
 import type { QueryResult, Value } from "@/lib/control";
+import { copyText, showContextMenu } from "@/lib/native";
 
 const numberFormat = new Intl.NumberFormat("en");
 
+type ResultRow = { index: number; values: Value[] };
+
 export function ResultsTable({ result }: { result: QueryResult }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const rows: ResultRow[] = result.rows.map((values, index) => ({ index, values }));
+  const columns: Column<ResultRow>[] = result.columns.map((name, columnIndex) => ({
+    key: name,
+    header: name,
+    align: result.rows.some((row) => typeof row[columnIndex] === "number") ? "right" : undefined,
+    className: "font-mono",
+    cell: (row) => format(row.values[columnIndex]),
+  }));
+
+  function openMenu(row: ResultRow) {
+    void showContextMenu([
+      { label: "Copy Row", action: () => copyText(row.values.map(String).join("\t")) },
+      {
+        label: "Copy All Rows",
+        action: () => copyText([result.columns, ...result.rows].map((values) => values.map(String).join("\t")).join("\n")),
+      },
+    ]);
+  }
+
   return (
-    <div className="space-y-2">
-      <div className="overflow-hidden rounded-xl border bg-card shadow-xs/5">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              {result.columns.map((column) => (
-                <TableHead key={column} className="font-mono text-xs">
-                  {column}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {result.rows.map((row, rowIndex) => (
-              <TableRow key={rowIndex}>
-                {row.map((value, columnIndex) => (
-                  <TableCell
-                    key={columnIndex}
-                    className={typeof value === "number" ? "text-right font-mono text-xs tabular-nums" : "font-mono text-xs"}
-                  >
-                    {format(value)}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {numberFormat.format(result.rows.length)} {result.rows.length === 1 ? "row" : "rows"},{" "}
+    <>
+      <div className="flex h-7 shrink-0 items-center border-b px-4 text-[11px] text-muted-foreground">
+        {numberFormat.format(result.rows.length)} {result.rows.length === 1 ? "row" : "rows"} in{" "}
         {(result.elapsedMs / 1000).toFixed(1)} s
-      </p>
-    </div>
+      </div>
+      <DataTable
+        label="Query results"
+        rows={rows}
+        columns={columns}
+        rowKey={(row) => String(row.index)}
+        selectedKey={selected}
+        onSelect={(row) => setSelected(String(row.index))}
+        onContextMenu={openMenu}
+      />
+    </>
   );
 }
 

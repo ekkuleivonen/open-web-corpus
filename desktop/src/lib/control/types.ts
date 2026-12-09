@@ -77,12 +77,39 @@ export type OwnPeer = {
 export type AccessRequest = {
   memberId: string;
   askedAt: string;
+  note: string | null;
+};
+
+export type Member = {
+  memberId: string;
+  role: Role;
+  approvedAt: string;
+};
+
+export type NetworkRecord = {
+  version: number;
+  text: string;
+  publishedBy: string;
+  publishedAt: string;
+};
+
+export type RecordChange = {
+  baseVersion: number;
+  text: string;
+};
+
+export type RemovalKind = "capture" | "page" | "host";
+
+export type NewRemoval = {
+  targetKind: RemovalKind;
+  target: string;
+  note: string | null;
 };
 
 export type Removal = {
   id: string;
   target: string;
-  targetKind: "capture" | "page" | "host";
+  targetKind: RemovalKind;
   removedBy: string;
   removedAt: string;
   note: string | null;

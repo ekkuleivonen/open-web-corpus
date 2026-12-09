@@ -1,5 +1,7 @@
+import { Play } from "lucide-react";
 import { useState } from "react";
-import { Notice, Page } from "@/components/layout/page";
+import { EmptyState, Inspector, Screen } from "@/components/layout/screen";
+import { Button } from "@/components/ui/button";
 import { useRunSql } from "./queries";
 import { ResultsTable } from "./results-table";
 import { SqlEditor } from "./sql-editor";
@@ -10,24 +12,34 @@ const FIRST_QUERY = "SELECT site, host, pages, captures, last_observed_at\nFROM 
 export function QueryScreen() {
   const [sql, setSql] = useState(FIRST_QUERY);
   const run = useRunSql();
+  const runQuery = () => {
+    if (sql.trim() !== "") run.mutate(sql);
+  };
 
   return (
-    <Page title="Query" description="Read-only SQL over everything the network holds" sampleData>
-      <div className="flex h-full min-h-0">
-        <div className="min-w-0 flex-1 space-y-5 overflow-auto p-5">
-          <SqlEditor value={sql} onChange={setSql} onRun={() => run.mutate(sql)} running={run.isPending} />
-          {run.isError ? (
-            <Notice>{String(run.error)}</Notice>
-          ) : run.data ? (
-            <ResultsTable result={run.data} />
-          ) : (
-            <Notice>Run a query to see rows here. Zero rows describes the corpus, not the web.</Notice>
-          )}
-        </div>
-        <aside className="w-60 shrink-0 overflow-auto border-l">
+    <Screen
+      title="Query"
+      subtitle="Read-only SQL over everything the network holds"
+      actions={
+        <Button size="sm" onClick={runQuery} disabled={run.isPending || sql.trim() === ""} title="Run (⌘↩)">
+          <Play />
+          Run
+        </Button>
+      }
+      inspector={
+        <Inspector>
           <TableBrowser onPick={(table) => setSql(`SELECT *\nFROM ${table.name}\nLIMIT 100`)} />
-        </aside>
-      </div>
-    </Page>
+        </Inspector>
+      }
+    >
+      <SqlEditor value={sql} onChange={setSql} onRun={runQuery} />
+      {run.isError ? (
+        <EmptyState className="text-destructive-foreground">{String(run.error)}</EmptyState>
+      ) : run.data ? (
+        <ResultsTable result={run.data} />
+      ) : (
+        <EmptyState>Press ⌘↩ to run the query. Zero rows describes the corpus, not the web.</EmptyState>
+      )}
+    </Screen>
   );
 }

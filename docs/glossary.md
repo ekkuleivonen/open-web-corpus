@@ -14,7 +14,7 @@ One rule runs through the names: a **key** is kept secret by whoever made it, an
 
 ## Access request
 
-What a person's first peer sends to a network's admins in order to join: their member id, and nothing else. An admin approves it by signing the member id.
+What a person's first peer sends to a network's admins in order to join: their member id, and an optional short note in their own words saying who they are or why they want to join. An admin approves it by signing the member id.
 
 - **It is not** a crawl request, which asks for a crawl. It does not say what the person's peers offer either: they announce that themselves once they are in.
 - **Use instead of:** application, sign-up, join request.

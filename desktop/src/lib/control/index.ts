@@ -2,9 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   sampleAccessRequests,
   sampleCrawls,
+  sampleMembers,
   sampleMembership,
   sampleNetworks,
   sampleOwnPeers,
+  sampleRecord,
   sampleQueryResult,
   sampleRemovals,
   sampleTables,
@@ -12,12 +14,17 @@ import {
 import type {
   AccessRequest,
   CrawlRequest,
+  Member,
   Membership,
   NetworkEntry,
+  NetworkRecord,
   NetworkStatus,
   NewCrawl,
+  NewRemoval,
+  Role,
   OwnPeer,
   QueryResult,
+  RecordChange,
   Removal,
   TableInfo,
 } from "./types";
@@ -62,8 +69,44 @@ export const control = {
   approve: (memberId: string): Promise<void> => {
     const index = sampleAccessRequests.findIndex((request) => request.memberId === memberId);
     if (index >= 0) sampleAccessRequests.splice(index, 1);
+    sampleMembers.push({ memberId, role: "member", approvedAt: new Date().toISOString().slice(0, 16).replace("T", " ") });
     return sample(undefined);
   },
   removals: (): Promise<Removal[]> => sample(sampleRemovals),
+  remove: (removal: NewRemoval): Promise<Removal> => {
+    const made: Removal = {
+      ...removal,
+      id: `removal-${sampleRemovals.length + 1}`,
+      removedBy: sampleMembership.memberId,
+      removedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
+    };
+    sampleRemovals.unshift(made);
+    return sample(made);
+  },
+  members: (): Promise<Member[]> => sample(sampleMembers),
+  networkRecord: (): Promise<NetworkRecord> => sample(sampleRecord),
+  publishRecord: (change: RecordChange): Promise<NetworkRecord> => {
+    if (change.baseVersion !== sampleRecord.version) {
+      return Promise.reject(new Error(`Version ${sampleRecord.version} was published while you edited. Reload it and make your change again.`));
+    }
+    Object.assign(sampleRecord, {
+      version: sampleRecord.version + 1,
+      text: change.text,
+      publishedBy: sampleMembership.memberId,
+      publishedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
+    });
+    return sample(sampleRecord);
+  },
+  setRole: ({ memberId, role }: { memberId: string; role: Role }): Promise<void> => {
+    const member = sampleMembers.find((candidate) => candidate.memberId === memberId);
+    if (member) member.role = role;
+    if (memberId === sampleMembership.memberId) sampleMembership.role = role;
+    return sample(undefined);
+  },
+  removeMember: (memberId: string): Promise<void> => {
+    const index = sampleMembers.findIndex((member) => member.memberId === memberId);
+    if (index >= 0) sampleMembers.splice(index, 1);
+    return sample(undefined);
+  },
 };
 
