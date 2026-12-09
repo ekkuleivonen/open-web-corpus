@@ -60,7 +60,7 @@ The [overview](docs/overview.md) is frank about the hard parts, including what w
 
 ## Roadmap
 
-The plan is a series of stages, each ending in a test that has to pass before the next begins: one peer that crawls a site, then tables and SQL, then several peers in one lab, then peers far apart, then the first outside members, then networks anyone can join. The stages, their tests and the work in each are tracked as [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues.
+The plan is a series of stages, each ending in a test that has to pass before the next begins: one peer that crawls a site, then tables and SQL, then several peers in one lab, then the first outside members, invited a few at a time, then pages that need a browser, then scale. The stages, their tests and the work in each are tracked as [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues.
 
 ## Contributing
 
