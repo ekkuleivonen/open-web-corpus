@@ -2,6 +2,10 @@ pub mod crawl;
 pub mod file;
 pub mod pattern;
 
+#[cfg(test)]
+#[path = "../../parse_program.rs"]
+mod parse_program;
+
 pub use crawl::{
     CEILING, CrawlOutcome, CrawlRequest, CrawlStore, Ending, Report, crawl, crawl_shared,
 };

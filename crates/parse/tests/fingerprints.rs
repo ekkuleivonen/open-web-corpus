@@ -5,10 +5,10 @@ mod saved_responses;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use owc_parse::{
-    CsvRow, Dom, Format, JsonOutcome, JsonRow, LIMITS, LinkRow, PARSER_VERSION, ScriptJsonOutcome,
-    characters, csv_rows, dom, json_rows, links, script_json_rows, tsv_rows,
+    CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseLimits, ParseProgram, characters,
 };
 use saved_responses::{Saved, saved_responses};
 use sha2::{Digest, Sha256};
@@ -136,44 +136,30 @@ fn of_csv(rows: &[CsvRow]) -> Option<String> {
     })
 }
 
+fn program() -> &'static ParseProgram {
+    static PROGRAM: OnceLock<ParseProgram> = OnceLock::new();
+    PROGRAM
+        .get_or_init(|| ParseProgram::new(env!("CARGO_BIN_EXE_owc-parse"), ParseLimits::default()))
+}
+
 fn tables_of(saved: &Saved) -> Vec<(&'static str, String)> {
     let format = saved.format();
-    let characters = characters(&saved.body, format, saved.content_type.as_deref());
-    let mut tables = Vec::new();
+    let content_type = saved.content_type.as_deref();
     let mut document = Fingerprint::new();
-    document.text(&characters.text);
-    tables.push(("documents", Some(document.finish())));
-    let page = Url::parse(&saved.url).unwrap();
-    let tree = match format {
-        Format::Html => dom::html(&characters, &LIMITS),
-        Format::Xml => dom::xml(&characters, &LIMITS),
-        _ => None,
-    };
-    if let Some(tree) = &tree {
-        tables.push(("dom", of_dom(tree)));
-        tables.push((
-            "links",
-            links(tree, &page, &LIMITS).and_then(|rows| of_links(&rows)),
-        ));
+    document.text(&characters(&saved.body, format, content_type).text);
+    let mut tables = vec![("documents", Some(document.finish()))];
+    if format != Format::Unparsed {
+        let page = Url::parse(&saved.url).unwrap();
+        match program().parse(&saved.body, format, content_type, &page) {
+            Ok(rows) => {
+                tables.push(("dom", rows.dom.as_ref().and_then(of_dom)));
+                tables.push(("links", of_links(&rows.links)));
+                tables.push(("json", of_json(&rows.json)));
+                tables.push(("csv", of_csv(&rows.csv)));
+            }
+            Err(error) => tables.push(("parse_error", Some(error.as_str().to_owned()))),
+        }
     }
-    let json = match (format, &tree) {
-        (Format::Json, _) => match json_rows(&characters.text, 0, &LIMITS) {
-            JsonOutcome::Rows(rows) => of_json(&rows),
-            _ => None,
-        },
-        (Format::Html, Some(tree)) => match script_json_rows(tree, &LIMITS) {
-            ScriptJsonOutcome::Rows(rows) => of_json(&rows),
-            ScriptJsonOutcome::OverLimit => None,
-        },
-        _ => None,
-    };
-    tables.push(("json", json));
-    let csv = match format {
-        Format::Csv => csv_rows(&characters.text, &LIMITS),
-        Format::Tsv => tsv_rows(&characters.text, &LIMITS),
-        _ => None,
-    };
-    tables.push(("csv", csv.and_then(|rows| of_csv(&rows))));
     tables
         .into_iter()
         .filter_map(|(table, fingerprint)| Some((table, fingerprint?)))
@@ -290,7 +276,6 @@ fn toolchain() -> String {
 #[derive(PartialEq, Eq)]
 struct Kept {
     parser_version: String,
-    limits: String,
     toolchain: String,
     libraries: Vec<String>,
     responses: BTreeMap<String, String>,
@@ -300,10 +285,6 @@ impl Kept {
     fn now() -> Kept {
         Kept {
             parser_version: PARSER_VERSION.to_string(),
-            limits: format!(
-                "rows {} text-bytes {} depth {}",
-                LIMITS.rows, LIMITS.text_bytes, LIMITS.depth
-            ),
             toolchain: toolchain(),
             libraries: libraries(),
             responses: saved_responses()
@@ -323,7 +304,6 @@ impl Kept {
     fn read(path: &Path) -> Kept {
         let mut kept = Kept {
             parser_version: String::new(),
-            limits: String::new(),
             toolchain: String::new(),
             libraries: Vec::new(),
             responses: BTreeMap::new(),
@@ -333,7 +313,6 @@ impl Kept {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
                 "parser-version" => kept.parser_version = rest.to_owned(),
-                "limits" => kept.limits = rest.to_owned(),
                 "toolchain" => kept.toolchain = rest.to_owned(),
                 "library" => kept.libraries.push(rest.to_owned()),
                 id => {
@@ -346,8 +325,8 @@ impl Kept {
 
     fn write(&self, path: &Path) {
         let mut text = format!(
-            "parser-version {}\nlimits {}\ntoolchain {}\n",
-            self.parser_version, self.limits, self.toolchain
+            "parser-version {}\ntoolchain {}\n",
+            self.parser_version, self.toolchain
         );
         for library in &self.libraries {
             text.push_str(&format!("library {library}\n"));
@@ -360,12 +339,6 @@ impl Kept {
 
     fn differences(&self, now: &Kept) -> Vec<String> {
         let mut differences = Vec::new();
-        if self.limits != now.limits {
-            differences.push(format!(
-                "the limits were {:?} and are {:?}",
-                self.limits, now.limits
-            ));
-        }
         if self.toolchain != now.toolchain {
             differences.push(format!(
                 "the toolchain was {:?} and is {:?}",

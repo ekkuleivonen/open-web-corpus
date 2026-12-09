@@ -15,7 +15,12 @@ use owc::format::{
 use owc_control::{Client, ClientError, CrawlArgs, PeerReach, StatusInfo, prepare_run_dir};
 use owc_fetcher::Fetcher;
 use owc_net::Multiaddr;
+use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
+use owc_parse::{ParseLimits, ParseProgram};
 use tokio::time::{Instant, sleep, timeout};
+
+#[global_allocator]
+static MEMORY: Memory = memory();
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -615,7 +620,17 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 };
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 let peer_dir = network_dir(&data, &network);
-                serve_with_options(peer_dir, Fetcher::new(), options, shutdown_signal()).await?;
+                let owc = std::env::current_exe()
+                    .map_err(|error| format!("finding owc executable: {error}"))?;
+                let program = ParseProgram::new(owc, ParseLimits::default());
+                serve_with_options(
+                    peer_dir,
+                    Fetcher::new(),
+                    program,
+                    options,
+                    shutdown_signal(),
+                )
+                .await?;
                 Ok(None)
             }
             PeerCommand::Stop { peer } => {
@@ -664,8 +679,18 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
     }
 }
 
+fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == PARSE_ARGUMENT)
+    {
+        return parse_document(&MEMORY);
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run() -> ExitCode {
     match run_command(Owc::parse()).await {
         Ok(Some(output)) => {
             println!("{output}");

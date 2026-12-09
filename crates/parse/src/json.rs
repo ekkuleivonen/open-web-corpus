@@ -1,16 +1,19 @@
 use std::fmt::Write;
 
-use crate::Limits;
-
-const DEEPEST: usize = 128;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use minicbor::{Decode, Encode};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum JsonKind {
+    #[n(0)]
     Object,
+    #[n(1)]
     Array,
+    #[n(2)]
     String,
+    #[n(3)]
     Number,
+    #[n(4)]
     Boolean,
+    #[n(5)]
     Null,
 }
 
@@ -27,58 +30,45 @@ impl JsonKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct JsonRow {
+    #[n(0)]
     pub node_index: Option<usize>,
+    #[n(1)]
     pub value_index: usize,
+    #[n(2)]
     pub parent_index: Option<usize>,
+    #[n(3)]
     pub path: String,
+    #[n(4)]
     pub array_indices: Vec<usize>,
+    #[n(5)]
     pub kind: JsonKind,
+    #[n(6)]
     pub raw: Option<String>,
+    #[n(7)]
     pub string_value: Option<String>,
-}
-
-impl JsonRow {
-    pub fn text_bytes(&self) -> usize {
-        self.path.len()
-            + self.raw.as_ref().map_or(0, String::len)
-            + self.string_value.as_ref().map_or(0, String::len)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum JsonOutcome {
-    Rows(Vec<JsonRow>),
-    NotJson,
-    OverLimit,
 }
 
 pub fn is_json(text: &str) -> bool {
     read(text, &mut ()).is_some()
 }
 
-pub fn json_rows(text: &str, first_value_index: usize, limits: &Limits) -> JsonOutcome {
+pub fn json_rows(text: &str, first_value_index: usize) -> Option<Vec<JsonRow>> {
     let mut builder = Builder {
         rows: Vec::new(),
         first_value_index,
-        limits,
-        text_bytes: 0,
         open: Vec::new(),
-        over: false,
     };
-    match read(text, &mut builder) {
-        None => JsonOutcome::NotJson,
-        Some(()) if builder.over => JsonOutcome::OverLimit,
-        Some(()) => JsonOutcome::Rows(builder.rows),
-    }
+    read(text, &mut builder)?;
+    Some(builder.rows)
 }
 
 #[derive(Clone, Copy)]
 enum Step<'t> {
     Top,
     Name(&'t str),
-    Position(usize),
+    Item,
 }
 
 trait Values {
@@ -96,71 +86,49 @@ struct Open {
     value_index: usize,
     path: String,
     array_indices: Vec<usize>,
+    items: usize,
 }
 
-struct Builder<'l> {
+struct Builder {
     rows: Vec<JsonRow>,
     first_value_index: usize,
-    limits: &'l Limits,
-    text_bytes: usize,
     open: Vec<Open>,
-    over: bool,
 }
 
-impl Builder<'_> {
-    fn row(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) -> Option<JsonRow> {
-        if self.rows.len() >= self.limits.rows {
-            return None;
-        }
-        let value_index = self.first_value_index.checked_add(self.rows.len())?;
-        let parent = self.open.last();
-        let step_bytes = match step {
-            Step::Name(name) => {
-                let mut counter = Counter(0);
-                write_name(name, &mut counter);
-                counter.0
-            }
-            Step::Position(_) => "null".len(),
-            Step::Top => 0,
-        };
-        let path_bytes = match parent {
-            Some(parent) if parent.path.len() > 2 => parent.path.len() + 1 + step_bytes,
-            Some(parent) => parent.path.len() + step_bytes,
-            None => "[]".len(),
-        };
-        let raw_bytes = raw.map_or(0, str::len);
-        let string_bytes = match (kind, raw) {
-            (JsonKind::String, Some(raw)) => string_value_bytes(raw).unwrap_or(0),
-            _ => 0,
-        };
-        let left = self.limits.text_bytes.saturating_sub(self.text_bytes);
-        let bytes = path_bytes
-            .checked_add(raw_bytes)?
-            .checked_add(string_bytes)?;
-        if bytes > left {
-            return None;
-        }
-        self.text_bytes += bytes;
+impl Values for Builder {
+    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) {
+        let value_index = self.first_value_index + self.rows.len();
+        let parent = self.open.last_mut();
+        let parent_index = parent.as_ref().map(|parent| parent.value_index);
         let (path, array_indices) = match (step, parent) {
             (Step::Name(name), Some(parent)) => {
-                let mut written = String::with_capacity(step_bytes);
+                let mut written = String::new();
                 write_name(name, &mut written);
                 (
                     child_path(&parent.path, &written),
                     parent.array_indices.clone(),
                 )
             }
-            (Step::Position(position), Some(parent)) => {
+            (Step::Item, Some(parent)) => {
                 let mut indices = parent.array_indices.clone();
-                indices.push(position);
+                indices.push(parent.items);
+                parent.items += 1;
                 (child_path(&parent.path, "null"), indices)
             }
             _ => (String::from("[]"), Vec::new()),
         };
-        Some(JsonRow {
+        if raw.is_none() {
+            self.open.push(Open {
+                value_index,
+                path: path.clone(),
+                array_indices: array_indices.clone(),
+                items: 0,
+            });
+        }
+        self.rows.push(JsonRow {
             node_index: None,
             value_index,
-            parent_index: parent.map(|parent| parent.value_index),
+            parent_index,
             path,
             array_indices,
             kind,
@@ -168,42 +136,11 @@ impl Builder<'_> {
             string_value: raw
                 .filter(|_| kind == JsonKind::String)
                 .and_then(string_value),
-        })
-    }
-}
-
-impl Values for Builder<'_> {
-    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) {
-        if self.over {
-            return;
-        }
-        let Some(row) = self.row(step, kind, raw) else {
-            self.over = true;
-            self.rows = Vec::new();
-            self.open = Vec::new();
-            return;
-        };
-        if raw.is_none() {
-            self.open.push(Open {
-                value_index: row.value_index,
-                path: row.path.clone(),
-                array_indices: row.array_indices.clone(),
-            });
-        }
-        self.rows.push(row);
+        });
     }
 
     fn close(&mut self) {
         self.open.pop();
-    }
-}
-
-struct Counter(usize);
-
-impl Write for Counter {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        self.0 += text.len();
-        Ok(())
     }
 }
 
@@ -278,16 +215,6 @@ fn pieces(raw: &str, mut each: impl FnMut(Piece)) {
     }
 }
 
-fn string_value_bytes(raw: &str) -> Option<usize> {
-    let mut bytes = 0;
-    let mut whole = true;
-    pieces(raw, |piece| match piece {
-        Piece::Character(character) => bytes += character.len_utf8(),
-        Piece::Half(_) => whole = false,
-    });
-    whole.then_some(bytes)
-}
-
 fn string_value(raw: &str) -> Option<String> {
     let mut value = String::with_capacity(raw.len());
     let mut whole = true;
@@ -330,9 +257,37 @@ fn read(text: &str, values: &mut impl Values) -> Option<()> {
     if !matches!(reader.peek(), Some(b'{' | b'[')) {
         return None;
     }
-    reader.value(Step::Top, 0, values)?;
-    reader.skip_whitespace();
-    (reader.at == reader.bytes.len()).then_some(())
+    let mut ends: Vec<u8> = Vec::new();
+    let mut step = Step::Top;
+    loop {
+        if let Some(end) = reader.value(step, values)? {
+            reader.skip_whitespace();
+            if !reader.eat(end) {
+                ends.push(end);
+                step = reader.member(end)?;
+                continue;
+            }
+            values.close();
+        }
+        loop {
+            let Some(&end) = ends.last() else {
+                reader.skip_whitespace();
+                return (reader.at == reader.bytes.len()).then_some(());
+            };
+            reader.skip_whitespace();
+            if reader.eat(end) {
+                ends.pop();
+                values.close();
+                continue;
+            }
+            if !reader.eat(b',') {
+                return None;
+            }
+            reader.skip_whitespace();
+            step = reader.member(end)?;
+            break;
+        }
+    }
 }
 
 struct Reader<'t> {
@@ -360,10 +315,19 @@ impl<'t> Reader<'t> {
         eaten
     }
 
-    fn value(&mut self, step: Step<'_>, depth: usize, values: &mut impl Values) -> Option<()> {
+    fn value(&mut self, step: Step<'_>, values: &mut impl Values) -> Option<Option<u8>> {
         let start = self.at;
         let kind = match self.peek()? {
-            b'{' | b'[' => return self.container(step, depth + 1, values),
+            b'{' => {
+                values.value(step, JsonKind::Object, None);
+                self.at += 1;
+                return Some(Some(b'}'));
+            }
+            b'[' => {
+                values.value(step, JsonKind::Array, None);
+                self.at += 1;
+                return Some(Some(b']'));
+            }
             b'"' => {
                 self.string()?;
                 JsonKind::String
@@ -377,55 +341,25 @@ impl<'t> Reader<'t> {
             }
         };
         values.value(step, kind, Some(&self.text[start..self.at]));
-        Some(())
+        Some(None)
     }
 
-    fn container(&mut self, step: Step<'_>, depth: usize, values: &mut impl Values) -> Option<()> {
-        if depth > DEEPEST {
+    fn member(&mut self, end: u8) -> Option<Step<'t>> {
+        if end == b']' {
+            return Some(Step::Item);
+        }
+        let start = self.at;
+        if self.peek() != Some(b'"') {
             return None;
         }
-        let is_object = self.peek() == Some(b'{');
-        let (kind, end) = if is_object {
-            (JsonKind::Object, b'}')
-        } else {
-            (JsonKind::Array, b']')
-        };
-        values.value(step, kind, None);
-        self.at += 1;
+        self.string()?;
+        let name = &self.text[start..self.at];
         self.skip_whitespace();
-        if !self.eat(end) {
-            let mut position = 0;
-            loop {
-                let step = if is_object {
-                    let start = self.at;
-                    if self.peek() != Some(b'"') {
-                        return None;
-                    }
-                    self.string()?;
-                    let name = &self.text[start..self.at];
-                    self.skip_whitespace();
-                    if !self.eat(b':') {
-                        return None;
-                    }
-                    self.skip_whitespace();
-                    Step::Name(name)
-                } else {
-                    Step::Position(position)
-                };
-                self.value(step, depth, values)?;
-                position += 1;
-                self.skip_whitespace();
-                if self.eat(end) {
-                    break;
-                }
-                if !self.eat(b',') {
-                    return None;
-                }
-                self.skip_whitespace();
-            }
+        if !self.eat(b':') {
+            return None;
         }
-        values.close();
-        Some(())
+        self.skip_whitespace();
+        Some(Step::Name(name))
     }
 
     fn string(&mut self) -> Option<()> {
@@ -496,12 +430,6 @@ impl<'t> Reader<'t> {
 mod tests {
     use super::*;
 
-    const UNLIMITED: Limits = Limits {
-        rows: usize::MAX,
-        text_bytes: usize::MAX,
-        depth: 0,
-    };
-
     type Expected<'a> = (
         usize,
         Option<usize>,
@@ -513,14 +441,7 @@ mod tests {
     );
 
     fn rows(text: &str) -> Vec<JsonRow> {
-        rows_from(json_rows(text, 0, &UNLIMITED))
-    }
-
-    fn rows_from(outcome: JsonOutcome) -> Vec<JsonRow> {
-        match outcome {
-            JsonOutcome::Rows(rows) => rows,
-            other => panic!("{other:?}"),
-        }
+        json_rows(text, 0).unwrap()
     }
 
     fn written(expected: &[Expected<'_>]) -> Vec<JsonRow> {
@@ -545,11 +466,7 @@ mod tests {
 
     fn proof_and_rows_agree(text: &str) -> bool {
         let proven = is_json(text);
-        assert_eq!(
-            proven,
-            matches!(json_rows(text, 0, &UNLIMITED), JsonOutcome::Rows(_)),
-            "{text:?}"
-        );
+        assert_eq!(proven, json_rows(text, 0).is_some(), "{text:?}");
         proven
     }
 
@@ -650,7 +567,7 @@ mod tests {
 
     #[test]
     fn value_indices_count_on_from_where_they_are_told_to_start() {
-        let rows = rows_from(json_rows("[[1]]", 40, &UNLIMITED));
+        let rows = json_rows("[[1]]", 40).unwrap();
         let indices: Vec<_> = rows
             .iter()
             .map(|row| (row.value_index, row.parent_index))
@@ -695,57 +612,19 @@ mod tests {
     }
 
     #[test]
-    fn up_to_128_objects_and_arrays_may_sit_inside_one_another() {
-        let nested = |inner: &str| format!("{}{inner}{}", "[{\"a\":".repeat(64), "}]".repeat(64));
-        assert!(proof_and_rows_agree(&nested("0")));
-        assert!(!proof_and_rows_agree(&nested("[]")));
-        let arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-        assert!(proof_and_rows_agree(&arrays(128)));
-        assert!(!proof_and_rows_agree(&arrays(129)));
-    }
-
-    fn limited(rows: usize, text_bytes: usize) -> Limits {
-        Limits {
-            rows,
-            text_bytes,
-            depth: 0,
-        }
-    }
-
-    #[test]
-    fn a_document_over_a_limit_has_no_rows() {
-        let text = r#"{"name":["value"]}"#;
-        let text_bytes = rows(text).iter().map(JsonRow::text_bytes).sum::<usize>();
-        assert_eq!(text_bytes, 2 + 8 + 13 + 7 + 5);
-        let at = |rows, text_bytes| json_rows(text, 0, &limited(rows, text_bytes));
-        assert!(matches!(at(3, text_bytes), JsonOutcome::Rows(_)));
-        assert_eq!(at(2, text_bytes), JsonOutcome::OverLimit);
-        assert_eq!(at(3, text_bytes - 1), JsonOutcome::OverLimit);
-    }
-
-    #[test]
-    fn only_json_is_ever_over_a_limit() {
-        assert_eq!(
-            json_rows("[0]", 0, &limited(1, 100)),
-            JsonOutcome::OverLimit
-        );
-        assert_eq!(json_rows("[0,]", 0, &limited(1, 100)), JsonOutcome::NotJson);
-        assert_eq!(
-            json_rows(r#"["long", 1"#, 0, &limited(100, 3)),
-            JsonOutcome::NotJson
-        );
-    }
-
-    #[test]
-    fn running_out_of_value_indices_is_over_a_limit() {
-        assert_eq!(
-            json_rows("[0]", usize::MAX, &UNLIMITED),
-            JsonOutcome::OverLimit
-        );
-        let last: Vec<_> = rows_from(json_rows("[0]", usize::MAX - 1, &UNLIMITED))
-            .iter()
-            .map(|row| row.value_index)
-            .collect();
-        assert_eq!(last, [usize::MAX - 1, usize::MAX]);
+    fn objects_and_arrays_may_sit_inside_one_another_as_deep_as_the_text_goes() {
+        let depth = 1_000_000;
+        let nested = format!("{}0{}", "[{\"a\":".repeat(depth), "}]".repeat(depth));
+        let proven = std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(move || is_json(&nested))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(proven);
+        assert!(!proof_and_rows_agree(&format!("{}]", "[".repeat(200))));
+        let rows = rows(&format!("{}0{}", "[{\"a\":".repeat(200), "}]".repeat(200)));
+        assert_eq!(rows.len(), 401);
+        assert_eq!(rows[400].array_indices, vec![0; 200]);
     }
 }

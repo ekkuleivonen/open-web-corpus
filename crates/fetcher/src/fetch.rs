@@ -36,7 +36,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
-            max_document_bytes: 10 * 1024 * 1024,
+            max_document_bytes: 24 << 20,
             connect: Duration::from_secs(10),
             response: Duration::from_secs(30),
         }
@@ -166,11 +166,11 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 .content_length()
                 .is_some_and(|length| length > self.limits.max_document_bytes)
         {
-            return capture.failed(CaptureError::TooLarge);
+            return capture.failed(CaptureError::DocumentTooLarge);
         }
         let document = match self.read_document(response, encoding).await {
             Ok(Some(document)) => document,
-            Ok(None) => return capture.failed(CaptureError::TooLarge),
+            Ok(None) => return capture.failed(CaptureError::DocumentTooLarge),
             Err(_) => return capture.failed(CaptureError::NetworkError),
         };
         capture.byte_length = Some(document.len() as u64);

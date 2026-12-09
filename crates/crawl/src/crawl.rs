@@ -7,12 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
 use owc_store::{CaptureRecord, Part, Store, header};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use url::Url;
 
 use crate::file::{CrawlFile, State};
 use crate::pattern::Pattern;
-use owc_parse::{LIMITS, LinkKind, characters, dom, links, normal_form, refresh_address, resolve};
+use owc_parse::{LinkKind, ParseProgram, Rows, normal_form, refresh_address, resolve};
 
 pub const CEILING: u64 = 1_000_000;
 
@@ -129,7 +129,13 @@ impl Crawl<'_> {
         }
     }
 
-    fn carry_on(&mut self, store: &Store, part: &Part, crawl_id: &str) -> io::Result<()> {
+    fn carry_on(
+        &mut self,
+        store: &Store,
+        part: &Part,
+        crawl_id: &str,
+        program: &ParseProgram,
+    ) -> io::Result<()> {
         let start_address = normal_form(&self.start);
         let mut start_complete = None;
         if store.parts().contains(part) {
@@ -145,8 +151,9 @@ impl Crawl<'_> {
             })?;
             store.each_capture(part, |stored| {
                 if stored.record.crawl == crawl_id {
-                    let found = found_on(&stored.record, stored.document.as_deref())?;
-                    self.queue_found(found, Some(stored.capture_id));
+                    let page = page_of(&stored.record)?;
+                    let rows = rows_now(program, &stored.record, stored.document.as_deref(), &page);
+                    self.queue_found(found(&stored.record, &page, rows), Some(stored.capture_id));
                 }
                 Ok(())
             })?;
@@ -233,41 +240,58 @@ fn first_header<'a>(record: &'a CaptureRecord, name: &[u8]) -> Option<&'a [u8]> 
         .map(|(_, value)| value.as_slice())
 }
 
-fn in_document(record: &CaptureRecord, document: &[u8], page: &Url) -> Found {
+struct Readable<'a> {
+    document: &'a [u8],
+    format: Format,
+    content_type: Option<String>,
+}
+
+fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
+    let format = match record.format.as_deref() {
+        Some(format) if format == Format::Html.as_str() => Format::Html,
+        Some(format) if format == Format::Xml.as_str() => Format::Xml,
+        _ => return None,
+    };
+    Some(Readable {
+        document: document?,
+        format,
+        content_type: first_header(record, b"content-type")
+            .map(|value| String::from_utf8_lossy(value).into_owned()),
+    })
+}
+
+fn rows_now(
+    program: &ParseProgram,
+    record: &CaptureRecord,
+    document: Option<&[u8]>,
+    page: &Url,
+) -> Option<Rows> {
+    let readable = readable(record, document)?;
+    program
+        .parse(
+            readable.document,
+            readable.format,
+            readable.content_type.as_deref(),
+            page,
+        )
+        .ok()
+}
+
+fn page_of(record: &CaptureRecord) -> io::Result<Url> {
+    Url::parse(&record.url).map_err(io::Error::other)
+}
+
+fn found(record: &CaptureRecord, page: &Url, rows: Option<Rows>) -> Found {
     let mut found = Found {
         links: Vec::new(),
         jumps: Vec::new(),
     };
-    let format = match record.format.as_deref() {
-        Some(format) if format == Format::Html.as_str() => Format::Html,
-        Some(format) if format == Format::Xml.as_str() => Format::Xml,
-        _ => return found,
-    };
-    let content_type = first_header(record, b"content-type").map(String::from_utf8_lossy);
-    let characters = characters(document, format, content_type.as_deref());
-    let tree = match format {
-        Format::Html => dom::html(&characters, &LIMITS),
-        _ => dom::xml(&characters, &LIMITS),
-    };
-    let rows = tree.and_then(|tree| links(&tree, page, &LIMITS));
-    for row in rows.into_iter().flatten() {
+    for row in rows.into_iter().flat_map(|rows| rows.links) {
         match row.kind {
             LinkKind::Refresh => found.jumps.push(row.resolved),
             LinkKind::Other => found.links.push(row.resolved),
         }
     }
-    found
-}
-
-fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found> {
-    let page = Url::parse(&record.url).map_err(io::Error::other)?;
-    let mut found = match document {
-        Some(document) => in_document(record, document, &page),
-        None => Found {
-            links: Vec::new(),
-            jumps: Vec::new(),
-        },
-    };
     let redirect = record
         .redirect_url
         .as_deref()
@@ -276,9 +300,9 @@ fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found
     let refreshed = refresh
         .as_deref()
         .and_then(refresh_address)
-        .and_then(|address| resolve(&page, address));
+        .and_then(|address| resolve(page, address));
     found.jumps.extend(redirect.into_iter().chain(refreshed));
-    Ok(found)
+    found
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,16 +319,18 @@ struct SharedState {
 
 pub struct CrawlStore {
     inner: Mutex<SharedState>,
+    program: ParseProgram,
 }
 
 impl CrawlStore {
-    pub fn new(store: Store) -> CrawlStore {
+    pub fn new(store: Store, program: ParseProgram) -> CrawlStore {
         CrawlStore {
             inner: Mutex::new(SharedState {
                 store,
                 active: HashSet::new(),
                 last_id: 0,
             }),
+            program,
         }
     }
 
@@ -400,6 +426,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     store: &mut S,
     data: &Path,
     request: &CrawlRequest,
+    program: &ParseProgram,
     mut cancel: Option<watch::Receiver<bool>>,
     mut log: impl FnMut(&Capture),
 ) -> io::Result<CrawlOutcome> {
@@ -457,7 +484,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             }
         };
         if carried_on {
-            crawl.carry_on(store, &part, &file.id)?;
+            crawl.carry_on(store, &part, &file.id, program)?;
         } else {
             crawl.queue_start();
         }
@@ -487,7 +514,28 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         };
         log(&capture);
         let record = record_of(&capture, &item, &file.id);
-        let found = found_on(&record, capture.document.as_deref())?;
+        let page = page_of(&record)?;
+        let rows = match readable(&record, capture.document.as_deref()) {
+            Some(readable) => {
+                let (sender, parsed) = oneshot::channel();
+                let _running = program.start(
+                    readable.document,
+                    readable.format,
+                    readable.content_type.as_deref(),
+                    &page,
+                    move |rows| {
+                        let _ = sender.send(rows);
+                    },
+                );
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
+                    parsed = parsed => parsed.ok().and_then(Result::ok),
+                }
+            }
+            None => None,
+        };
+        let found = found(&record, &page, rows);
         let capture_id = if item.keep {
             let kept = store.with_state(|store, _, _| {
                 store.record(&part, record, capture.document.as_deref())
@@ -523,6 +571,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
     store: &mut Store,
     data: &Path,
     request: &CrawlRequest,
+    program: &ParseProgram,
     log: impl FnMut(&Capture),
 ) -> io::Result<Report> {
     let mut lock = ExclusiveLock {
@@ -530,7 +579,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         active: HashSet::new(),
         last_id: 0,
     };
-    match crawl_with(fetcher, &mut lock, data, request, None, log).await? {
+    match crawl_with(fetcher, &mut lock, data, request, program, None, log).await? {
         CrawlOutcome::Finished(report) => Ok(report),
         CrawlOutcome::Cancelled => unreachable!(),
     }
@@ -548,11 +597,24 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
         store,
         active_id: None,
     };
-    crawl_with(fetcher, &mut lock, data, request, Some(cancel), log).await
+    crawl_with(
+        fetcher,
+        &mut lock,
+        data,
+        request,
+        &store.program,
+        Some(cancel),
+        log,
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
+    use owc_parse::ParseLimits;
+
+    use crate::parse_program::parse_program;
+
     use super::*;
 
     fn crawl_of<'a>(request: &'a CrawlRequest, start: &str) -> Crawl<'a> {
@@ -604,7 +666,9 @@ mod tests {
             limit: 10,
         };
         let mut crawl = crawl_of(&request, "http://example.com/a");
-        crawl.carry_on(&store, &part, "c").unwrap();
+        crawl
+            .carry_on(&store, &part, "c", &parse_program(ParseLimits::default()))
+            .unwrap();
         crawl.queue_link(Url::parse("http://example.com/b").unwrap());
         crawl.queue_jump(Url::parse("http://example.com/c").unwrap(), None);
         let queued: Vec<&str> = crawl
@@ -623,14 +687,20 @@ mod tests {
     }
 
     #[test]
-    fn a_page_over_a_limit_gives_no_links_but_its_redirect_and_refresh_are_followed() {
-        let found = |levels: usize| {
+    fn a_page_whose_parse_is_stopped_gives_no_links_but_its_redirect_and_refresh_are_followed() {
+        let program = parse_program(ParseLimits {
+            memory: 16 << 20,
+            ..ParseLimits::default()
+        });
+        let found = |breaks: usize| {
             let mut record = CaptureRecord::new("https://example.com/", 1, "c");
             record.format = Some(Format::Html.as_str().to_owned());
             record.redirect_url = Some("https://example.com/moved".to_owned());
             record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
-            let page = format!("{}<a href='/linked'>x</a>", "<div>".repeat(levels));
-            let found = found_on(&record, Some(page.as_bytes())).unwrap();
+            let document = format!("{}<a href='/linked'>x</a>", "<br>".repeat(breaks));
+            let page = page_of(&record).unwrap();
+            let rows = rows_now(&program, &record, Some(document.as_bytes()), &page);
+            let found = found(&record, &page, rows);
             let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
             (strings(found.links), strings(found.jumps))
         };
@@ -645,6 +715,6 @@ mod tests {
                 jumps.to_vec()
             )
         );
-        assert_eq!(found(LIMITS.depth + 10), (Vec::new(), jumps.to_vec()));
+        assert_eq!(found(300_000), (Vec::new(), jumps.to_vec()));
     }
 }

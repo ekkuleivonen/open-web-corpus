@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use encoding_rs::Encoding;
+use minicbor::{Decode, Encode};
 
 mod html;
 mod rows;
@@ -15,15 +16,23 @@ pub use xml::xml;
 
 pub(crate) const XHTML: &str = "http://www.w3.org/1999/xhtml";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum NodeKind {
+    #[n(0)]
     Document,
+    #[n(1)]
     Doctype,
+    #[n(2)]
     Element,
+    #[n(3)]
     Text,
+    #[n(4)]
     Cdata,
+    #[n(5)]
     Comment,
+    #[n(6)]
     ProcessingInstruction,
+    #[n(7)]
     DocumentFragment,
 }
 
@@ -53,20 +62,33 @@ impl NodeKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Node {
+    #[n(0)]
     pub node_index: usize,
+    #[n(1)]
     pub parent_index: Option<usize>,
+    #[n(2)]
     pub subtree_end_index: usize,
+    #[n(3)]
     pub sibling_index: usize,
+    #[n(4)]
     pub depth: usize,
+    #[n(5)]
     pub kind: NodeKind,
+    #[n(6)]
     pub name: Option<String>,
+    #[n(7)]
     pub namespace: Option<String>,
+    #[n(8)]
     pub value: Option<String>,
+    #[n(9)]
     pub attributes: Option<Vec<(String, String)>>,
+    #[n(10)]
     pub text_direct: Option<String>,
+    #[n(11)]
     pub text_start: usize,
+    #[n(12)]
     pub text_end: usize,
 }
 
@@ -78,11 +100,15 @@ impl Node {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Dom {
+    #[n(0)]
     pub text: String,
+    #[n(1)]
     pub nodes: Vec<Node>,
+    #[cbor(n(2), with = "crate::wire::character_set")]
     pub character_set: &'static Encoding,
+    #[n(3)]
     byte_ranges: Vec<(usize, usize)>,
 }
 

@@ -1,18 +1,6 @@
 use super::tree::{DOCUMENT, Data, Tree};
 use super::{Dom, Node, NodeKind};
-use crate::Limits;
 use encoding_rs::Encoding;
-
-struct Budget {
-    left: usize,
-}
-
-impl Budget {
-    fn take(&mut self, bytes: usize) -> Option<()> {
-        self.left = self.left.checked_sub(bytes)?;
-        Some(())
-    }
-}
 
 struct Frame {
     row: usize,
@@ -34,13 +22,7 @@ fn frame(tree: &Tree, node: usize, row: usize) -> Frame {
     }
 }
 
-pub(super) fn rows(tree: &Tree, character_set: &'static Encoding, limits: &Limits) -> Option<Dom> {
-    if limits.rows == 0 {
-        return None;
-    }
-    let mut budget = Budget {
-        left: limits.text_bytes,
-    };
+pub(super) fn rows(tree: &Tree, character_set: &'static Encoding) -> Dom {
     let mut nodes = vec![row(&tree.nodes[DOCUMENT].data, None, 0, 0)];
     let mut frames = vec![frame(tree, DOCUMENT, 0)];
     while let Some(top) = frames.last_mut() {
@@ -60,10 +42,6 @@ pub(super) fn rows(tree: &Tree, character_set: &'static Encoding, limits: &Limit
         let sibling_index = top.children;
         top.children += 1;
         let depth = nodes[parent].depth + 1;
-        if nodes.len() >= limits.rows || depth > limits.depth {
-            return None;
-        }
-        budget.take(held(&tree.nodes[child].data))?;
         let node = row(&tree.nodes[child].data, Some(parent), sibling_index, depth);
         let index = nodes.len();
         let has_children = node.kind.has_children();
@@ -76,30 +54,7 @@ pub(super) fn rows(tree: &Tree, character_set: &'static Encoding, limits: &Limit
             frames.push(frame(tree, child, index));
         }
     }
-    text(nodes, character_set, &mut budget)
-}
-
-fn held(data: &Data) -> usize {
-    match data {
-        Data::Document | Data::DocumentFragment => 0,
-        Data::Doctype(text) | Data::Text(text) | Data::Cdata(text) | Data::Comment(text) => {
-            text.len()
-        }
-        Data::Element {
-            name,
-            namespace,
-            attributes,
-            ..
-        } => {
-            name.len()
-                + namespace.as_ref().map_or(0, String::len)
-                + attributes
-                    .iter()
-                    .map(|(name, value)| name.len() + value.len())
-                    .sum::<usize>()
-        }
-        Data::ProcessingInstruction { target, data } => target.len() + data.len(),
-    }
+    text(nodes, character_set)
 }
 
 fn row(data: &Data, parent_index: Option<usize>, sibling_index: usize, depth: usize) -> Node {
@@ -164,11 +119,7 @@ struct Open {
     pieces_before: usize,
 }
 
-fn text(
-    mut nodes: Vec<Node>,
-    character_set: &'static Encoding,
-    budget: &mut Budget,
-) -> Option<Dom> {
+fn text(mut nodes: Vec<Node>, character_set: &'static Encoding) -> Dom {
     let mut text = String::new();
     let mut characters = 0;
     let mut piece_starts: Vec<(usize, usize)> = Vec::new();
@@ -199,7 +150,6 @@ fn text(
         if is_piece(node) {
             let value = node.value.as_deref().unwrap_or_default();
             let space = !piece_starts.is_empty() && joins_to != node.parent_index;
-            budget.take(usize::from(space) + value.len())?;
             if space {
                 text.push(' ');
                 characters += 1;
@@ -214,18 +164,18 @@ fn text(
     }
     for index in 0..nodes.len() {
         if nodes[index].kind.has_children() {
-            nodes[index].text_direct = Some(text_direct(&nodes, index, budget)?);
+            nodes[index].text_direct = Some(text_direct(&nodes, index));
         }
     }
-    Some(Dom {
+    Dom {
         text,
         nodes,
         character_set,
         byte_ranges,
-    })
+    }
 }
 
-fn text_direct(nodes: &[Node], parent: usize, budget: &mut Budget) -> Option<String> {
+fn text_direct(nodes: &[Node], parent: usize) -> String {
     let mut pieces: Vec<(bool, &str)> = Vec::new();
     let mut joins = false;
     let mut child = parent + 1;
@@ -244,7 +194,6 @@ fn text_direct(nodes: &[Node], parent: usize, budget: &mut Budget) -> Option<Str
         .iter()
         .map(|(space, value)| usize::from(*space) + value.len())
         .sum();
-    budget.take(length)?;
     let mut direct = String::with_capacity(length);
     for (space, value) in pieces {
         if space {
@@ -252,5 +201,5 @@ fn text_direct(nodes: &[Node], parent: usize, budget: &mut Budget) -> Option<Str
         }
         direct.push_str(value);
     }
-    Some(direct)
+    direct
 }

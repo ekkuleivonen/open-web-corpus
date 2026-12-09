@@ -6,14 +6,8 @@ use std::sync::OnceLock;
 
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
-use owc_parse::{Characters, Dom, Format, Limits, NodeKind, characters, dom};
+use owc_parse::{Characters, Dom, Format, NodeKind, characters, dom};
 use saved_responses::saved_responses;
-
-const NO_LIMITS: Limits = Limits {
-    rows: usize::MAX,
-    text_bytes: usize::MAX,
-    depth: usize::MAX,
-};
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -34,8 +28,8 @@ fn pages() -> &'static [Page] {
                 let format = saved.format();
                 let characters = characters(&saved.body, format, saved.content_type.as_deref());
                 let dom = match format {
-                    Format::Html => dom::html(&characters, &NO_LIMITS),
-                    Format::Xml => dom::xml(&characters, &NO_LIMITS),
+                    Format::Html => Some(dom::html(&characters)),
+                    Format::Xml => dom::xml(&characters),
                     _ => return None,
                 };
                 Some(Page {
@@ -457,78 +451,6 @@ fn every_nodes_text_is_its_pieces_joined_by_the_rule() {
                 }
                 assert_eq!(node.text_direct.as_deref(), Some(direct.as_str()));
             }
-        }
-    }
-}
-
-fn held_bytes(dom: &Dom) -> usize {
-    dom.text.len()
-        + dom
-            .nodes
-            .iter()
-            .map(|node| {
-                [&node.name, &node.namespace, &node.value, &node.text_direct]
-                    .into_iter()
-                    .flatten()
-                    .map(String::len)
-                    .sum::<usize>()
-                    + node
-                        .attributes
-                        .iter()
-                        .flatten()
-                        .map(|(name, value)| name.len() + value.len())
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
-}
-
-fn rows_within(page: &Page, limits: Limits) -> bool {
-    match page.format {
-        Format::Html => dom::html(&page.characters, &limits).is_some(),
-        _ => dom::xml(&page.characters, &limits).is_some(),
-    }
-}
-
-fn limits_of(dom: &Dom) -> Limits {
-    Limits {
-        rows: dom.nodes.len(),
-        text_bytes: held_bytes(dom),
-        depth: dom.nodes.iter().map(|node| node.depth).max().unwrap(),
-    }
-}
-
-#[test]
-fn every_saved_page_keeps_its_rows_at_its_own_limits() {
-    for page in pages() {
-        let Some(dom) = &page.dom else { continue };
-        assert!(rows_within(page, limits_of(dom)), "{}", page.id);
-    }
-}
-
-#[test]
-fn the_largest_pages_lose_all_their_rows_just_over_each_limit() {
-    for format in [Format::Html, Format::Xml] {
-        let page = pages()
-            .iter()
-            .filter(|page| page.format == format && page.dom.is_some())
-            .max_by_key(|page| page.dom.as_ref().unwrap().nodes.len())
-            .unwrap();
-        let exact = limits_of(page.dom.as_ref().unwrap());
-        for lower in [
-            Limits {
-                rows: exact.rows - 1,
-                ..exact
-            },
-            Limits {
-                text_bytes: exact.text_bytes - 1,
-                ..exact
-            },
-            Limits {
-                depth: exact.depth - 1,
-                ..exact
-            },
-        ] {
-            assert!(!rows_within(page, lower), "{} {lower:?}", page.id);
         }
     }
 }

@@ -6,12 +6,12 @@ use xmlparser::{ElementEnd, ExternalId, StrSpan, Token, Tokenizer};
 use super::Dom;
 use super::rows::rows;
 use super::tree::{DOCUMENT, Data, Tree};
-use crate::{Characters, Limits};
+use crate::Characters;
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
-pub fn xml(characters: &Characters, limits: &Limits) -> Option<Dom> {
+pub fn xml(characters: &Characters) -> Option<Dom> {
     if characters.replaced {
         return None;
     }
@@ -21,17 +21,13 @@ pub fn xml(characters: &Characters, limits: &Limits) -> Option<Dom> {
     };
     let mut reader = Reader {
         text: text.as_ref(),
-        limits: *limits,
         tree: Tree::new(),
         open: Vec::new(),
         start: None,
         bindings: HashMap::new(),
         declared: Vec::new(),
-        held_bytes: 0,
         rooted: false,
         subset_from: None,
-        any_piece: false,
-        joins_to: None,
     };
     for token in Tokenizer::from(text.as_ref()) {
         reader.read(token.ok()?)?;
@@ -39,7 +35,7 @@ pub fn xml(characters: &Characters, limits: &Limits) -> Option<Dom> {
     if !reader.rooted || !reader.open.is_empty() {
         return None;
     }
-    rows(&reader.tree, characters.character_set, limits)
+    Some(rows(&reader.tree, characters.character_set))
 }
 
 struct Open<'a> {
@@ -47,8 +43,6 @@ struct Open<'a> {
     prefix: &'a str,
     local: &'a str,
     declared_before: usize,
-    has_direct_text: bool,
-    direct_text_joins: bool,
 }
 
 struct Start<'a> {
@@ -59,17 +53,13 @@ struct Start<'a> {
 
 struct Reader<'a> {
     text: &'a str,
-    limits: Limits,
     tree: Tree,
     open: Vec<Open<'a>>,
     start: Option<Start<'a>>,
     bindings: HashMap<&'a str, Vec<String>>,
     declared: Vec<&'a str>,
-    held_bytes: usize,
     rooted: bool,
     subset_from: Option<usize>,
-    any_piece: bool,
-    joins_to: Option<usize>,
 }
 
 fn starts_with_a_colon(span: StrSpan) -> bool {
@@ -124,13 +114,6 @@ fn is_a_legal_external_identifier(identifier: Option<ExternalId>) -> bool {
     }
 }
 
-fn written_length(prefix: &str, local: &str) -> usize {
-    match prefix {
-        "" => local.len(),
-        _ => prefix.len() + 1 + local.len(),
-    }
-}
-
 impl<'a> Reader<'a> {
     fn read(&mut self, token: Token<'a>) -> Option<()> {
         if let Some(subset_from) = self.subset_from.take() {
@@ -168,20 +151,19 @@ impl<'a> Reader<'a> {
                 if !is_a_legal_instruction(target, span) {
                     return None;
                 }
-                let data = content.map_or("", |content| content.as_str());
-                self.other_node(target.len() + data.len())?;
                 self.append(Data::ProcessingInstruction {
                     target: target.as_str().to_owned(),
-                    data: data.to_owned(),
-                })
+                    data: content.map_or("", |content| content.as_str()).to_owned(),
+                });
+                Some(())
             }
             Token::Comment { text, .. } => {
-                self.other_node(text.len())?;
-                self.append(Data::Comment(text.as_str().to_owned()))
+                self.append(Data::Comment(text.as_str().to_owned()));
+                Some(())
             }
             Token::Cdata { text, .. } => {
-                self.piece(text.len())?;
-                self.append(Data::Cdata(text.as_str().to_owned()))
+                self.append(Data::Cdata(text.as_str().to_owned()));
+                Some(())
             }
             Token::Text { text } => self.text(text.as_str()),
             Token::ElementStart {
@@ -208,8 +190,9 @@ impl<'a> Reader<'a> {
                 if starts_with_a_colon(span) {
                     return None;
                 }
-                let length = resolved_length(value.as_str())?;
-                self.hold(written_length(prefix.as_str(), local.as_str()) + length)?;
+                if !references_are_legal(value.as_str()) {
+                    return None;
+                }
                 self.start.as_mut()?.attributes.push((
                     prefix.as_str(),
                     local.as_str(),
@@ -237,61 +220,31 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn hold(&mut self, bytes: usize) -> Option<()> {
-        self.held_bytes += bytes;
-        (self.held_bytes <= self.limits.text_bytes).then_some(())
-    }
-
-    fn other_node(&mut self, bytes: usize) -> Option<()> {
-        self.joins_to = None;
-        if let Some(open) = self.open.last_mut() {
-            open.direct_text_joins = false;
-        }
-        self.hold(bytes)
-    }
-
-    fn piece(&mut self, bytes: usize) -> Option<()> {
-        if bytes == 0 {
-            return Some(());
-        }
-        let parent = self.parent();
-        let page_space = self.any_piece && self.joins_to != Some(parent);
-        let open = self.open.last_mut()?;
-        let direct_space = open.has_direct_text && !open.direct_text_joins;
-        open.has_direct_text = true;
-        open.direct_text_joins = true;
-        self.any_piece = true;
-        self.joins_to = Some(parent);
-        self.hold(3 * bytes + usize::from(page_space) + usize::from(direct_space))
-    }
-
     fn parent(&self) -> usize {
         self.open.last().map_or(DOCUMENT, |open| open.node)
     }
 
-    fn append(&mut self, data: Data) -> Option<()> {
+    fn append(&mut self, data: Data) {
         let node = self.tree.create(data);
-        if node >= self.limits.rows {
-            return None;
-        }
         let parent = self.parent();
         self.tree.append(parent, node);
-        Some(())
     }
 
     fn doctype(&mut self, name: StrSpan, external_id: Option<ExternalId>) -> Option<()> {
         if !is_a_legal_external_identifier(external_id) {
             return None;
         }
-        self.other_node(name.len())?;
-        self.append(Data::Doctype(name.as_str().to_owned()))
+        self.append(Data::Doctype(name.as_str().to_owned()));
+        Some(())
     }
 
     fn text(&mut self, raw: &str) -> Option<()> {
         if self.open.is_empty() {
             return raw.trim_matches(is_xml_whitespace).is_empty().then_some(());
         }
-        self.piece(resolved_length(raw)?)?;
+        if !references_are_legal(raw) {
+            return None;
+        }
         let parent = self.parent();
         let last = self.tree.nodes[parent].last_child;
         if let Some(existing) = self.tree.text_mut(last) {
@@ -300,7 +253,8 @@ impl<'a> Reader<'a> {
         }
         let mut text = String::new();
         resolve(raw, false, &mut text);
-        self.append(Data::Text(text))
+        self.append(Data::Text(text));
+        Some(())
     }
 
     fn declare(&mut self, prefix: &'a str, namespace: &str) -> Option<()> {
@@ -366,8 +320,6 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        let namespace_length = self.namespace(start.prefix)?.map_or(0, str::len);
-        self.other_node(start.local.len() + namespace_length)?;
         let namespace = self.namespace(start.prefix)?.map(str::to_owned);
         let attributes: Vec<(String, String)> = attributes
             .into_iter()
@@ -385,17 +337,15 @@ impl<'a> Reader<'a> {
             namespace,
             attributes,
             contents: None,
-        })?;
+        });
         self.rooted = true;
         self.open.push(Open {
             node: self.tree.nodes.len() - 1,
             prefix: start.prefix,
             local: start.local,
             declared_before,
-            has_direct_text: false,
-            direct_text_joins: false,
         });
-        (self.open.len() <= self.limits.depth).then_some(())
+        Some(())
     }
 
     fn close(&mut self) -> Option<()> {
@@ -449,13 +399,8 @@ fn references(raw: &str) -> impl Iterator<Item = (&str, Option<Option<char>>)> {
     })
 }
 
-fn resolved_length(raw: &str) -> Option<usize> {
-    let mut length = 0;
-    for (literal, referenced) in references(raw) {
-        length +=
-            literal.len() + referenced.map_or(Some(0), |character| Some(character?.len_utf8()))?;
-    }
-    Some(length)
+fn references_are_legal(raw: &str) -> bool {
+    references(raw).all(|(_, referenced)| referenced.is_none_or(|character| character.is_some()))
 }
 
 fn resolve(raw: &str, attribute: bool, text: &mut String) {

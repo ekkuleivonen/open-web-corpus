@@ -21,7 +21,7 @@ slow-test:
 	cargo test --release --workspace -- --ignored --nocapture
 
 fingerprint-test:
-	cargo test -p owc-parse --test fingerprints
+	cargo test -p owc-parse --test fingerprints --test process --test misbehaving
 
 fingerprints:
 	OWC_WRITE_FINGERPRINTS=1 cargo test -p owc-parse --test fingerprints
