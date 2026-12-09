@@ -11,6 +11,7 @@ COMMAND_SEND_MESSAGE = 5
 COMMAND_SEND_DIRECT = 6
 COMMAND_CALLBACK = 7
 COMMAND_TAKE_MESSAGES = 8
+COMMAND_PUNCH = 9
 
 RESPONSE_ERROR = 5
 RESPONSE_OK = 6
@@ -160,7 +161,12 @@ def call(request):
     kind = response.get(1)
     if kind == RESPONSE_ERROR:
         error = response.get(5) or {}
-        sys.stderr.write(f"control error: {error.get(1, error)}\n")
+        payload = {
+            "code": error.get(0),
+            "message": error.get(1),
+            "kind": error.get(2),
+        }
+        sys.stderr.write(json.dumps(payload) + "\n")
         sys.exit(1)
     return response
 
@@ -172,7 +178,7 @@ def main():
         if resp.get(1) != RESPONSE_LINES:
             sys.exit(f"unexpected response {resp}")
         holders = [{"peer_id": h[0], "addrs": h[1]} for h in (resp.get(6) or [])]
-        print(json.dumps(holders))
+        print(json.dumps({"reach": resp.get(8), "holders": holders}))
     elif cmd == "send-message":
         resp = call({
             0: PROTOCOL_VERSION,
@@ -191,6 +197,10 @@ def main():
             sys.exit(f"unexpected response {resp}")
     elif cmd == "callback":
         resp = call({0: PROTOCOL_VERSION, 1: COMMAND_CALLBACK, 3: {0: sys.argv[2], 1: sys.argv[3]}})
+        if resp.get(1) != RESPONSE_OK:
+            sys.exit(f"unexpected response {resp}")
+    elif cmd == "punch":
+        resp = call({0: PROTOCOL_VERSION, 1: COMMAND_PUNCH, 3: {0: sys.argv[2], 1: sys.argv[3]}})
         if resp.get(1) != RESPONSE_OK:
             sys.exit(f"unexpected response {resp}")
     elif cmd == "take-messages":

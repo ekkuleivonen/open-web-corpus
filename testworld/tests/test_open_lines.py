@@ -61,8 +61,8 @@ class ClosedPeerKeepsAndReplacesOpenLines(WorldTest):
         initial = wait_for_status(
             world,
             "laptop-1",
-            lambda s: s.get("reach") == "closed" and len(s.get("open_lines", [])) == 2,
-            "closed peer with 2 open lines",
+            lambda s: s.get("reach") == "easy" and len(s.get("open_lines", [])) == 2,
+            "easy peer with 2 open lines",
         )
         laptop_id = initial["peer"]
         first_pair = list(initial["open_lines"])
@@ -74,13 +74,14 @@ class ClosedPeerKeepsAndReplacesOpenLines(WorldTest):
         spare_id = ids[spare_name]
 
         deadline = time.monotonic() + 10.0
-        found = []
+        found = {}
         while time.monotonic() < deadline:
             found = world.find_lines(spare_name, addrs[surviving_name], laptop_id)
-            if len(found) == 2:
+            if len(found.get("holders", [])) == 2:
                 break
             time.sleep(0.25)
-        self.assertEqual({entry["peer_id"] for entry in found}, {dropped_id, surviving_id}, found)
+        self.assertEqual(found.get("reach"), "easy", found)
+        self.assertEqual({entry["peer_id"] for entry in found["holders"]}, {dropped_id, surviving_id}, found)
 
         world.owc(dropped_name, "peer", "stop")
 
@@ -93,13 +94,14 @@ class ClosedPeerKeepsAndReplacesOpenLines(WorldTest):
         self.assertEqual(set(replaced["open_lines"]), {surviving_id, spare_id})
 
         deadline = time.monotonic() + 10.0
-        found_after = []
+        found_after = {}
         while time.monotonic() < deadline:
             found_after = world.find_lines(spare_name, addrs[surviving_name], laptop_id)
-            if {entry["peer_id"] for entry in found_after} == {surviving_id, spare_id}:
+            if {entry["peer_id"] for entry in found_after.get("holders", [])} == {surviving_id, spare_id}:
                 break
             time.sleep(0.25)
-        self.assertEqual({entry["peer_id"] for entry in found_after}, {surviving_id, spare_id}, found_after)
+        self.assertEqual(found_after.get("reach"), "easy", found_after)
+        self.assertEqual({entry["peer_id"] for entry in found_after["holders"]}, {surviving_id, spare_id}, found_after)
 
 
 class SmallMessageAndDirectCallbackSurviveHolderStop(WorldTest):

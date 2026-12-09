@@ -1,0 +1,134 @@
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { Compartment, EditorState, type Extension, Prec, Transaction } from "@codemirror/state";
+import { EditorView, drawSelection, highlightActiveLine, keymap, placeholder as placeholderText } from "@codemirror/view";
+import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
+import { cn } from "cn";
+import { editorTheme } from "./theme";
+
+export type CodeEditorHandle = {
+  insert: (text: string) => void;
+  focus: () => void;
+};
+
+type CodeEditorProps = {
+  ref?: Ref<CodeEditorHandle>;
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit?: () => void;
+  label: string;
+  extensions?: Extension;
+  readOnly?: boolean;
+  autoFocus?: boolean;
+  placeholder?: string;
+  className?: string;
+};
+
+const NO_EXTENSIONS: Extension = [];
+
+function attributes(label: string): Extension {
+  return EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false", autocorrect: "off", autocapitalize: "off" });
+}
+
+export function CodeEditor({
+  ref,
+  value,
+  onChange,
+  onSubmit,
+  label,
+  extensions = NO_EXTENSIONS,
+  readOnly = false,
+  autoFocus = false,
+  placeholder,
+  className,
+}: CodeEditorProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const [slots] = useState(() => ({
+    extra: new Compartment(),
+    readOnly: new Compartment(),
+    label: new Compartment(),
+    placeholder: new Compartment(),
+  }));
+  const changed = useEffectEvent((text: string) => onChange(text));
+  const submit = useEffectEvent(() => {
+    if (!onSubmit) return false;
+    onSubmit();
+    return true;
+  });
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insert: (text) => {
+        const editor = view.current;
+        if (!editor) return;
+        editor.dispatch(editor.state.replaceSelection(text));
+        editor.focus();
+      },
+      focus: () => view.current?.focus(),
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    if (!host.current) return;
+    const editor = new EditorView({
+      parent: host.current,
+      state: EditorState.create({
+        doc: value,
+        extensions: [
+          highlightActiveLine(),
+          drawSelection({ cursorBlinkRate: 0 }),
+          history(),
+          slots.extra.of(extensions),
+          slots.readOnly.of(EditorState.readOnly.of(readOnly)),
+          slots.label.of(attributes(label)),
+          slots.placeholder.of(placeholder ? placeholderText(placeholder) : []),
+          Prec.highest(keymap.of([{ key: "Mod-Enter", run: () => submit() }])),
+          keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+          EditorView.updateListener.of((update) => {
+            const fromOutside = update.transactions.some((transaction) => transaction.annotation(Transaction.remote));
+            if (update.docChanged && !fromOutside) changed(update.state.doc.toString());
+          }),
+          editorTheme,
+        ],
+      }),
+    });
+    view.current = editor;
+    if (autoFocus) {
+      editor.dispatch({ selection: { anchor: editor.state.doc.length } });
+      editor.focus();
+    }
+    return () => {
+      editor.destroy();
+      view.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: slots.extra.reconfigure(extensions) });
+  }, [extensions, slots]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: slots.readOnly.reconfigure(EditorState.readOnly.of(readOnly)) });
+  }, [readOnly, slots]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: slots.label.reconfigure(attributes(label)) });
+  }, [label, slots]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: slots.placeholder.reconfigure(placeholder ? placeholderText(placeholder) : []) });
+  }, [placeholder, slots]);
+
+  useEffect(() => {
+    const editor = view.current;
+    if (!editor || editor.state.doc.toString() === value) return;
+    editor.dispatch({
+      changes: { from: 0, to: editor.state.doc.length, insert: value },
+      annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)],
+    });
+  }, [value]);
+
+  return <div ref={host} className={cn("min-h-0 overflow-hidden select-text", className)} />;
+}

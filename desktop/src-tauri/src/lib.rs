@@ -1,0 +1,217 @@
+use std::time::Duration;
+
+use owc_control::{
+    Client, ClientError, StatusInfo, check_legacy_layout, network_dir, resolve_data_dir,
+    resolve_network,
+};
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Emitter, Runtime};
+use tauri_plugin_dialog::DialogExt;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkStatus {
+    network: String,
+    peer: Option<PeerStatus>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerStatus {
+    peer_id: String,
+    active_crawls: u32,
+    reach: Option<String>,
+    connected_peers: Option<u32>,
+    listen_addresses: Vec<String>,
+}
+
+impl From<StatusInfo> for PeerStatus {
+    fn from(info: StatusInfo) -> PeerStatus {
+        PeerStatus {
+            peer_id: info.peer_id,
+            active_crawls: info.active_crawls,
+            reach: info.reach,
+            connected_peers: info.connected_peers,
+            listen_addresses: info.listen_addresses.unwrap_or_default(),
+        }
+    }
+}
+
+#[tauri::command]
+async fn export_csv(app: AppHandle, name: String, contents: String) -> Result<bool, String> {
+    let (chosen, choice) = oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&name)
+        .add_filter("CSV", &["csv"])
+        .save_file(move |path| {
+            let _ = chosen.send(path);
+        });
+    let Some(path) = choice
+        .await
+        .map_err(|_| "the save dialog closed without an answer".to_string())?
+    else {
+        return Ok(false);
+    };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+    tokio::fs::write(&path, contents)
+        .await
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn status() -> Result<NetworkStatus, String> {
+    let data = resolve_data_dir(None)?;
+    check_legacy_layout(&data)?;
+    let network = resolve_network(&data, None)?;
+    let peer_dir = network_dir(&data, &network);
+    let reply = timeout(STATUS_TIMEOUT, async {
+        Client::connect(&peer_dir).await?.status().await
+    })
+    .await
+    .map_err(|_| format!("the peer of {network} did not answer"))?;
+    match reply {
+        Ok(info) => Ok(NetworkStatus {
+            network,
+            peer: Some(info.into()),
+        }),
+        Err(ClientError::NotRunning(_)) => Ok(NetworkStatus {
+            network,
+            peer: None,
+        }),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+const MENU_EVENT: &str = "menu";
+const NEW_CRAWL: &str = "new-crawl";
+const REFRESH: &str = "refresh";
+
+const GO_ITEMS: [(&str, &str, &str); 3] = [
+    ("go-query", "Query", "CmdOrCtrl+1"),
+    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
+    ("go-peers", "Peers", "CmdOrCtrl+3"),
+];
+
+const ADMIN_ITEMS: [(&str, &str, &str); 4] = [
+    ("go-requests", "Access Requests", "CmdOrCtrl+4"),
+    ("go-removals", "Content Removals", "CmdOrCtrl+5"),
+    ("go-members", "Members", "CmdOrCtrl+6"),
+    ("go-record", "Network Record", "CmdOrCtrl+7"),
+];
+
+fn is_app_command(id: &str) -> bool {
+    id == NEW_CRAWL
+        || id == REFRESH
+        || GO_ITEMS
+            .iter()
+            .chain(ADMIN_ITEMS.iter())
+            .any(|(item, _, _)| *item == id)
+}
+
+fn item<R: Runtime>(
+    app: &AppHandle<R>,
+    (id, label, accelerator): (&str, &str, &str),
+) -> tauri::Result<MenuItem<R>> {
+    MenuItem::with_id(app, id, label, true, Some(accelerator))
+}
+
+fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let separator = || PredefinedMenuItem::separator(app);
+
+    let file = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &item(app, (NEW_CRAWL, "New Crawl Request…", "CmdOrCtrl+N"))?,
+            &separator()?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &separator()?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[&PredefinedMenuItem::fullscreen(app, None)?],
+    )?;
+    let go = Submenu::new(app, "Go", true)?;
+    for entry in GO_ITEMS {
+        go.append(&item(app, entry)?)?;
+    }
+    go.append(&separator()?)?;
+    for entry in ADMIN_ITEMS {
+        go.append(&item(app, entry)?)?;
+    }
+    go.append(&separator()?)?;
+    go.append(&item(app, (REFRESH, "Refresh", "CmdOrCtrl+R"))?)?;
+    let window = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+        ],
+    )?;
+
+    let menu = Menu::with_items(app, &[&file, &edit, &view, &go, &window])?;
+    if cfg!(target_os = "macos") {
+        let name = app.package_info().name.clone();
+        let application = Submenu::with_items(
+            app,
+            &name,
+            true,
+            &[
+                &PredefinedMenuItem::about(app, None, None)?,
+                &separator()?,
+                &PredefinedMenuItem::services(app, None)?,
+                &separator()?,
+                &PredefinedMenuItem::hide(app, None)?,
+                &PredefinedMenuItem::hide_others(app, None)?,
+                &PredefinedMenuItem::show_all(app, None)?,
+                &separator()?,
+                &PredefinedMenuItem::quit(app, None)?,
+            ],
+        )?;
+        menu.prepend(&application)?;
+    }
+    Ok(menu)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .menu(build_menu)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if is_app_command(id)
+                && let Err(error) = app.emit(MENU_EVENT, id)
+            {
+                eprintln!("could not pass the menu command {id} to the window: {error}");
+            }
+        })
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![status, export_csv])
+        .run(tauri::generate_context!())
+        .expect("the desktop app failed to start");
+}

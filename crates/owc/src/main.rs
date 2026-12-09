@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
-use owc::format::{
-    check_legacy_layout, crawl_summary, list_networks, log_line, network_dir, parse_crawl_request,
-    resolve_data_dir, resolve_network, selected_network, set_selected_network, start_command_hint,
+use owc::format::{crawl_summary, log_line, parse_crawl_request, start_command_hint};
+use owc_control::{
+    Client, ClientError, CrawlArgs, PeerReach, StatusInfo, check_legacy_layout, list_networks,
+    network_dir, prepare_run_dir, resolve_data_dir, resolve_network, selected_network,
+    set_selected_network,
 };
-use owc_control::{Client, ClientError, CrawlArgs, PeerReach, StatusInfo, prepare_run_dir};
 use owc_fetcher::Fetcher;
 use owc_net::Multiaddr;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
@@ -411,7 +412,9 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
     {
         lines.push(format!("listen {}", listen.join(", ")));
     }
-    if status.peer_reach() == Some(PeerReach::Closed) {
+    if let Some(peer_reach) = status.peer_reach()
+        && peer_reach.is_not_open()
+    {
         let hint = match status.port_map_status.as_deref() {
             Some(port_map) if port_map.starts_with("cgnat:") => {
                 let ip = &port_map["cgnat:".len()..];
@@ -427,10 +430,20 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
                 "hint renewing the router port failed; check UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
                     .to_owned()
             }
-            _ => {
-                "hint enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
-                    .to_owned()
-            }
+            _ => match peer_reach {
+                PeerReach::Hard => {
+                    "hint this peer is behind a hard NAT (different outside ports per destination); enable UPnP on your router, forward a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1), or use IPv6"
+                        .to_owned()
+                }
+                PeerReach::Easy => {
+                    "hint this peer is behind an easy NAT; enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
+                        .to_owned()
+                }
+                _ => {
+                    "hint enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
+                        .to_owned()
+                }
+            },
         };
         lines.push(hint);
     }

@@ -1,19 +1,35 @@
-use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::StreamExt;
 use futures::io::Cursor;
-use libp2p::Multiaddr;
+use libp2p::core::Transport;
+use libp2p::core::muxing::StreamMuxerBox;
+use libp2p::request_response::{self, Message, ProtocolSupport};
+use libp2p::swarm::{Swarm, SwarmEvent};
+use libp2p::{Multiaddr, PeerId, quic};
 use tokio::net::UdpSocket;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::identity::{format_peer_id, keypair_from_secret, parse_peer_id, public_key_bytes};
-use crate::line::{
-    ERR_INVALID, ERR_OVERLOADED, ERR_UNAUTHORIZED, MAX_LINE_FRAME_BYTES, MAX_SMALL_MESSAGE_BYTES,
-    RESP_ERROR, RESP_FORWARDED, WireRequest, read_cbor,
+use crate::identity::{
+    format_peer_id, keypair_from_secret, parse_peer_id, public_key_bytes, wire_peer_id,
 };
-use crate::node::{NetConfig, NetHandle, NetStatus, Reach, quic_multiaddr, start_with_policy};
+use crate::igd::{IgdApplied, IgdSlot, IgdTaskOutcome, MapFailure};
+use crate::line::{
+    ERR_INVALID, ERR_OVERLOADED, ERR_UNAUTHORIZED, LINE_PROTOCOL, LineCodec, MAX_LINE_FRAME_BYTES,
+    MAX_SMALL_MESSAGE_BYTES, RESP_ERROR, RESP_FORWARDED, WireRequest, WireResponse, read_cbor,
+};
+use crate::node::{
+    ConnectError, NetConfig, NetHandle, NetStatus, PortMapState, quic_multiaddr, start_with_policy,
+};
 use crate::policy::{DialPolicy, PublicOnly};
+use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
+use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
 
 #[derive(Clone)]
 struct AllowIps(HashSet<IpAddr>);
@@ -35,10 +51,181 @@ fn test_config(byte: u8, listen: &str, seeds: Vec<Multiaddr>) -> NetConfig {
     config.listen = vec![listen.parse().unwrap()];
     config.seeds = seeds;
     config.enable_igd = false;
-    config.probe_interval = Duration::from_millis(100);
-    config.handshake_timeout = Duration::from_millis(800);
+    config.probe_tick_interval = Duration::from_millis(50);
+    config.reach_recheck_interval = Duration::from_secs(30);
+    config.failed_recheck_interval = Duration::from_secs(30);
+    config.recheck_retry_delay = Duration::from_millis(120);
+    config.inconclusive_retry_delay = Duration::from_millis(120);
+    config.verifier_probe_timeout = Duration::from_millis(350);
+    config.probe_request_timeout = Duration::from_millis(900);
+    config.handshake_timeout = Duration::from_millis(300);
     config.seed_retry_interval = Duration::from_millis(200);
+    config.max_probes_per_caller = 64;
     config
+}
+
+fn socket_addr_from_multiaddr(addr: &str) -> SocketAddr {
+    let parsed: Multiaddr = addr.parse().unwrap();
+    let mut ip = None;
+    let mut port = None;
+    for proto in parsed.iter() {
+        match proto {
+            libp2p::multiaddr::Protocol::Ip4(v4) => ip = Some(IpAddr::V4(v4)),
+            libp2p::multiaddr::Protocol::Ip6(v6) => ip = Some(IpAddr::V6(v6)),
+            libp2p::multiaddr::Protocol::Udp(p) => port = Some(p),
+            _ => {}
+        }
+    }
+    SocketAddr::new(ip.unwrap(), port.unwrap())
+}
+
+struct LocalNatRouter {
+    seed_addrs: Vec<Multiaddr>,
+    outside_addrs: Vec<SocketAddr>,
+    forward_inbound: Arc<AtomicBool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl LocalNatRouter {
+    async fn spawn(
+        outside_ip: IpAddr,
+        targets: Vec<(IpAddr, SocketAddr, PeerId)>,
+        symmetric: bool,
+        initial_forward_inbound: bool,
+    ) -> LocalNatRouter {
+        let forward_inbound = Arc::new(AtomicBool::new(initial_forward_inbound));
+        let mut seed_addrs = Vec::new();
+        let mut outside_addrs = Vec::new();
+        let mut tasks = Vec::new();
+
+        if symmetric {
+            for (inside_ip, target_addr, target_peer) in targets {
+                let inside = Arc::new(
+                    UdpSocket::bind(SocketAddr::new(inside_ip, 0))
+                        .await
+                        .unwrap(),
+                );
+                let outside = Arc::new(
+                    UdpSocket::bind(SocketAddr::new(outside_ip, 0))
+                        .await
+                        .unwrap(),
+                );
+                let mut seed = quic_multiaddr(inside.local_addr().unwrap());
+                seed.push(libp2p::multiaddr::Protocol::P2p(target_peer));
+                seed_addrs.push(seed);
+                outside_addrs.push(outside.local_addr().unwrap());
+
+                let client_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+                let inside_tx = Arc::clone(&inside);
+                let outside_tx = Arc::clone(&outside);
+                let client_for_out = Arc::clone(&client_addr);
+                tasks.push(tokio::spawn(async move {
+                    let mut buf = [0u8; 65535];
+                    while let Ok((len, src)) = inside_tx.recv_from(&mut buf).await {
+                        *client_for_out.lock().unwrap() = Some(src);
+                        let _ = outside_tx.send_to(&buf[..len], target_addr).await;
+                    }
+                }));
+
+                let inside_rx = Arc::clone(&inside);
+                let outside_rx = Arc::clone(&outside);
+                let client_for_in = Arc::clone(&client_addr);
+                tasks.push(tokio::spawn(async move {
+                    let mut buf = [0u8; 65535];
+                    while let Ok((len, src)) = outside_rx.recv_from(&mut buf).await {
+                        let client = *client_for_in.lock().unwrap();
+                        if src == target_addr
+                            && let Some(client) = client
+                        {
+                            let _ = inside_rx.send_to(&buf[..len], client).await;
+                        }
+                    }
+                }));
+            }
+        } else {
+            let outside = Arc::new(
+                UdpSocket::bind(SocketAddr::new(outside_ip, 0))
+                    .await
+                    .unwrap(),
+            );
+            outside_addrs.push(outside.local_addr().unwrap());
+            let client_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+            let mut target_map: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
+
+            for (inside_ip, target_addr, target_peer) in targets {
+                let inside = Arc::new(
+                    UdpSocket::bind(SocketAddr::new(inside_ip, 0))
+                        .await
+                        .unwrap(),
+                );
+                let mut seed = quic_multiaddr(inside.local_addr().unwrap());
+                seed.push(libp2p::multiaddr::Protocol::P2p(target_peer));
+                seed_addrs.push(seed);
+                target_map.insert(target_addr, Arc::clone(&inside));
+
+                let outside_tx = Arc::clone(&outside);
+                let client_for_out = Arc::clone(&client_addr);
+                tasks.push(tokio::spawn(async move {
+                    let mut buf = [0u8; 65535];
+                    while let Ok((len, src)) = inside.recv_from(&mut buf).await {
+                        *client_for_out.lock().unwrap() = Some(src);
+                        let _ = outside_tx.send_to(&buf[..len], target_addr).await;
+                    }
+                }));
+            }
+
+            let outside_rx = Arc::clone(&outside);
+            let client_for_in = Arc::clone(&client_addr);
+            let fwd_flag = Arc::clone(&forward_inbound);
+            tasks.push(tokio::spawn(async move {
+                let mut buf = [0u8; 65535];
+                let mut dnat_socks: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
+                while let Ok((len, src)) = outside_rx.recv_from(&mut buf).await {
+                    let Some(client) = *client_for_in.lock().unwrap() else {
+                        continue;
+                    };
+                    if let Some(inside) = target_map.get(&src) {
+                        let _ = inside.send_to(&buf[..len], client).await;
+                    } else if let Some(existing) = dnat_socks.get(&src) {
+                        let _ = existing.send_to(&buf[..len], client).await;
+                    } else if fwd_flag.load(Ordering::Relaxed) {
+                        let created = Arc::new(
+                            UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                                .await
+                                .unwrap(),
+                        );
+                        let reply_in = Arc::clone(&created);
+                        let reply_out = Arc::clone(&outside_rx);
+                        tokio::spawn(async move {
+                            let mut rbuf = [0u8; 65535];
+                            while let Ok((rlen, _)) = reply_in.recv_from(&mut rbuf).await {
+                                let _ = reply_out.send_to(&rbuf[..rlen], src).await;
+                            }
+                        });
+                        dnat_socks.insert(src, Arc::clone(&created));
+                        let _ = created.send_to(&buf[..len], client).await;
+                    }
+                }
+            }));
+        }
+
+        LocalNatRouter {
+            seed_addrs,
+            outside_addrs,
+            forward_inbound,
+            tasks,
+        }
+    }
+
+    fn set_forward_inbound(&self, allow: bool) {
+        self.forward_inbound.store(allow, Ordering::Relaxed);
+    }
+
+    fn stop(self) {
+        for task in self.tasks {
+            task.abort();
+        }
+    }
 }
 
 async fn wait_reach(handle: &NetHandle, expected: Reach, limit: Duration) -> NetStatus {
@@ -64,140 +251,12 @@ async fn wait_reach(handle: &NetHandle, expected: Reach, limit: Duration) -> Net
     })
 }
 
-fn without_p2p(addr: &Multiaddr) -> Multiaddr {
-    addr.iter()
-        .filter(|protocol| !matches!(protocol, libp2p::multiaddr::Protocol::P2p(_)))
-        .collect()
-}
-
-async fn wait_refused(handle: &NetHandle, addr: &Multiaddr, limit: Duration) {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if handle
-            .refused_addrs()
-            .iter()
-            .any(|seen| without_p2p(seen) == *addr)
-        {
-            return;
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
-    panic!(
-        "timed out waiting for refusal of {addr}, refused: {:?}",
-        handle.refused_addrs()
-    );
-}
-
-#[tokio::test]
-async fn verified_dial_back_promotes_peer_to_open() {
-    let policy = AllowIps::of(&["127.0.0.1"]);
-
-    let server = start_with_policy(
-        test_config(1, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
-        policy.clone(),
-    )
-    .await
-    .unwrap();
-    let server_addr: Multiaddr = server.status().listen_addresses[0].parse().unwrap();
-
-    let client = start_with_policy(
-        test_config(2, "/ip4/127.0.0.1/udp/0/quic-v1", vec![server_addr]),
-        policy,
-    )
-    .await
-    .unwrap();
-    let client_addr = client.status().listen_addresses[0].clone();
-
-    let status = wait_reach(&client, Reach::Open, Duration::from_secs(5)).await;
-    assert!(
-        status.external_addresses.contains(&client_addr),
-        "expected {client_addr} in {:?}",
-        status.external_addresses
-    );
-
-    client.shutdown().await.unwrap();
-    server.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn blocked_dial_back_marks_connected_peer_closed() {
-    let server = start_with_policy(
-        test_config(3, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
-        AllowIps::of(&[]),
-    )
-    .await
-    .unwrap();
-    let server_addr: Multiaddr = server.status().listen_addresses[0].parse().unwrap();
-
-    let client = start_with_policy(
-        test_config(4, "/ip4/127.0.0.2/udp/0/quic-v1", vec![server_addr]),
-        AllowIps::of(&["127.0.0.1"]),
-    )
-    .await
-    .unwrap();
-
-    let status = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
-    assert!(status.external_addresses.is_empty());
-    assert!(!server.refused_addrs().is_empty());
-
-    client.shutdown().await.unwrap();
-    server.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn verifier_blocks_private_dial_back_before_sending_udp() {
-    let canary = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
-        Ipv4Addr::new(127, 0, 0, 2),
-        0,
-    )))
-    .await
-    .unwrap();
-    let canary_multiaddr = quic_multiaddr(canary.local_addr().unwrap());
-
-    let public_peer = start_with_policy(
-        test_config(5, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
-        PublicOnly,
-    )
-    .await
-    .unwrap();
-    assert!(public_peer.dial(canary_multiaddr.clone()).await.is_err());
-    assert!(public_peer.refused_addrs().contains(&canary_multiaddr));
-    public_peer.shutdown().await.unwrap();
-
-    let server = start_with_policy(
-        test_config(6, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
-        AllowIps::of(&[]),
-    )
-    .await
-    .unwrap();
-    let server_addr: Multiaddr = server.status().listen_addresses[0].parse().unwrap();
-
-    let client = start_with_policy(
-        test_config(7, "/ip4/127.0.0.1/udp/0/quic-v1", vec![server_addr]),
-        AllowIps::of(&["127.0.0.1"]),
-    )
-    .await
-    .unwrap();
-    client
-        .probe_candidate(canary_multiaddr.clone())
-        .await
-        .unwrap();
-
-    wait_refused(&server, &canary_multiaddr, Duration::from_secs(5)).await;
-
-    let mut buf = [0u8; 64];
-    let packet = timeout(Duration::from_millis(200), canary.recv_from(&mut buf)).await;
-    assert!(
-        packet.is_err(),
-        "UDP canary must not receive any packet from blocked dial-back"
-    );
-
-    client.shutdown().await.unwrap();
-    server.shutdown().await.unwrap();
-}
-
 fn owc_id_for_byte(byte: u8) -> [u8; 32] {
     public_key_bytes(&keypair_from_secret([byte; 32]).unwrap()).unwrap()
+}
+
+fn wire_id_for_byte(byte: u8) -> PeerId {
+    wire_peer_id(owc_id_for_byte(byte)).unwrap()
 }
 
 async fn wait_status<F>(handle: &NetHandle, predicate: F, label: &str, limit: Duration) -> NetStatus
@@ -248,6 +307,142 @@ async fn start_verified_open_pair(
     let _ = wait_reach(&peer1, Reach::Open, Duration::from_secs(5)).await;
     let _ = wait_reach(&peer2, Reach::Open, Duration::from_secs(5)).await;
     (peer1, addr1, peer2, addr2)
+}
+
+#[tokio::test]
+async fn verified_dial_back_promotes_peer_to_open() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+
+    let server = start_with_policy(
+        test_config(1, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    let server_addr: Multiaddr = server.status().listen_addresses[0].parse().unwrap();
+
+    let client = start_with_policy(
+        test_config(2, "/ip4/127.0.0.1/udp/0/quic-v1", vec![server_addr]),
+        policy,
+    )
+    .await
+    .unwrap();
+    let client_addr = client.status().listen_addresses[0].clone();
+
+    let status = wait_reach(&client, Reach::Open, Duration::from_secs(5)).await;
+    assert!(
+        status.external_addresses.contains(&client_addr),
+        "expected {client_addr} in {:?}",
+        status.external_addresses
+    );
+
+    client.shutdown().await.unwrap();
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn blocked_dial_back_marks_connected_peer_closed() {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.10", "127.0.0.20"]);
+    let server = start_with_policy(
+        test_config(3, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new()),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    let server_sock = socket_addr_from_multiaddr(&server.status().listen_addresses[0]);
+
+    let nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10)),
+            server_sock,
+            wire_id_for_byte(3),
+        )],
+        false,
+        false,
+    )
+    .await;
+
+    let client = start_with_policy(
+        test_config(4, "/ip4/127.0.0.30/udp/0/quic-v1", nat.seed_addrs.clone()),
+        AllowIps::of(&["127.0.1.10", "127.0.0.20"]),
+    )
+    .await
+    .unwrap();
+
+    let status = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
+    assert!(status.external_addresses.is_empty());
+
+    client.shutdown().await.unwrap();
+    server.shutdown().await.unwrap();
+    nat.stop();
+}
+
+#[tokio::test]
+async fn verifier_blocks_private_and_mismatched_dial_back_before_sending_udp() {
+    let canary = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(127, 0, 0, 2),
+        0,
+    )))
+    .await
+    .unwrap();
+    let canary_multiaddr = quic_multiaddr(canary.local_addr().unwrap());
+
+    let public_peer = start_with_policy(
+        test_config(5, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        PublicOnly,
+    )
+    .await
+    .unwrap();
+    assert!(public_peer.dial(canary_multiaddr.clone()).await.is_err());
+    assert!(public_peer.refused_addrs().contains(&canary_multiaddr));
+    public_peer.shutdown().await.unwrap();
+
+    let server_strict = start_with_policy(
+        test_config(6, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&[]),
+    )
+    .await
+    .unwrap();
+    let strict_addr: Multiaddr = server_strict.status().listen_addresses[0].parse().unwrap();
+
+    let server_open = start_with_policy(
+        test_config(8, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&["127.0.0.1", "127.0.0.2"]),
+    )
+    .await
+    .unwrap();
+    let open_addr: Multiaddr = server_open.status().listen_addresses[0].parse().unwrap();
+
+    let client = start_with_policy(
+        test_config(7, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&["127.0.0.1"]),
+    )
+    .await
+    .unwrap();
+
+    let invalid_resp = client
+        .send_raw_probe(strict_addr, canary_multiaddr.to_string(), [1u8; 8])
+        .await
+        .unwrap();
+    assert_eq!(invalid_resp.status, PROBE_INVALID);
+
+    let mismatch_resp = client
+        .send_raw_probe(open_addr, canary_multiaddr.to_string(), [2u8; 8])
+        .await
+        .unwrap();
+    assert_eq!(mismatch_resp.status, PROBE_PATH_MISMATCH);
+
+    let mut buf = [0u8; 64];
+    let packet = timeout(Duration::from_millis(200), canary.recv_from(&mut buf)).await;
+    assert!(
+        packet.is_err(),
+        "UDP canary must not receive any packet from blocked or mismatched dial-back"
+    );
+
+    client.shutdown().await.unwrap();
+    server_open.shutdown().await.unwrap();
+    server_strict.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -346,24 +541,26 @@ async fn closed_peer_replaces_dropped_line_while_second_line_survives() {
     let id3 = format_peer_id(&owc_id_for_byte(32));
     assert_eq!(first_status.open_lines.len(), 2);
 
-    let (drop_handle, drop_id, survive_id, query_addr) =
+    let (drop_handle, spare_handle, drop_id, survive_id, query_addr) =
         if first_status.open_lines.contains(&id1) && first_status.open_lines.contains(&id2) {
-            (open1, id1, id2, addr2.clone())
+            (open1, open3, id1, id2, addr2.clone())
         } else if first_status.open_lines.contains(&id1) && first_status.open_lines.contains(&id3) {
-            (open1, id1, id3, addr3.clone())
+            (open1, open2, id1, id3, addr3.clone())
         } else {
-            (open2, id2, id3, addr3.clone())
+            (open2, open1, id2, id3, addr3.clone())
         };
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut found_before = Vec::new();
     while Instant::now() < deadline {
-        found_before = open3
+        let lookup = spare_handle
             .client()
             .find_lines(query_addr.clone(), owc_id_for_byte(33))
             .await
             .unwrap();
+        found_before = lookup.holders;
         if found_before.len() == 2 {
+            assert_eq!(lookup.reach, Reach::Closed);
             break;
         }
         sleep(Duration::from_millis(30)).await;
@@ -392,11 +589,12 @@ async fn closed_peer_replaces_dropped_line_while_second_line_survives() {
     let withdraw_deadline = Instant::now() + Duration::from_secs(3);
     let mut found_after = Vec::new();
     while Instant::now() < withdraw_deadline {
-        found_after = open3
+        let lookup = spare_handle
             .client()
             .find_lines(query_addr.clone(), owc_id_for_byte(33))
             .await
             .unwrap();
+        found_after = lookup.holders;
         let ids: HashSet<String> = found_after
             .iter()
             .map(|holder| format_peer_id(&holder.peer_id))
@@ -416,7 +614,7 @@ async fn closed_peer_replaces_dropped_line_while_second_line_survives() {
     );
 
     closed.shutdown().await.unwrap();
-    open3.shutdown().await.unwrap();
+    spare_handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -658,4 +856,1493 @@ async fn malformed_and_oversized_line_frames_are_refused() {
     trailing.push(0x00);
     let mut cursor = Cursor::new(trailing);
     assert!(read_cbor::<WireRequest, _>(&mut cursor).await.is_err());
+}
+
+#[tokio::test]
+async fn nat_classification_single_duplicate_ip_easy_hard_and_disconnect() {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.10", "127.0.0.11", "127.0.0.20"]);
+
+    let obs1 = start_with_policy(
+        test_config(70, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new()),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    let obs1_dup = start_with_policy(
+        test_config(71, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new()),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    let obs2 = start_with_policy(
+        test_config(72, "/ip4/127.0.0.11/udp/0/quic-v1", Vec::new()),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+
+    let sock1 = socket_addr_from_multiaddr(&obs1.status().listen_addresses[0]);
+    let sock1_dup = socket_addr_from_multiaddr(&obs1_dup.status().listen_addresses[0]);
+    let sock2 = socket_addr_from_multiaddr(&obs2.status().listen_addresses[0]);
+
+    let in1 = IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10));
+    let in2 = IpAddr::V4(Ipv4Addr::new(127, 0, 1, 11));
+
+    let dup_nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![
+            (in1, sock1, wire_id_for_byte(70)),
+            (in1, sock1_dup, wire_id_for_byte(71)),
+        ],
+        false,
+        false,
+    )
+    .await;
+    let client_dup = start_with_policy(
+        test_config(
+            73,
+            "/ip4/127.0.0.30/udp/0/quic-v1",
+            dup_nat.seed_addrs.clone(),
+        ),
+        AllowIps::of(&["127.0.1.10", "127.0.0.20"]),
+    )
+    .await
+    .unwrap();
+    let dup_status = wait_status(
+        &client_dup,
+        |s| s.connected_peers == 2 && s.reach == Reach::Closed,
+        "duplicate observer IP stays Closed",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(dup_status.family_reach.v4, Reach::Closed);
+    client_dup.shutdown().await.unwrap();
+    dup_nat.stop();
+
+    let easy_nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![
+            (in1, sock1, wire_id_for_byte(70)),
+            (in2, sock2, wire_id_for_byte(72)),
+        ],
+        false,
+        false,
+    )
+    .await;
+    let mut easy_cfg = test_config(
+        74,
+        "/ip4/127.0.0.30/udp/0/quic-v1",
+        vec![easy_nat.seed_addrs[0].clone()],
+    );
+    easy_cfg.seed_retry_interval = Duration::from_secs(60);
+    let client_easy = start_with_policy(
+        easy_cfg,
+        AllowIps::of(&["127.0.1.10", "127.0.1.11", "127.0.0.20"]),
+    )
+    .await
+    .unwrap();
+    let _ = wait_reach(&client_easy, Reach::Closed, Duration::from_secs(5)).await;
+
+    let _ = client_easy
+        .dial(easy_nat.seed_addrs[1].clone())
+        .await
+        .unwrap();
+    let easy_status = wait_reach(&client_easy, Reach::Easy, Duration::from_secs(5)).await;
+    assert_eq!(easy_status.family_reach.v4, Reach::Easy);
+
+    client_easy.disconnect_peer(wire_id_for_byte(72)).await;
+    let after_drop = wait_reach(&client_easy, Reach::Closed, Duration::from_secs(5)).await;
+    assert_eq!(after_drop.family_reach.v4, Reach::Closed);
+    client_easy.shutdown().await.unwrap();
+    easy_nat.stop();
+
+    let hard_nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![
+            (in1, sock1, wire_id_for_byte(70)),
+            (in2, sock2, wire_id_for_byte(72)),
+        ],
+        true,
+        false,
+    )
+    .await;
+    let client_hard = start_with_policy(
+        test_config(
+            75,
+            "/ip4/127.0.0.30/udp/0/quic-v1",
+            hard_nat.seed_addrs.clone(),
+        ),
+        AllowIps::of(&["127.0.1.10", "127.0.1.11", "127.0.0.20"]),
+    )
+    .await
+    .unwrap();
+    let hard_status = wait_reach(&client_hard, Reach::Hard, Duration::from_secs(5)).await;
+    assert_eq!(hard_status.family_reach.v4, Reach::Hard);
+
+    client_hard.shutdown().await.unwrap();
+    hard_nat.stop();
+    obs2.shutdown().await.unwrap();
+    obs1_dup.shutdown().await.unwrap();
+    obs1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ephemeral_probe_connections_do_not_pollute_nat_classification() {
+    let verifier_policy = AllowIps::of(&["127.0.0.11", "127.0.0.12"]);
+    let verifier = start_with_policy(
+        test_config(80, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new()),
+        verifier_policy,
+    )
+    .await
+    .unwrap();
+    let verifier_addr: Multiaddr = verifier.status().listen_addresses[0].parse().unwrap();
+
+    let peer_a = start_with_policy(
+        test_config(
+            81,
+            "/ip4/127.0.0.11/udp/0/quic-v1",
+            vec![verifier_addr.clone()],
+        ),
+        AllowIps::of(&["127.0.0.10", "127.0.0.11"]),
+    )
+    .await
+    .unwrap();
+    let peer_b = start_with_policy(
+        test_config(82, "/ip4/127.0.0.12/udp/0/quic-v1", vec![verifier_addr]),
+        AllowIps::of(&["127.0.0.10", "127.0.0.12"]),
+    )
+    .await
+    .unwrap();
+
+    let _ = wait_reach(&peer_a, Reach::Open, Duration::from_secs(5)).await;
+    let _ = wait_reach(&peer_b, Reach::Open, Duration::from_secs(5)).await;
+    sleep(Duration::from_millis(250)).await;
+
+    let v_status = verifier.status();
+    assert_eq!(
+        v_status.reach,
+        Reach::Unknown,
+        "verifier must not classify NAT from its ephemeral dialback connections: {v_status:?}"
+    );
+    assert_eq!(v_status.connected_peers, 2);
+
+    peer_b.shutdown().await.unwrap();
+    peer_a.shutdown().await.unwrap();
+    verifier.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dual_stack_pinning_and_inconclusive_errors_never_demote_open() {
+    let policy = AllowIps::of(&["127.0.0.1", "::1"]);
+    let mut server_cfg = test_config(90, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    server_cfg
+        .listen
+        .push("/ip6/::1/udp/0/quic-v1".parse().unwrap());
+    server_cfg.max_probes_per_caller = 2;
+    let server = start_with_policy(server_cfg, policy.clone()).await.unwrap();
+    let server_addrs: Vec<Multiaddr> = server
+        .status()
+        .listen_addresses
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!(server_addrs.len(), 2);
+
+    let mut client_cfg = test_config(91, "/ip4/127.0.0.1/udp/0/quic-v1", server_addrs.clone());
+    client_cfg
+        .listen
+        .push("/ip6/::1/udp/0/quic-v1".parse().unwrap());
+    client_cfg.reach_recheck_interval = Duration::from_millis(120);
+    client_cfg.recheck_retry_delay = Duration::from_millis(80);
+    client_cfg.inconclusive_retry_delay = Duration::from_millis(80);
+    let client = start_with_policy(client_cfg, policy).await.unwrap();
+
+    let status = wait_status(
+        &client,
+        |s| s.family_reach.v4 == Reach::Open && s.family_reach.v6 == Reach::Open,
+        "dual-stack v4 and v6 both open",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(status.reach, Reach::Open);
+
+    let overloaded = client
+        .send_raw_probe(
+            server_addrs[0].clone(),
+            client.status().listen_addresses[0].clone(),
+            [9u8; 8],
+        )
+        .await
+        .unwrap();
+    assert_eq!(overloaded.status, PROBE_OVERLOADED);
+
+    sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        client.status().reach,
+        Reach::Open,
+        "PROBE_OVERLOADED must be inconclusive and never demote Open"
+    );
+
+    server.shutdown().await.unwrap();
+    sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        client.status().reach,
+        Reach::Open,
+        "observer disconnect must preserve Open instead of demoting"
+    );
+
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn reversed_event_order_succeeds_and_fail_success_fail_resets_counter() {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.10", "127.0.0.11", "127.0.0.20"]);
+
+    let mut reversed_server_cfg = test_config(100, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    reversed_server_cfg.delay_dialback_after_ok = true;
+    let reversed_server = start_with_policy(reversed_server_cfg, policy.clone())
+        .await
+        .unwrap();
+    let rev_addr: Multiaddr = reversed_server.status().listen_addresses[0]
+        .parse()
+        .unwrap();
+
+    let rev_client = start_with_policy(
+        test_config(101, "/ip4/127.0.0.1/udp/0/quic-v1", vec![rev_addr]),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    let _ = wait_reach(&rev_client, Reach::Open, Duration::from_secs(5)).await;
+    rev_client.shutdown().await.unwrap();
+    reversed_server.shutdown().await.unwrap();
+
+    let mut obs1_cfg = test_config(102, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new());
+    obs1_cfg.verifier_probe_timeout = Duration::from_millis(180);
+    let obs1 = start_with_policy(obs1_cfg, policy.clone()).await.unwrap();
+    let mut obs2_cfg = test_config(103, "/ip4/127.0.0.11/udp/0/quic-v1", Vec::new());
+    obs2_cfg.verifier_probe_timeout = Duration::from_millis(180);
+    let obs2 = start_with_policy(obs2_cfg, policy.clone()).await.unwrap();
+    let sock1 = socket_addr_from_multiaddr(&obs1.status().listen_addresses[0]);
+    let sock2 = socket_addr_from_multiaddr(&obs2.status().listen_addresses[0]);
+
+    let nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![
+            (
+                IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10)),
+                sock1,
+                wire_id_for_byte(102),
+            ),
+            (
+                IpAddr::V4(Ipv4Addr::new(127, 0, 1, 11)),
+                sock2,
+                wire_id_for_byte(103),
+            ),
+        ],
+        false,
+        true,
+    )
+    .await;
+
+    let mut client_cfg = test_config(104, "/ip4/127.0.0.30/udp/0/quic-v1", nat.seed_addrs.clone());
+    client_cfg.reach_recheck_interval = Duration::from_millis(350);
+    client_cfg.recheck_retry_delay = Duration::from_millis(550);
+    client_cfg.failed_recheck_interval = Duration::from_millis(250);
+    let client = start_with_policy(
+        client_cfg,
+        AllowIps::of(&["127.0.1.10", "127.0.1.11", "127.0.0.20"]),
+    )
+    .await
+    .unwrap();
+
+    let _ = wait_reach(&client, Reach::Open, Duration::from_secs(5)).await;
+
+    nat.set_forward_inbound(false);
+    sleep(Duration::from_millis(620)).await;
+    assert_eq!(
+        client.status().reach,
+        Reach::Open,
+        "first failure must not withdraw Open immediately"
+    );
+
+    nat.set_forward_inbound(true);
+    sleep(Duration::from_millis(650)).await;
+    assert_eq!(client.status().reach, Reach::Open);
+
+    nat.set_forward_inbound(false);
+    sleep(Duration::from_millis(550)).await;
+    assert_eq!(
+        client.status().reach,
+        Reach::Open,
+        "success must have reset consecutive failure counter"
+    );
+
+    let demoted = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+    assert!(demoted.external_addresses.is_empty());
+
+    nat.set_forward_inbound(true);
+    let recovered = wait_reach(&client, Reach::Open, Duration::from_secs(5)).await;
+    assert!(!recovered.external_addresses.is_empty());
+
+    client.shutdown().await.unwrap();
+    obs2.shutdown().await.unwrap();
+    obs1.shutdown().await.unwrap();
+    nat.stop();
+}
+
+#[tokio::test]
+async fn spoofed_probe_ok_and_preexisting_inbound_dialback_rejected_and_limits_enforced() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+
+    let mut spoof_cfg = test_config(110, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    spoof_cfg.spoof_probe_ok = true;
+    let spoof_server = start_with_policy(spoof_cfg, policy.clone()).await.unwrap();
+    let spoof_addr: Multiaddr = spoof_server.status().listen_addresses[0].parse().unwrap();
+
+    let spoof_client = start_with_policy(
+        test_config(111, "/ip4/127.0.0.1/udp/0/quic-v1", vec![spoof_addr]),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    sleep(Duration::from_millis(800)).await;
+    assert_ne!(
+        spoof_client.status().reach,
+        Reach::Open,
+        "spoofed PROBE_OK without fresh dialback must never promote to Open"
+    );
+    spoof_client.shutdown().await.unwrap();
+    spoof_server.shutdown().await.unwrap();
+
+    let mut reuse_cfg = test_config(112, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    reuse_cfg.dialback_on_existing = true;
+    let reuse_server = start_with_policy(reuse_cfg, policy.clone()).await.unwrap();
+    let reuse_addr: Multiaddr = reuse_server.status().listen_addresses[0].parse().unwrap();
+
+    let mut reuse_client_cfg = test_config(113, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    reuse_client_cfg.probe_request_timeout = Duration::from_millis(600);
+    let reuse_client = start_with_policy(reuse_client_cfg, policy.clone())
+        .await
+        .unwrap();
+    let client_addr: Multiaddr = reuse_client.status().listen_addresses[0].parse().unwrap();
+
+    let _ = reuse_server.dial(client_addr).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    let _ = reuse_client.dial(reuse_addr).await.unwrap();
+    sleep(Duration::from_millis(900)).await;
+    assert_ne!(
+        reuse_client.status().reach,
+        Reach::Open,
+        "dialback over pre-existing inbound connection must be rejected"
+    );
+    reuse_client.shutdown().await.unwrap();
+    reuse_server.shutdown().await.unwrap();
+
+    let limit_server = start_with_policy(
+        test_config(114, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&[]),
+    )
+    .await
+    .unwrap();
+    let limit_addr: Multiaddr = limit_server.status().listen_addresses[0].parse().unwrap();
+    let limit_peer = wire_id_for_byte(114);
+
+    let limit_client = start_with_policy(
+        test_config(115, "/ip4/127.0.0.2/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&["127.0.0.1"]),
+    )
+    .await
+    .unwrap();
+    for _ in 0..MAX_INBOUND_PER_PEER {
+        limit_client
+            .dial_fresh(limit_peer, limit_addr.clone())
+            .await
+            .unwrap();
+    }
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(limit_server.total_connections().await, MAX_INBOUND_PER_PEER);
+
+    let _ = limit_client.dial_fresh(limit_peer, limit_addr).await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        limit_server.total_connections().await,
+        MAX_INBOUND_PER_PEER,
+        "5th inbound connection from one peer must be rejected"
+    );
+    assert_eq!(
+        limit_client.total_connections().await,
+        MAX_INBOUND_PER_PEER,
+        "5th connection must be closed by server"
+    );
+
+    limit_client.shutdown().await.unwrap();
+    limit_server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv4_igd_withdrawal_triggers_repair_while_ipv6_stays_open_and_stale_igd_ignored() {
+    let now = Instant::now();
+    let mut slot = IgdSlot::new(true, now);
+    let gen_before = slot.generation();
+    slot.request_remap(now, Duration::from_secs(5));
+    assert!(slot.generation() > gen_before);
+    let stale_renew = slot.apply_outcome(
+        Ok(IgdTaskOutcome::Renew {
+            generation: gen_before,
+            result: Err("stale renewal failure".to_owned()),
+        }),
+        now,
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+    );
+    assert!(matches!(stale_renew, IgdApplied::IgnoredStale));
+    let stale_map = slot.apply_outcome(
+        Ok(IgdTaskOutcome::Map {
+            generation: gen_before,
+            result: Err(MapFailure::Unavailable("stale".to_owned())),
+        }),
+        now,
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+    );
+    assert!(matches!(stale_map, IgdApplied::IgnoredStale));
+    let current_fail = slot.apply_outcome(
+        Ok(IgdTaskOutcome::Map {
+            generation: slot.generation(),
+            result: Err(MapFailure::NonPublicExternal(IpAddr::V4(Ipv4Addr::new(
+                100, 64, 0, 20,
+            )))),
+        }),
+        now,
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+    );
+    assert!(matches!(
+        current_fail,
+        IgdApplied::MapFailed(PortMapState::NonPublicExternal(_))
+    ));
+
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.10", "127.0.0.20", "::1"]);
+    let mut obs_cfg = test_config(120, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new());
+    obs_cfg
+        .listen
+        .push("/ip6/::1/udp/0/quic-v1".parse().unwrap());
+    let obs = start_with_policy(obs_cfg, policy.clone()).await.unwrap();
+    let obs_v4 = obs
+        .status()
+        .listen_addresses
+        .iter()
+        .find(|a| a.starts_with("/ip4/"))
+        .unwrap()
+        .clone();
+    let obs_v6: Multiaddr = obs
+        .status()
+        .listen_addresses
+        .iter()
+        .find(|a| a.starts_with("/ip6/"))
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10)),
+            socket_addr_from_multiaddr(&obs_v4),
+            wire_id_for_byte(120),
+        )],
+        false,
+        true,
+    )
+    .await;
+
+    let mut dual_cfg = test_config(
+        121,
+        "/ip4/127.0.0.30/udp/0/quic-v1",
+        vec![nat.seed_addrs[0].clone(), obs_v6],
+    );
+    dual_cfg
+        .listen
+        .push("/ip6/::1/udp/0/quic-v1".parse().unwrap());
+    dual_cfg.enable_igd = true;
+    dual_cfg.igd_search_timeout = Duration::from_millis(50);
+    dual_cfg.igd_remap_cooldown = Duration::from_secs(30);
+    dual_cfg.reach_recheck_interval = Duration::from_millis(200);
+    dual_cfg.recheck_retry_delay = Duration::from_millis(100);
+    dual_cfg.failed_recheck_interval = Duration::from_secs(30);
+    dual_cfg.verifier_probe_timeout = Duration::from_millis(250);
+    let dual = start_with_policy(dual_cfg, AllowIps::of(&["127.0.1.10", "127.0.0.20", "::1"]))
+        .await
+        .unwrap();
+
+    let igd_addr = quic_multiaddr(nat.outside_addrs[0]);
+    let _ = wait_status(
+        &dual,
+        |s| s.family_reach.v6 == Reach::Open,
+        "v6 open",
+        Duration::from_secs(5),
+    )
+    .await;
+    dual.probe_candidate_with_source(igd_addr.clone(), CandidateSource::Igd)
+        .await
+        .unwrap();
+    let _ = wait_status(
+        &dual,
+        |s| s.family_reach.v4 == Reach::Open && s.family_reach.v6 == Reach::Open,
+        "both v4 IGD and v6 open",
+        Duration::from_secs(5),
+    )
+    .await;
+
+    let (gen_before_loss, _) = dual.igd_debug_state().await;
+    nat.set_forward_inbound(false);
+
+    let after_loss = wait_status(
+        &dual,
+        |s| s.family_reach.v4 != Reach::Open && s.family_reach.v6 == Reach::Open,
+        "v4 withdrawn while v6 stays open",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(after_loss.reach, Reach::Open);
+    let (gen_after_loss, remap_pending) = dual.igd_debug_state().await;
+    assert!(gen_after_loss > gen_before_loss);
+    assert!(remap_pending);
+
+    dual.shutdown().await.unwrap();
+    obs.shutdown().await.unwrap();
+    nat.stop();
+}
+
+#[tokio::test]
+async fn line_announcements_update_reach_and_line_closed_triggers_failover_and_rejoin() {
+    let policy = AllowIps::of(&[
+        "127.0.0.1",
+        "127.0.0.10",
+        "127.0.0.11",
+        "127.0.0.20",
+        "127.0.0.21",
+    ]);
+
+    let mut obs1_cfg = test_config(130, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new());
+    obs1_cfg.line_maintain_interval = Duration::from_millis(100);
+    let obs1 = start_with_policy(obs1_cfg, policy.clone()).await.unwrap();
+    let obs1_addr_str = obs1.status().listen_addresses[0].clone();
+    let obs1_addr: Multiaddr = obs1_addr_str.parse().unwrap();
+    let obs1_sock = socket_addr_from_multiaddr(&obs1_addr_str);
+
+    let mut obs2_cfg = test_config(
+        131,
+        "/ip4/127.0.0.11/udp/0/quic-v1",
+        vec![obs1_addr.clone()],
+    );
+    obs2_cfg.line_maintain_interval = Duration::from_millis(100);
+    let obs2 = start_with_policy(obs2_cfg, policy.clone()).await.unwrap();
+    let obs2_addr_str = obs2.status().listen_addresses[0].clone();
+    let obs2_addr: Multiaddr = obs2_addr_str.parse().unwrap();
+    let obs2_sock = socket_addr_from_multiaddr(&obs2_addr_str);
+
+    let _ = obs1.dial(obs2_addr.clone()).await.unwrap();
+    let _ = wait_reach(&obs1, Reach::Open, Duration::from_secs(5)).await;
+    let _ = wait_reach(&obs2, Reach::Open, Duration::from_secs(5)).await;
+
+    let in1 = IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10));
+    let in2 = IpAddr::V4(Ipv4Addr::new(127, 0, 1, 11));
+
+    let child_nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![
+            (in1, obs1_sock, wire_id_for_byte(130)),
+            (in2, obs2_sock, wire_id_for_byte(131)),
+        ],
+        false,
+        false,
+    )
+    .await;
+
+    let mut child_cfg = test_config(
+        132,
+        "/ip4/127.0.0.30/udp/0/quic-v1",
+        vec![child_nat.seed_addrs[0].clone()],
+    );
+    child_cfg.target_open_lines = 1;
+    child_cfg.line_maintain_interval = Duration::from_millis(80);
+    let child = start_with_policy(
+        child_cfg,
+        AllowIps::of(&[
+            "127.0.0.10",
+            "127.0.0.11",
+            "127.0.1.10",
+            "127.0.1.11",
+            "127.0.0.20",
+        ]),
+    )
+    .await
+    .unwrap();
+
+    let _ = wait_status(
+        &child,
+        |s| s.reach == Reach::Closed && s.open_lines.len() == 1,
+        "child Closed with 1 line",
+        Duration::from_secs(5),
+    )
+    .await;
+    let lookup_closed = obs2
+        .client()
+        .find_lines(obs1_addr.clone(), owc_id_for_byte(132))
+        .await
+        .unwrap();
+    assert_eq!(lookup_closed.reach, Reach::Closed);
+
+    let _ = child.dial(child_nat.seed_addrs[1].clone()).await.unwrap();
+    let _ = wait_reach(&child, Reach::Easy, Duration::from_secs(5)).await;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut updated_reach = Reach::Unknown;
+    while Instant::now() < deadline {
+        let lookup = obs2
+            .client()
+            .find_lines(obs1_addr.clone(), owc_id_for_byte(132))
+            .await
+            .unwrap();
+        updated_reach = lookup.reach;
+        if updated_reach == Reach::Easy {
+            break;
+        }
+        sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(updated_reach, Reach::Easy);
+    child.shutdown().await.unwrap();
+    child_nat.stop();
+
+    let holder_nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 21)),
+        vec![
+            (in1, obs1_sock, wire_id_for_byte(130)),
+            (in2, obs2_sock, wire_id_for_byte(131)),
+        ],
+        false,
+        true,
+    )
+    .await;
+    let mut holder_cfg = test_config(
+        133,
+        "/ip4/127.0.0.31/udp/0/quic-v1",
+        holder_nat.seed_addrs.clone(),
+    );
+    holder_cfg.reach_recheck_interval = Duration::from_millis(200);
+    holder_cfg.recheck_retry_delay = Duration::from_millis(100);
+    holder_cfg.failed_recheck_interval = Duration::from_millis(200);
+    holder_cfg.verifier_probe_timeout = Duration::from_millis(200);
+    holder_cfg.line_maintain_interval = Duration::from_millis(100);
+    let holder = start_with_policy(
+        holder_cfg,
+        AllowIps::of(&[
+            "127.0.0.10",
+            "127.0.0.11",
+            "127.0.1.10",
+            "127.0.1.11",
+            "127.0.0.21",
+        ]),
+    )
+    .await
+    .unwrap();
+    let holder_ext = wait_reach(&holder, Reach::Open, Duration::from_secs(5))
+        .await
+        .external_addresses[0]
+        .parse::<Multiaddr>()
+        .unwrap();
+    let holder_id = format_peer_id(&owc_id_for_byte(133));
+    let obs2_id = format_peer_id(&owc_id_for_byte(131));
+
+    let mut failover_child_cfg = test_config(
+        134,
+        "/ip4/127.0.0.2/udp/0/quic-v1",
+        vec![holder_ext, obs2_addr.clone()],
+    );
+    failover_child_cfg.target_open_lines = 1;
+    failover_child_cfg.line_maintain_interval = Duration::from_millis(80);
+    failover_child_cfg.non_open_cooldown = Duration::from_millis(400);
+    let failover_child = start_with_policy(
+        failover_child_cfg,
+        AllowIps::of(&["127.0.0.1", "127.0.0.11", "127.0.0.21"]),
+    )
+    .await
+    .unwrap();
+    let initial_lines = wait_status(
+        &failover_child,
+        |s| s.open_lines.len() == 1,
+        "failover child opens 1 line",
+        Duration::from_secs(5),
+    )
+    .await
+    .open_lines;
+    if initial_lines != vec![holder_id.clone()] {
+        failover_child.disconnect_peer(wire_id_for_byte(131)).await;
+        let _ = wait_status(
+            &failover_child,
+            |s| s.open_lines == vec![holder_id.clone()],
+            "failover child switches to holder",
+            Duration::from_secs(5),
+        )
+        .await;
+    }
+
+    holder_nat.set_forward_inbound(false);
+    let _ = wait_reach(&holder, Reach::Easy, Duration::from_secs(5)).await;
+    let failed_over = wait_status(
+        &failover_child,
+        |s| s.open_lines == vec![obs2_id.clone()],
+        "child failed over from holder to obs2 on REQ_LINE_CLOSED",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(failed_over.open_lines, vec![obs2_id]);
+
+    holder_nat.set_forward_inbound(true);
+    let _ = wait_reach(&holder, Reach::Open, Duration::from_secs(5)).await;
+    sleep(Duration::from_millis(500)).await;
+    obs2.shutdown().await.unwrap();
+
+    let rejoined = wait_status(
+        &failover_child,
+        |s| s.open_lines == vec![holder_id.clone()],
+        "recovered holder rejoins after non_open_until expires",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(rejoined.open_lines, vec![holder_id]);
+
+    failover_child.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
+    obs1.shutdown().await.unwrap();
+    holder_nat.stop();
+}
+
+#[test]
+fn candidate_table_bounds_eviction_and_generation_bump() {
+    let mut table = CandidateTable::new();
+    let t0 = Instant::now();
+
+    for i in 1..=5u16 {
+        let addr: Multiaddr = format!("/ip4/1.1.1.{i}/udp/4001/quic-v1").parse().unwrap();
+        let added = table.upsert(
+            addr,
+            IpAddr::V4(Ipv4Addr::new(1, 1, 1, i as u8)),
+            CandidateSource::Listener,
+            t0,
+        );
+        assert_eq!(added, i <= 4);
+    }
+
+    for i in 1..=10u16 {
+        let addr: Multiaddr = format!("/ip4/2.2.2.{i}/udp/4001/quic-v1").parse().unwrap();
+        let added = table.upsert(
+            addr,
+            IpAddr::V4(Ipv4Addr::new(2, 2, 2, i as u8)),
+            CandidateSource::Observed,
+            t0 + Duration::from_millis(u64::from(i)),
+        );
+        assert!(added);
+    }
+    assert!(
+        table
+            .get(&"/ip4/1.1.1.1/udp/4001/quic-v1".parse().unwrap())
+            .is_some()
+    );
+    assert!(
+        table
+            .get(&"/ip4/2.2.2.1/udp/4001/quic-v1".parse().unwrap())
+            .is_none()
+    );
+    assert!(
+        table
+            .get(&"/ip4/2.2.2.10/udp/4001/quic-v1".parse().unwrap())
+            .is_some()
+    );
+
+    let v4_addr: Multiaddr = "/ip4/1.1.1.1/udp/4001/quic-v1".parse().unwrap();
+    let v6_addr: Multiaddr = "/ip6/2001:db8::1/udp/4001/quic-v1".parse().unwrap();
+    table.upsert(
+        v6_addr.clone(),
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
+        CandidateSource::Observed,
+        t0,
+    );
+    let old_v4_gen = table.get(&v4_addr).unwrap().generation;
+    let old_v6_gen = table.get(&v6_addr).unwrap().generation;
+    table.get_mut(&v4_addr).unwrap().status = CandidateStatus::Verified;
+    table.schedule_immediate_recheck(IpFamily::V4, t0 + Duration::from_secs(10));
+    assert!(table.get(&v4_addr).unwrap().generation > old_v4_gen);
+    assert_eq!(table.get(&v6_addr).unwrap().generation, old_v6_gen);
+
+    let empty: BTreeMap<_, _> = BTreeMap::new();
+    assert_eq!(
+        crate::reach::classify_family_nat(&empty, IpFamily::V4, 1, 2),
+        None
+    );
+}
+
+#[tokio::test]
+async fn igd_shutdown_waits_for_in_flight_map_instead_of_detaching() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::igd::{IgdSlot, IgdTaskOutcome, MapFailure};
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_bg = Arc::clone(&finished);
+    let mut slot = IgdSlot::new(true, Instant::now());
+    slot.set_in_flight_for_test(tokio::spawn(async move {
+        sleep(Duration::from_millis(80)).await;
+        finished_bg.store(true, Ordering::Release);
+        IgdTaskOutcome::Map {
+            generation: 1,
+            result: Err(MapFailure::Unavailable("stopped".to_owned())),
+        }
+    }));
+
+    let result = slot.shutdown(Duration::from_millis(10)).await;
+    assert!(result.is_ok(), "unexpected shutdown error: {result:?}");
+    assert!(
+        finished.load(Ordering::Acquire),
+        "shutdown detached in-flight IGD task instead of waiting for it to settle"
+    );
+}
+
+#[tokio::test]
+async fn late_register_response_after_line_closed_does_not_reinsert_holder() {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.2"]);
+    let (open1, addr1, open2, _addr2) = start_verified_open_pair(140, 141, policy.clone()).await;
+    open1.hold_register_responses(true).await;
+
+    let mut closed_cfg = test_config(142, "/ip4/127.0.0.2/udp/0/quic-v1", vec![addr1.clone()]);
+    closed_cfg.target_open_lines = 1;
+    closed_cfg.line_maintain_interval = Duration::from_millis(80);
+    closed_cfg.non_open_cooldown = Duration::from_secs(30);
+    let closed = start_with_policy(closed_cfg, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let closed_addr: Multiaddr = closed.status().listen_addresses[0].parse().unwrap();
+
+    let open1_id = format_peer_id(&owc_id_for_byte(140));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if open1.status().held_lines == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(open1.status().held_lines, 1);
+    assert!(closed.status().open_lines.is_empty());
+
+    let closed_ack = open1
+        .send_raw_line(closed_addr, WireRequest::line_closed())
+        .await
+        .unwrap();
+    assert_eq!(closed_ack.kind, crate::line::RESP_ACCEPTED);
+
+    let released = open1.release_held_register_responses().await;
+    assert_eq!(released, 1);
+
+    sleep(Duration::from_millis(250)).await;
+    assert!(
+        !closed.status().open_lines.contains(&open1_id),
+        "delayed RESP_REGISTERED after REQ_LINE_CLOSED reinserted holder: {:?}",
+        closed.status()
+    );
+
+    closed.shutdown().await.unwrap();
+    open2.shutdown().await.unwrap();
+    open1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn listener_closed_withdraws_verified_listen_address_and_open_reach() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (open1, _addr1, open2, _addr2) = start_verified_open_pair(145, 146, policy).await;
+    assert_eq!(open1.status().reach, Reach::Open);
+    assert!(!open1.status().external_addresses.is_empty());
+
+    open1.close_all_listeners().await;
+
+    let after = wait_status(
+        &open1,
+        |status| {
+            status.reach != Reach::Open
+                && status.external_addresses.is_empty()
+                && status.listen_addresses.is_empty()
+        },
+        "listener closed withdraws open reach and verified external addresses",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_ne!(after.reach, Reach::Open);
+    assert!(after.external_addresses.is_empty());
+    assert!(after.listen_addresses.is_empty());
+
+    open2.shutdown().await.unwrap();
+    open1.shutdown().await.unwrap();
+}
+
+async fn start_closed_line_peer(
+    byte: u8,
+    listen_ip: &str,
+    holder_addr: Multiaddr,
+    policy: AllowIps,
+) -> NetHandle {
+    let mut cfg = test_config(
+        byte,
+        &format!("/ip4/{listen_ip}/udp/0/quic-v1"),
+        vec![holder_addr],
+    );
+    cfg.target_open_lines = 1;
+    cfg.line_maintain_interval = Duration::from_millis(100);
+    let handle = start_with_policy(cfg, policy).await.unwrap();
+    let _ = wait_status(
+        &handle,
+        |status| status.reach == Reach::Closed && status.open_lines.len() == 1,
+        "closed peer registered line",
+        Duration::from_secs(5),
+    )
+    .await;
+    handle
+}
+
+async fn spawn_raw_line_responder(
+    secret_byte: u8,
+    reply: Option<WireResponse>,
+) -> (Multiaddr, oneshot::Sender<()>) {
+    let keypair = keypair_from_secret([secret_byte; 32]).unwrap();
+    let peer_id = keypair.public().to_peer_id();
+    let transport = quic::tokio::Transport::new(quic::Config::new(&keypair))
+        .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
+        .boxed();
+    let line = request_response::Behaviour::with_codec(
+        LineCodec,
+        [(LINE_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default(),
+    );
+    let mut swarm = Swarm::new(
+        transport,
+        line,
+        peer_id,
+        libp2p::swarm::Config::with_tokio_executor(),
+    );
+    swarm
+        .listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
+        .unwrap();
+    let addr = loop {
+        if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+            break address;
+        }
+    };
+    let (stop_tx, mut stop_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut reply = reply;
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                event = swarm.select_next_some() => {
+                    if let SwarmEvent::Behaviour(request_response::Event::Message {
+                        message: Message::Request { channel, .. },
+                        ..
+                    }) = event
+                    {
+                        if let Some(response) = reply.take() {
+                            let _ = swarm.behaviour_mut().send_response(channel, response);
+                        } else {
+                            drop(swarm);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (addr, stop_tx)
+}
+
+async fn spawn_delayed_line_responder(
+    secret_byte: u8,
+    reply: WireResponse,
+    release: oneshot::Receiver<()>,
+) -> (Multiaddr, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let keypair = keypair_from_secret([secret_byte; 32]).unwrap();
+    let peer_id = keypair.public().to_peer_id();
+    let transport = quic::tokio::Transport::new(quic::Config::new(&keypair))
+        .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
+        .boxed();
+    let line = request_response::Behaviour::with_codec(
+        LineCodec,
+        [(LINE_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default(),
+    );
+    let mut swarm = Swarm::new(
+        transport,
+        line,
+        peer_id,
+        libp2p::swarm::Config::with_tokio_executor(),
+    );
+    swarm
+        .listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
+        .unwrap();
+    let addr = loop {
+        if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+            break address;
+        }
+    };
+    let (received_tx, received_rx) = oneshot::channel();
+    let (stop_tx, mut stop_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut received_tx = Some(received_tx);
+        let mut reply = Some(reply);
+        let mut held_channel = None;
+        let mut release = Some(release);
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                _ = async {
+                    match release.as_mut() {
+                        Some(rx) => { let _ = rx.await; }
+                        None => std::future::pending().await,
+                    }
+                }, if release.is_some() && held_channel.is_some() => {
+                    release = None;
+                    if let (Some(channel), Some(response)) = (held_channel.take(), reply.take()) {
+                        let _ = swarm.behaviour_mut().send_response(channel, response);
+                    }
+                }
+                event = swarm.select_next_some() => {
+                    if let SwarmEvent::Behaviour(request_response::Event::Message {
+                        message: Message::Request { channel, .. },
+                        ..
+                    }) = event
+                    {
+                        held_channel = Some(channel);
+                        if let Some(tx) = received_tx.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (addr, received_rx, stop_tx)
+}
+
+#[tokio::test]
+async fn simultaneous_dial_coalesces_duplicates_under_single_request_limit() {
+    let holder_policy = AllowIps::of(&["127.0.0.1", "127.0.0.2", "127.0.0.3"]);
+    let mut cfg1 = test_config(70, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    cfg1.max_punches_per_caller = 1;
+    let open1 = start_with_policy(cfg1, holder_policy.clone())
+        .await
+        .unwrap();
+    let addr1: Multiaddr = open1.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg2 = test_config(71, "/ip4/127.0.0.1/udp/0/quic-v1", vec![addr1.clone()]);
+    cfg2.line_maintain_interval = Duration::from_millis(100);
+    let open2 = start_with_policy(cfg2, holder_policy.clone())
+        .await
+        .unwrap();
+    let addr2: Multiaddr = open2.status().listen_addresses[0].parse().unwrap();
+    let _ = open1.dial(addr2).await.unwrap();
+    let _ = wait_reach(&open1, Reach::Open, Duration::from_secs(5)).await;
+    let _ = wait_reach(&open2, Reach::Open, Duration::from_secs(5)).await;
+
+    let peer_a = start_closed_line_peer(
+        72,
+        "127.0.0.2",
+        addr1.clone(),
+        AllowIps::of(&["127.0.0.1", "127.0.0.3"]),
+    )
+    .await;
+    let peer_b = start_closed_line_peer(
+        73,
+        "127.0.0.3",
+        addr1.clone(),
+        AllowIps::of(&["127.0.0.1", "127.0.0.2"]),
+    )
+    .await;
+
+    let client_a = peer_a.client();
+    let (first, second) = tokio::join!(
+        client_a.request_punch(addr1.clone(), owc_id_for_byte(73)),
+        client_a.request_punch(addr1, owc_id_for_byte(73)),
+    );
+    first.unwrap();
+    second.unwrap();
+
+    peer_a
+        .client()
+        .send_direct_message(owc_id_for_byte(73), b"direct after punch".to_vec())
+        .await
+        .unwrap();
+    let inbox = peer_b.client().take_messages().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].from, owc_id_for_byte(72));
+    assert_eq!(inbox[0].payload, b"direct after punch");
+
+    peer_b.shutdown().await.unwrap();
+    peer_a.shutdown().await.unwrap();
+    open2.shutdown().await.unwrap();
+    open1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn late_punch_response_after_timeout_does_not_corrupt_retry() {
+    let (release_stale_tx, release_stale_rx) = oneshot::channel();
+    let (stale_holder_addr, stale_received_rx, stop_stale) = spawn_delayed_line_responder(
+        74,
+        WireResponse::error(crate::line::ERR_NOT_HELD, "stale failure"),
+        release_stale_rx,
+    )
+    .await;
+
+    let target = start_with_policy(
+        test_config(75, "/ip4/127.0.0.3/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&["127.0.0.1", "127.0.0.2"]),
+    )
+    .await
+    .unwrap();
+    let target_addr = target.status().listen_addresses[0].clone();
+
+    let (release_fresh_tx, release_fresh_rx) = oneshot::channel();
+    let (fresh_holder_addr, fresh_received_rx, stop_fresh) =
+        spawn_delayed_line_responder(76, WireResponse::punch_ready(target_addr), release_fresh_rx)
+            .await;
+
+    let mut caller_cfg = test_config(77, "/ip4/127.0.0.2/udp/0/quic-v1", Vec::new());
+    caller_cfg.punch_timeout = Duration::from_millis(600);
+    let caller = start_with_policy(caller_cfg, AllowIps::of(&["127.0.0.1", "127.0.0.3"]))
+        .await
+        .unwrap();
+
+    let first_err = caller
+        .client()
+        .request_punch(stale_holder_addr, owc_id_for_byte(75))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(first_err, ConnectError::HolderUnavailable(_)),
+        "{first_err}"
+    );
+    stale_received_rx.await.unwrap();
+
+    let retry_client = caller.client();
+    let retry_task = tokio::spawn(async move {
+        retry_client
+            .request_punch(fresh_holder_addr, owc_id_for_byte(75))
+            .await
+    });
+    fresh_received_rx.await.unwrap();
+    let _ = release_stale_tx.send(());
+    sleep(Duration::from_millis(100)).await;
+    let _ = release_fresh_tx.send(());
+    retry_task.await.unwrap().unwrap();
+
+    let _ = stop_fresh.send(());
+    let _ = stop_stale.send(());
+    caller.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn punch_guards_reject_unauthorized_disallowed_multi_listener_not_held_and_rate_limits() {
+    let holder_policy = AllowIps::of(&["127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"]);
+    let mut cfg1 = test_config(80, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    cfg1.max_punches_per_caller = 1;
+    let open1 = start_with_policy(cfg1, holder_policy.clone())
+        .await
+        .unwrap();
+    let addr1: Multiaddr = open1.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg2 = test_config(81, "/ip4/127.0.0.1/udp/0/quic-v1", vec![addr1.clone()]);
+    cfg2.line_maintain_interval = Duration::from_millis(100);
+    let open2 = start_with_policy(cfg2, holder_policy.clone())
+        .await
+        .unwrap();
+    let addr2: Multiaddr = open2.status().listen_addresses[0].parse().unwrap();
+    let _ = open1.dial(addr2).await.unwrap();
+    let _ = wait_reach(&open1, Reach::Open, Duration::from_secs(5)).await;
+    let _ = wait_reach(&open2, Reach::Open, Duration::from_secs(5)).await;
+
+    let mut closed_b_cfg = test_config(82, "/ip4/127.0.0.3/udp/0/quic-v1", vec![addr1.clone()]);
+    closed_b_cfg.target_open_lines = 1;
+    closed_b_cfg.line_maintain_interval = Duration::from_millis(100);
+    closed_b_cfg.max_target_punch_dials = 1;
+    let closed_b = start_with_policy(closed_b_cfg, AllowIps::of(&["127.0.0.1", "127.0.0.2"]))
+        .await
+        .unwrap();
+    let _ = wait_status(
+        &closed_b,
+        |status| status.reach == Reach::Closed && status.open_lines.len() == 1,
+        "closed_b registered line",
+        Duration::from_secs(5),
+    )
+    .await;
+    let closed_b_addr: Multiaddr = closed_b.status().listen_addresses[0].parse().unwrap();
+
+    let allowed_canary = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(127, 0, 0, 2),
+        0,
+    )))
+    .await
+    .unwrap();
+    let allowed_canary_addr = quic_multiaddr(allowed_canary.local_addr().unwrap()).to_string();
+
+    let stranger = start_with_policy(
+        test_config(83, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        holder_policy.clone(),
+    )
+    .await
+    .unwrap();
+    let unauthorized = stranger
+        .send_raw_line(
+            closed_b_addr.clone(),
+            WireRequest::punch_notice(owc_id_for_byte(83), allowed_canary_addr.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.kind, RESP_ERROR);
+    assert_eq!(unauthorized.error_code, Some(ERR_UNAUTHORIZED));
+
+    let blocked_canary = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(127, 0, 0, 4),
+        0,
+    )))
+    .await
+    .unwrap();
+    let blocked_canary_addr = quic_multiaddr(blocked_canary.local_addr().unwrap()).to_string();
+
+    let disallowed_from_holder = open1
+        .send_raw_line(
+            closed_b_addr.clone(),
+            WireRequest::punch_notice(owc_id_for_byte(83), blocked_canary_addr),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disallowed_from_holder.kind, RESP_ERROR);
+    assert_eq!(disallowed_from_holder.error_code, Some(ERR_INVALID));
+
+    let mut buf = [0u8; 64];
+    assert!(
+        timeout(
+            Duration::from_millis(200),
+            allowed_canary.recv_from(&mut buf)
+        )
+        .await
+        .is_err(),
+        "unauthorized punch notice must not send any UDP packet"
+    );
+    assert!(
+        timeout(
+            Duration::from_millis(200),
+            blocked_canary.recv_from(&mut buf)
+        )
+        .await
+        .is_err(),
+        "disallowed punch notice from active holder must not send any UDP packet"
+    );
+
+    let first_notice = open1
+        .send_raw_line(
+            closed_b_addr.clone(),
+            WireRequest::punch_notice(owc_id_for_byte(93), allowed_canary_addr),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_notice.kind, crate::line::RESP_ACCEPTED);
+
+    let rate_limit_canary = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(127, 0, 0, 2),
+        0,
+    )))
+    .await
+    .unwrap();
+    let rate_limit_canary_addr =
+        quic_multiaddr(rate_limit_canary.local_addr().unwrap()).to_string();
+    let target_overloaded = open1
+        .send_raw_line(
+            closed_b_addr,
+            WireRequest::punch_notice(owc_id_for_byte(94), rate_limit_canary_addr),
+        )
+        .await
+        .unwrap();
+    assert_eq!(target_overloaded.kind, RESP_ERROR);
+    assert_eq!(target_overloaded.error_code, Some(ERR_OVERLOADED));
+    assert!(
+        timeout(
+            Duration::from_millis(200),
+            rate_limit_canary.recv_from(&mut buf)
+        )
+        .await
+        .is_err(),
+        "target rate-limited punch notice must not send any UDP packet"
+    );
+
+    let mut multi_cfg = test_config(84, "/ip4/127.0.0.2/udp/0/quic-v1", vec![addr1.clone()]);
+    multi_cfg
+        .listen
+        .push("/ip4/127.0.0.3/udp/0/quic-v1".parse().unwrap());
+    multi_cfg.target_open_lines = 1;
+    multi_cfg.line_maintain_interval = Duration::from_millis(100);
+    let multi = start_with_policy(multi_cfg, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let _ = wait_status(
+        &multi,
+        |status| status.reach == Reach::Closed && status.open_lines.len() == 1,
+        "multi-listener target registered line",
+        Duration::from_secs(5),
+    )
+    .await;
+
+    let caller_multi_err = multi
+        .client()
+        .request_punch(addr1.clone(), owc_id_for_byte(82))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(caller_multi_err, ConnectError::CannotPunch(_)),
+        "{caller_multi_err}"
+    );
+
+    let not_held = stranger
+        .client()
+        .request_punch(addr1.clone(), owc_id_for_byte(99))
+        .await
+        .unwrap_err();
+    assert!(matches!(not_held, ConnectError::NotHeld(_)), "{not_held}");
+
+    let caller2 = start_with_policy(
+        test_config(92, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        holder_policy,
+    )
+    .await
+    .unwrap();
+    let target_multi_err = caller2
+        .client()
+        .request_punch(addr1.clone(), owc_id_for_byte(84))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(target_multi_err, ConnectError::CannotPunch(_)),
+        "{target_multi_err}"
+    );
+    let rate_limited = caller2
+        .client()
+        .request_punch(addr1, owc_id_for_byte(82))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(rate_limited, ConnectError::Overloaded(_)),
+        "{rate_limited}"
+    );
+
+    caller2.shutdown().await.unwrap();
+    multi.shutdown().await.unwrap();
+    stranger.shutdown().await.unwrap();
+    closed_b.shutdown().await.unwrap();
+    open2.shutdown().await.unwrap();
+    open1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn punch_reports_direct_failed_sync_reject_invalid_ready_and_holder_loss() {
+    let silent = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(127, 0, 0, 3),
+        0,
+    )))
+    .await
+    .unwrap();
+    let silent_addr = quic_multiaddr(silent.local_addr().unwrap()).to_string();
+
+    let (ready_holder_addr, stop_ready) =
+        spawn_raw_line_responder(85, Some(WireResponse::punch_ready(silent_addr))).await;
+
+    let mut caller_cfg = test_config(86, "/ip4/127.0.0.2/udp/0/quic-v1", Vec::new());
+    caller_cfg.handshake_timeout = Duration::from_millis(400);
+    caller_cfg.punch_timeout = Duration::from_secs(3);
+    let caller = start_with_policy(
+        caller_cfg,
+        AllowIps::of(&["127.0.0.1", "127.0.0.2", "127.0.0.3"]),
+    )
+    .await
+    .unwrap();
+    let caller_listen_addr = caller.status().listen_addresses[0].clone();
+
+    let started = Instant::now();
+    let direct_err = caller
+        .client()
+        .request_punch(ready_holder_addr, owc_id_for_byte(87))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(direct_err, ConnectError::DirectFailed(_)),
+        "{direct_err}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    let _ = stop_ready.send(());
+
+    let (sync_holder_addr, stop_sync) =
+        spawn_raw_line_responder(95, Some(WireResponse::punch_ready(caller_listen_addr))).await;
+    let sync_started = Instant::now();
+    let sync_err = caller
+        .client()
+        .request_punch(sync_holder_addr, owc_id_for_byte(96))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(sync_err, ConnectError::DirectFailed(_)),
+        "{sync_err}"
+    );
+    assert!(sync_started.elapsed() < Duration::from_secs(1));
+    let _ = stop_sync.send(());
+
+    let disallowed_canary = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(127, 0, 0, 4),
+        0,
+    )))
+    .await
+    .unwrap();
+    let disallowed_addr = quic_multiaddr(disallowed_canary.local_addr().unwrap()).to_string();
+    let (bad_holder_addr, stop_bad) =
+        spawn_raw_line_responder(88, Some(WireResponse::punch_ready(disallowed_addr))).await;
+    let invalid_err = caller
+        .client()
+        .request_punch(bad_holder_addr, owc_id_for_byte(89))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(invalid_err, ConnectError::Invalid(_)),
+        "{invalid_err}"
+    );
+    let mut buf = [0u8; 64];
+    assert!(
+        timeout(
+            Duration::from_millis(200),
+            disallowed_canary.recv_from(&mut buf)
+        )
+        .await
+        .is_err(),
+        "malformed or disallowed punch_ready must not send any UDP packet"
+    );
+    let _ = stop_bad.send(());
+
+    let (drop_holder_addr, stop_drop) = spawn_raw_line_responder(90, None).await;
+    let drop_err = caller
+        .client()
+        .request_punch(drop_holder_addr, owc_id_for_byte(91))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(drop_err, ConnectError::HolderUnavailable(_)),
+        "{drop_err}"
+    );
+    let _ = stop_drop.send(());
+
+    caller.shutdown().await.unwrap();
 }

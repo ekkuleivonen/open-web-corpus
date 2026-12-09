@@ -18,7 +18,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 | Your internet provider | That you run OWC, and which sites your peer fetches from. Not what your peer and other peers say to each other. |
 | A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it keeps that site's books, a query if it holds the data. |
 | Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer. Not your queries, which are in no table. Not your network address either, unless their peer connects to yours. |
-| An admin or an owner | What any member sees, and your access request. |
+| An admin or an owner | What any member sees, and your access request with the request's note, if you wrote one. |
 | Someone outside the network | Nothing from the network. A peer answers only peers that show a pass. |
 
 **Your network address.** Two kinds of onlooker learn it.
@@ -38,25 +38,35 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 
 - To send the peer something small, such as a lease. The open peer enforces a small size cap and passes the message into the receiving peer's bounded inbox (with per-sender limits; Part 11 consumes incoming leases and requests). Because the open peer reports who sent a forwarded message, any record whose sender matters—such as a lease—must carry its own signature.
 - To ask it to call back. This always works when the asker is open. The open peer forwards only addresses that match the asker's own connection address (so an asker on both IPv4 and IPv6 gets called back on the family it used to reach the open peer), and the receiving peer still checks every address before dialing.
-- When neither side is open, to tell each the other's outside address, so that both call at the same moment. Each router sees an outgoing call and lets the other side in as its answer.
+- When neither side is open, to arrange a **simultaneous dial**: the open peer tells each peer the other's observed outside network address (requiring the same address family and one listening UDP socket per family on each peer), and both call at once so each router lets the other side in as its answer. Each peer validates the address and enforces rate limits before dialing, and a failed direct attempt returns a structured error so the caller can try another holder of the data.
 
 **When two peers cannot connect,** whoever wanted the data gets it from another holder. *(Decided)* For that to work, one copy of every part sits on an open peer, where one is willing to hold it. A reliable peer is not always open, so this is a rule of its own for where copies go (see [storage](storage.md)). *(Decided: see decision 42.)*
 
-**How a peer can be reached.** Each peer finds this out soon after it starts and announces it, so the network knows which pairs are worth trying. *(Decided: finding it out and announcing it. Proposed: the kinds below, which will change once we see what the library can tell us about a real connection.)*
+**How a peer can be reached.** Each peer finds out its [reach](../glossary.md#reach) soon after it starts, re-checks it periodically, and announces it so the network knows which pairs are worth trying. *(Decided: finding it out and announcing it. Proposed: the kinds below, the two-observer and probe mechanics, and how they are announced.)*
 
 | Kind | What it means | Connects directly with |
 |---|---|---|
-| Open | Others can call it. | Every peer |
-| Easy | Not open. Its router shows the same outside address to everyone the peer talks to. Most home routers are this kind. | Open peers, and most easy ones |
-| Hard | Not open. Its router shows a different outside address to each destination. Mobile networks, and providers that share one address among many customers, are this kind. | Open peers |
+| Open | Others can call it on at least one verified external network address (IPv4 or IPv6). | Every peer |
+| Easy | Not open. Two or more observers on distinct network addresses see the same outside network address for it. Most home routers are this kind. | Open peers, and most easy ones |
+| Hard | Not open. Two or more observers on distinct network addresses see different outside network addresses (different ports or IPs) for it. Mobile networks, and providers that share addresses dynamically across destinations, are this kind. | Open peers |
+| Closed | Not open, and not yet classified as `easy` or `hard` (for example, fewer than two distinct-address observers are connected, or a family has more than one listening socket). Shown locally by `owc status` and used as the conservative wire default when an open-line registration omits or sends an unknown reach; a line lookup with no holders defaults to `unknown`. | Open peers |
 
-**A changed address.** Many home connections get a new network address now and then. The peer's open lines drop, it calls out again, and it signs and announces the new address. Its peer id and its pass stay the same.
+**Finding out and re-checking.**
+
+- **Inbound verification.** A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, to dial back on a fresh ephemeral UDP port (`/owc/probe-dialback/1.0.0`) carrying a random nonce. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and excludes dedicated probe connections from peer counts, open lines, call-backs and NAT classification.
+- **Same-IP reflection mitigation.** A verifier refuses any probe whose target IP does not match the requester's own connection IP (without sending a single UDP packet), enforces per-caller and global probe rate limits plus a cap on pending probes, and keeps the public-address dial gate as defense in depth.
+- **Two-observer classification.** When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections in the same observation generation, deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
+- **Address-restricted filtering caveat.** Dialing back from a fresh ephemeral port defeats port-restricted NAT conntrack entries, but does not defeat an address-restricted firewall that allows unsolicited packets from any port on an observer IP the peer already contacted. Stronger verification would require a third-party verifier IP the peer has never contacted, which is deferred until seen in real networks. Likewise, distinct observer IPs provide measurement diversity rather than protection against a dishonest operator.
+- **Periodic re-checks and silent router reboot recovery.** Verified addresses are re-checked periodically across rotating observers. A single unreachable result triggers a fast confirmation retry; two consecutive unreachable results withdraw the external address (while inconclusive outcomes such as observer disconnect, path mismatch or overload never demote `open`). When an open peer loses `open`, it notifies any peer whose line it held so those peers fail over at once. If a router reboots silently and drops its UPnP mapping, withdrawing the mapped IPv4 candidate triggers serialized, generation-tagged UPnP rediscovery and remapping (even if IPv6 remains `open`), and `owc peer stop` removes the recovered mapping cleanly. Failed candidates are also re-checked periodically so manual port forwarding or a newly opened firewall promotes a peer to `open`.
+- **Announcing reach.** A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Open peers are directly callable and will publish their reach in the `peers` table once shared state is built (Parts 15–16).
+
+**A changed address.** Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
 
 **Starting.** A new peer needs the address of at least one open peer. The program ships with a list, and every peer remembers many others it has seen, so the list matters only the first time a peer starts. *(Proposed)*
 
 **Nothing should depend on machines the project runs.** A member who leaves a machine on at home, behind a router that opens a port, runs an open peer on a home connection. Enough of those can carry a network. A small network may have too few, so at first some open peers are the project's own. *(Proposed)*
 
-The library proposed, libp2p, has a part for each of these: asking the router, finding out whether a peer is open, holding a line open, the call back and the call at the same moment.
+The transport uses libp2p over QUIC (with identify and ping) together with OWC's own router port-mapping, connection-aware reachability probe, and open-line protocols.
 
 ## What a network watches
 

@@ -12,6 +12,7 @@ pub const COMMAND_SEND_MESSAGE: u32 = 5;
 pub const COMMAND_SEND_DIRECT: u32 = 6;
 pub const COMMAND_CALLBACK: u32 = 7;
 pub const COMMAND_TAKE_MESSAGES: u32 = 8;
+pub const COMMAND_PUNCH: u32 = 9;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -69,6 +70,8 @@ pub struct ControlError {
     pub code: u32,
     #[n(1)]
     pub message: String,
+    #[n(2)]
+    pub kind: Option<String>,
 }
 
 impl ControlError {
@@ -76,6 +79,19 @@ impl ControlError {
         ControlError {
             code: code.as_u32(),
             message: message.into(),
+            kind: None,
+        }
+    }
+
+    pub fn with_kind(
+        code: ErrorCode,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+    ) -> ControlError {
+        ControlError {
+            code: code.as_u32(),
+            message: message.into(),
+            kind: Some(kind.into()),
         }
     }
 
@@ -97,6 +113,8 @@ pub enum PeerReach {
     Unknown,
     Open,
     Closed,
+    Easy,
+    Hard,
 }
 
 impl PeerReach {
@@ -105,7 +123,13 @@ impl PeerReach {
             PeerReach::Unknown => "unknown",
             PeerReach::Open => "open",
             PeerReach::Closed => "closed",
+            PeerReach::Easy => "easy",
+            PeerReach::Hard => "hard",
         }
+    }
+
+    pub fn is_not_open(self) -> bool {
+        matches!(self, PeerReach::Closed | PeerReach::Easy | PeerReach::Hard)
     }
 
     pub fn parse(raw: &str) -> Option<PeerReach> {
@@ -113,6 +137,8 @@ impl PeerReach {
             "unknown" => Some(PeerReach::Unknown),
             "open" => Some(PeerReach::Open),
             "closed" => Some(PeerReach::Closed),
+            "easy" => Some(PeerReach::Easy),
+            "hard" => Some(PeerReach::Hard),
             _ => None,
         }
     }
@@ -316,6 +342,16 @@ impl Request {
         }
     }
 
+    pub fn punch(args: LineQueryArgs) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_PUNCH,
+            crawl: None,
+            line_query: Some(args),
+            message: None,
+        }
+    }
+
     pub fn take_messages() -> Request {
         Request {
             version: PROTOCOL_VERSION,
@@ -346,6 +382,8 @@ pub struct Response {
     pub lines: Option<Vec<LineHolderInfo>>,
     #[n(7)]
     pub messages: Option<Vec<InboxMessage>>,
+    #[n(8)]
+    pub reach: Option<String>,
 }
 
 impl Response {
@@ -359,6 +397,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -372,6 +411,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -385,6 +425,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -398,6 +439,7 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
@@ -411,10 +453,11 @@ impl Response {
             error: None,
             lines: None,
             messages: None,
+            reach: None,
         }
     }
 
-    pub fn lines(holders: Vec<LineHolderInfo>) -> Response {
+    pub fn lines(reach: String, holders: Vec<LineHolderInfo>) -> Response {
         Response {
             version: PROTOCOL_VERSION,
             kind: RESPONSE_LINES,
@@ -424,6 +467,7 @@ impl Response {
             error: None,
             lines: Some(holders),
             messages: None,
+            reach: Some(reach),
         }
     }
 
@@ -437,6 +481,7 @@ impl Response {
             error: None,
             lines: None,
             messages: Some(items),
+            reach: None,
         }
     }
 
@@ -450,6 +495,25 @@ impl Response {
             error: Some(ControlError::new(code, message)),
             lines: None,
             messages: None,
+            reach: None,
+        }
+    }
+
+    pub fn error_with_kind(
+        code: ErrorCode,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_ERROR,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: Some(ControlError::with_kind(code, kind, message)),
+            lines: None,
+            messages: None,
+            reach: None,
         }
     }
 }
