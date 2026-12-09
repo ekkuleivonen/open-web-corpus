@@ -40,6 +40,13 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 - **It is not** written in advance. Nothing is on it until a removal has put it there. It is not the removed list either, which holds the ids of removed members.
 - **Use instead of:** blocklist, denylist, forbidden list.
 
+## Bot blocker
+
+What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, and `captures.is_blocked` marks it.
+
+- **It is not** an error. The fetch worked and the capture can be complete; what came back is just not the page.
+- **Use instead of:** bot wall, challenge page, captcha page, anti-bot.
+
 ## Bookkeeper
 
 A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. A peer that offers more bandwidth comes up more often, and so keeps more sites' books. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
@@ -65,7 +72,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
 
-- **It is not** a promise that the server sent the real page. A "prove you are human" page that came back whole is complete. Telling the two apart by fixed rules is an open question.
+- **It is not** a promise that the server sent the real page. A bot blocker's page that came back whole is complete, and `is_blocked` tells the two apart.
 - **Use instead of:** successful, ok, valid.
 
 ## Contribution
