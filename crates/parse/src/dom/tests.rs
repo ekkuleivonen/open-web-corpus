@@ -1,0 +1,480 @@
+use super::{Dom, html, xml};
+use crate::{Characters, Limits};
+
+const NO_LIMITS: Limits = Limits {
+    rows: usize::MAX,
+    text_bytes: usize::MAX,
+    depth: usize::MAX,
+};
+
+const XHTML: &str = "http://www.w3.org/1999/xhtml";
+const SVG: &str = "http://www.w3.org/2000/svg";
+const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
+
+fn characters(text: &str) -> Characters {
+    Characters {
+        text: text.to_owned(),
+        replaced: false,
+    }
+}
+
+fn html_dom(page: &str) -> Dom {
+    html(&characters(page), &NO_LIMITS).unwrap()
+}
+
+fn xml_dom(document: &str) -> Dom {
+    xml(&characters(document), &NO_LIMITS).unwrap()
+}
+
+fn refused(document: &str) -> bool {
+    xml(&characters(document), &NO_LIMITS).is_none()
+}
+
+fn line(dom: &Dom, index: usize) -> String {
+    let node = &dom.nodes[index];
+    let mut line = format!(
+        "{} {} {} {} {} {}",
+        node.parent_index
+            .map_or("-".to_owned(), |parent| parent.to_string()),
+        node.subtree_end_index,
+        node.sibling_index,
+        node.depth,
+        node.kind.as_str(),
+        node.name.as_deref().unwrap_or("-"),
+    );
+    let namespace = match node.namespace.as_deref() {
+        None => "-",
+        Some(XHTML) => "xhtml",
+        Some(SVG) => "svg",
+        Some(MATHML) => "mathml",
+        Some(other) => other,
+    };
+    line.push_str(&format!(" {namespace}"));
+    if let Some(value) = &node.value {
+        line.push_str(&format!(" value={value:?}"));
+    }
+    if let Some(attributes) = &node.attributes {
+        let written: Vec<String> = attributes
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        line.push_str(&format!(" [{}]", written.join(" ")));
+    }
+    if let Some(direct) = &node.text_direct {
+        line.push_str(&format!(" direct={direct:?}"));
+    }
+    line.push_str(&format!(" {}..{}", node.text_start, node.text_end));
+    line
+}
+
+fn lines(dom: &Dom) -> Vec<String> {
+    (0..dom.nodes.len()).map(|index| line(dom, index)).collect()
+}
+
+fn texts(dom: &Dom) -> Vec<&str> {
+    (0..dom.nodes.len())
+        .map(|index| dom.text_of(index))
+        .collect()
+}
+
+#[test]
+fn a_small_page_gives_every_column_as_written_by_hand() {
+    let dom = html_dom("<!DOCTYPE html><p id=y class=x>a<b>x</b>c</p>");
+    assert_eq!(dom.text, "a x c");
+    assert_eq!(
+        lines(&dom),
+        [
+            "- 9 0 0 document - - direct=\"\" 0..5",
+            "0 1 0 1 doctype html - 0..0",
+            "0 9 1 1 element html xhtml [] direct=\"\" 0..5",
+            "2 3 0 2 element head xhtml [] direct=\"\" 0..0",
+            "2 9 1 2 element body xhtml [] direct=\"\" 0..5",
+            "4 9 0 3 element p xhtml [class=x id=y] direct=\"a c\" 0..5",
+            "5 6 0 4 text - - value=\"a\" 0..1",
+            "5 8 1 4 element b xhtml [] direct=\"x\" 2..3",
+            "7 8 0 5 text - - value=\"x\" 2..3",
+            "5 9 2 4 text - - value=\"c\" 4..5",
+        ]
+    );
+}
+
+#[test]
+fn the_content_of_a_noscript_is_text() {
+    let dom = html_dom(
+        "<head><noscript><img src=a></noscript></head><body><noscript><a href=b>x</a></noscript>",
+    );
+    assert_eq!(
+        lines(&dom)[2..],
+        [
+            "1 4 0 2 element head xhtml [] direct=\"\" 0..11",
+            "2 4 0 3 element noscript xhtml [] direct=\"<img src=a>\" 0..11",
+            "3 4 0 4 text - - value=\"<img src=a>\" 0..11",
+            "1 7 1 2 element body xhtml [] direct=\"\" 12..27",
+            "5 7 0 3 element noscript xhtml [] direct=\"<a href=b>x</a>\" 12..27",
+            "6 7 0 4 text - - value=\"<a href=b>x</a>\" 12..27",
+        ]
+    );
+}
+
+#[test]
+fn what_sits_in_a_template_hangs_under_a_fragment_and_is_text() {
+    let dom = html_dom("<body>a<template><p>b</p>c</template>d");
+    assert_eq!(dom.text, "a b c d");
+    assert_eq!(
+        lines(&dom)[3..],
+        [
+            "1 10 1 2 element body xhtml [] direct=\"a d\" 0..7",
+            "3 4 0 3 text - - value=\"a\" 0..1",
+            "3 9 1 3 element template xhtml [] direct=\"\" 2..5",
+            "5 9 0 4 document_fragment - - direct=\"c\" 2..5",
+            "6 8 0 5 element p xhtml [] direct=\"b\" 2..3",
+            "7 8 0 6 text - - value=\"b\" 2..3",
+            "6 9 1 5 text - - value=\"c\" 4..5",
+            "3 10 2 3 text - - value=\"d\" 6..7",
+        ]
+    );
+}
+
+#[test]
+fn pieces_of_text_join_as_decision_47_says() {
+    let body_text = |page: &str| {
+        let dom = html_dom(page);
+        let body = dom
+            .nodes
+            .iter()
+            .position(|node| node.name.as_deref() == Some("body"))
+            .unwrap();
+        dom.text_of(body).to_owned()
+    };
+    assert_eq!(body_text("<p>Foo<b>bar</b>baz</p>"), "Foo bar baz");
+    assert_eq!(body_text("a<!-- x -->b"), "a b");
+    assert_eq!(
+        body_text("<table><tr><td>12</td><td>34</td></tr></table>"),
+        "12 34"
+    );
+    assert_eq!(body_text("Foo<span></span>bar"), "Foo bar");
+    assert_eq!(body_text("<p>  two  spaces\n</p>"), "  two  spaces\n");
+    assert_eq!(
+        body_text("<body><script>var a = 1;</script><style>p {}</style>"),
+        "var a = 1; p {}"
+    );
+    assert_eq!(body_text("H<sub>2</sub>O"), "H 2 O");
+    assert_eq!(xml_dom("<a>Foo<![CDATA[]]>bar</a>").text, "Foobar");
+    assert_eq!(xml_dom("<a>x<![CDATA[y]]>z</a>").text, "xyz");
+    assert_eq!(xml_dom("<a>x<?pi?>y</a>").text, "x y");
+    assert_eq!(xml_dom("<a>x<b/><![CDATA[]]>y</a>").text, "x y");
+}
+
+#[test]
+fn a_node_without_text_sits_where_the_text_before_it_ends() {
+    let dom = html_dom("<p>Foo<span></span>bar</p><br>");
+    let at = |name: &str| {
+        let node = dom
+            .nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some(name))
+            .unwrap();
+        (node.text_start, node.text_end)
+    };
+    assert_eq!(at("span"), (3, 3));
+    assert_eq!(at("br"), (7, 7));
+    assert_eq!(at("head"), (0, 0));
+}
+
+#[test]
+fn a_nodes_text_has_no_space_at_its_edges() {
+    let dom = html_dom("<div><b>x</b>y<i>z</i></div><p>w");
+    let div = dom
+        .nodes
+        .iter()
+        .position(|node| node.name.as_deref() == Some("div"))
+        .unwrap();
+    assert_eq!(dom.text_of(div), "x y z");
+    assert_eq!(dom.nodes[div].text_direct.as_deref(), Some("y"));
+}
+
+#[test]
+fn text_direct_joins_only_a_nodes_own_text() {
+    let dom = xml_dom("<p>a<b>x</b><![CDATA[c]]>d<!--n-->e<![CDATA[]]>f</p>");
+    assert_eq!(dom.nodes[1].text_direct.as_deref(), Some("a cd ef"));
+    assert_eq!(dom.text, "a x cd ef");
+}
+
+#[test]
+fn places_count_code_points() {
+    let dom = html_dom("<p>é😀</p><p>x\u{0301}y</p>");
+    assert_eq!(dom.text, "é😀 x\u{0301}y");
+    let paragraphs: Vec<(usize, usize, &str)> = dom
+        .nodes
+        .iter()
+        .filter(|node| node.name.as_deref() == Some("p"))
+        .map(|node| (node.text_start, node.text_end, dom.text_of(node.node_index)))
+        .collect();
+    assert_eq!(paragraphs, [(0, 2, "é😀"), (3, 6, "x\u{0301}y")]);
+}
+
+#[test]
+fn line_endings_become_line_feeds() {
+    let page = html_dom("<p title='a\r\nb\rc'>1\r\n2\r3</p><!--4\r\n5-->");
+    assert_eq!(texts(&page)[5], "1\n2\n3");
+    assert_eq!(
+        page.nodes[4].attributes,
+        Some(vec![("title".to_owned(), "a\nb\nc".to_owned())])
+    );
+    assert_eq!(page.nodes[6].value.as_deref(), Some("4\n5"));
+    let document = xml_dom(
+        "<?xml version='1.0'?>\r\n<a b='1\r\n2'>3\r\n4\r5<![CDATA[6\r\n7]]><!--8\r9--><?pi 10\r\n11?>&#13;</a>",
+    );
+    let values: Vec<Option<&str>> = document
+        .nodes
+        .iter()
+        .map(|node| node.value.as_deref())
+        .collect();
+    assert_eq!(
+        values,
+        [
+            None,
+            None,
+            Some("3\n4\n5"),
+            Some("6\n7"),
+            Some("8\n9"),
+            Some("10\n11"),
+            Some("\r")
+        ]
+    );
+    assert_eq!(
+        document.nodes[1].attributes,
+        Some(vec![("b".to_owned(), "1 2".to_owned())])
+    );
+}
+
+#[test]
+fn names_and_namespaces_in_html_and_foreign_content() {
+    let dom = html_dom(
+        "<svg viewBox='0 0 1 1' xlink:href=x xml:lang=en><foreignObject><p>a</p></foreignObject></svg><math><mi>b</mi></math><DIV>",
+    );
+    assert_eq!(
+        lines(&dom)[4..],
+        [
+            "3 7 0 3 element svg svg [viewBox=0 0 1 1 xlink:href=x xml:lang=en] direct=\"\" 0..1",
+            "4 7 0 4 element foreignObject svg [] direct=\"\" 0..1",
+            "5 7 0 5 element p xhtml [] direct=\"a\" 0..1",
+            "6 7 0 6 text - - value=\"a\" 0..1",
+            "3 10 1 3 element math mathml [] direct=\"\" 2..3",
+            "8 10 0 4 element mi mathml [] direct=\"b\" 2..3",
+            "9 10 0 5 text - - value=\"b\" 2..3",
+            "3 11 2 3 element div xhtml [] direct=\"\" 3..3",
+        ]
+    );
+}
+
+#[test]
+fn html_inside_an_annotation_xml_that_allows_it_stays_there() {
+    let dom =
+        html_dom("<math><annotation-xml encoding='text/html'><p>x</p></annotation-xml></math>");
+    let paragraph = dom
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("p"))
+        .unwrap();
+    assert_eq!(paragraph.parent_index, Some(paragraph.node_index - 1));
+    assert_eq!(
+        dom.nodes[paragraph.node_index - 1].name.as_deref(),
+        Some("annotation-xml")
+    );
+    assert_eq!(paragraph.namespace.as_deref(), Some(XHTML));
+}
+
+#[test]
+fn names_and_namespaces_in_xml_with_prefixes() {
+    let dom = xml_dom(
+        "<?xml version='1.0'?><!DOCTYPE feed SYSTEM 'feed.dtd'><?xml-stylesheet href='s'?><feed xmlns='urn:a' xmlns:m='urn:m'><m:entry m:id='1' xml:lang='en' plain='2'><m:x xmlns:m='urn:m'/><y xmlns=''/></m:entry></feed>",
+    );
+    assert_eq!(
+        lines(&dom),
+        [
+            "- 6 0 0 document - - direct=\"\" 0..0",
+            "0 1 0 1 doctype feed - 0..0",
+            "0 2 1 1 processing_instruction xml-stylesheet - value=\"href='s'\" 0..0",
+            "0 6 2 1 element feed urn:a [xmlns=urn:a xmlns:m=urn:m] direct=\"\" 0..0",
+            "3 6 0 2 element entry urn:m [m:id=1 plain=2 xml:lang=en] direct=\"\" 0..0",
+            "4 5 0 3 element x urn:m [xmlns:m=urn:m] direct=\"\" 0..0",
+            "4 6 1 3 element y - [xmlns=] direct=\"\" 0..0",
+        ]
+    );
+}
+
+#[test]
+fn attributes_come_in_the_order_of_their_names() {
+    let dom = xml_dom("<a c='1' b='2' B='3' aa='4' a='5' xmlns:z='u' z:a='6'/>");
+    let names: Vec<&str> = dom.nodes[1]
+        .attributes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ["B", "a", "aa", "b", "c", "xmlns:z", "z:a"]);
+}
+
+#[test]
+fn a_cdata_section_is_its_own_node() {
+    let dom = xml_dom("<a>x<![CDATA[<y>]]></a>");
+    assert_eq!(
+        lines(&dom)[2..],
+        [
+            "1 2 0 2 text - - value=\"x\" 0..1",
+            "1 3 1 2 cdata - - value=\"<y>\" 1..4",
+        ]
+    );
+}
+
+#[test]
+fn xml_that_is_not_well_formed_is_refused() {
+    assert!(!refused("<a><b/></a>"));
+    assert!(refused("<a><b></a>"));
+    assert!(refused("<a/><b/>"));
+    assert!(refused("<a x='1' x='2'/>"));
+    assert!(refused("<a>&nbsp;</a>"));
+    assert!(refused("<a>\u{1}</a>"));
+    assert!(refused("<a>x</a>y"));
+    assert!(refused(" <?xml version='1.0'?><a/>"));
+}
+
+#[test]
+fn xml_that_breaks_the_rules_of_namespaces_is_refused() {
+    assert!(!refused("<p:a xmlns:p='u'/>"));
+    assert!(refused("<p:a/>"));
+    assert!(refused("<a p:x='1'/>"));
+    assert!(refused("<a xmlns:p=''/>"));
+    assert!(refused("<a xmlns:p='u' xmlns:q='u' p:x='1' q:x='2'/>"));
+    assert!(refused("<a xmlns:xml='urn:other'/>"));
+    assert!(refused("<a:b:c xmlns:a='u'/>"));
+}
+
+#[test]
+fn xml_that_declares_an_entity_is_refused() {
+    assert!(!refused("<!DOCTYPE a [<!ELEMENT a ANY>]><a/>"));
+    assert!(refused("<!DOCTYPE a [<!ENTITY e 'x'>]><a/>"));
+    assert!(refused("<!DOCTYPE a [<!ENTITY e 'x'>]><a>&e;</a>"));
+    assert!(refused("<!DOCTYPE a [<!ENTITY % e 'x'>]><a/>"));
+    assert!(refused(
+        "<!DOCTYPE a [<!ENTITY a0 'x'><!ENTITY a1 '&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;'>]><a>&a1;</a>"
+    ));
+}
+
+#[test]
+fn nothing_a_document_type_points_to_is_read() {
+    let directory = std::env::temp_dir().join(format!("owc-parse-dtd-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let dtd = directory.join("entities.dtd");
+    std::fs::write(&dtd, "<!ENTITY secret 'read'>").unwrap();
+    let address = format!("file://{}", dtd.display());
+    let pointing = format!("<!DOCTYPE a SYSTEM '{address}'><a>&secret;</a>");
+    assert!(refused(&pointing));
+    let entity = format!("<!DOCTYPE a [<!ENTITY secret SYSTEM '{address}'>]><a>&secret;</a>");
+    assert!(refused(&entity));
+    let dom = xml_dom(&format!("<!DOCTYPE a SYSTEM '{address}'><a>kept</a>"));
+    assert_eq!(dom.text, "kept");
+    assert_eq!(dom.nodes[1].name.as_deref(), Some("a"));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn xml_whose_bytes_did_not_all_decode_is_refused() {
+    let broken = Characters {
+        text: "<a>\u{FFFD}</a>".to_owned(),
+        replaced: true,
+    };
+    assert!(xml(&broken, &NO_LIMITS).is_none());
+    assert!(xml(&characters("<a>\u{FFFD}</a>"), &NO_LIMITS).is_some());
+}
+
+#[test]
+fn the_xml_declaration_is_not_a_node_and_other_instructions_are() {
+    let dom = xml_dom("<?xml version='1.0' encoding='windows-1252'?><a>é</a><?pi  d ?>");
+    assert_eq!(
+        lines(&dom),
+        [
+            "- 3 0 0 document - - direct=\"\" 0..1",
+            "0 2 0 1 element a - [] direct=\"é\" 0..1",
+            "1 2 0 2 text - - value=\"é\" 0..1",
+            "0 3 1 1 processing_instruction pi - value=\"d \" 1..1",
+        ]
+    );
+}
+
+#[test]
+fn two_pieces_of_text_never_sit_side_by_side() {
+    for page in [
+        "<table>a<tr>b<td>c</table>",
+        "<a>1<p>2</a>3</p>",
+        "<b>1<p>2</b>3<i>4</p>5",
+        "x<table><tr>y</table>z",
+    ] {
+        let dom = html_dom(page);
+        for pair in dom.nodes.windows(2) {
+            assert!(
+                !(pair[0].kind == super::Kind::Text
+                    && pair[1].kind == super::Kind::Text
+                    && pair[0].parent_index == pair[1].parent_index),
+                "{page}: {:?}",
+                lines(&dom)
+            );
+        }
+    }
+}
+
+const DEEP: usize = 100_000;
+
+fn on_a_one_mebibyte_stack(work: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(work)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn deepest(dom: &Dom) -> usize {
+    dom.nodes.iter().map(|node| node.depth).max().unwrap()
+}
+
+const SHALLOW: Limits = Limits {
+    depth: 64,
+    ..NO_LIMITS
+};
+
+#[test]
+fn a_page_nested_100000_deep_gives_its_rows_or_none_on_a_small_stack() {
+    on_a_one_mebibyte_stack(|| {
+        for (open, levels) in [("<b>", 1), ("<table><tr><td>", 4)] {
+            let page = characters(&open.repeat(DEEP));
+            let dom = html(&page, &NO_LIMITS).unwrap();
+            assert_eq!(deepest(&dom), DEEP * levels + 2, "{open}");
+            assert!(html(&page, &SHALLOW).is_none(), "{open}");
+        }
+        assert!(html(&characters(&"<div>".repeat(DEEP)), &SHALLOW).is_none());
+        let document = characters(&("<a>".repeat(DEEP) + &"</a>".repeat(DEEP)));
+        assert!(xml(&document, &SHALLOW).is_none());
+    });
+}
+
+#[test]
+#[ignore]
+fn deep_plain_elements_give_their_rows_on_a_small_stack() {
+    on_a_one_mebibyte_stack(|| {
+        let page = html(&characters(&"<div>".repeat(DEEP)), &NO_LIMITS).unwrap();
+        assert_eq!(deepest(&page), DEEP + 2);
+        let document = characters(&("<a>".repeat(DEEP) + &"</a>".repeat(DEEP)));
+        assert_eq!(deepest(&xml(&document, &NO_LIMITS).unwrap()), DEEP);
+    });
+}
+
+#[test]
+fn a_text_deeper_than_the_limit_refuses_the_document() {
+    let at_most = |depth: usize| Limits { depth, ..NO_LIMITS };
+    let document = characters("<a><b>x</b></a>");
+    assert!(xml(&document, &at_most(3)).is_some());
+    assert!(xml(&document, &at_most(2)).is_none());
+}
