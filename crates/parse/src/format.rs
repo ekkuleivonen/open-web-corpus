@@ -1,4 +1,5 @@
 use serde::de::IgnoredAny;
+use url::Url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -32,13 +33,33 @@ pub fn media_type_essence(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
-pub fn format(document: &[u8], media_type: Option<&str>) -> Format {
+pub fn format(document: &[u8], media_type: Option<&str>, address: &Url) -> Format {
     let declared = media_type.and_then(declared_format);
     match (proven_format(document), declared) {
         (Some(Format::Xml), Some(Format::Html)) => Format::Html,
         (Some(proven), _) => proven,
         (None, Some(declared)) => declared,
-        (None, None) => Format::Unparsed,
+        (None, None) => media_type
+            .and_then(|media_type| format_by_address(media_type, address))
+            .unwrap_or(Format::Unparsed),
+    }
+}
+
+fn format_by_address(media_type: &str, address: &Url) -> Option<Format> {
+    if !matches!(
+        media_type_essence(media_type).as_str(),
+        "text/plain" | "application/octet-stream"
+    ) {
+        return None;
+    }
+    let path = address.path();
+    let ending = path.get(path.len().checked_sub(4)?..)?;
+    if ending.eq_ignore_ascii_case(".csv") {
+        Some(Format::Csv)
+    } else if ending.eq_ignore_ascii_case(".tsv") {
+        Some(Format::Tsv)
+    } else {
+        None
     }
 }
 
@@ -110,6 +131,61 @@ fn starts_with_tag(bytes: &[u8], pattern: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn format(document: &[u8], media_type: Option<&str>) -> Format {
+        super::format(document, media_type, &at("https://example.com/data"))
+    }
+
+    fn at(address: &str) -> Url {
+        Url::parse(address).unwrap()
+    }
+
+    #[test]
+    fn otherwise_a_csv_or_tsv_address_decides_for_plain_text_and_octet_streams() {
+        let read = |media_type: Option<&str>, address: &str| {
+            super::format(b"a,b\n", media_type, &at(address))
+        };
+        assert_eq!(
+            read(Some("text/plain"), "https://x.test/a.csv"),
+            Format::Csv
+        );
+        assert_eq!(
+            read(
+                Some("application/octet-stream; x=y"),
+                "https://x.test/A.TsV"
+            ),
+            Format::Tsv
+        );
+        assert_eq!(
+            read(Some("Text/Plain"), "https://x.test/a.CSV?b=c.tsv#d.tsv"),
+            Format::Csv
+        );
+        assert_eq!(
+            read(Some("text/plain"), "https://x.test/get?file=a.csv"),
+            Format::Unparsed
+        );
+        assert_eq!(
+            read(Some("text/plain"), "https://x.test/a.csv/"),
+            Format::Unparsed
+        );
+        assert_eq!(
+            read(Some("text/plain"), "https://x.test/acsv"),
+            Format::Unparsed
+        );
+        assert_eq!(read(None, "https://x.test/a.csv"), Format::Unparsed);
+        assert_eq!(
+            read(Some("application/json"), "https://x.test/a.csv"),
+            Format::Unparsed
+        );
+        assert_eq!(
+            read(Some("text/html"), "https://x.test/a.csv"),
+            Format::Html
+        );
+        assert_eq!(
+            super::format(b"[1]", Some("text/plain"), &at("https://x.test/a.csv")),
+            Format::Json
+        );
+    }
 
     #[test]
     fn proven_formats_come_first() {

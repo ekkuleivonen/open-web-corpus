@@ -43,13 +43,14 @@ FORMATS = {
     "/paper.pdf": ("paper.pdf", "application/pdf"),
     "/mislabelled/binary-as-html": ("pixel.png", HTML),
     "/mislabelled/text-as-binary": ("notes.txt", "application/octet-stream"),
+    "/mislabelled/csv-as-text.csv": ("data.csv", TEXT),
 }
 
 
 async def formats(request, conn):
     if request.target == "/":
         return Response(body=page("Formats", [(path, path) for path in FORMATS],
-                                  "One small file per format. The last two are mislabelled on purpose."), content_type=HTML)
+                                  "One small file per format. The last three are mislabelled on purpose."), content_type=HTML)
     entry = FORMATS.get(request.target)
     if entry is None:
         return not_found(request)

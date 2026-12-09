@@ -178,7 +178,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             return capture.failed(CaptureError::NotText);
         }
         let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
-        capture.format = Some(format(&document, content_type.as_deref()));
+        capture.format = Some(format(&document, content_type.as_deref(), &capture.url));
         capture.document = Some(Bytes::from(document));
         if status.is_client_error() || status.is_server_error() {
             return capture.failed(CaptureError::HttpError);
