@@ -135,6 +135,9 @@ fn main() {
         keep_crawling(Path::new(&arguments[2]), arguments[3].parse().unwrap());
         return;
     }
+    if arguments.iter().any(|argument| argument == "--ignored") {
+        return;
+    }
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(TestServer::start());
     let data = tempfile::tempdir().unwrap();
