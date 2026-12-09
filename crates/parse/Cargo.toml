@@ -12,3 +12,9 @@ workspace = true
 
 [dependencies]
 encoding_rs = "0.8.44"
+serde = "1.0.229"
+serde_json = "1.0.156"
+
+[dev-dependencies]
+encoding_rs = "0.8.44"
+

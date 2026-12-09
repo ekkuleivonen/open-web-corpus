@@ -1384,7 +1384,6 @@ version = "0.1.0"
 dependencies = [
  "async-compression",
  "bytes",
- "encoding_rs",
  "futures-util",
  "httpdate",
  "owc-parse",
@@ -1392,7 +1391,6 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
- "serde",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -1404,6 +1402,8 @@ name = "owc-parse"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1947,7 +1947,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
- "serde_derive",
 ]
 
 [[package]]
