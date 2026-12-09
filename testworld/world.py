@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import quote
@@ -25,6 +26,9 @@ CONTROL = "http://127.0.0.1:8081"
 ROUTER = "router-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
+PEER_LOG = "/tmp/owc-peer.log"
+PEER_READY_SECONDS = 15.0
+PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
 
 
@@ -234,12 +238,45 @@ class World:
                 run("docker", "run", "--rm", "--network", f"container:{self.container(peer)}", "--cap-add", "NET_ADMIN",
                     IMAGE, "ip", "route", "replace", "default", "via", self.router_address)
                 run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=lines)
+                self.start_peer(peer)
         except BaseException:
             self.save_logs()
             self.down(keep_folder=True)
             say(f"The world did not start. What its containers printed is in {self.folder.relative_to(ROOT)}/")
             raise
         (self.folder / "world.json").write_text(json.dumps({"number": self.number, "peers": self.peers}))
+
+    def start_peer(self, peer):
+        container = self.container(peer)
+        run("docker", "exec", "--detach", container, "sh", "-c", f"owc peer run > {PEER_LOG} 2>&1")
+        deadline = time.monotonic() + PEER_READY_SECONDS
+        last_output = ""
+        probe = ["docker", "exec", container, "owc", "status"]
+        while time.monotonic() < deadline:
+            try:
+                done = subprocess.run(
+                    probe,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=PEER_PROBE_SECONDS,
+                )
+            except subprocess.TimeoutExpired:
+                last_output = f"owc status timed out after {PEER_PROBE_SECONDS:.0f}s"
+            else:
+                if done.returncode == 0:
+                    return
+                last_output = (done.stdout or "").strip()
+            time.sleep(0.1)
+        peer_log = ""
+        with contextlib.suppress(CommandFailed):
+            peer_log = run("docker", "exec", container, "cat", PEER_LOG)
+        details = f"{peer} did not become ready within {PEER_READY_SECONDS:.0f}s"
+        if last_output:
+            details += f"\nlast status probe:\n{last_output}"
+        if peer_log:
+            details += f"\npeer log:\n{peer_log}"
+        raise CommandFailed(["owc", "peer", "run"], details)
 
     def down(self, keep_folder=False):
         run("docker", "compose", "--project-name", self.project, "down", "--timeout", "1")
@@ -319,6 +356,11 @@ class World:
         for service in ["server", ROUTER, *self.peers]:
             with contextlib.suppress(CommandFailed):
                 (self.folder / f"{service}.container.log").write_text(run("docker", "logs", self.container(service)))
+        for peer in self.peers:
+            with contextlib.suppress(CommandFailed):
+                (self.folder / f"{peer}.peer.log").write_text(
+                    run("docker", "exec", self.container(peer), "cat", PEER_LOG)
+                )
 
 
 class WorldTest(unittest.TestCase):

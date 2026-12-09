@@ -11,11 +11,11 @@ Three words used throughout:
 ## 1. Install and ask to join
 
 ```
-$ owc init
+$ owc peer join
 Open Web Corpus 0.1
 
 Network to join [owc-main, the main network]:
-  (press Enter to accept, paste another network's address, or type "new" to start your own)
+  (press Enter to accept, or paste another network's address)
 >
 
 owc-main does not honour robots.txt. Your computer will fetch public web pages for the network.
@@ -39,7 +39,7 @@ Which sites may this computer fetch and keep? 0 means no minimum.
   sites that at least this many members asked for    [0]:
 This computer will work on every site. Your own crawl requests always run on your own computers.
 
-Created your member key in ~/.owc/member-key. Keep a copy somewhere safe:
+Created your member key in ~/.local/share/owc/networks/owc-main/member.key. Keep a copy somewhere safe:
 whoever holds it is you, and it cannot be replaced.
   your member id            member-4be2…91c0
   this computer's peer id   peer-7f3a…c21e
@@ -218,7 +218,7 @@ peer-e402…1c9f   100 GB           98 GB             4  31%         24%        
 ## 9. Change what you offer
 
 ```
-$ owc offer --storage 500GB
+$ owc peer offer --storage 500GB
 Now offering 500 GB storage.
 ```
 
@@ -244,7 +244,7 @@ asking_members
 ## 11. Which sites this computer works on
 
 ```
-$ owc offer --linking-sites 10 --asking-members 3
+$ owc peer offer --linking-sites 10 --asking-members 3
 This computer now works only on sites that at least 10 other sites link to and at least 3 members have asked for.
 Your own crawl requests still run here.
 It holds parts of 4 sites that no longer qualify. It gives up each one once another peer has it.
@@ -255,32 +255,32 @@ It holds parts of 4 sites that no longer qualify. It gives up each one once anot
 ## 12. Leaving
 
 ```
-$ owc leave
+$ owc peer leave
 You are leaving owc-main.
   - This computer holds parts of 41 sites. 3 of them have too few copies elsewhere, and are copied to another peer first.
   - No other peer is willing to hold small-forum.example. It leaves the network with this computer.
   - The port your router opened for OWC will be closed.
-  - The network's data stays on this computer in ~/.owc/networks/owc-main/ and is no longer shared or updated.
+  - The network's data stays on this computer in ~/.local/share/owc/networks/owc-main/ and is no longer shared or updated.
 Leave? [y/N] y
 Copied 3 parts. Closed the port. Left owc-main.
 
-$ owc init --network new
+$ owc network create my-lab
 Started a network of one. You are its first owner.
-Write its rules and settings in ~/.owc/networks/<name>/network.toml, publish them with `owc network publish`, then share its address so others can ask to join.
+Edit its rules and settings with `owc network edit`, then share its address so others can ask to join.
 ```
 
 *Guesses: leaving is graceful. The peer tells the network, makes sure what it holds has copies elsewhere where another peer is willing, and undoes the one change it made to the router.*
 
 ## 13. The admin's side
 
-Admins use the `owc members` family of commands, and `owc remove`.
+Admins use the `owc member` family of commands, and `owc remove`.
 
 ```
-$ owc members requests
+$ owc member requests
 member             asked
 member-4be2…91c0   2 hours ago
 
-$ owc members approve member-4be2…91c0
+$ owc member approve member-4be2…91c0
 Approved. The member will see it in `owc status`.
 ```
 
@@ -309,7 +309,7 @@ member-83aa…10f4           1
 member-a11c…90de           1
 (3 rows, 0.2 s)
 
-$ owc members remove member-5c1d…e7a2
+$ owc member remove member-5c1d…e7a2
 Removed from owc-main, with their 2 peers.
 ```
 
@@ -321,7 +321,7 @@ member             last_seen
 member-0d55…b3f1   2026-08-14 07:20
 (1 row, 0.1 s)
 
-$ owc members remove member-0d55…b3f1
+$ owc member remove member-0d55…b3f1
 Removed from owc-main, with their 1 peer.
 ```
 
@@ -333,7 +333,7 @@ crawl_requests  first
            212  2026-03-02 14:11
 (1 row, 0.2 s)
 
-$ owc members make-admin member-a11c…90de
+$ owc member make-admin member-a11c…90de
 member-a11c…90de is now an admin of owc-main.
 ```
 
@@ -342,13 +342,13 @@ member-a11c…90de is now an admin of owc-main.
 ## 14. The owner's side
 
 ```
-$ owc members remove-admin member-83aa…10f4
+$ owc member remove-admin member-83aa…10f4
 member-83aa…10f4 is no longer an admin of owc-main.
 
-$ owc members make-owner member-a11c…90de
+$ owc member make-owner member-a11c…90de
 member-a11c…90de is now an owner of owc-main. Nobody can take that away.
 
-$ owc members step-down
+$ owc member step-down
 You are no longer an owner of owc-main. You are still an admin.
 ```
 
@@ -359,15 +359,15 @@ You are no longer an owner of owc-main. You are still an admin.
 On the computer you already use:
 
 ```
-$ owc peers add
-On the other computer, run:   owc init --code 7F3K-92QD
+$ owc peer add
+On the other computer, run:   owc peer join --code 7F3K-92QD
 The code works once, for the next 10 minutes.
 ```
 
 On the new one:
 
 ```
-$ owc init --code 7F3K-92QD
+$ owc peer join --code 7F3K-92QD
   storage    [100 GB]: 1000
   ...
 This computer's peer id: peer-c7d0…4e18

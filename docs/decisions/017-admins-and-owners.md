@@ -19,4 +19,4 @@ Whoever starts a network is its first **owner**.
 
 So a network can outlive its first owner, who makes others owners and steps down.
 
-There is no email: newcomers check `owc status`, and admins use `owc members`.
+There is no email: newcomers check `owc status`, and admins use `owc member`.

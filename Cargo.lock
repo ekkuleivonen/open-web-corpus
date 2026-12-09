@@ -1294,11 +1294,24 @@ name = "owc"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "owc-control",
  "owc-crawl",
  "owc-fetcher",
  "owc-store",
+ "reqwest",
+ "serde_json",
+ "tempfile",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "owc-control"
+version = "0.1.0"
+dependencies = [
+ "minicbor",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
