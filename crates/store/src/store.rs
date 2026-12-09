@@ -169,6 +169,10 @@ impl Store {
         self.key.public()
     }
 
+    pub fn peer_secret(&self) -> [u8; 32] {
+        self.key.secret()
+    }
+
     pub fn parts(&self) -> Vec<Part> {
         self.parts.keys().cloned().collect()
     }
