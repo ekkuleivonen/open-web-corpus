@@ -13,7 +13,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Fetcher | Takes crawl work, requests pages within the rate limits, records every fetch, failed or not. |
 | Store | Keeps sealed batches called segments: capture records, their raw text and their rows, for part of one site. |
 | Parsers | Turn each kept document into rows: HTML, XML, JSON, CSV and TSV. Fixed, with one version for all of them. |
-| Tables | Rebuildable rows. Proposed: kept in Parquet (a standard columnar file format). Which tables are kept on disk and which are built when a query reads them is open. |
+| Tables | Rebuildable rows, in Parquet (a standard columnar file format). |
 | Query engine | Runs SQL over local tables and asks other peers for the rest. Proposed: Apache DataFusion. |
 | Network module | Finds peers, moves data and notes, takes and hands out work. Proposed: libp2p, an existing peer-to-peer library that also connects machines behind home routers. |
 | Command line | SQL and every other action. |

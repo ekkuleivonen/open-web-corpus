@@ -79,7 +79,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 - **CSV and TSV are read strictly**, with no header, no types and no guessed delimiter (decision 50).
 - **One parser version** covers all of it, raised whenever any row would come out different (decision 46).
 
-Whether a table's rows are kept on disk or built when a query reads them is open. `documents.text` and `dom.text` can be built from what is already kept, and `json` makes about one row for every 30 bytes of JSON. It is settled with the SQL engine in S2, by measuring storage per page. *(Open)*
+Rows are built once and kept, as decision 11 says. Two columns are not kept a second time: `documents.text` is the kept document turned into characters when it is read, and a node's `text` in `dom` is a slice of the page's text. How rows are laid out in files comes with the SQL engine in S2, where storage per page is measured. `json` is the table to watch: it makes about one row for every 30 bytes of JSON. *(Proposed: the two columns made when read.)*
 
 **An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. It is not built in S1, where each crawl captures a page once; it comes with part 13 in N1a. The record keeps the fingerprint, so adding it needs no change of format. *(Proposed)*
 
