@@ -54,4 +54,5 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 19 | Installers and update notice | [cli](cli.md) | Build | N2 |
 | 20 | Access requests, the `owc member` admin commands, and admins and owners | [admin](admin.md) | Build | N2 |
 | 21 | Browser rendering as a network capability | [crawling](crawling.md) | Reuse an installed browser | SX |
-| 22 | Later, by demand: helper functions, search, an agent interface, an app. See the project's discussions. | [project](project.md) | Build | Later |
+| 22 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |
+| 23 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |

@@ -39,7 +39,7 @@ Which sites may this computer fetch and keep? 0 means no minimum.
   sites that at least this many members asked for    [0]:
 This computer will work on every site. Your own crawl requests always run on your own computers.
 
-A note for the admins, who you are or why you want to join (optional):
+A note for the admins, who you are or why you want to join (optional, up to 280 characters):
 > Ana from the data journalism course at Tampere. I want to track how cities word their AI policies.
 
 Created your member key in ~/.local/share/owc/networks/owc-main/member.key. Keep a copy somewhere safe:
@@ -50,7 +50,7 @@ Other peers can call this computer: your router opened a port when asked.
 Access request sent to owc-main. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the two site minimums, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimums here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the optional note, and nothing else. There is no email: `owc status` is how you hear back.*
+*Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the two site minimums, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimums here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the request's note, if given, and nothing else (decision 55). There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
@@ -340,7 +340,7 @@ $ owc member make-admin member-a11c…90de
 member-a11c…90de is now an admin of owc-main.
 ```
 
-*Guesses: an admin sees a newcomer's member id and their note, if they left one. Whether to believe the note, and whose member id it is, an admin judges from outside the program. A removal is public under the admin's member id, with their note. `removed_captures` has one row per removed capture and crawl request, and the query counts removals, not captures, because one removal of a whole host deletes thousands of captures. Removing a member removes all their peers. Nothing removes a member who is gone: an admin does it by hand.*
+*Guesses: an admin sees a newcomer's member id and the request's note, if they left one (decision 55). Whether to believe it, and whose member id it is, an admin judges from outside the program. A removal is public under the admin's member id, with their note. `removed_captures` has one row per removed capture and crawl request, and the query counts removals, not captures, because one removal of a whole host deletes thousands of captures. Removing a member removes all their peers. Nothing removes a member who is gone: an admin does it by hand.*
 
 ## 14. The owner's side
 

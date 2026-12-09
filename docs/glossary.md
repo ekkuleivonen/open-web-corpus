@@ -14,7 +14,7 @@ One rule runs through the names: a **key** is kept secret by whoever made it, an
 
 ## Access request
 
-What a person's first peer sends to a network's admins in order to join: their member id, and an optional short note in their own words saying who they are or why they want to join. An admin approves it by signing the member id.
+What a person's first peer sends to a network's admins in order to join: their member id, and an optional short text in their own words, up to 280 characters, saying who they are or why they want to join. That text is called "the request's note", and only admins see it. An admin approves the access request by signing the member id.
 
 - **It is not** a crawl request, which asks for a crawl. It does not say what the person's peers offer either: they announce that themselves once they are in.
 - **Use instead of:** application, sign-up, join request.
@@ -256,7 +256,7 @@ The one spelling an address is given before a crawl checks whether it has seen i
 
 A signed statement other than a capture: a crawl request, a removal, a change to the network record. A note goes straight to the peers that need it and can be fetched from them by anyone.
 
-- **It is not** the short text an admin may attach to a removal, which is always called "the removal's note".
+- **It is not** either of two short texts that share the word: the text an admin may attach to a removal, always called "the removal's note", or the text a person may send with their access request, always called "the request's note".
 - **Use instead of:** message, event, transaction.
 
 ## Open file
@@ -367,7 +367,7 @@ A peer in the top share of its network's ranking by time online, counted over th
 
 An admin's signed note that takes a capture, a page or a whole host out of the corpus, with an optional short text saying why. One admin acts alone, and it takes effect at once. The removal stays afterwards as the record of what was removed, and another admin can lift it.
 
-- **It is not** something a member can make or ask for in the program. It is not the removing of a member either, which puts a member id on the removed list.
+- **It is not** something a member can make or ask for in the program. It is not the removing of a member either, which puts a member id on the removed list. The desktop app lists removals on its "Content removals" screen, named so to tell them apart from removing a member.
 - **Use instead of:** flag, report, takedown, deletion, moderation.
 
 ## Removed list

@@ -31,6 +31,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [17. Admins and owners](017-admins-and-owners.md)
 - [20. The main network is the default](020-main-network.md)
 - [52. An admin approves every member](052-an-admin-approves-every-member.md)
+- [55. An access request carries an optional note](055-an-access-request-carries-a-note.md)
 
 **[networking](../architecture/networking.md)**: how peers connect, and what others can see
 

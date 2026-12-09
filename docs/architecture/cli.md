@@ -30,7 +30,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 
 | Command | What it does |
 |---|---|
-| `owc peer join` | Sets up a peer on this machine for a network (the main network by default, or `--address <addr>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request with an optional note to the admins (`--note <text>`), and starts the peer automatically (`--no-start` skips starting it). `owc peer join --code <code>` links another of the member's machines instead. |
+| `owc peer join` | Sets up a peer on this machine for a network (the main network by default, or `--address <addr>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request to the admins, with the request's note if given (`--note <text>`, up to 280 characters, [decision 55](../decisions/055-an-access-request-carries-a-note.md)), and starts the peer automatically (`--no-start` skips starting it). `owc peer join --code <code>` links another of the member's machines instead. |
 | `owc peer add` | Shows a one-time code for adding another machine as one of the member's peers in this network. The code also carries this network's member key to the new machine. |
 | `owc peer list` | Lists the member's peers in the selected network. |
 | `owc peer start` | Starts this machine's peer for the selected network in the background and waits until its control socket is ready. |
@@ -53,7 +53,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 
 | Command | What it does |
 |---|---|
-| `owc member requests` | Lists the access requests, each with its member id and note. |
+| `owc member requests` | Lists the access requests, each with its member id and the request's note, if there is one. |
 | `owc member approve <member>` | Approves an access request by signing its member id. |
 | `owc member remove <member>` | Removes a member, and with them all their peers. |
 | `owc member make-admin <member>` | Makes another member an admin. |
