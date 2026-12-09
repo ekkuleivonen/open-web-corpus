@@ -10,36 +10,34 @@ fn filled(start: &str, repeated: &str, end: &str) -> String {
     format!("{start}{}{end}", repeated.repeat(room / repeated.len()))
 }
 
-fn cases() -> Vec<(&'static str, Format, String)> {
+type Build = fn() -> String;
+
+fn cases() -> Vec<(&'static str, Format, Build)> {
     vec![
         (
             "elements with as many attributes as fit",
             Format::Html,
-            filled("", "<p a b c d><p a b c>", ""),
+            || filled("", "<p a b c d><p a b c>", ""),
         ),
-        ("links", Format::Html, filled("", "<a href=x>", "")),
-        (
-            "a script of JSON",
-            Format::Html,
-            filled("<script>[0", ",0", "]</script>"),
-        ),
-        ("XML elements", Format::Xml, filled("<r>", "<a/>", "</r>")),
-        (
-            "the attributes of one XML element",
-            Format::Xml,
+        ("links", Format::Html, || filled("", "<a href=x>", "")),
+        ("a script of JSON", Format::Html, || {
+            filled("<script>[0", ",0", "]</script>")
+        }),
+        ("XML elements", Format::Xml, || {
+            filled("<r>", "<a/>", "</r>")
+        }),
+        ("the attributes of one XML element", Format::Xml, || {
             format!(
                 "<r{}/>",
                 (0..2_000_000)
                     .map(|index| format!(" a{index}=''"))
                     .collect::<String>()
-            ),
-        ),
-        ("JSON values", Format::Json, filled("[0", ",0", "]")),
-        (
-            "CSV records of empty cells",
-            Format::Csv,
-            filled("", &format!("{}\n", ",".repeat(33)), ""),
-        ),
+            )
+        }),
+        ("JSON values", Format::Json, || filled("[0", ",0", "]")),
+        ("CSV records of empty cells", Format::Csv, || {
+            filled("", &format!("{}\n", ",".repeat(33)), "")
+        }),
     ]
 }
 
@@ -48,7 +46,8 @@ fn cases() -> Vec<(&'static str, Format, String)> {
 fn the_worst_documents_we_could_build_end_as_rows_or_stopped_at_a_limit() {
     let program = ParseProgram::new(env!("CARGO_BIN_EXE_owc-parse"), ParseLimits::default());
     let page = Url::parse("http://example.com/").unwrap();
-    for (name, format, document) in cases() {
+    for (name, format, build) in cases() {
+        let document = build();
         assert!(document.len() <= LARGEST_DOCUMENT, "{name}");
         let started = Instant::now();
         let parsed = program.parse(document.as_bytes(), format, None, &page);
