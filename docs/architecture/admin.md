@@ -1,7 +1,7 @@
 ---
 topic: admin
 summary: "A network's configuration, its admins and owners, and how members join and are removed."
-decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52]
+decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53]
 ---
 
 # Admin
@@ -13,7 +13,7 @@ A network is the peers that share one corpus. Whoever starts it is its first **o
 A network has a signed, numbered **network record**. It holds the network's configuration. Its owners choose every setting in it, within the technical limits the program enforces, and the right values are found by running a network.
 
 - its name, and its **rules** in plain words, which the program does not read
-- its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser and whether bot blockers are got past
+- its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser
 - its **limits**: the rate per site for one peer, the rate per site for the whole network, the most pages one crawl may capture, and the three limits on one document: its size, and the memory and the time of its parse
 - its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
