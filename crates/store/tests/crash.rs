@@ -100,9 +100,13 @@ fn kill_at_random_moments(dir: &Path) {
         }
         let store = Store::open_with(dir, SEGMENT_BYTES)
             .unwrap_or_else(|error| panic!("kill {kill}: {error}"));
-        let stored = store
-            .captures(&part())
-            .unwrap_or_else(|error| panic!("kill {kill}: {error}"));
+        let stored = if store.parts().contains(&part()) {
+            store
+                .captures(&part())
+                .unwrap_or_else(|error| panic!("kill {kill}: {error}"))
+        } else {
+            Vec::new()
+        };
         for (sequence, id) in &acknowledged {
             let found = stored.get(*sequence as usize - 1);
             assert_eq!(
