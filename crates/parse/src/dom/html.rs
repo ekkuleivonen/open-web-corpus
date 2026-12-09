@@ -75,6 +75,13 @@ impl ElemName for Name {
     }
 }
 
+fn written_length(name: &QualName) -> usize {
+    match &name.prefix {
+        Some(prefix) => prefix.len() + 1 + name.local.len(),
+        None => name.local.len(),
+    }
+}
+
 fn written(name: &QualName) -> String {
     match &name.prefix {
         Some(prefix) => format!("{prefix}:{}", name.local),
@@ -83,12 +90,13 @@ fn written(name: &QualName) -> String {
 }
 
 impl Sink {
-    fn hold(&self, bytes: usize) {
+    fn hold(&self, bytes: usize) -> bool {
         let held = self.held_bytes.get() + bytes;
         self.held_bytes.set(held);
         if held > self.limits.text_bytes {
             self.over.set(true);
         }
+        !self.over.get()
     }
 
     fn create(&self, data: Data, name: Option<QualName>, integration_point: bool) -> usize {
@@ -118,7 +126,7 @@ impl Sink {
     }
 
     fn text_into(&self, parent: usize, text: &str) {
-        self.hold(text.len());
+        self.hold(3 * text.len());
         let mut tree = self.tree.borrow_mut();
         let last = tree.nodes[parent].last_child;
         if let Some(existing) = tree.text_mut(last) {
@@ -132,7 +140,7 @@ impl Sink {
     }
 
     fn text_before(&self, sibling: usize, text: &str) {
-        self.hold(text.len());
+        self.hold(3 * text.len());
         let mut tree = self.tree.borrow_mut();
         let previous = tree.nodes[sibling].previous;
         if let Some(existing) = tree.text_mut(previous) {
@@ -176,16 +184,19 @@ impl TreeSink for Sink {
         attributes: Vec<Attribute>,
         flags: ElementFlags,
     ) -> usize {
-        let attributes: Vec<(String, String)> = attributes
-            .iter()
-            .map(|attribute| (written(&attribute.name), attribute.value.to_string()))
-            .collect();
-        self.hold(
-            attributes
+        let bytes = name.local.len()
+            + name.ns.len()
+            + attributes
                 .iter()
-                .map(|(name, value)| name.len() + value.len())
-                .sum(),
-        );
+                .map(|attribute| written_length(&attribute.name) + attribute.value.len())
+                .sum::<usize>();
+        let attributes: Vec<(String, String)> = match self.hold(bytes) {
+            true => attributes
+                .iter()
+                .map(|attribute| (written(&attribute.name), attribute.value.to_string()))
+                .collect(),
+            false => Vec::new(),
+        };
         let contents = flags
             .template
             .then(|| self.create(Data::DocumentFragment, None, false));
@@ -202,12 +213,15 @@ impl TreeSink for Sink {
     }
 
     fn create_comment(&self, text: StrTendril) -> usize {
-        self.hold(text.len());
-        self.create(Data::Comment(text.to_string()), None, false)
+        let text = match self.hold(text.len()) {
+            true => text.to_string(),
+            false => String::new(),
+        };
+        self.create(Data::Comment(text), None, false)
     }
 
     fn create_pi(&self, target: StrTendril, data: StrTendril) -> usize {
-        self.hold(data.len());
+        self.hold(target.len() + data.len());
         self.create(
             Data::ProcessingInstruction {
                 target: target.to_string(),
@@ -247,6 +261,7 @@ impl TreeSink for Sink {
         _public: StrTendril,
         _system: StrTendril,
     ) {
+        self.hold(name.len());
         let doctype = self.create(Data::Doctype(name.to_string()), None, false);
         self.tree.borrow_mut().append(DOCUMENT, doctype);
         self.placed(doctype);
@@ -293,8 +308,7 @@ impl TreeSink for Sink {
             .or_insert_with(|| existing.iter().map(|(name, _)| name.clone()).collect());
         for attribute in attributes {
             let name = written(&attribute.name);
-            if present.insert(name.clone()) {
-                self.hold(name.len() + attribute.value.len());
+            if present.insert(name.clone()) && self.hold(name.len() + attribute.value.len()) {
                 existing.push((name, attribute.value.to_string()));
             }
         }

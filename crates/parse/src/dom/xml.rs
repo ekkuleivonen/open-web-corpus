@@ -1,6 +1,7 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use xmlparser::{ElementEnd, StrSpan, Token, Tokenizer};
+use xmlparser::{ElementEnd, ExternalId, StrSpan, Token, Tokenizer};
 
 use super::Dom;
 use super::rows::rows;
@@ -14,8 +15,12 @@ pub fn xml(characters: &Characters, limits: &Limits) -> Option<Dom> {
     if characters.replaced {
         return None;
     }
-    let text = characters.text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = match characters.text.contains('\r') {
+        true => Cow::Owned(characters.text.replace("\r\n", "\n").replace('\r', "\n")),
+        false => Cow::Borrowed(characters.text.as_str()),
+    };
     let mut reader = Reader {
+        text: text.as_ref(),
         limits: *limits,
         tree: Tree::new(),
         open: Vec::new(),
@@ -24,9 +29,11 @@ pub fn xml(characters: &Characters, limits: &Limits) -> Option<Dom> {
         declared: Vec::new(),
         held_bytes: 0,
         rooted: false,
-        in_document_type: false,
+        subset_from: None,
+        any_piece: false,
+        joins_to: None,
     };
-    for token in Tokenizer::from(text.as_str()) {
+    for token in Tokenizer::from(text.as_ref()) {
         reader.read(token.ok()?)?;
     }
     if !reader.rooted || !reader.open.is_empty() {
@@ -40,6 +47,8 @@ struct Open<'a> {
     prefix: &'a str,
     local: &'a str,
     declared_before: usize,
+    has_direct_text: bool,
+    direct_text_joins: bool,
 }
 
 struct Start<'a> {
@@ -49,6 +58,7 @@ struct Start<'a> {
 }
 
 struct Reader<'a> {
+    text: &'a str,
     limits: Limits,
     tree: Tree,
     open: Vec<Open<'a>>,
@@ -57,56 +67,121 @@ struct Reader<'a> {
     declared: Vec<&'a str>,
     held_bytes: usize,
     rooted: bool,
-    in_document_type: bool,
+    subset_from: Option<usize>,
+    any_piece: bool,
+    joins_to: Option<usize>,
 }
 
 fn starts_with_a_colon(span: StrSpan) -> bool {
-    span.as_str().trim_start_matches('<').starts_with(':')
+    span.as_str()
+        .trim_start_matches(['<', '/'])
+        .starts_with(':')
+}
+
+fn is_xml_whitespace(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\r')
+}
+
+fn is_a_legal_instruction(target: StrSpan, span: StrSpan) -> bool {
+    let after_target = &span.as_str()[2 + target.as_str().len()..];
+    !target.as_str().contains(':')
+        && !target.as_str().eq_ignore_ascii_case("xml")
+        && (after_target.starts_with("?>") || after_target.starts_with(is_xml_whitespace))
+}
+
+fn is_a_version_number(version: &str) -> bool {
+    version.strip_prefix("1.").is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn is_an_encoding_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn is_a_public_identifier(identifier: &str) -> bool {
+    identifier.chars().all(|character| {
+        character.is_ascii_alphanumeric()
+            || matches!(character, ' ' | '\r' | '\n')
+            || "-'()+,./:=?;!*#@$_%".contains(character)
+    })
+}
+
+fn is_a_legal_external_identifier(identifier: Option<ExternalId>) -> bool {
+    let is_a_system_literal = |literal: StrSpan| literal.as_str().chars().all(is_xml_character);
+    match identifier {
+        None => true,
+        Some(ExternalId::System(system)) => is_a_system_literal(system),
+        Some(ExternalId::Public(public, system)) => {
+            is_a_public_identifier(public.as_str()) && is_a_system_literal(system)
+        }
+    }
+}
+
+fn written_length(prefix: &str, local: &str) -> usize {
+    match prefix {
+        "" => local.len(),
+        _ => prefix.len() + 1 + local.len(),
+    }
 }
 
 impl<'a> Reader<'a> {
     fn read(&mut self, token: Token<'a>) -> Option<()> {
-        if self.in_document_type {
-            return match token {
-                Token::EntityDeclaration { .. } => None,
-                Token::DtdEnd { .. } => {
-                    self.in_document_type = false;
-                    Some(())
-                }
-                _ => Some(()),
+        if let Some(subset_from) = self.subset_from.take() {
+            let Token::DtdEnd { span } = token else {
+                return None;
             };
+            return self.text[subset_from..span.start()]
+                .trim_matches(is_xml_whitespace)
+                .is_empty()
+                .then_some(());
         }
         match token {
-            Token::Declaration { .. } => Some(()),
-            Token::DtdStart { name, .. } => {
-                self.in_document_type = true;
-                self.append(Data::Doctype(name.as_str().to_owned()), name.len())
+            Token::Declaration {
+                version, encoding, ..
+            } => (is_a_version_number(version.as_str())
+                && encoding.is_none_or(|encoding| is_an_encoding_name(encoding.as_str())))
+            .then_some(()),
+            Token::DtdStart {
+                name,
+                external_id,
+                span,
+            } => {
+                self.subset_from = Some(span.end());
+                self.doctype(name, external_id)
             }
-            Token::EmptyDtd { name, .. } => {
-                self.append(Data::Doctype(name.as_str().to_owned()), name.len())
-            }
+            Token::EmptyDtd {
+                name, external_id, ..
+            } => self.doctype(name, external_id),
             Token::EntityDeclaration { .. } | Token::DtdEnd { .. } => None,
             Token::ProcessingInstruction {
-                target, content, ..
+                target,
+                content,
+                span,
             } => {
-                let target = target.as_str();
-                if target.contains(':') || target.eq_ignore_ascii_case("xml") {
+                if !is_a_legal_instruction(target, span) {
                     return None;
                 }
                 let data = content.map_or("", |content| content.as_str());
-                self.append(
-                    Data::ProcessingInstruction {
-                        target: target.to_owned(),
-                        data: data.to_owned(),
-                    },
-                    target.len() + data.len(),
-                )
+                self.other_node(target.len() + data.len())?;
+                self.append(Data::ProcessingInstruction {
+                    target: target.as_str().to_owned(),
+                    data: data.to_owned(),
+                })
             }
             Token::Comment { text, .. } => {
-                self.append(Data::Comment(text.as_str().to_owned()), text.len())
+                self.other_node(text.len())?;
+                self.append(Data::Comment(text.as_str().to_owned()))
             }
             Token::Cdata { text, .. } => {
-                self.append(Data::Cdata(text.as_str().to_owned()), text.len())
+                self.piece(text.len())?;
+                self.append(Data::Cdata(text.as_str().to_owned()))
             }
             Token::Text { text } => self.text(text.as_str()),
             Token::ElementStart {
@@ -133,6 +208,8 @@ impl<'a> Reader<'a> {
                 if starts_with_a_colon(span) {
                     return None;
                 }
+                let length = resolved_length(value.as_str())?;
+                self.hold(written_length(prefix.as_str(), local.as_str()) + length)?;
                 self.start.as_mut()?.attributes.push((
                     prefix.as_str(),
                     local.as_str(),
@@ -140,7 +217,7 @@ impl<'a> Reader<'a> {
                 ));
                 Some(())
             }
-            Token::ElementEnd { end, .. } => match end {
+            Token::ElementEnd { end, span } => match end {
                 ElementEnd::Open => self.element(),
                 ElementEnd::Empty => {
                     self.element()?;
@@ -148,7 +225,10 @@ impl<'a> Reader<'a> {
                 }
                 ElementEnd::Close(prefix, local) => {
                     let top = self.open.last()?;
-                    if top.prefix != prefix.as_str() || top.local != local.as_str() {
+                    if starts_with_a_colon(span)
+                        || top.prefix != prefix.as_str()
+                        || top.local != local.as_str()
+                    {
                         return None;
                     }
                     self.close()
@@ -162,12 +242,34 @@ impl<'a> Reader<'a> {
         (self.held_bytes <= self.limits.text_bytes).then_some(())
     }
 
+    fn other_node(&mut self, bytes: usize) -> Option<()> {
+        self.joins_to = None;
+        if let Some(open) = self.open.last_mut() {
+            open.direct_text_joins = false;
+        }
+        self.hold(bytes)
+    }
+
+    fn piece(&mut self, bytes: usize) -> Option<()> {
+        if bytes == 0 {
+            return Some(());
+        }
+        let parent = self.parent();
+        let page_space = self.any_piece && self.joins_to != Some(parent);
+        let open = self.open.last_mut()?;
+        let direct_space = open.has_direct_text && !open.direct_text_joins;
+        open.has_direct_text = true;
+        open.direct_text_joins = true;
+        self.any_piece = true;
+        self.joins_to = Some(parent);
+        self.hold(3 * bytes + usize::from(page_space) + usize::from(direct_space))
+    }
+
     fn parent(&self) -> usize {
         self.open.last().map_or(DOCUMENT, |open| open.node)
     }
 
-    fn append(&mut self, data: Data, bytes: usize) -> Option<()> {
-        self.hold(bytes)?;
+    fn append(&mut self, data: Data) -> Option<()> {
         let node = self.tree.create(data);
         if node >= self.limits.rows {
             return None;
@@ -177,20 +279,28 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
+    fn doctype(&mut self, name: StrSpan, external_id: Option<ExternalId>) -> Option<()> {
+        if !is_a_legal_external_identifier(external_id) {
+            return None;
+        }
+        self.other_node(name.len())?;
+        self.append(Data::Doctype(name.as_str().to_owned()))
+    }
+
     fn text(&mut self, raw: &str) -> Option<()> {
         if self.open.is_empty() {
-            return raw.trim_matches([' ', '\t', '\n']).is_empty().then_some(());
+            return raw.trim_matches(is_xml_whitespace).is_empty().then_some(());
         }
-        let text = resolved(raw, false)?;
+        self.piece(resolved_length(raw)?)?;
         let parent = self.parent();
         let last = self.tree.nodes[parent].last_child;
-        if self.tree.text_mut(last).is_some() {
-            self.hold(text.len())?;
-            self.tree.text_mut(last)?.push_str(&text);
+        if let Some(existing) = self.tree.text_mut(last) {
+            resolve(raw, false, existing);
             return Some(());
         }
-        let length = text.len();
-        self.append(Data::Text(text), length)
+        let mut text = String::new();
+        resolve(raw, false, &mut text);
+        self.append(Data::Text(text))
     }
 
     fn declare(&mut self, prefix: &'a str, namespace: &str) -> Option<()> {
@@ -236,7 +346,8 @@ impl<'a> Reader<'a> {
             if !written.insert((prefix, local)) {
                 return None;
             }
-            let value = resolved(raw, true)?;
+            let mut value = String::new();
+            resolve(raw, true, &mut value);
             match (prefix, local) {
                 ("xmlns", _) => self.declare(local, &value)?,
                 ("", "xmlns") => self.declare("", &value)?,
@@ -255,6 +366,8 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        let namespace_length = self.namespace(start.prefix)?.map_or(0, str::len);
+        self.other_node(start.local.len() + namespace_length)?;
         let namespace = self.namespace(start.prefix)?.map(str::to_owned);
         let attributes: Vec<(String, String)> = attributes
             .into_iter()
@@ -267,27 +380,20 @@ impl<'a> Reader<'a> {
                 (name, value)
             })
             .collect();
-        let bytes = start.local.len()
-            + namespace.as_ref().map_or(0, String::len)
-            + attributes
-                .iter()
-                .map(|(name, value)| name.len() + value.len())
-                .sum::<usize>();
-        self.append(
-            Data::Element {
-                name: start.local.to_owned(),
-                namespace,
-                attributes,
-                contents: None,
-            },
-            bytes,
-        )?;
+        self.append(Data::Element {
+            name: start.local.to_owned(),
+            namespace,
+            attributes,
+            contents: None,
+        })?;
         self.rooted = true;
         self.open.push(Open {
             node: self.tree.nodes.len() - 1,
             prefix: start.prefix,
             local: start.local,
             declared_before,
+            has_direct_text: false,
+            direct_text_joins: false,
         });
         (self.open.len() <= self.limits.depth).then_some(())
     }
@@ -325,27 +431,43 @@ fn reference(name: &str) -> Option<char> {
     }
 }
 
-fn resolved(raw: &str, attribute: bool) -> Option<String> {
-    let mut text = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(at) = rest.find('&') {
-        literal(&mut text, &rest[..at], attribute);
-        let after = &rest[at + 1..];
-        let end = after.find(';')?;
-        text.push(reference(&after[..end])?);
-        rest = &after[end + 1..];
-    }
-    literal(&mut text, rest, attribute);
-    Some(text)
+fn references(raw: &str) -> impl Iterator<Item = (&str, Option<Option<char>>)> {
+    let mut rest = Some(raw);
+    std::iter::from_fn(move || {
+        let current = rest?;
+        let Some(at) = current.find('&') else {
+            rest = None;
+            return Some((current, None));
+        };
+        let after = &current[at + 1..];
+        let Some(end) = after.find(';') else {
+            rest = None;
+            return Some((&current[..at], Some(None)));
+        };
+        rest = Some(&after[end + 1..]);
+        Some((&current[..at], Some(reference(&after[..end]))))
+    })
 }
 
-fn literal(text: &mut String, piece: &str, attribute: bool) {
-    if attribute {
-        text.extend(piece.chars().map(|character| match character {
-            '\t' | '\n' => ' ',
-            other => other,
-        }));
-    } else {
-        text.push_str(piece);
+fn resolved_length(raw: &str) -> Option<usize> {
+    let mut length = 0;
+    for (literal, referenced) in references(raw) {
+        length +=
+            literal.len() + referenced.map_or(Some(0), |character| Some(character?.len_utf8()))?;
+    }
+    Some(length)
+}
+
+fn resolve(raw: &str, attribute: bool, text: &mut String) {
+    for (literal, referenced) in references(raw) {
+        if attribute {
+            text.extend(literal.chars().map(|character| match character {
+                '\t' | '\n' => ' ',
+                other => other,
+            }));
+        } else {
+            text.push_str(literal);
+        }
+        text.extend(referenced.flatten());
     }
 }

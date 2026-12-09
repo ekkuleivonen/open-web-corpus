@@ -21,4 +21,5 @@ xmlparser = "0.13.6"
 encoding_rs = "0.8.44"
 markup5ever_rcdom = "0.40.1"
 roxmltree = "0.21.2"
+stats_alloc = "0.1.10"
 
