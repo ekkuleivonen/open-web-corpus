@@ -9,6 +9,7 @@ import type { NetworkRecord } from "@/lib/control";
 import { changedLines } from "@/lib/diff";
 import { AdminOnly } from "./admin-only";
 import { DiffView } from "./diff-view";
+import { recordLanguage } from "./record-language";
 import { useNetworkRecord, usePublishRecord } from "./queries";
 
 export function NetworkRecordScreen() {
@@ -69,7 +70,7 @@ function NetworkRecordEditor() {
       {record.text === "" ? (
         <EmptyState>This network has no record yet.</EmptyState>
       ) : (
-        <CodeEditor label="Network record" value={draft} onChange={setDraft} readOnly={!isOwner} />
+        <CodeEditor label="Network record" value={draft} onChange={setDraft} readOnly={!isOwner} extensions={recordLanguage} className="flex-1" />
       )}
       <Dialog open={confirming} onOpenChange={setConfirming}>
         <DialogContent className="sm:max-w-xl">

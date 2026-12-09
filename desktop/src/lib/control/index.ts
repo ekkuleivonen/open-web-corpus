@@ -32,9 +32,10 @@ import type {
 export type * from "./types";
 
 const SAMPLE_DELAY_MS = 250;
+const SAMPLE_QUERY_MS = { least: 4000, most: 9000 };
 
-function sample<T>(value: T): Promise<T> {
-  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), SAMPLE_DELAY_MS));
+function sample<T>(value: T, delay = SAMPLE_DELAY_MS): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), delay));
 }
 
 export const control = {
@@ -46,7 +47,10 @@ export const control = {
     return sample(undefined);
   },
   tables: (): Promise<TableInfo[]> => sample(sampleTables),
-  sql: (_query: string): Promise<QueryResult> => sample(sampleQueryResult),
+  sql: (_query: string): Promise<QueryResult> => {
+    const delay = SAMPLE_QUERY_MS.least + Math.random() * (SAMPLE_QUERY_MS.most - SAMPLE_QUERY_MS.least);
+    return sample({ ...sampleQueryResult, elapsedMs: Math.round(delay) }, delay);
+  },
   crawls: (): Promise<CrawlRequest[]> => sample(sampleCrawls),
   requestCrawl: (crawl: NewCrawl): Promise<CrawlRequest> => {
     const site = crawl.pattern.replace(/^\*\./, "").split("/")[0];

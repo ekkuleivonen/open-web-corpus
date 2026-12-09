@@ -42,6 +42,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
         selectedKey={selected}
         onSelect={(row) => setSelected(String(row.index))}
         onContextMenu={openMenu}
+        animateArrival
       />
     </>
   );

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { EyeOff, FileCog, type LucideIcon, Network, SquareTerminal, UserPlus, Users, Workflow } from "lucide-react";
 import { OwcLogo } from "@/components/brand/owc-logo";
-import { ResizeHandle, useResizableWidth } from "@/components/layout/resizable";
+import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import { useAccessRequests } from "@/features/admin/queries";
 import { useCrawls } from "@/features/crawls/queries";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
@@ -19,7 +19,7 @@ type NavItem = {
 
 export function Sidebar() {
   const isAdmin = useIsAdmin();
-  const { width, resize, reset } = useResizableWidth("sidebar", SIDEBAR_WIDTH);
+  const { size: width, resize, reset } = useResizableSize("sidebar", SIDEBAR_WIDTH);
   const crawling = useCrawls().data?.filter((crawl) => crawl.state === "crawling").length;
   const waiting = useAccessRequests().data?.length;
 
@@ -38,7 +38,7 @@ export function Sidebar() {
 
   return (
     <nav style={{ width }} className="relative flex shrink-0 flex-col border-r bg-sidebar">
-      <ResizeHandle edge="right" width={width} onResize={resize} onReset={reset} label="Resize sidebar" />
+      <ResizeHandle edge="right" size={width} onResize={resize} onReset={reset} label="Resize sidebar" />
       <div data-tauri-drag-region className="flex h-13 shrink-0 items-center px-4 mac:pl-23">
         <OwcLogo data-tauri-drag-region className="h-3 w-auto text-sidebar-foreground" />
       </div>

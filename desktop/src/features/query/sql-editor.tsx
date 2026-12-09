@@ -1,26 +1,64 @@
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { PostgreSQL, sql } from "@codemirror/lang-sql";
+import { bracketMatching, indentOnInput } from "@codemirror/language";
+import { Prec } from "@codemirror/state";
+import { keymap } from "@codemirror/view";
+import { useMemo, useRef } from "react";
+import { CodeEditor } from "@/components/code-editor";
+import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
+import type { TableInfo } from "@/lib/control";
+import { sqlHighlighting } from "./sql-theme";
+
+const EDITOR_HEIGHT = { initial: 176, min: 72, max: 640 };
+
 type SqlEditorProps = {
   value: string;
   onChange: (value: string) => void;
   onRun: () => void;
+  tables: TableInfo[];
 };
 
-export function SqlEditor({ value, onChange, onRun }: SqlEditorProps) {
+export function SqlEditor({ value, onChange, onRun, tables }: SqlEditorProps) {
+  const { size: height, resize, reset } = useResizableSize("sql-editor", EDITOR_HEIGHT);
+  const run = useRef(onRun);
+  run.current = onRun;
+
+  const extensions = useMemo(() => {
+    const schema = Object.fromEntries(tables.map((table) => [table.name, table.columns.map((column) => column.name)]));
+    return [
+      sql({ dialect: PostgreSQL, schema, upperCaseKeywords: true }),
+      sqlHighlighting,
+      indentOnInput(),
+      bracketMatching(),
+      closeBrackets(),
+      autocompletion({ icons: false }),
+      keymap.of([...closeBracketsKeymap, ...completionKeymap]),
+      Prec.highest(
+        keymap.of([
+          {
+            key: "Mod-Enter",
+            run: () => {
+              run.current();
+              return true;
+            },
+          },
+        ]),
+      ),
+    ];
+  }, [tables]);
+
   return (
-    <textarea
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault();
-          onRun();
-        }
-      }}
-      spellCheck={false}
-      autoCorrect="off"
-      autoCapitalize="off"
-      aria-label="SQL query"
-      placeholder="SELECT site, host, pages FROM hosts ORDER BY pages DESC"
-      className="h-40 w-full shrink-0 resize-none border-b bg-transparent px-4 py-3 font-mono text-xs leading-relaxed outline-none placeholder:text-muted-foreground"
-    />
+    <div style={{ height }} className="relative shrink-0 border-b">
+      <CodeEditor
+        label="SQL query"
+        value={value}
+        onChange={onChange}
+        extensions={extensions}
+        placeholder="SELECT site, host, pages FROM hosts ORDER BY pages DESC"
+        autoFocus
+        className="h-full"
+      />
+      <ResizeHandle edge="bottom" size={height} onResize={resize} onReset={reset} label="Resize editor" />
+    </div>
   );
 }

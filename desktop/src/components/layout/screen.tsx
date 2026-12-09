@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "cn";
-import { ResizeHandle, useResizableWidth } from "./resizable";
+import { ResizeHandle, useResizableSize } from "./resizable";
 
 const INSPECTOR_WIDTH = { initial: 288, min: 220, max: 520 };
 
@@ -37,10 +37,10 @@ export function Screen({ title, subtitle, actions, inspector, children }: Screen
 }
 
 export function Inspector({ children }: { children: ReactNode }) {
-  const { width, resize, reset } = useResizableWidth("inspector", INSPECTOR_WIDTH);
+  const { size: width, resize, reset } = useResizableSize("inspector", INSPECTOR_WIDTH);
   return (
     <aside style={{ width }} className="relative flex shrink-0 flex-col border-l bg-background">
-      <ResizeHandle edge="left" width={width} onResize={resize} onReset={reset} label="Resize details" />
+      <ResizeHandle edge="left" size={width} onResize={resize} onReset={reset} label="Resize details" />
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
     </aside>
   );

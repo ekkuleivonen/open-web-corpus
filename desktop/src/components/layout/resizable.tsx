@@ -5,7 +5,7 @@ type Bounds = { initial: number; min: number; max: number };
 
 const clamp = (value: number, { min, max }: Bounds) => Math.min(max, Math.max(min, value));
 
-function readWidth(key: string) {
+function readSize(key: string) {
   try {
     const stored = Number(localStorage.getItem(key));
     return Number.isFinite(stored) && stored > 0 ? stored : null;
@@ -14,53 +14,54 @@ function readWidth(key: string) {
   }
 }
 
-function writeWidth(key: string, width: number) {
+function writeSize(key: string, size: number) {
   try {
-    localStorage.setItem(key, String(width));
+    localStorage.setItem(key, String(size));
   } catch {
     return;
   }
 }
 
-export function useResizableWidth(id: string, bounds: Bounds) {
-  const key = `owc.width.${id}`;
-  const [width, setWidth] = useState(() => clamp(readWidth(key) ?? bounds.initial, bounds));
+export function useResizableSize(id: string, bounds: Bounds) {
+  const key = `owc.size.${id}`;
+  const [size, setSize] = useState(() => clamp(readSize(key) ?? bounds.initial, bounds));
 
   const resize = useCallback(
     (next: number) => {
       const clamped = clamp(next, bounds);
-      setWidth(clamped);
-      writeWidth(key, clamped);
+      setSize(clamped);
+      writeSize(key, clamped);
     },
     [key, bounds],
   );
 
-  return { width, resize, reset: () => resize(bounds.initial) };
+  return { size, resize, reset: () => resize(bounds.initial) };
 }
 
 type ResizeHandleProps = {
-  edge: "left" | "right";
-  width: number;
-  onResize: (width: number) => void;
+  edge: "left" | "right" | "bottom";
+  size: number | (() => number);
+  onResize: (size: number) => void;
   onReset: () => void;
   label: string;
 };
 
-export function ResizeHandle({ edge, width, onResize, onReset, label }: ResizeHandleProps) {
+export function ResizeHandle({ edge, size, onResize, onReset, label }: ResizeHandleProps) {
+  const vertical = edge === "bottom";
   const [dragging, setDragging] = useState(false);
 
-  function start(event: PointerEvent<HTMLDivElement>) {
+  function startDrag(event: PointerEvent<HTMLDivElement>) {
     event.preventDefault();
     const handle = event.currentTarget;
-    const startX = event.clientX;
-    const startWidth = width;
+    const origin = vertical ? event.clientY : event.clientX;
+    const startSize = typeof size === "function" ? size() : size;
     handle.setPointerCapture(event.pointerId);
     setDragging(true);
-    document.documentElement.style.cursor = "col-resize";
+    document.documentElement.style.cursor = vertical ? "row-resize" : "col-resize";
 
     const move = (moveEvent: globalThis.PointerEvent) => {
-      const delta = moveEvent.clientX - startX;
-      onResize(edge === "right" ? startWidth + delta : startWidth - delta);
+      const delta = (vertical ? moveEvent.clientY : moveEvent.clientX) - origin;
+      onResize(edge === "left" ? startSize - delta : startSize + delta);
     };
     const stop = () => {
       setDragging(false);
@@ -77,18 +78,21 @@ export function ResizeHandle({ edge, width, onResize, onReset, label }: ResizeHa
   return (
     <div
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={vertical ? "horizontal" : "vertical"}
       aria-label={label}
-      onPointerDown={start}
+      onPointerDown={startDrag}
       onDoubleClick={onReset}
       className={cn(
-        "group/handle absolute inset-y-0 z-20 w-2 cursor-col-resize",
-        edge === "right" ? "-right-1" : "-left-1",
+        "group/handle absolute z-20 flex",
+        vertical ? "inset-x-0 -bottom-1 h-2 cursor-row-resize items-center" : "inset-y-0 w-2 cursor-col-resize justify-center",
+        edge === "right" && "-right-1",
+        edge === "left" && "-left-1",
       )}
     >
       <div
         className={cn(
-          "mx-auto h-full w-px bg-transparent transition-colors group-hover/handle:bg-ring/60",
+          "bg-transparent transition-colors group-hover/handle:bg-ring/60",
+          vertical ? "h-px w-full" : "h-full w-px",
           dragging && "bg-ring",
         )}
       />
