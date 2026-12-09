@@ -49,7 +49,7 @@ fn usable(label: &[u8]) -> Option<&'static Encoding> {
 fn header_charset(content_type: &str) -> Option<String> {
     let (essence, mut rest) = content_type.trim_matches(HTTP_WHITESPACE).split_once(';')?;
     let (kind, subtype) = essence.split_once('/')?;
-    if kind.is_empty() || subtype.trim_end_matches(HTTP_WHITESPACE).is_empty() {
+    if !is_token(kind) || !is_token(subtype.trim_end_matches(HTTP_WHITESPACE)) {
         return None;
     }
     loop {
@@ -70,11 +70,23 @@ fn header_charset(content_type: &str) -> Option<String> {
         };
         if name.eq_ignore_ascii_case("charset")
             && let Some(value) = value
+            && value.chars().all(may_be_quoted)
         {
             return Some(value);
         }
         rest = after_value.split_once(';')?.1;
     }
+}
+
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+fn may_be_quoted(character: char) -> bool {
+    matches!(character, '\t' | ' '..='~' | '\u{80}'..='\u{FF}')
 }
 
 fn unquoted(quoted: &str) -> String {
@@ -430,8 +442,13 @@ mod tests {
         assert!(latin("text/csv; header=present; charset=windows-1252"));
         assert!(latin("text/csv; charset=windows-1252; charset=utf-8"));
         assert!(latin("text/csv; charset=; charset=windows-1252"));
+        assert!(latin(
+            "text/csv; charset=\"utf-8\u{7F}\"; charset=windows-1252"
+        ));
         assert!(!latin("text/csv; charset =windows-1252"));
         assert!(!latin("charset=windows-1252"));
+        assert!(!latin("text /csv; charset=windows-1252"));
+        assert!(!latin("text/csv/more; charset=windows-1252"));
     }
 
     #[test]
