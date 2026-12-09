@@ -35,7 +35,8 @@ impl TestServer {
             std::process::id(),
             STARTED.fetch_add(1, Ordering::SeqCst)
         ));
-        let mut child = Command::new("python3")
+        let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_owned());
+        let mut child = Command::new(python)
             .args(["-m", "testserver", "--port", "0", "--control-port", "0"])
             .args(["--canary-port", "0", "--log"])
             .arg(&log)
@@ -44,7 +45,7 @@ impl TestServer {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .expect("python3 runs the test server");
+            .expect("Python runs the test server");
         let stdout = child.stdout.take().unwrap();
         let mut line = String::new();
         BufReader::new(stdout).read_line(&mut line).await.unwrap();

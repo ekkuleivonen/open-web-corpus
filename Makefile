@@ -4,7 +4,7 @@ WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-req
 
 .PHONY: run-test-server test lint slow-test fingerprint-test fingerprints $(WORLD_COMMANDS)
 
-export WORLD PEERS PEER ARGS TEST KEEP BUILD
+export PYTHON WORLD PEERS PEER ARGS TEST KEEP BUILD
 
 run-test-server:
 	$(PYTHON) -m testserver
