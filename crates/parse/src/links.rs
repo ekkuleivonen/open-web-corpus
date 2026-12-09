@@ -2,10 +2,10 @@ use std::borrow::Cow;
 
 use url::Url;
 
+use crate::dom::XHTML;
 use crate::normal::normal_form;
 use crate::{Dom, Format, Limits, Node, NodeKind};
 
-const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const SVG: &str = "http://www.w3.org/2000/svg";
 const ATOM: &str = "http://www.w3.org/2005/Atom";
 const SITEMAP: &str = "http://www.sitemaps.org/schemas/sitemap/0.9";
@@ -64,7 +64,7 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
     let mut text_bytes = 0usize;
     let mut index = 0;
     while let Some(node) = dom.nodes.get(index) {
-        if is(node, XHTML, "template") {
+        if node.is_element(XHTML, "template") {
             index = node.subtree_end_index + 1;
             continue;
         }
@@ -125,12 +125,12 @@ pub fn links(dom: &Dom, format: Format, page: &Url, limits: &Limits) -> Option<V
 fn base(dom: &Dom, page: &Url) -> Url {
     let mut index = 0;
     while let Some(node) = dom.nodes.get(index) {
-        if is(node, XHTML, "template") {
+        if node.is_element(XHTML, "template") {
             index = node.subtree_end_index + 1;
             continue;
         }
         index += 1;
-        if !is(node, XHTML, "base") {
+        if !node.is_element(XHTML, "base") {
             continue;
         }
         if let Some(href) = attribute(node, "href") {
@@ -213,25 +213,19 @@ fn written_link<'a>(
             )
         }),
         (_, "loc") if is_sitemap_loc(dom, node, root?) => Some(link(
-            own_text(dom, node),
+            dom.own_text(node.node_index),
             ReadAgainst::Page,
             LinkKind::Other,
             false,
         )),
         (_, "link") if is_rss_link(dom, node, root?) => Some(link(
-            own_text(dom, node),
+            dom.own_text(node.node_index),
             ReadAgainst::Page,
             LinkKind::Other,
             false,
         )),
         _ => None,
     }
-}
-
-fn is(node: &Node, namespace: &str, name: &str) -> bool {
-    node.kind == NodeKind::Element
-        && node.namespace.as_deref() == Some(namespace)
-        && node.name.as_deref() == Some(name)
 }
 
 fn attribute<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
@@ -280,24 +274,6 @@ fn is_rss_link(dom: &Dom, link: &Node, root: &Node) -> bool {
     rss_root
         && holder.namespace.as_deref() == namespace
         && matches!(holder.name.as_deref(), Some("channel" | "item"))
-}
-
-fn own_text<'a>(dom: &'a Dom, node: &Node) -> Cow<'a, str> {
-    let mut text = Cow::Borrowed("");
-    let mut child = node.node_index + 1;
-    while child <= node.subtree_end_index {
-        let piece = &dom.nodes[child];
-        if piece.kind.is_piece_of_text() {
-            let value = piece.value.as_deref().unwrap_or_default();
-            if text.is_empty() {
-                text = Cow::Borrowed(value);
-            } else {
-                text.to_mut().push_str(value);
-            }
-        }
-        child = piece.subtree_end_index + 1;
-    }
-    text
 }
 
 struct Collapsed {

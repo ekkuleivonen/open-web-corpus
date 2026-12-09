@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 mod html;
 mod rows;
 mod tree;
@@ -8,6 +10,8 @@ mod tests;
 
 pub use html::html;
 pub use xml::xml;
+
+pub(crate) const XHTML: &str = "http://www.w3.org/1999/xhtml";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -64,6 +68,14 @@ pub struct Node {
     pub text_end: usize,
 }
 
+impl Node {
+    pub(crate) fn is_element(&self, namespace: &str, name: &str) -> bool {
+        self.kind == NodeKind::Element
+            && self.namespace.as_deref() == Some(namespace)
+            && self.name.as_deref() == Some(name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dom {
     pub text: String,
@@ -79,5 +91,23 @@ impl Dom {
 
     pub(crate) fn byte_range(&self, node_index: usize) -> (usize, usize) {
         self.byte_ranges[node_index]
+    }
+
+    pub(crate) fn own_text(&self, node_index: usize) -> Cow<'_, str> {
+        let last = self.nodes[node_index].subtree_end_index;
+        let mut pieces = Vec::new();
+        let mut child = node_index + 1;
+        while child <= last {
+            let node = &self.nodes[child];
+            if node.kind.is_piece_of_text() {
+                pieces.push(node.value.as_deref().unwrap_or_default());
+            }
+            child = node.subtree_end_index + 1;
+        }
+        match pieces.as_slice() {
+            [] => Cow::Borrowed(""),
+            [only] => Cow::Borrowed(only),
+            _ => Cow::Owned(pieces.concat()),
+        }
     }
 }
