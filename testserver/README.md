@@ -42,7 +42,7 @@ In this file a megabyte is 1,048,576 bytes.
 | `big.test`, `docs.big.test`, `shop.big.test`, `blog.big.test` | One site of 100,000 pages, generated from the seed |
 | `small.co.uk`, `news.small.co.uk` | A site of 120 pages under a two-part suffix, for quick tests |
 | `trap.test` | A calendar that never ends |
-| `formats.test` | One small file per format, and two mislabelled ones |
+| `formats.test` | One small file per format, and three mislabelled ones |
 | `status.test` | Status codes, redirects, and links and redirects to private addresses |
 | `slow.test` | Slow and failing responses |
 | `size.test` | Large bodies and compression |
@@ -103,8 +103,9 @@ A limit on pages is not part of this list. Which pages a capped crawl captures d
 | `/paper.pdf` | `application/pdf`. A format we do not keep |
 | `/mislabelled/binary-as-html` | A PNG image, sent as `text/html` |
 | `/mislabelled/text-as-binary` | Plain text, sent as `application/octet-stream` |
+| `/mislabelled/csv-as-text.csv` | The CSV file, sent as `text/plain; charset=utf-8` from an address that ends in `.csv` |
 
-Generated hosts send the right headers. Apart from the last two rows, wrong headers come from the real responses under `replay.test`.
+Generated hosts send the right headers. Apart from the last three rows, wrong headers come from the real responses under `replay.test`.
 
 ### `status.test`
 

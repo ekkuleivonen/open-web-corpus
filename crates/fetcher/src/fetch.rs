@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
+use owc_parse::{format, media_type_essence};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::redirect;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
@@ -17,7 +18,7 @@ use crate::capture::{Capture, CaptureError};
 use crate::lookup::{Lookup, SystemLookup};
 use crate::rate::{Outcome, Pace, Sites, retry_after};
 use crate::site::site;
-use crate::text::{format, is_text, media_type_essence};
+use crate::text::is_text;
 
 pub const USER_AGENT: &str = concat!(
     "OWCBot/",
@@ -177,7 +178,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             return capture.failed(CaptureError::NotText);
         }
         let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
-        capture.format = Some(format(&document, content_type.as_deref()));
+        capture.format = Some(format(&document, content_type.as_deref(), &capture.url));
         capture.document = Some(Bytes::from(document));
         if status.is_client_error() || status.is_server_error() {
             return capture.failed(CaptureError::HttpError);

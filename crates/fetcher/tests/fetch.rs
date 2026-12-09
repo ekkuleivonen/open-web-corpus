@@ -21,6 +21,7 @@ async fn each_format_is_kept_and_read_as_decision_29_says() {
             Format::Unparsed,
             "application/octet-stream",
         ),
+        ("/mislabelled/csv-as-text.csv", Format::Csv, "text/plain"),
     ] {
         let capture = server.fetch("formats.test", path).await;
         assert!(capture.is_complete(), "{path}: {capture:?}");

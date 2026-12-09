@@ -1,0 +1,25 @@
+[package]
+name = "owc-parse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+encoding_rs = "0.8.44"
+html5ever = "0.40.1"
+url = "2.5.9"
+xmlparser = "0.13.6"
+
+[dev-dependencies]
+encoding_rs = "0.8.44"
+markup5ever_rcdom = "0.40.1"
+roxmltree = "0.21.2"
+serde_json = "1.0.157"
+stats_alloc = "0.1.10"
+
