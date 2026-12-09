@@ -3429,11 +3429,13 @@ name = "owc"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "minicbor",
  "owc-control",
  "owc-crawl",
  "owc-fetcher",
  "owc-net",
  "owc-parse",
+ "owc-query",
  "owc-store",
  "reqwest",
  "serde_json",

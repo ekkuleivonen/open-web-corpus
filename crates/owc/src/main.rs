@@ -9,8 +9,9 @@ use std::time::Duration;
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
 use owc::format::{
-    check_legacy_layout, crawl_summary, list_networks, log_line, network_dir, parse_crawl_request,
-    resolve_data_dir, resolve_network, selected_network, set_selected_network, start_command_hint,
+    answer_table, check_legacy_layout, crawl_summary, list_networks, log_line, network_dir,
+    parse_crawl_request, resolve_data_dir, resolve_network, selected_network, set_selected_network,
+    start_command_hint,
 };
 use owc_control::{Client, ClientError, CrawlArgs, PeerReach, StatusInfo, prepare_run_dir};
 use owc_fetcher::Fetcher;
@@ -573,7 +574,28 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             })?;
             Ok(Some(format_status(&network, &status)))
         }
-        Command::Sql { .. } => not_built("owc sql"),
+        Command::Sql { query, file } => {
+            let sql = match (query, file) {
+                (Some(query), _) => query,
+                (None, Some(path)) => fs::read_to_string(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
+                (None, None) => unreachable!("clap requires a query or --file"),
+            };
+            let network = resolve_network(&data, network_flag.as_deref())?;
+            let peer_dir = network_dir(&data, &network);
+            let started = Instant::now();
+            let answer = Client::connect(&peer_dir)
+                .await
+                .map_err(|error| {
+                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                })?
+                .sql(sql)
+                .await
+                .map_err(|error| {
+                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                })?;
+            Ok(Some(answer_table(&answer, started.elapsed())))
+        }
         Command::Crawl {
             pattern,
             from,

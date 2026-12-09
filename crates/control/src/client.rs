@@ -6,9 +6,9 @@ use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
-    CaptureEvent, ControlError, CrawlArgs, CrawlReport, PROTOCOL_VERSION, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response,
-    StatusInfo,
+    CaptureEvent, ControlError, CrawlArgs, CrawlReport, PROTOCOL_VERSION, QueryAnswer,
+    RESPONSE_ANSWER, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS,
+    RESPONSE_STOPPED, Request, Response, StatusInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -106,6 +106,20 @@ impl Client {
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for stop"
+            ))),
+        }
+    }
+
+    pub async fn sql(mut self, sql: String) -> Result<QueryAnswer, ClientError> {
+        write_frame(&mut self.stream, &Request::sql(sql)).await?;
+        let response = self.read_response().await?;
+        match response.kind {
+            RESPONSE_ANSWER => response
+                .answer
+                .ok_or_else(|| ClientError::Protocol("missing answer payload".to_owned())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for sql"
             ))),
         }
     }

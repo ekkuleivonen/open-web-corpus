@@ -23,9 +23,7 @@ fn hex(bytes: &[u8]) -> String {
 pub const CAPTURES: &[Column<Capture>] = &[
     Column::Text("capture_id", |c| Some(hex(&c.stored.capture_id))),
     Column::Text("url", |c| Some(c.stored.record.url.clone())),
-    Column::Text("host", |c| {
-        c.url.as_ref()?.host_str().map(str::to_owned)
-    }),
+    Column::Text("host", |c| c.url.as_ref()?.host_str().map(str::to_owned)),
     Column::Text("site", |c| Some(c.part.site.clone())),
     Column::Text("path", |c| Some(c.url.as_ref()?.path().to_owned())),
     Column::Text("query", |c| c.url.as_ref()?.query().map(str::to_owned)),
@@ -39,9 +37,7 @@ pub const CAPTURES: &[Column<Capture>] = &[
     }),
     Column::Boolean("is_complete", |c| Some(c.stored.record.error.is_none())),
     Column::Text("error", |c| c.stored.record.error.clone()),
-    Column::Boolean("has_body", |c| {
-        Some(c.stored.record.fingerprint.is_some())
-    }),
+    Column::Boolean("has_body", |c| Some(c.stored.record.fingerprint.is_some())),
     Column::Text("media_type", |c| c.stored.record.media_type.clone()),
     Column::Text("format", |c| c.stored.record.format.clone()),
     Column::Integer("byte_length", |c| {

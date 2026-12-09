@@ -188,5 +188,8 @@ async fn only_questions_are_answered() {
             "{statement} was not refused"
         );
     }
-    assert_eq!(fs::read_to_string(dir.path().join("outside.csv")).unwrap(), "secret\n");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("outside.csv")).unwrap(),
+        "secret\n"
+    );
 }

@@ -45,9 +45,7 @@ impl<Row> Column<Row> {
         match self {
             Column::Text(_, value) => Arc::new(rows.iter().map(value).collect::<StringArray>()),
             Column::Integer(_, value) => Arc::new(rows.iter().map(value).collect::<Int64Array>()),
-            Column::Boolean(_, value) => {
-                Arc::new(rows.iter().map(value).collect::<BooleanArray>())
-            }
+            Column::Boolean(_, value) => Arc::new(rows.iter().map(value).collect::<BooleanArray>()),
             Column::Timestamp(_, value) => Arc::new(
                 rows.iter()
                     .map(value)
