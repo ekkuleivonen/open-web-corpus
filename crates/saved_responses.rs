@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use owc_parse::Format;
 use serde_json::Value;
+use url::Url;
 
 pub struct Saved {
     pub id: String,
@@ -18,6 +20,14 @@ pub struct Saved {
 impl Saved {
     pub fn is_text(&self) -> bool {
         !self.tags.iter().any(|tag| tag == "not-text")
+    }
+
+    pub fn format(&self) -> Format {
+        owc_parse::format(
+            &self.body,
+            self.declared.as_deref(),
+            &Url::parse(&self.url).unwrap(),
+        )
     }
 }
 

@@ -1,5 +1,5 @@
 use super::tree::{DOCUMENT, Data, Tree};
-use super::{Dom, Kind, Node};
+use super::{Dom, Node, NodeKind};
 use crate::Limits;
 
 struct Budget {
@@ -103,8 +103,8 @@ fn held(data: &Data) -> usize {
 
 fn row(data: &Data, parent_index: Option<usize>, sibling_index: usize, depth: usize) -> Node {
     let (kind, name, namespace, value, attributes) = match data {
-        Data::Document => (Kind::Document, None, None, None, None),
-        Data::Doctype(name) => (Kind::Doctype, Some(name.clone()), None, None, None),
+        Data::Document => (NodeKind::Document, None, None, None, None),
+        Data::Doctype(name) => (NodeKind::Doctype, Some(name.clone()), None, None, None),
         Data::Element {
             name,
             namespace,
@@ -114,24 +114,24 @@ fn row(data: &Data, parent_index: Option<usize>, sibling_index: usize, depth: us
             let mut attributes = attributes.clone();
             attributes.sort();
             (
-                Kind::Element,
+                NodeKind::Element,
                 Some(name.clone()),
                 namespace.clone(),
                 None,
                 Some(attributes),
             )
         }
-        Data::Text(value) => (Kind::Text, None, None, Some(value.clone()), None),
-        Data::Cdata(value) => (Kind::Cdata, None, None, Some(value.clone()), None),
-        Data::Comment(value) => (Kind::Comment, None, None, Some(value.clone()), None),
+        Data::Text(value) => (NodeKind::Text, None, None, Some(value.clone()), None),
+        Data::Cdata(value) => (NodeKind::Cdata, None, None, Some(value.clone()), None),
+        Data::Comment(value) => (NodeKind::Comment, None, None, Some(value.clone()), None),
         Data::ProcessingInstruction { target, data } => (
-            Kind::ProcessingInstruction,
+            NodeKind::ProcessingInstruction,
             Some(target.clone()),
             None,
             Some(data.clone()),
             None,
         ),
-        Data::DocumentFragment => (Kind::DocumentFragment, None, None, None, None),
+        Data::DocumentFragment => (NodeKind::DocumentFragment, None, None, None, None),
     };
     Node {
         node_index: 0,

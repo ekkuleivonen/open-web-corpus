@@ -523,8 +523,8 @@ fn two_pieces_of_text_never_sit_side_by_side() {
         let dom = html_dom(page);
         for pair in dom.nodes.windows(2) {
             assert!(
-                !(pair[0].kind == super::Kind::Text
-                    && pair[1].kind == super::Kind::Text
+                !(pair[0].kind == super::NodeKind::Text
+                    && pair[1].kind == super::NodeKind::Text
                     && pair[0].parent_index == pair[1].parent_index),
                 "{page}: {:?}",
                 lines(&dom)

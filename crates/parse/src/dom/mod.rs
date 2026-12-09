@@ -10,7 +10,7 @@ pub use html::html;
 pub use xml::xml;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub enum NodeKind {
     Document,
     Doctype,
     Element,
@@ -21,29 +21,29 @@ pub enum Kind {
     DocumentFragment,
 }
 
-impl Kind {
+impl NodeKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Kind::Document => "document",
-            Kind::Doctype => "doctype",
-            Kind::Element => "element",
-            Kind::Text => "text",
-            Kind::Cdata => "cdata",
-            Kind::Comment => "comment",
-            Kind::ProcessingInstruction => "processing_instruction",
-            Kind::DocumentFragment => "document_fragment",
+            NodeKind::Document => "document",
+            NodeKind::Doctype => "doctype",
+            NodeKind::Element => "element",
+            NodeKind::Text => "text",
+            NodeKind::Cdata => "cdata",
+            NodeKind::Comment => "comment",
+            NodeKind::ProcessingInstruction => "processing_instruction",
+            NodeKind::DocumentFragment => "document_fragment",
         }
     }
 
     pub fn has_children(self) -> bool {
         matches!(
             self,
-            Kind::Document | Kind::Element | Kind::DocumentFragment
+            NodeKind::Document | NodeKind::Element | NodeKind::DocumentFragment
         )
     }
 
     pub fn is_piece_of_text(self) -> bool {
-        matches!(self, Kind::Text | Kind::Cdata)
+        matches!(self, NodeKind::Text | NodeKind::Cdata)
     }
 }
 
@@ -54,7 +54,7 @@ pub struct Node {
     pub subtree_end_index: usize,
     pub sibling_index: usize,
     pub depth: usize,
-    pub kind: Kind,
+    pub kind: NodeKind,
     pub name: Option<String>,
     pub namespace: Option<String>,
     pub value: Option<String>,

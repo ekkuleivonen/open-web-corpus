@@ -5,9 +5,8 @@ mod saved_responses;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use owc_parse::{CsvRow, Format, Limits, characters, csv_rows, format, tsv_rows};
+use owc_parse::{CsvRow, Format, Limits, characters, csv_rows, tsv_rows};
 use saved_responses::{Saved, saved_responses};
-use url::Url;
 
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
@@ -34,10 +33,7 @@ fn read_as_csv() -> Vec<&'static Saved> {
     saved_responses()
         .iter()
         .filter(|saved| saved.is_text())
-        .filter(|saved| {
-            let address = Url::parse(&saved.url).unwrap();
-            format(&saved.body, saved.declared.as_deref(), &address) == Format::Csv
-        })
+        .filter(|saved| saved.format() == Format::Csv)
         .collect()
 }
 

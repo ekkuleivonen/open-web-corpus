@@ -3,19 +3,10 @@
 mod saved_responses;
 
 use encoding_rs::Encoding;
-use owc_parse::{Format, characters, format};
+use owc_parse::{Format, characters};
 use saved_responses::{Saved, saved_responses};
-use url::Url;
 
 const CSV_SENT_AS_PLAIN_TEXT_FROM_A_CSV_ADDRESS: [&str; 2] = ["r101", "r102"];
-
-fn format_of(saved: &Saved) -> Format {
-    format(
-        &saved.body,
-        saved.declared.as_deref(),
-        &Url::parse(&saved.url).unwrap(),
-    )
-}
 
 fn declared_is(saved: &Saved, types: &[&str]) -> bool {
     saved
@@ -58,7 +49,7 @@ fn every_saved_text_response_gets_the_format_decision_29_gives_it() {
     let wrong: Vec<String> = text
         .iter()
         .filter_map(|response| {
-            let got = format_of(response);
+            let got = response.format();
             let expected = expected_by_decision_29(response);
             (got != expected)
                 .then(|| format!("{}: got {got:?}, expected {expected:?}", response.id))
@@ -83,7 +74,7 @@ fn every_saved_text_response_comes_out_in_the_characters_its_bytes_are_in() {
             let (expected, _) = Encoding::for_label(charset.as_bytes())
                 .unwrap()
                 .decode_without_bom_handling(bytes);
-            let format = format_of(response);
+            let format = response.format();
             let got = characters(&response.body, format, response.content_type.as_deref());
             (got.text != expected).then_some(response.id.as_str())
         })

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
-use owc_parse::{Characters, Dom, Format, Kind, Limits, characters, dom, format};
+use owc_parse::{Characters, Dom, Format, Limits, NodeKind, characters, dom};
 use saved_responses::saved_responses;
 
 const NO_LIMITS: Limits = Limits {
@@ -31,7 +31,7 @@ fn pages() -> &'static [Page] {
             .iter()
             .filter(|saved| saved.is_text())
             .filter_map(|saved| {
-                let format = format(&saved.body, saved.declared.as_deref());
+                let format = saved.format();
                 let characters = characters(&saved.body, format, saved.content_type.as_deref());
                 let dom = match format {
                     Format::Html => dom::html(&characters, &NO_LIMITS),
@@ -221,8 +221,8 @@ fn kept_from_rows_as_roxmltree_sees_them(dom: &Dom) -> Vec<Kept> {
     let mut last_text_parent = None;
     for node in &dom.nodes {
         match node.kind {
-            Kind::Doctype => continue,
-            Kind::Text | Kind::Cdata => {
+            NodeKind::Doctype => continue,
+            NodeKind::Text | NodeKind::Cdata => {
                 let value = node.value.as_deref().unwrap_or_default();
                 if last_text_parent == node.parent_index
                     && let Some(Kept {
@@ -384,12 +384,13 @@ fn every_saved_xml_page_rebuilds_to_the_tree_roxmltree_makes() {
 
 fn is_piece(dom: &Dom, index: usize) -> bool {
     let node = &dom.nodes[index];
-    matches!(node.kind, Kind::Text | Kind::Cdata) && !node.value.as_deref().unwrap_or("").is_empty()
+    matches!(node.kind, NodeKind::Text | NodeKind::Cdata)
+        && !node.value.as_deref().unwrap_or("").is_empty()
 }
 
 fn is_empty_piece(dom: &Dom, index: usize) -> bool {
     let node = &dom.nodes[index];
-    matches!(node.kind, Kind::Text | Kind::Cdata) && node.value.as_deref() == Some("")
+    matches!(node.kind, NodeKind::Text | NodeKind::Cdata) && node.value.as_deref() == Some("")
 }
 
 fn glued(dom: &Dom, before: usize, after: usize) -> bool {

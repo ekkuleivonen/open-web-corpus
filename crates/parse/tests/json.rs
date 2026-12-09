@@ -4,9 +4,7 @@ mod saved_responses;
 
 use std::time::{Duration, Instant};
 
-use owc_parse::{
-    Format, JsonKind, JsonOutcome, JsonRow, Limits, characters, format, is_json, json_rows,
-};
+use owc_parse::{Format, JsonKind, JsonOutcome, JsonRow, Limits, characters, is_json, json_rows};
 use saved_responses::{Saved, saved_responses};
 use serde_json::Value;
 
@@ -20,7 +18,7 @@ fn saved_json() -> Vec<(&'static Saved, String)> {
     saved_responses()
         .iter()
         .filter(|saved| saved.is_text())
-        .filter(|saved| format(&saved.body, saved.declared.as_deref()) == Format::Json)
+        .filter(|saved| saved.format() == Format::Json)
         .map(|saved| {
             let text = characters(&saved.body, Format::Json, saved.content_type.as_deref()).text;
             (saved, text)
