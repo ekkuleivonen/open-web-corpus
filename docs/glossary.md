@@ -398,6 +398,13 @@ What the reliable peers hold for everyone: the network record, the member list, 
 - **It is not** the corpus, and it is not copied to every peer. An ordinary peer fetches what it needs from it.
 - **Use instead of:** metadata, control plane, ledger, global state.
 
+## Simultaneous dial
+
+A way for two peers that are neither open to connect directly: an open peer holding an open line to one of them tells each the other's outside network address, and both call at once so each router lets the other side in.
+
+- **It is not** a relay: no data passes through the open peer. It is not a call-back either, which works when one side is open.
+- **Use instead of:** hole punching, NAT traversal, DCUtR, call at the same moment.
+
 ## Site
 
 A registered domain, such as `example.com`, with every host under it. Crawl requests, crawls, rate limits and storage are organised by site.

@@ -12,6 +12,7 @@ pub const COMMAND_SEND_MESSAGE: u32 = 5;
 pub const COMMAND_SEND_DIRECT: u32 = 6;
 pub const COMMAND_CALLBACK: u32 = 7;
 pub const COMMAND_TAKE_MESSAGES: u32 = 8;
+pub const COMMAND_PUNCH: u32 = 9;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -69,6 +70,8 @@ pub struct ControlError {
     pub code: u32,
     #[n(1)]
     pub message: String,
+    #[n(2)]
+    pub kind: Option<String>,
 }
 
 impl ControlError {
@@ -76,6 +79,19 @@ impl ControlError {
         ControlError {
             code: code.as_u32(),
             message: message.into(),
+            kind: None,
+        }
+    }
+
+    pub fn with_kind(
+        code: ErrorCode,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+    ) -> ControlError {
+        ControlError {
+            code: code.as_u32(),
+            message: message.into(),
+            kind: Some(kind.into()),
         }
     }
 
@@ -326,6 +342,16 @@ impl Request {
         }
     }
 
+    pub fn punch(args: LineQueryArgs) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_PUNCH,
+            crawl: None,
+            line_query: Some(args),
+            message: None,
+        }
+    }
+
     pub fn take_messages() -> Request {
         Request {
             version: PROTOCOL_VERSION,
@@ -467,6 +493,24 @@ impl Response {
             capture: None,
             crawl_done: None,
             error: Some(ControlError::new(code, message)),
+            lines: None,
+            messages: None,
+            reach: None,
+        }
+    }
+
+    pub fn error_with_kind(
+        code: ErrorCode,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_ERROR,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: Some(ControlError::with_kind(code, kind, message)),
             lines: None,
             messages: None,
             reach: None,

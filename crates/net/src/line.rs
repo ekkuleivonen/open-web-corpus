@@ -30,6 +30,8 @@ pub(crate) const REQ_REQUEST_CALLBACK: u32 = 5;
 pub(crate) const REQ_CALLBACK_NOTICE: u32 = 6;
 pub(crate) const REQ_DIRECT_MESSAGE: u32 = 7;
 pub(crate) const REQ_UNREGISTER_LINE: u32 = 8;
+pub(crate) const REQ_REQUEST_PUNCH: u32 = 9;
+pub(crate) const REQ_PUNCH_NOTICE: u32 = 10;
 pub(crate) const REQ_LINE_CLOSED: u32 = 11;
 
 pub(crate) const RESP_REGISTERED: u32 = 1;
@@ -38,6 +40,7 @@ pub(crate) const RESP_DELIVERED: u32 = 3;
 pub(crate) const RESP_ACCEPTED: u32 = 4;
 pub(crate) const RESP_FORWARDED: u32 = 5;
 pub(crate) const RESP_ERROR: u32 = 6;
+pub(crate) const RESP_PUNCH_READY: u32 = 7;
 
 pub(crate) const ERR_NOT_OPEN: u32 = 1;
 pub(crate) const ERR_NOT_HELD: u32 = 2;
@@ -47,6 +50,7 @@ pub(crate) const ERR_OVERLOADED: u32 = 5;
 pub(crate) const ERR_UNAUTHORIZED: u32 = 6;
 pub(crate) const ERR_TIMED_OUT: u32 = 7;
 pub(crate) const ERR_DELIVERY_FAILED: u32 = 8;
+pub(crate) const ERR_CANNOT_PUNCH: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
@@ -199,6 +203,30 @@ impl WireRequest {
             reach: None,
         }
     }
+
+    pub(crate) fn request_punch(target: [u8; 32]) -> WireRequest {
+        WireRequest {
+            version: LINE_VERSION,
+            kind: REQ_REQUEST_PUNCH,
+            peer: Some(target),
+            payload: None,
+            addrs: None,
+            holders: None,
+            reach: None,
+        }
+    }
+
+    pub(crate) fn punch_notice(from: [u8; 32], addr: String) -> WireRequest {
+        WireRequest {
+            version: LINE_VERSION,
+            kind: REQ_PUNCH_NOTICE,
+            peer: Some(from),
+            payload: None,
+            addrs: Some(vec![addr]),
+            holders: None,
+            reach: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -274,6 +302,18 @@ impl WireResponse {
             version: LINE_VERSION,
             kind: RESP_FORWARDED,
             addrs: None,
+            holders: None,
+            error_code: None,
+            error_message: None,
+            reach: None,
+        }
+    }
+
+    pub(crate) fn punch_ready(addr: String) -> WireResponse {
+        WireResponse {
+            version: LINE_VERSION,
+            kind: RESP_PUNCH_READY,
+            addrs: Some(vec![addr]),
             holders: None,
             error_code: None,
             error_message: None,

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,14 +26,14 @@ use crate::identity::{
 };
 use crate::igd::{IgdApplied, IgdSlot};
 use crate::line::{
-    ERR_DELIVERY_FAILED, ERR_INVALID, ERR_NOT_HELD, ERR_NOT_OPEN, ERR_OVERLOADED, ERR_TIMED_OUT,
-    ERR_TOO_LARGE, ERR_UNAUTHORIZED, LINE_PROTOCOL, LINE_VERSION, LineCodec, LineHolder,
-    LineLookup, MAX_CALLBACK_ADDRS, MAX_CALLBACK_INPUT_ADDRS, MAX_SMALL_MESSAGE_BYTES,
+    ERR_CANNOT_PUNCH, ERR_DELIVERY_FAILED, ERR_INVALID, ERR_NOT_HELD, ERR_NOT_OPEN, ERR_OVERLOADED,
+    ERR_TIMED_OUT, ERR_TOO_LARGE, ERR_UNAUTHORIZED, LINE_PROTOCOL, LINE_VERSION, LineCodec,
+    LineHolder, LineLookup, MAX_CALLBACK_ADDRS, MAX_CALLBACK_INPUT_ADDRS, MAX_SMALL_MESSAGE_BYTES,
     REQ_CALLBACK_NOTICE, REQ_DELIVER, REQ_DIRECT_MESSAGE, REQ_FIND_LINES, REQ_INCOMING_MESSAGE,
-    REQ_LINE_CLOSED, REQ_REGISTER_LINE, REQ_REQUEST_CALLBACK, REQ_UNREGISTER_LINE, RESP_ACCEPTED,
-    RESP_DELIVERED, RESP_ERROR, RESP_FORWARDED, RESP_LINES, RESP_REGISTERED, RateWindow,
-    SmallMessage, WireRequest, WireResponse, parse_direct_quic_addr, parse_direct_quic_addr_raw,
-    validate_holders,
+    REQ_LINE_CLOSED, REQ_PUNCH_NOTICE, REQ_REGISTER_LINE, REQ_REQUEST_CALLBACK, REQ_REQUEST_PUNCH,
+    REQ_UNREGISTER_LINE, RESP_ACCEPTED, RESP_DELIVERED, RESP_ERROR, RESP_FORWARDED, RESP_LINES,
+    RESP_PUNCH_READY, RESP_REGISTERED, RateWindow, SmallMessage, WireRequest, WireResponse,
+    parse_direct_quic_addr, parse_direct_quic_addr_raw, validate_holders,
 };
 use crate::policy::{DialPolicy, GatedTransport, PublicOnly, multiaddr_ip};
 use crate::probe::{
@@ -69,6 +70,7 @@ const LINE_FALLBACK_DELAY: Duration = Duration::from_secs(5);
 const DEFAULT_FORWARD_TIMEOUT: Duration = Duration::from_secs(4);
 const LINE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CALLBACK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_PUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 const SWEEP_INTERVAL: Duration = Duration::from_millis(250);
 const DEFAULT_MAX_INBOX_MESSAGES: usize = 64;
 const DEFAULT_MAX_INBOX_PER_SENDER: usize = 8;
@@ -80,6 +82,10 @@ const CALLBACK_WINDOW: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_CALLBACKS_PER_CALLER: usize = 8;
 const MAX_GLOBAL_CALLBACKS: usize = 64;
 const MAX_TARGET_CALLBACK_DIALS: usize = 8;
+const PUNCH_WINDOW: Duration = Duration::from_secs(10);
+const DEFAULT_MAX_PUNCHES_PER_CALLER: usize = 8;
+const MAX_GLOBAL_PUNCHES: usize = 64;
+const DEFAULT_MAX_TARGET_PUNCH_DIALS: usize = 8;
 const PROBE_RATE_WINDOW: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_PROBES_PER_CALLER: usize = 12;
 const MAX_GLOBAL_PROBES: usize = 64;
@@ -91,6 +97,51 @@ const DEFAULT_NON_OPEN_COOLDOWN: Duration = Duration::from_secs(30);
 const WAN_CHANGE_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_LINE_STREAMS: usize = 16;
 const LISTEN_READY_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectError {
+    NotHeld(String),
+    HolderUnavailable(String),
+    Overloaded(String),
+    CannotPunch(String),
+    DirectFailed(String),
+    Invalid(String),
+    Unauthorized(String),
+}
+
+impl ConnectError {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ConnectError::NotHeld(_) => "not_held",
+            ConnectError::HolderUnavailable(_) => "holder_unavailable",
+            ConnectError::Overloaded(_) => "overloaded",
+            ConnectError::CannotPunch(_) => "cannot_punch",
+            ConnectError::DirectFailed(_) => "direct_failed",
+            ConnectError::Invalid(_) => "invalid",
+            ConnectError::Unauthorized(_) => "unauthorized",
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            ConnectError::NotHeld(message)
+            | ConnectError::HolderUnavailable(message)
+            | ConnectError::Overloaded(message)
+            | ConnectError::CannotPunch(message)
+            | ConnectError::DirectFailed(message)
+            | ConnectError::Invalid(message)
+            | ConnectError::Unauthorized(message) => message,
+        }
+    }
+}
+
+impl fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.kind(), self.message())
+    }
+}
+
+impl std::error::Error for ConnectError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortMapState {
@@ -156,6 +207,9 @@ pub struct NetConfig {
     pub(crate) max_inbox_messages: usize,
     pub(crate) max_inbox_per_sender: usize,
     pub(crate) max_callbacks_per_caller: usize,
+    pub(crate) max_punches_per_caller: usize,
+    pub(crate) max_target_punch_dials: usize,
+    pub(crate) punch_timeout: Duration,
     pub(crate) max_probes_per_caller: usize,
     pub(crate) dial_cooldown: Duration,
     pub(crate) non_open_cooldown: Duration,
@@ -198,6 +252,9 @@ impl NetConfig {
             max_inbox_messages: DEFAULT_MAX_INBOX_MESSAGES,
             max_inbox_per_sender: DEFAULT_MAX_INBOX_PER_SENDER,
             max_callbacks_per_caller: DEFAULT_MAX_CALLBACKS_PER_CALLER,
+            max_punches_per_caller: DEFAULT_MAX_PUNCHES_PER_CALLER,
+            max_target_punch_dials: DEFAULT_MAX_TARGET_PUNCH_DIALS,
+            punch_timeout: DEFAULT_PUNCH_TIMEOUT,
             max_probes_per_caller: DEFAULT_MAX_PROBES_PER_CALLER,
             dial_cooldown: DEFAULT_DIAL_COOLDOWN,
             non_open_cooldown: DEFAULT_NON_OPEN_COOLDOWN,
@@ -363,6 +420,11 @@ enum Command {
         target: [u8; 32],
         reply: oneshot::Sender<Result<(), String>>,
     },
+    RequestPunch {
+        via: Multiaddr,
+        target: [u8; 32],
+        reply: oneshot::Sender<Result<(), ConnectError>>,
+    },
     TakeMessages {
         reply: oneshot::Sender<Vec<SmallMessage>>,
     },
@@ -456,6 +518,26 @@ impl NetClient {
             .map_err(|_| "network task is stopped".to_owned())?;
         rx.await
             .map_err(|_| "network task stopped before callback finished".to_owned())?
+    }
+
+    pub async fn request_punch(
+        &self,
+        via: Multiaddr,
+        target: [u8; 32],
+    ) -> Result<(), ConnectError> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::RequestPunch {
+                via,
+                target,
+                reply: tx,
+            })
+            .map_err(|_| ConnectError::HolderUnavailable("network task is stopped".to_owned()))?;
+        rx.await.map_err(|_| {
+            ConnectError::HolderUnavailable(
+                "network task stopped before simultaneous dial finished".to_owned(),
+            )
+        })?
     }
 
     pub async fn take_messages(&self) -> Result<Vec<SmallMessage>, String> {
@@ -818,6 +900,7 @@ struct ActiveLine {
 }
 
 struct HeldLine {
+    connection_id: ConnectionId,
     last_renewed: Instant,
     announced_holders: Vec<LineHolder>,
     reach: Reach,
@@ -826,6 +909,7 @@ struct HeldLine {
 enum ForwardKind {
     Deliver,
     Callback,
+    Punch { target_addr: String },
 }
 
 struct PendingForward {
@@ -855,6 +939,10 @@ enum OutboundOp {
         target: PeerId,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    RequestPunch {
+        target: PeerId,
+        attempt_id: u64,
+    },
     #[cfg(test)]
     Raw {
         reply: oneshot::Sender<Result<WireResponse, String>>,
@@ -878,6 +966,18 @@ struct PendingRawProbeDial {
 struct PendingCallbackWait {
     reply: oneshot::Sender<Result<(), String>>,
     deadline: Instant,
+}
+
+struct PendingPunchWait {
+    reply: oneshot::Sender<Result<(), ConnectError>>,
+    deadline: Instant,
+}
+
+struct PendingPunch {
+    attempt_id: u64,
+    via: Multiaddr,
+    connection_id: Option<ConnectionId>,
+    waiters: Vec<PendingPunchWait>,
 }
 
 #[derive(Clone, Debug)]
@@ -935,6 +1035,7 @@ struct LoopState {
     igd_mapped_port: Option<u16>,
     igd_done: bool,
     connection_remote_ips: HashMap<ConnectionId, IpAddr>,
+    connection_remote_addrs: HashMap<ConnectionId, SocketAddr>,
     peer_addrs: HashMap<PeerId, HashMap<ConnectionId, Multiaddr>>,
     open_peer_candidates: Vec<Multiaddr>,
     in_flight_line_dials: HashMap<ConnectionId, Multiaddr>,
@@ -948,9 +1049,15 @@ struct LoopState {
     pending_outbound: HashMap<OutboundRequestId, OutboundOp>,
     pending_via_ops: HashMap<ConnectionId, PendingViaOp>,
     pending_callbacks: HashMap<PeerId, Vec<PendingCallbackWait>>,
+    pending_punches: HashMap<PeerId, PendingPunch>,
+    next_punch_attempt: u64,
+    in_flight_listener_punches: HashMap<ConnectionId, (PeerId, Multiaddr)>,
     caller_callback_rates: HashMap<PeerId, RateWindow>,
     global_callback_rate: RateWindow,
     target_callback_rate: RateWindow,
+    caller_punch_rates: HashMap<PeerId, RateWindow>,
+    global_punch_rate: RateWindow,
+    target_punch_rate: RateWindow,
     inbox: VecDeque<SmallMessage>,
     line_fallback_at: Instant,
     pending_dials: HashMap<ConnectionId, oneshot::Sender<Result<PeerId, String>>>,
@@ -1203,6 +1310,38 @@ impl LoopState {
         }
         self.inbox.push_back(SmallMessage { from, payload });
         true
+    }
+
+    fn has_single_listener_for_family(&self, is_ipv4: bool) -> bool {
+        let family = if is_ipv4 { IpFamily::V4 } else { IpFamily::V6 };
+        self.listener_count(family) == 1
+    }
+
+    fn select_target_remote_addr<P: DialPolicy>(
+        &self,
+        target: PeerId,
+        preferred: ConnectionId,
+        want_ipv4: bool,
+        policy: &P,
+    ) -> Option<SocketAddr> {
+        if let Some(&addr) = self.connection_remote_addrs.get(&preferred)
+            && addr.port() != 0
+            && addr.is_ipv4() == want_ipv4
+            && policy.allows(addr.ip())
+        {
+            return Some(addr);
+        }
+        let conns = self.peer_addrs.get(&target)?;
+        for conn_id in conns.keys() {
+            if let Some(&addr) = self.connection_remote_addrs.get(conn_id)
+                && addr.port() != 0
+                && addr.is_ipv4() == want_ipv4
+                && policy.allows(addr.ip())
+            {
+                return Some(addr);
+            }
+        }
+        None
     }
 }
 
@@ -1522,11 +1661,65 @@ fn send_via_addr(
                 },
             );
         }
-        Err(error) => fail_outbound_op(op, error.to_string()),
+        Err(error) => fail_outbound_op(&mut state.pending_punches, op, error.to_string()),
     }
 }
 
-fn fail_outbound_op(op: OutboundOp, message: String) {
+fn resolve_pending_punch(
+    pending_punches: &mut HashMap<PeerId, PendingPunch>,
+    target: &PeerId,
+    result: Result<(), ConnectError>,
+) {
+    if let Some(entry) = pending_punches.remove(target) {
+        for waiter in entry.waiters {
+            let _ = waiter.reply.send(result.clone());
+        }
+    }
+}
+
+fn resolve_pending_punch_attempt(
+    pending_punches: &mut HashMap<PeerId, PendingPunch>,
+    target: &PeerId,
+    attempt_id: u64,
+    result: Result<(), ConnectError>,
+) {
+    if pending_punches
+        .get(target)
+        .is_some_and(|entry| entry.attempt_id == attempt_id)
+    {
+        resolve_pending_punch(pending_punches, target, result);
+    }
+}
+
+fn find_pending_punch_by_conn(
+    pending_punches: &HashMap<PeerId, PendingPunch>,
+    connection_id: ConnectionId,
+) -> Option<PeerId> {
+    pending_punches
+        .iter()
+        .find_map(|(&peer, entry)| (entry.connection_id == Some(connection_id)).then_some(peer))
+}
+
+fn connect_error_from_wire(response: &WireResponse, fallback: &str) -> ConnectError {
+    let message = fail_response(response, fallback);
+    if response.kind != RESP_ERROR {
+        return ConnectError::HolderUnavailable(message);
+    }
+    match response.error_code {
+        Some(ERR_NOT_HELD) => ConnectError::NotHeld(message),
+        Some(ERR_OVERLOADED) => ConnectError::Overloaded(message),
+        Some(ERR_CANNOT_PUNCH) => ConnectError::CannotPunch(message),
+        Some(ERR_UNAUTHORIZED) => ConnectError::Unauthorized(message),
+        Some(ERR_INVALID | ERR_TOO_LARGE) => ConnectError::Invalid(message),
+        _ => ConnectError::HolderUnavailable(message),
+    }
+}
+
+fn fail_outbound_op(
+    pending_punches: &mut HashMap<PeerId, PendingPunch>,
+    op: OutboundOp,
+    message: String,
+) {
     match op {
         OutboundOp::Register { .. } | OutboundOp::Unregister | OutboundOp::LineClosed => {}
         OutboundOp::FindLines { reply } => {
@@ -1536,6 +1729,14 @@ fn fail_outbound_op(op: OutboundOp, message: String) {
         | OutboundOp::DirectMessage { reply }
         | OutboundOp::RequestCallback { reply, .. } => {
             let _ = reply.send(Err(message));
+        }
+        OutboundOp::RequestPunch { target, attempt_id } => {
+            resolve_pending_punch_attempt(
+                pending_punches,
+                &target,
+                attempt_id,
+                Err(ConnectError::HolderUnavailable(message)),
+            );
         }
         #[cfg(test)]
         OutboundOp::Raw { reply } => {
@@ -1603,7 +1804,11 @@ fn sweep_expired(
         .collect();
     for id in expired_via {
         if let Some(entry) = state.pending_via_ops.remove(&id) {
-            fail_outbound_op(entry.op, "connecting to open peer timed out".to_owned());
+            fail_outbound_op(
+                &mut state.pending_punches,
+                entry.op,
+                "connecting to open peer timed out".to_owned(),
+            );
         }
     }
 
@@ -1641,11 +1846,37 @@ fn sweep_expired(
         .pending_callbacks
         .retain(|_, waiters| !waiters.is_empty());
 
+    for entry in state.pending_punches.values_mut() {
+        let dial_started = entry.connection_id.is_some();
+        let mut remaining = Vec::new();
+        for waiter in entry.waiters.drain(..) {
+            if now >= waiter.deadline {
+                let error = if dial_started {
+                    ConnectError::DirectFailed("simultaneous dial timed out".to_owned())
+                } else {
+                    ConnectError::HolderUnavailable(
+                        "simultaneous dial coordination timed out".to_owned(),
+                    )
+                };
+                let _ = waiter.reply.send(Err(error));
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        entry.waiters = remaining;
+    }
+    state
+        .pending_punches
+        .retain(|_, entry| !entry.waiters.is_empty());
+
     state.dial_cooldown.retain(|_, &mut until| now < until);
     state.register_cooldown.retain(|_, &mut until| now < until);
     state.non_open_until.retain(|_, &mut until| now < until);
     state
         .caller_callback_rates
+        .retain(|_, window| !window.is_empty(now));
+    state
+        .caller_punch_rates
         .retain(|_, window| !window.is_empty(now));
     state
         .caller_probe_rates
@@ -1720,6 +1951,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         igd_mapped_port: None,
         igd_done: igd.initial_done(),
         connection_remote_ips: HashMap::new(),
+        connection_remote_addrs: HashMap::new(),
         peer_addrs: HashMap::new(),
         open_peer_candidates,
         in_flight_line_dials: HashMap::new(),
@@ -1733,9 +1965,15 @@ async fn run_loop<P: DialPolicy + Unpin>(
         pending_outbound: HashMap::new(),
         pending_via_ops: HashMap::new(),
         pending_callbacks: HashMap::new(),
+        pending_punches: HashMap::new(),
+        next_punch_attempt: 1,
+        in_flight_listener_punches: HashMap::new(),
         caller_callback_rates: HashMap::new(),
         global_callback_rate: RateWindow::new(CALLBACK_WINDOW, MAX_GLOBAL_CALLBACKS),
         target_callback_rate: RateWindow::new(CALLBACK_WINDOW, MAX_TARGET_CALLBACK_DIALS),
+        caller_punch_rates: HashMap::new(),
+        global_punch_rate: RateWindow::new(PUNCH_WINDOW, MAX_GLOBAL_PUNCHES),
+        target_punch_rate: RateWindow::new(PUNCH_WINDOW, config.max_target_punch_dials),
         inbox: VecDeque::new(),
         line_fallback_at: now + LINE_FALLBACK_DELAY,
         pending_dials: HashMap::new(),
@@ -2124,6 +2362,77 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             }
                         }
                     }
+                    Some(Command::RequestPunch { via, target, reply }) => {
+                        if target == state.local_owc_id {
+                            let _ = reply.send(Err(ConnectError::Invalid(
+                                "cannot simultaneous dial self".to_owned(),
+                            )));
+                        } else {
+                            match wire_peer_id(target) {
+                                Ok(target_peer) if state.has_normal_connection(&target_peer) => {
+                                    let _ = reply.send(Ok(()));
+                                }
+                                Ok(target_peer) => {
+                                    if let Some(via_ip) = multiaddr_ip(&via)
+                                        && !state.has_single_listener_for_family(via_ip.is_ipv4())
+                                    {
+                                        let _ = reply.send(Err(ConnectError::CannotPunch(
+                                            "simultaneous dial requires exactly one listener for this address family"
+                                                .to_owned(),
+                                        )));
+                                    } else {
+                                        let waiter = PendingPunchWait {
+                                            reply,
+                                            deadline: Instant::now() + config.punch_timeout,
+                                        };
+                                        let normalized_via = strip_p2p(&via);
+                                        if let Some(existing) =
+                                            state.pending_punches.get_mut(&target_peer)
+                                        {
+                                            if existing.via == normalized_via {
+                                                existing.waiters.push(waiter);
+                                            } else {
+                                                let _ = waiter.reply.send(Err(
+                                                    ConnectError::Overloaded(
+                                                        "simultaneous dial already in progress for target"
+                                                            .to_owned(),
+                                                    ),
+                                                ));
+                                            }
+                                        } else {
+                                            let attempt_id = state.next_punch_attempt;
+                                            state.next_punch_attempt =
+                                                state.next_punch_attempt.wrapping_add(1);
+                                            state.pending_punches.insert(
+                                                target_peer,
+                                                PendingPunch {
+                                                    attempt_id,
+                                                    via: normalized_via,
+                                                    connection_id: None,
+                                                    waiters: vec![waiter],
+                                                },
+                                            );
+                                            send_via_addr(
+                                                &mut swarm,
+                                                &mut state,
+                                                via,
+                                                WireRequest::request_punch(target),
+                                                OutboundOp::RequestPunch {
+                                                    target: target_peer,
+                                                    attempt_id,
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = reply.send(Err(ConnectError::Invalid(
+                                        error.to_string(),
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     Some(Command::TakeMessages { reply }) => {
                         let drained: Vec<SmallMessage> = state.inbox.drain(..).collect();
                         let _ = reply.send(drained);
@@ -2154,10 +2463,18 @@ async fn run_loop<P: DialPolicy + Unpin>(
         let _ = reply.send(Err("network is stopping".to_owned()));
     }
     for (_, op) in state.pending_outbound.drain() {
-        fail_outbound_op(op, "network is stopping".to_owned());
+        fail_outbound_op(
+            &mut state.pending_punches,
+            op,
+            "network is stopping".to_owned(),
+        );
     }
     for (_, pending) in state.pending_via_ops.drain() {
-        fail_outbound_op(pending.op, "network is stopping".to_owned());
+        fail_outbound_op(
+            &mut state.pending_punches,
+            pending.op,
+            "network is stopping".to_owned(),
+        );
     }
     #[cfg(test)]
     {
@@ -2171,6 +2488,13 @@ async fn run_loop<P: DialPolicy + Unpin>(
     for (_, waiters) in state.pending_callbacks.drain() {
         for waiter in waiters {
             let _ = waiter.reply.send(Err("network is stopping".to_owned()));
+        }
+    }
+    for (_, entry) in state.pending_punches.drain() {
+        for waiter in entry.waiters {
+            let _ = waiter.reply.send(Err(ConnectError::HolderUnavailable(
+                "network is stopping".to_owned(),
+            )));
         }
     }
     state.pending_forwards.clear();
@@ -2301,6 +2625,9 @@ fn handle_swarm_event<P: DialPolicy>(
             if let Some(ip) = remote_ip {
                 state.connection_remote_ips.insert(connection_id, ip);
             }
+            if let Some(addr) = quic_socket_addr(remote) {
+                state.connection_remote_addrs.insert(connection_id, addr);
+            }
             if endpoint.is_listener() {
                 state.inbound_established_at.insert(connection_id, now);
             } else if let Some(ip) = remote_ip {
@@ -2326,16 +2653,21 @@ fn handle_swarm_event<P: DialPolicy>(
                 state.dial_cooldown.remove(&strip_p2p(&candidate));
             }
             state.dial_cooldown.remove(&normalized);
+            state.in_flight_listener_punches.remove(&connection_id);
 
             if let Some(reply) = state.pending_dials.remove(&connection_id) {
                 let _ = reply.send(Ok(peer_id));
             }
-            if !(endpoint.is_listener() && state.has_pending_probe_with(peer_id))
-                && let Some(waiters) = state.pending_callbacks.remove(&peer_id)
-            {
-                for waiter in waiters {
-                    let _ = waiter.reply.send(Ok(()));
+            if !(endpoint.is_listener() && state.has_pending_probe_with(peer_id)) {
+                state
+                    .in_flight_listener_punches
+                    .retain(|_, (peer, _)| *peer != peer_id);
+                if let Some(waiters) = state.pending_callbacks.remove(&peer_id) {
+                    for waiter in waiters {
+                        let _ = waiter.reply.send(Ok(()));
+                    }
                 }
+                resolve_pending_punch(&mut state.pending_punches, &peer_id, Ok(()));
             }
             if let Some(via_op) = state.pending_via_ops.remove(&connection_id) {
                 let id = swarm
@@ -2362,6 +2694,7 @@ fn handle_swarm_event<P: DialPolicy>(
             error,
             ..
         } => {
+            state.in_flight_listener_punches.remove(&connection_id);
             if let Some(candidate) = state.in_flight_line_dials.remove(&connection_id) {
                 state
                     .dial_cooldown
@@ -2371,7 +2704,15 @@ fn handle_swarm_event<P: DialPolicy>(
                 let _ = reply.send(Err(error.to_string()));
             }
             if let Some(via_op) = state.pending_via_ops.remove(&connection_id) {
-                fail_outbound_op(via_op.op, error.to_string());
+                fail_outbound_op(&mut state.pending_punches, via_op.op, error.to_string());
+            }
+            if let Some(target) = find_pending_punch_by_conn(&state.pending_punches, connection_id)
+            {
+                resolve_pending_punch(
+                    &mut state.pending_punches,
+                    &target,
+                    Err(ConnectError::DirectFailed(error.to_string())),
+                );
             }
             #[cfg(test)]
             if let Some(raw_probe) = state.pending_raw_probe_dials.remove(&connection_id) {
@@ -2388,6 +2729,7 @@ fn handle_swarm_event<P: DialPolicy>(
             state.outbound_connections.remove(&connection_id);
             state.probe_capable_conns.remove(&connection_id);
             state.connection_remote_ips.remove(&connection_id);
+            state.connection_remote_addrs.remove(&connection_id);
             let removed_observer = state.observer_reports.remove(&connection_id).is_some();
             if let Some(addrs) = state.peer_addrs.get_mut(&peer_id) {
                 addrs.remove(&connection_id);
@@ -2738,6 +3080,7 @@ fn handle_probe_event<P: DialPolicy>(
             responder,
         } => {
             state.connection_remote_ips.remove(&connection_id);
+            state.connection_remote_addrs.remove(&connection_id);
             state.probe_capable_conns.remove(&connection_id);
             let mut peers_changed = false;
             if let Some(addrs) = state.peer_addrs.get_mut(&peer_id)
@@ -2949,6 +3292,7 @@ fn handle_inbound_line_request<P: DialPolicy>(
             state.held_lines.insert(
                 peer,
                 HeldLine {
+                    connection_id,
                     last_renewed: Instant::now(),
                     announced_holders: announced,
                     reach,
@@ -3361,6 +3705,238 @@ fn handle_inbound_line_request<P: DialPolicy>(
                 .line
                 .send_response(channel, WireResponse::accepted());
         }
+        REQ_REQUEST_PUNCH => {
+            let now = Instant::now();
+            if state.reach != Reach::Open {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_NOT_OPEN, "peer is not open"),
+                );
+                return;
+            }
+            let Some(target_owc) = request.peer else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "missing target peer id"),
+                );
+                return;
+            };
+            let Ok(target_wire) = wire_peer_id(target_owc) else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "invalid target peer id"),
+                );
+                return;
+            };
+            if target_wire == peer {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "cannot simultaneous dial self"),
+                );
+                return;
+            }
+            let Some(held) = state.held_lines.get(&target_wire) else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_NOT_HELD, "no open line held for target peer"),
+                );
+                return;
+            };
+            if !state.has_normal_connection(&target_wire) {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_NOT_HELD, "no open line held for target peer"),
+                );
+                return;
+            }
+            let Some(&caller_addr) = state.connection_remote_addrs.get(&connection_id) else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_CANNOT_PUNCH, "caller remote address is unknown"),
+                );
+                return;
+            };
+            if caller_addr.port() == 0 || !policy.allows(caller_addr.ip()) {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(
+                        ERR_CANNOT_PUNCH,
+                        format!(
+                            "caller address {caller_addr} cannot be used for simultaneous dial"
+                        ),
+                    ),
+                );
+                return;
+            }
+            let Some(target_addr) = state.select_target_remote_addr(
+                target_wire,
+                held.connection_id,
+                caller_addr.is_ipv4(),
+                policy,
+            ) else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(
+                        ERR_CANNOT_PUNCH,
+                        "no matching address family for simultaneous dial",
+                    ),
+                );
+                return;
+            };
+            let caller_window = state
+                .caller_punch_rates
+                .entry(peer)
+                .or_insert_with(|| RateWindow::new(PUNCH_WINDOW, config.max_punches_per_caller));
+            if !caller_window.allow(now) || !state.global_punch_rate.allow(now) {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_OVERLOADED, "simultaneous dial rate limit exceeded"),
+                );
+                return;
+            }
+            if state.pending_forwards.len() >= MAX_PENDING_FORWARDS
+                || state.pending_forwards_for_caller(peer) >= MAX_PENDING_PER_CALLER
+                || state.pending_forwards_for_target(target_wire) >= MAX_PENDING_PER_TARGET
+            {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_OVERLOADED, "too many in-flight line requests"),
+                );
+                return;
+            }
+            let caller_addr_str = quic_multiaddr(caller_addr).to_string();
+            let target_addr_str = quic_multiaddr(target_addr).to_string();
+            let outbound_id = swarm.behaviour_mut().line.send_request(
+                &target_wire,
+                WireRequest::punch_notice(sender_owc_id, caller_addr_str),
+            );
+            state.pending_forwards.insert(
+                outbound_id,
+                PendingForward {
+                    caller: peer,
+                    target: target_wire,
+                    kind: ForwardKind::Punch {
+                        target_addr: target_addr_str,
+                    },
+                    channel,
+                    deadline: now + config.forward_timeout,
+                },
+            );
+        }
+        REQ_PUNCH_NOTICE => {
+            if !state.active_lines.contains_key(&peer) {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(
+                        ERR_UNAUTHORIZED,
+                        "sender does not hold an active open line",
+                    ),
+                );
+                return;
+            }
+            let Some(from_owc) = request.peer else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "missing caller peer id"),
+                );
+                return;
+            };
+            if from_owc == state.local_owc_id {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "cannot simultaneous dial self"),
+                );
+                return;
+            }
+            let Ok(from_wire) = wire_peer_id(from_owc) else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "invalid caller peer id"),
+                );
+                return;
+            };
+            let Some(raw_addrs) = request.addrs else {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_INVALID, "missing simultaneous dial address"),
+                );
+                return;
+            };
+            if raw_addrs.len() != 1 {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(
+                        ERR_INVALID,
+                        "simultaneous dial requires exactly 1 address",
+                    ),
+                );
+                return;
+            }
+            let (caller_addr, caller_ip) =
+                match parse_direct_quic_addr(&raw_addrs[0], Some(from_wire), policy) {
+                    Ok(parsed) => parsed,
+                    Err(reason) => {
+                        let _ = swarm
+                            .behaviour_mut()
+                            .line
+                            .send_response(channel, WireResponse::error(ERR_INVALID, reason));
+                        return;
+                    }
+                };
+            if !state.has_single_listener_for_family(caller_ip.is_ipv4()) {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(
+                        ERR_CANNOT_PUNCH,
+                        "target does not have a single listener for this address family",
+                    ),
+                );
+                return;
+            }
+            if state.has_normal_connection(&from_wire)
+                || state
+                    .in_flight_listener_punches
+                    .values()
+                    .any(|(p, addr)| *p == from_wire && *addr == caller_addr)
+            {
+                let _ = swarm
+                    .behaviour_mut()
+                    .line
+                    .send_response(channel, WireResponse::accepted());
+                return;
+            }
+            if !state.target_punch_rate.allow(Instant::now()) {
+                let _ = swarm.behaviour_mut().line.send_response(
+                    channel,
+                    WireResponse::error(ERR_OVERLOADED, "simultaneous dial rate limit exceeded"),
+                );
+                return;
+            }
+            let opts = DialOpts::peer_id(from_wire)
+                .addresses(vec![caller_addr.clone()])
+                .condition(PeerCondition::Always)
+                .override_role()
+                .allocate_new_port()
+                .build();
+            let dial_conn_id = opts.connection_id();
+            match swarm.dial(opts) {
+                Ok(()) => {
+                    state
+                        .in_flight_listener_punches
+                        .insert(dial_conn_id, (from_wire, caller_addr));
+                    let _ = swarm
+                        .behaviour_mut()
+                        .line
+                        .send_response(channel, WireResponse::accepted());
+                }
+                Err(error) => {
+                    let _ = swarm.behaviour_mut().line.send_response(
+                        channel,
+                        WireResponse::error(ERR_CANNOT_PUNCH, error.to_string()),
+                    );
+                }
+            }
+        }
         _ => {
             let _ = swarm.behaviour_mut().line.send_response(
                 channel,
@@ -3403,6 +3979,7 @@ fn handle_outbound_line_response<P: DialPolicy>(
                 match forward.kind {
                     ForwardKind::Deliver => WireResponse::delivered(),
                     ForwardKind::Callback => WireResponse::forwarded(),
+                    ForwardKind::Punch { target_addr } => WireResponse::punch_ready(target_addr),
                 }
             } else {
                 WireResponse::error(
@@ -3435,7 +4012,11 @@ fn handle_outbound_line_response<P: DialPolicy>(
                 }
             }
             OutboundOp::Unregister | OutboundOp::LineClosed => {}
-            other => fail_outbound_op(other, "unsupported line protocol version".to_owned()),
+            other => fail_outbound_op(
+                &mut state.pending_punches,
+                other,
+                "unsupported line protocol version".to_owned(),
+            ),
         }
         return;
     }
@@ -3551,6 +4132,94 @@ fn handle_outbound_line_response<P: DialPolicy>(
                 let _ = reply.send(Err(fail_response(&response, "callback request failed")));
             }
         }
+        OutboundOp::RequestPunch { target, attempt_id } => {
+            if !state
+                .pending_punches
+                .get(&target)
+                .is_some_and(|entry| entry.attempt_id == attempt_id)
+            {
+                return;
+            }
+            if response.kind != RESP_PUNCH_READY {
+                let error = connect_error_from_wire(&response, "simultaneous dial request failed");
+                resolve_pending_punch_attempt(
+                    &mut state.pending_punches,
+                    &target,
+                    attempt_id,
+                    Err(error),
+                );
+                return;
+            }
+            let Some(raw_addrs) = response.addrs.as_deref() else {
+                resolve_pending_punch_attempt(
+                    &mut state.pending_punches,
+                    &target,
+                    attempt_id,
+                    Err(ConnectError::Invalid(
+                        "missing target address in punch_ready response".to_owned(),
+                    )),
+                );
+                return;
+            };
+            if raw_addrs.len() != 1 {
+                resolve_pending_punch_attempt(
+                    &mut state.pending_punches,
+                    &target,
+                    attempt_id,
+                    Err(ConnectError::Invalid(
+                        "punch_ready requires exactly 1 target address".to_owned(),
+                    )),
+                );
+                return;
+            }
+            let (target_addr, target_ip) =
+                match parse_direct_quic_addr(&raw_addrs[0], Some(target), policy) {
+                    Ok(parsed) => parsed,
+                    Err(reason) => {
+                        resolve_pending_punch_attempt(
+                            &mut state.pending_punches,
+                            &target,
+                            attempt_id,
+                            Err(ConnectError::Invalid(reason)),
+                        );
+                        return;
+                    }
+                };
+            if !state.has_single_listener_for_family(target_ip.is_ipv4()) {
+                resolve_pending_punch_attempt(
+                    &mut state.pending_punches,
+                    &target,
+                    attempt_id,
+                    Err(ConnectError::CannotPunch(
+                        "simultaneous dial requires exactly one listener for this address family"
+                            .to_owned(),
+                    )),
+                );
+                return;
+            }
+            let opts = DialOpts::peer_id(target)
+                .addresses(vec![target_addr])
+                .condition(PeerCondition::Always)
+                .build();
+            let dial_conn_id = opts.connection_id();
+            match swarm.dial(opts) {
+                Ok(()) => {
+                    if let Some(entry) = state.pending_punches.get_mut(&target)
+                        && entry.attempt_id == attempt_id
+                    {
+                        entry.connection_id = Some(dial_conn_id);
+                    }
+                }
+                Err(error) => {
+                    resolve_pending_punch_attempt(
+                        &mut state.pending_punches,
+                        &target,
+                        attempt_id,
+                        Err(ConnectError::DirectFailed(error.to_string())),
+                    );
+                }
+            }
+        }
         #[cfg(test)]
         OutboundOp::Raw { reply } => {
             let _ = reply.send(Ok(response));
@@ -3592,6 +4261,6 @@ fn handle_outbound_line_failure(
             }
         }
         OutboundOp::Unregister | OutboundOp::LineClosed => {}
-        other => fail_outbound_op(other, error),
+        other => fail_outbound_op(&mut state.pending_punches, other, error),
     }
 }
