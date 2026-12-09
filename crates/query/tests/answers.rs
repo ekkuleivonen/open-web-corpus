@@ -11,10 +11,12 @@ const QUESTIONS: &[&str] = &[
     "SELECT url, http_status, error FROM captures WHERE host = 'shop.example.com' AND NOT is_complete ORDER BY url",
     "SELECT site, host, count(*) AS captures, sum(byte_length) AS bytes FROM captures GROUP BY site, host ORDER BY host",
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
+    "SELECT NULL AS nothing, '' AS empty",
 ];
 
 struct Fetch {
     url: &'static str,
+    requested: Option<&'static str>,
     status: Option<u16>,
     error: Option<&'static str>,
     redirect: Option<&'static str>,
@@ -23,6 +25,7 @@ struct Fetch {
 
 const FETCHES: &[Fetch] = &[
     Fetch {
+        requested: None,
         url: "https://example.com/",
         status: Some(200),
         error: None,
@@ -30,6 +33,7 @@ const FETCHES: &[Fetch] = &[
         document: Some("<h1>Example</h1>"),
     },
     Fetch {
+        requested: Some("https://EXAMPLE.com:443/search?q=owc"),
         url: "https://example.com/search?q=owc",
         status: Some(200),
         error: None,
@@ -37,6 +41,7 @@ const FETCHES: &[Fetch] = &[
         document: Some("<p>no results</p>"),
     },
     Fetch {
+        requested: None,
         url: "https://example.com/old",
         status: Some(301),
         error: None,
@@ -44,6 +49,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        requested: None,
         url: "https://shop.example.com/pricing",
         status: Some(503),
         error: Some("http_error"),
@@ -51,6 +57,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        requested: None,
         url: "https://shop.example.com/cart",
         status: None,
         error: Some("network_error"),
@@ -58,6 +65,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        requested: None,
         url: "https://example.org/data.json",
         status: Some(200),
         error: None,
@@ -77,6 +85,9 @@ fn site_of(url: &str) -> &'static str {
 fn record(store: &mut Store, at: i64, fetch: &Fetch) -> Part {
     let part = Part::whole_site(site_of(fetch.url));
     let mut record = CaptureRecord::new(fetch.url, at, "crawl-1");
+    if let Some(requested) = fetch.requested {
+        record.requested_url = requested.to_owned();
+    }
     record.http_status = fetch.status;
     record.error = fetch.error.map(str::to_owned);
     record.redirect_url = fetch.redirect.map(str::to_owned);
@@ -108,6 +119,7 @@ fn store_with_one_open_capture(dir: &Path) {
         store.seal(part).unwrap();
     }
     let unsealed = Fetch {
+        requested: None,
         url: "https://example.com/not-sealed-yet",
         status: Some(200),
         error: None,
@@ -153,6 +165,18 @@ async fn questions_over_a_small_store_give_the_kept_answers() {
         kept == all,
         "the answers changed; if that is meant, run `make query-answers` and read the diff\n\n{all}"
     );
+}
+
+#[tokio::test]
+async fn a_store_with_nothing_sealed_answers_with_no_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    for question in [
+        "SELECT host, url FROM captures",
+        "SELECT * FROM captures ORDER BY url",
+    ] {
+        let answer = run(dir.path(), question).await.unwrap();
+        assert!(answer.rows.is_empty(), "{question}");
+    }
 }
 
 #[tokio::test]

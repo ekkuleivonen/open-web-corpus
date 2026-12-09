@@ -2,7 +2,7 @@
 capture_id | url | host | site | path | query | requested_url | redirect_url | observed_at | http_status | is_complete | error | has_body | media_type | format | byte_length | content_sha256 | crawl | peer
 b5aee286460da3ba2911543df7cb8132630959d34713975b05a0cf145484b51f | https://example.com/ | example.com | example.com | / | NULL | https://example.com/ | NULL | 2026-05-28T20:26:40Z | 200 | true | NULL | true | text/html | html | 16 | fa0c1ed11814165c0749300a6b996f1ec4fcf33deca7b53d97fbfc4ebed78acc | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
 a864c4609d6798c3c8d220a8c852c927787b5bf0476453a64c9b862ee94e4edc | https://example.com/old | example.com | example.com | /old | NULL | https://example.com/old | https://example.com/ | 2026-05-28T20:26:42Z | 301 | true | NULL | false | NULL | NULL | NULL | NULL | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
-397b232a0b18e95a803aed2c60ae0aa599e86c1086bfa6208af6808249e05116 | https://example.com/search?q=owc | example.com | example.com | /search | q=owc | https://example.com/search?q=owc | NULL | 2026-05-28T20:26:41Z | 200 | true | NULL | true | text/html | html | 17 | 479679d437a82c2d6674ffc144f5b9c95fbc6f1f60a6a5d9f42dcaf049d694f3 | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
+71a42ca53bb646df2b14484c215248c4a30418babcc65b9197978efa89fba855 | https://example.com/search?q=owc | example.com | example.com | /search | q=owc | https://EXAMPLE.com:443/search?q=owc | NULL | 2026-05-28T20:26:41Z | 200 | true | NULL | true | text/html | html | 17 | 479679d437a82c2d6674ffc144f5b9c95fbc6f1f60a6a5d9f42dcaf049d694f3 | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
 008c7d76bdf2f3087f5397c86074ba4499425a6900649584fa18255f4ee36e5e | https://example.org/data.json | example.org | example.org | /data.json | NULL | https://example.org/data.json | NULL | 2026-05-28T20:26:45Z | 200 | true | NULL | true | application/json | json | 7 | 015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862 | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
 f7b71086adbdb1b8b0f4a457d01ea929f09e32fd9bb8a12d304c18ffc1de1490 | https://shop.example.com/cart | shop.example.com | example.com | /cart | NULL | https://shop.example.com/cart | NULL | 2026-05-28T20:26:44Z | NULL | false | network_error | false | NULL | NULL | NULL | NULL | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
 bab2d5cb7826a8e9f8109f126be94323d647b861437f2eef90a109f0a3deab08 | https://shop.example.com/pricing | shop.example.com | example.com | /pricing | NULL | https://shop.example.com/pricing | NULL | 2026-05-28T20:26:43Z | 503 | false | http_error | false | NULL | NULL | NULL | NULL | crawl-1 | ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
@@ -21,3 +21,7 @@ example.com | shop.example.com | 2 | NULL
 > SELECT url, path, query FROM captures WHERE query IS NOT NULL
 url | path | query
 https://example.com/search?q=owc | /search | q=owc
+
+> SELECT NULL AS nothing, '' AS empty
+nothing | empty
+NULL | 

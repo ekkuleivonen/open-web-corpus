@@ -7,6 +7,8 @@ use std::sync::Arc;
 use datafusion::arrow::array::{Array, RecordBatch};
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
+use datafusion::catalog::TableProvider;
+use datafusion::catalog::empty::EmptyTable;
 use datafusion::catalog::streaming::StreamingTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
@@ -81,7 +83,7 @@ fn captures_of(part: Part, path: &Path, schema: SchemaRef) -> Result<RecordBatch
 
 fn corpus(data: &Path) -> Result<SessionContext, String> {
     let schema = schema_of(CAPTURES);
-    let segments = sealed_segments(data)
+    let segments: Vec<Arc<dyn PartitionStream>> = sealed_segments(data)
         .map_err(|error| format!("reading the store: {error}"))?
         .into_iter()
         .map(|(part, path)| {
@@ -92,10 +94,14 @@ fn corpus(data: &Path) -> Result<SessionContext, String> {
             }) as Arc<dyn PartitionStream>
         })
         .collect();
-    let captures = StreamingTable::try_new(schema, segments).map_err(|error| error.to_string())?;
+    let captures: Arc<dyn TableProvider> = if segments.is_empty() {
+        Arc::new(EmptyTable::new(schema))
+    } else {
+        Arc::new(StreamingTable::try_new(schema, segments).map_err(|error| error.to_string())?)
+    };
     let context = SessionContext::new();
     context
-        .register_table("captures", Arc::new(captures))
+        .register_table("captures", captures)
         .map_err(|error| error.to_string())?;
     Ok(context)
 }
@@ -123,6 +129,11 @@ pub async fn run(data: &Path, sql: &str) -> Result<Answer, String> {
     let mut rows = Vec::new();
     let options = FormatOptions::default();
     for batch in &batches {
+        let nulls: Vec<_> = batch
+            .columns()
+            .iter()
+            .map(|array| array.logical_nulls())
+            .collect();
         let formatters = batch
             .columns()
             .iter()
@@ -131,13 +142,13 @@ pub async fn run(data: &Path, sql: &str) -> Result<Answer, String> {
             .map_err(|error| error.to_string())?;
         for index in 0..batch.num_rows() {
             rows.push(
-                batch
-                    .columns()
+                nulls
                     .iter()
                     .zip(&formatters)
-                    .map(|(array, formatter)| {
-                        array
-                            .is_valid(index)
+                    .map(|(nulls, formatter)| {
+                        nulls
+                            .as_ref()
+                            .is_none_or(|nulls| nulls.is_valid(index))
                             .then(|| formatter.value(index).to_string())
                     })
                     .collect(),
