@@ -14,7 +14,7 @@ A network has a signed, numbered **network record**. It holds the network's conf
 
 - its name, and its **rules** in plain words, which the program does not read
 - its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser and whether bot blockers are got past
-- its **limits**: the rate per site for one peer, the rate per site for the whole network, and the most pages one crawl may capture
+- its **limits**: the rate per site for one peer, the rate per site for the whole network, the most pages one crawl may capture, and the three limits on one document: its size, and the memory and the time of its parse
 - its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept

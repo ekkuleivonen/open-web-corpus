@@ -96,7 +96,7 @@ The numbers in the network record are ceilings. Below them, the network finds ea
 - **A jump in the site's response time**, seen across peers, means the site as a whole is near its limit. The bookkeepers slow the whole network down for that site.
 - **"Too many requests" answers to one peer** mean that peer has reached what the site allows a single visitor. That peer slows down, and the others carry on.
 
-Until a network record sets them, the program uses its own ceilings: 1 request a second per peer per site, one at a time, at most 10 MiB of document, 10 seconds to connect, 30 seconds for the whole response, and 1,000,000 pages per crawl. *(Decided)*
+Until a network record sets them, the program uses its own ceilings: 1 request a second per peer per site, one at a time, at most 24 MiB of document, 10 seconds to connect, 30 seconds for the whole response, and 1,000,000 pages per crawl. *(Decided)*
 
 Below its ceiling, a peer slows down for a site by itself. A "too many requests" answer, a server error, a failed connection or name lookup, or an answer more than three times slower than the site's recent ones doubles the peer's wait before its next request to that site, up to 15 minutes, and a `Retry-After` header is honoured up to the same limit. Each answer after that brings the wait a tenth of the way back to the ceiling. *(Decided)*
 
