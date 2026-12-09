@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "owc-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/ekkuleivonen/open-web-corpus"
+publish = false
+
+[lib]
+name = "owc_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+owc-control = { path = "../../crates/control" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tokio = { version = "1.54.1", features = ["time"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
