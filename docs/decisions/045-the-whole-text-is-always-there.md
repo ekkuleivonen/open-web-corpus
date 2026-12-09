@@ -14,7 +14,11 @@ The rows a parser makes are extra: `dom` and `links` for HTML and XML, `json` fo
 
 **When a parser cannot read a document.** A document its parser refuses, such as XML that is not well formed or CSV with broken quoting, gets no rows from that parser. Neither does a document that is over a limit. Its text is still in `documents`. A capture whose format is `xml` and that has no rows in `dom` is one the parser did not read. There is no column that says why.
 
-**The limits.** Each table has limits on how many rows one capture may make, on how much text those rows may hold, and on how deep a tree may go, so that one hostile document cannot fill a peer or stop it. A capture over a limit has no rows in that table: not the first part of them, none. `links` and the JSON in a page's scripts are read from the tree, so a page with no rows in `dom` has none in `links` or `json` either. The numbers are set in S2, from the saved responses.
+**The limits.** Each table has limits on how many rows one capture may make and on how much text those rows may hold, and `dom` has one on how deep its tree may go, so that one hostile document cannot fill a peer or stop it. A capture over a limit has no rows in that table: not the first part of them, none. `links` and the JSON in a page's scripts are read from the tree, so a page with no rows in `dom` has none in `links` or `json` either. The numbers are set in S2, from the saved responses.
+
+**How text is counted.** Every peer must reach the same verdict, so the count is fixed: the bytes, in UTF-8, of every text value in every row of the table, as a query would read them. A `path` in `json` counts once for each row it is in, and so does a namespace in `dom`. The names and values of attributes count. Two things do not: the fixed words of a `kind`, and the `text` of a node in `dom`, which is a slice of the page's text. The page's text counts once.
+
+JSON has no limit of its own on depth beyond the 128 that [decision 49](049-json-rows.md) fixes.
 
 **It costs no storage.** The store keeps every document. The `text` column is that document turned into characters by the rule for its format ([decision 44](044-how-a-document-becomes-characters.md)). The parsers start from the same characters. What they build can differ: where the text of a page has `&amp;`, `dom` has `&`.
 
