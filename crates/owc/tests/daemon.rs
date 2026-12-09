@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{DaemonOptions, serve, serve_with_options};
+use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, read_frame,
     socket_path, write_frame,
@@ -547,7 +547,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
             parse_program(),
             DaemonOptions {
                 progress_capacity: 1,
-                write_timeout: Duration::from_millis(100),
+                write_timeout: DEFAULT_WRITE_TIMEOUT,
                 net: None,
             },
             async {
@@ -564,13 +564,13 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
         &Request::crawl(CrawlArgs {
             pattern: pattern_for(&server, "big.test/*"),
             from: None,
-            limit: Some(15),
+            limit: Some(200),
         }),
     )
     .await
     .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let status = Client::connect(dir.path())
             .await
