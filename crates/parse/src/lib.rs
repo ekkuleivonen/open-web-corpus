@@ -4,6 +4,7 @@ pub mod dom;
 pub mod format;
 pub mod json;
 pub mod limits;
+pub mod script_json;
 
 pub use characters::{Characters, characters};
 pub use csv::{CsvRow, csv_rows, tsv_rows};
@@ -11,3 +12,4 @@ pub use dom::{Dom, Node, NodeKind};
 pub use format::{Format, format, media_type_essence};
 pub use json::{JsonKind, JsonOutcome, JsonRow, is_json, json_rows};
 pub use limits::Limits;
+pub use script_json::{ScriptJsonOutcome, script_json_rows};

@@ -1,4 +1,7 @@
-use owc_parse::{Characters, JsonOutcome, Limits, csv_rows, dom, json_rows, tsv_rows};
+use owc_parse::{
+    Characters, JsonOutcome, Limits, ScriptJsonOutcome, csv_rows, dom, json_rows, script_json_rows,
+    tsv_rows,
+};
 
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
@@ -212,4 +215,64 @@ fn dom_under_limits_is_refused_or_the_same_tree() {
         }
     }
     assert!(same > 5_000 && refused > 5_000, "{same} {refused}");
+}
+
+#[test]
+fn script_json_limits_agree_with_the_unlimited_answer() {
+    let pieces = [
+        "<script>[1]</script>",
+        "<script>{\"a\":[\"é\",null]}</script>",
+        "<script>x</script>",
+        "<script>",
+        "</script>",
+        "[",
+        "]",
+        "{}",
+        ",",
+        "\"😀\"",
+        "<template>",
+        "</template>",
+        "<svg>",
+        "</svg>",
+        "<p>",
+    ];
+    let mut random = Random(0x94D049BB133111EB);
+    let (mut made, mut over) = (0, 0);
+    for _ in 0..50_000 {
+        let characters = Characters {
+            text: random.text(&pieces, 10),
+            replaced: false,
+        };
+        let page = dom::html(&characters, &NO_LIMITS).unwrap();
+        let ScriptJsonOutcome::Rows(full) = script_json_rows(&page, &NO_LIMITS) else {
+            unreachable!()
+        };
+        let bytes: usize = full.iter().map(|row| row.text_bytes()).sum();
+        for _ in 0..4 {
+            let limits = Limits {
+                rows: random.below(full.len() + 3),
+                text_bytes: random.below(bytes + 4),
+                depth: 0,
+            };
+            let got = script_json_rows(&page, &limits);
+            if limits.rows >= full.len() && limits.text_bytes >= bytes {
+                assert_eq!(
+                    got,
+                    ScriptJsonOutcome::Rows(full.clone()),
+                    "{:?} {limits:?}",
+                    characters.text
+                );
+                made += 1;
+            } else {
+                assert_eq!(
+                    got,
+                    ScriptJsonOutcome::OverLimit,
+                    "{:?} {limits:?}",
+                    characters.text
+                );
+                over += 1;
+            }
+        }
+    }
+    assert!(made > 5_000 && over > 5_000, "{made} {over}");
 }
