@@ -36,12 +36,8 @@ impl Budget<'_> {
         Some(())
     }
 
-    fn keep(&self, cells: &mut Vec<String>, cell: String) -> Option<()> {
-        if cells.len() == self.most_cells {
-            return None;
-        }
-        cells.push(cell);
-        Some(())
+    fn room_for_a_cell(&self, cells: &[String]) -> Option<()> {
+        (cells.len() < self.most_cells).then_some(())
     }
 
     fn scan(&self, from: usize, stops: impl Fn(u8) -> bool) -> usize {
@@ -102,8 +98,9 @@ fn tsv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
     let mut cells = Vec::new();
     let mut at = budget.start;
     loop {
+        budget.room_for_a_cell(&cells)?;
         let (cell, end) = budget.plain(at, |byte| byte == b'\t' || is_line_ending(byte))?;
-        budget.keep(&mut cells, cell)?;
+        cells.push(cell);
         match budget.text.as_bytes().get(end) {
             Some(b'\t') => at = end + 1,
             _ => return Some((cells, end)),
@@ -116,6 +113,7 @@ fn csv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
     let mut cells = Vec::new();
     let mut at = budget.start;
     loop {
+        budget.room_for_a_cell(&cells)?;
         let (cell, after) = if at < budget.until && bytes[at] == b'"' {
             quoted_cell(budget, at + 1)?
         } else {
@@ -123,7 +121,7 @@ fn csv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
                 byte == b',' || byte == b'"' || is_line_ending(byte)
             })?
         };
-        budget.keep(&mut cells, cell)?;
+        cells.push(cell);
         match bytes.get(after) {
             Some(b',') => at = after + 1,
             Some(&byte) if is_line_ending(byte) => return Some((cells, after)),

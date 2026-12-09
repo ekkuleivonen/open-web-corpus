@@ -1,4 +1,4 @@
-parser-version 1
+parser-version 2
 limits rows 1000000 text-bytes 67108864 depth 256 attributes-or-cells 100000
 toolchain rustc 1.100.1 (20ddd0171 2026-11-25)
 library bitflags 2.13.2
