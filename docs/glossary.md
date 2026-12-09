@@ -407,9 +407,9 @@ The two numbers that say which sites a peer fetches and keeps: how many other si
 
 ## Site summary
 
-The rows of `hosts` for one site, published by its bookkeepers to the reliable peers each time one of the site's segments is placed. They add up each part's share of the site.
+The rows of `hosts` for one site, published by its bookkeepers to the reliable peers each time one of the site's segments is placed, rewritten or deleted. They add up each part's share of the site.
 
-- **It is not** a crawl's progress, which is in `crawl_requests`. It counts only what is placed, so it grows a segment at a time while a crawl runs.
+- **It is not** a crawl's progress, which is in `crawl_requests`. It counts only what is placed, so it changes a segment at a time while a crawl runs.
 - **Use instead of:** site stats, site index, host metadata.
 
 ## Suffix
