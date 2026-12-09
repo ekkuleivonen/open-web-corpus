@@ -68,6 +68,12 @@ enum Event {
     Stop,
 }
 
+struct Exit {
+    success: bool,
+    output: Vec<u8>,
+    errors: Vec<u8>,
+}
+
 pub struct Running {
     stop: Sender<Event>,
     finished: Receiver<()>,
@@ -126,10 +132,10 @@ impl ParseProgram {
         };
         let (path, limits) = (self.path.clone(), self.limits);
         thread::spawn(move || {
-            let parsed = supervise(&path, limits, request, sender, events);
+            let ended = supervise(&path, limits, request, sender, events);
             drop(finished_sender);
-            if let Some(parsed) = parsed {
-                done(parsed);
+            if let Some(ended) = ended {
+                done(ended.and_then(rows));
             }
         });
         running
@@ -142,7 +148,7 @@ fn supervise(
     request: Vec<u8>,
     sender: Sender<Event>,
     events: Receiver<Event>,
-) -> Option<Result<Rows, ParseError>> {
+) -> Option<Result<Exit, ParseError>> {
     let Ok(mut child) = Command::new(path)
         .arg(PARSE_ARGUMENT)
         .stdin(Stdio::piped())
@@ -168,11 +174,24 @@ fn supervise(
     });
     let (mut output, mut errors) = (None, None);
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let wait = match (&output, &errors) {
-            (Some(_), Some(_)) => left.min(EXIT_POLL),
-            _ => left,
-        };
+        let mut wait = deadline.saturating_duration_since(Instant::now());
+        if output.is_some() && errors.is_some() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Some(Ok(Exit {
+                        success: status.success(),
+                        output: output.unwrap_or_default(),
+                        errors: errors.unwrap_or_default(),
+                    }));
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    stop(&mut child);
+                    return Some(Err(ParseError::Crashed));
+                }
+            }
+            wait = wait.min(EXIT_POLL);
+        }
         match events.recv_timeout(wait) {
             Ok(Event::Output(Ok(Some(kept)))) => output = Some(kept),
             Ok(Event::Output(Ok(None))) => {
@@ -192,18 +211,7 @@ fn supervise(
                 stop(&mut child);
                 return Some(Err(ParseError::TimedOut));
             }
-            Err(RecvTimeoutError::Timeout) => {
-                if let (Some(output), Some(errors)) = (&output, &errors) {
-                    match child.try_wait() {
-                        Ok(Some(status)) => return Some(outcome(status.success(), output, errors)),
-                        Ok(None) => {}
-                        Err(_) => {
-                            stop(&mut child);
-                            return Some(Err(ParseError::Crashed));
-                        }
-                    }
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -213,7 +221,10 @@ fn read_at_most(stdout: ChildStdout, limit: usize) -> io::Result<Option<Vec<u8>>
     stdout
         .take((limit as u64).saturating_add(1))
         .read_to_end(&mut kept)?;
-    Ok((kept.len() <= limit).then_some(kept))
+    Ok((kept.len() <= limit).then(|| {
+        kept.shrink_to_fit();
+        kept
+    }))
 }
 
 fn read_the_start(mut stderr: ChildStderr) -> Vec<u8> {
@@ -225,10 +236,10 @@ fn read_the_start(mut stderr: ChildStderr) -> Vec<u8> {
     kept
 }
 
-fn outcome(success: bool, output: &[u8], errors: &[u8]) -> Result<Rows, ParseError> {
-    match success {
-        true => minicbor::decode(output).unwrap_or(Err(ParseError::Crashed)),
-        false if errors.starts_with(OUT_OF_MEMORY) => Err(ParseError::MemoryExceeded),
+fn rows(exit: Exit) -> Result<Rows, ParseError> {
+    match exit.success {
+        true => minicbor::decode(&exit.output).unwrap_or(Err(ParseError::Crashed)),
+        false if exit.errors.starts_with(OUT_OF_MEMORY) => Err(ParseError::MemoryExceeded),
         false => Err(ParseError::Crashed),
     }
 }
@@ -259,4 +270,23 @@ pub fn parse_document(memory: &Memory) -> ExitCode {
     minicbor::encode(&parsed, Writer::new(&mut output)).expect("the rows are written");
     output.flush().expect("the rows are written");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_running_parse_waits_until_its_process_is_gone() {
+        let (stop, events) = mpsc::channel();
+        let (gone, finished) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = events.recv();
+            thread::sleep(Duration::from_millis(100));
+            drop(gone);
+        });
+        let started = Instant::now();
+        drop(Running { stop, finished });
+        assert!(started.elapsed() >= Duration::from_millis(100));
+    }
 }
