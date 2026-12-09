@@ -1,0 +1,19 @@
+---
+id: 55
+title: "hosts follows placed segments"
+status: decided
+topics: [queries, storage]
+summary: "hosts is brought up to date each time a segment is placed, not when a crawl finishes, so it shows what is placed like every other corpus table. Each part's share is added up by the site's bookkeepers."
+---
+
+# 55. `hosts` follows placed segments
+
+`hosts` is brought up to date each time a segment is placed with its holders. So it shows the same captures as every other corpus table: what is placed, and nothing still in an open file (decision 33). During a long crawl, its counts grow a segment at a time, as `pages` and `captures` do.
+
+**Why.** One rule for every table is easier to understand than an exception for `hosts`. Before, `hosts` changed only when a crawl finished, so during a crawl it disagreed with `pages` and `captures`.
+
+**How it adds up.** Every capture of an address sits in one part, so each part can work out its own share of a host's row: its pages, captures and bytes, and its earliest and newest capture. A site's bookkeepers keep each part's share beside the list of parts they already keep. The host's row is the sum of its parts' shares, with the smallest earliest capture and the largest newest one. When a segment is placed, the peer that sealed it sends its part's new share to the bookkeepers, who publish the site summary to the reliable peers again. A removal rewrites segments, and placing those is one more placement, so removals need no rule of their own. `links_to` is still kept with the site's own holders and fetched when a query asks for it.
+
+**On one peer** there is nobody to send to: the peer brings `hosts` up to date itself when it seals a segment.
+
+**Named, not built:** a site summary is published once for every placed segment, so a network with many crawls running sends many small summaries to every reliable peer. If that traffic shows up, publish at most once in some interval.

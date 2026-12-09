@@ -79,7 +79,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 (5 rows, 2.1 s)
 ```
 
-*Guesses: one row per host, with the site it belongs to. "pages" counts addresses with at least one complete capture, and "captures" every fetch, failed ones included. `hosts` describes finished crawls: a crawl still running shows up in `crawl_requests`, not here.*
+*Guesses: one row per host, with the site it belongs to. "pages" counts addresses with at least one complete capture, and "captures" every fetch, failed ones included. While a crawl runs, `hosts` grows a segment at a time, and the crawl's progress, page by page, is in `crawl_requests`.*
 
 ## 4. What tables are there?
 
