@@ -47,20 +47,31 @@ impl JsonRow {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonOutcome {
+    Rows(Vec<JsonRow>),
+    NotJson,
+    OverLimit,
+}
+
 pub fn is_json(text: &str) -> bool {
     read(text, &mut ()).is_some()
 }
 
-pub fn json_rows(text: &str, first_value_index: usize, limits: &Limits) -> Option<Vec<JsonRow>> {
+pub fn json_rows(text: &str, first_value_index: usize, limits: &Limits) -> JsonOutcome {
     let mut builder = Builder {
         rows: Vec::new(),
         first_value_index,
         limits,
         text_bytes: 0,
         open: Vec::new(),
+        over: false,
     };
-    read(text, &mut builder)?;
-    Some(builder.rows)
+    match read(text, &mut builder) {
+        None => JsonOutcome::NotJson,
+        Some(()) if builder.over => JsonOutcome::OverLimit,
+        Some(()) => JsonOutcome::Rows(builder.rows),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -71,14 +82,12 @@ enum Step<'t> {
 }
 
 trait Values {
-    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) -> Option<()>;
+    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>);
     fn close(&mut self);
 }
 
 impl Values for () {
-    fn value(&mut self, _: Step<'_>, _: JsonKind, _: Option<&str>) -> Option<()> {
-        Some(())
-    }
+    fn value(&mut self, _: Step<'_>, _: JsonKind, _: Option<&str>) {}
 
     fn close(&mut self) {}
 }
@@ -95,17 +104,46 @@ struct Builder<'l> {
     limits: &'l Limits,
     text_bytes: usize,
     open: Vec<Open>,
+    over: bool,
 }
 
-impl Values for Builder<'_> {
-    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) -> Option<()> {
+impl Builder<'_> {
+    fn row(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) -> Option<JsonRow> {
         if self.rows.len() >= self.limits.rows {
             return None;
         }
+        let value_index = self.first_value_index.checked_add(self.rows.len())?;
         let parent = self.open.last();
+        let step_bytes = match step {
+            Step::Name(name) => {
+                let mut counter = Counter(0);
+                write_name(name, &mut counter);
+                counter.0
+            }
+            Step::Position(_) => "null".len(),
+            Step::Top => 0,
+        };
+        let path_bytes = match parent {
+            Some(parent) if parent.path.len() > 2 => parent.path.len() + 1 + step_bytes,
+            Some(parent) => parent.path.len() + step_bytes,
+            None => "[]".len(),
+        };
+        let raw_bytes = raw.map_or(0, str::len);
+        let string_bytes = match (kind, raw) {
+            (JsonKind::String, Some(raw)) => string_value_bytes(raw).unwrap_or(0),
+            _ => 0,
+        };
+        let left = self.limits.text_bytes.saturating_sub(self.text_bytes);
+        let bytes = path_bytes
+            .checked_add(raw_bytes)?
+            .checked_add(string_bytes)?;
+        if bytes > left {
+            return None;
+        }
+        self.text_bytes += bytes;
         let (path, array_indices) = match (step, parent) {
             (Step::Name(name), Some(parent)) => {
-                let mut written = String::new();
+                let mut written = String::with_capacity(step_bytes);
                 write_name(name, &mut written);
                 (
                     child_path(&parent.path, &written),
@@ -119,9 +157,9 @@ impl Values for Builder<'_> {
             }
             _ => (String::from("[]"), Vec::new()),
         };
-        let row = JsonRow {
+        Some(JsonRow {
             node_index: None,
-            value_index: self.first_value_index + self.rows.len(),
+            value_index,
             parent_index: parent.map(|parent| parent.value_index),
             path,
             array_indices,
@@ -130,11 +168,21 @@ impl Values for Builder<'_> {
             string_value: raw
                 .filter(|_| kind == JsonKind::String)
                 .and_then(string_value),
-        };
-        self.text_bytes += row.text_bytes();
-        if self.text_bytes > self.limits.text_bytes {
-            return None;
+        })
+    }
+}
+
+impl Values for Builder<'_> {
+    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) {
+        if self.over {
+            return;
         }
+        let Some(row) = self.row(step, kind, raw) else {
+            self.over = true;
+            self.rows = Vec::new();
+            self.open = Vec::new();
+            return;
+        };
         if raw.is_none() {
             self.open.push(Open {
                 value_index: row.value_index,
@@ -143,11 +191,19 @@ impl Values for Builder<'_> {
             });
         }
         self.rows.push(row);
-        Some(())
     }
 
     fn close(&mut self) {
         self.open.pop();
+    }
+}
+
+struct Counter(usize);
+
+impl Write for Counter {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 += text.len();
+        Ok(())
     }
 }
 
@@ -222,6 +278,16 @@ fn pieces(raw: &str, mut each: impl FnMut(Piece)) {
     }
 }
 
+fn string_value_bytes(raw: &str) -> Option<usize> {
+    let mut bytes = 0;
+    let mut whole = true;
+    pieces(raw, |piece| match piece {
+        Piece::Character(character) => bytes += character.len_utf8(),
+        Piece::Half(_) => whole = false,
+    });
+    whole.then_some(bytes)
+}
+
 fn string_value(raw: &str) -> Option<String> {
     let mut value = String::with_capacity(raw.len());
     let mut whole = true;
@@ -232,20 +298,26 @@ fn string_value(raw: &str) -> Option<String> {
     whole.then_some(value)
 }
 
-fn write_name(raw: &str, into: &mut String) {
-    into.push('"');
+fn write_name(raw: &str, into: &mut impl Write) {
+    let _ = into.write_char('"');
     pieces(raw, |piece| match piece {
-        Piece::Character('"') => into.push_str("\\\""),
-        Piece::Character('\\') => into.push_str("\\\\"),
+        Piece::Character('"') => {
+            let _ = into.write_str("\\\"");
+        }
+        Piece::Character('\\') => {
+            let _ = into.write_str("\\\\");
+        }
         Piece::Character(control @ '\0'..='\u{1F}') => {
             let _ = write!(into, "\\u{:04x}", u32::from(control));
         }
-        Piece::Character(character) => into.push(character),
+        Piece::Character(character) => {
+            let _ = into.write_char(character);
+        }
         Piece::Half(unit) => {
             let _ = write!(into, "\\u{unit:04x}");
         }
     });
-    into.push('"');
+    let _ = into.write_char('"');
 }
 
 fn read(text: &str, values: &mut impl Values) -> Option<()> {
@@ -304,7 +376,8 @@ impl<'t> Reader<'t> {
                 JsonKind::Number
             }
         };
-        values.value(step, kind, Some(&self.text[start..self.at]))
+        values.value(step, kind, Some(&self.text[start..self.at]));
+        Some(())
     }
 
     fn container(&mut self, step: Step<'_>, depth: usize, values: &mut impl Values) -> Option<()> {
@@ -317,7 +390,7 @@ impl<'t> Reader<'t> {
         } else {
             (JsonKind::Array, b']')
         };
-        values.value(step, kind, None)?;
+        values.value(step, kind, None);
         self.at += 1;
         self.skip_whitespace();
         if !self.eat(end) {
@@ -426,7 +499,7 @@ mod tests {
     const UNLIMITED: Limits = Limits {
         rows: usize::MAX,
         text_bytes: usize::MAX,
-        depth: usize::MAX,
+        depth: 0,
     };
 
     type Expected<'a> = (
@@ -440,7 +513,14 @@ mod tests {
     );
 
     fn rows(text: &str) -> Vec<JsonRow> {
-        json_rows(text, 0, &UNLIMITED).unwrap()
+        rows_from(json_rows(text, 0, &UNLIMITED))
+    }
+
+    fn rows_from(outcome: JsonOutcome) -> Vec<JsonRow> {
+        match outcome {
+            JsonOutcome::Rows(rows) => rows,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn written(expected: &[Expected<'_>]) -> Vec<JsonRow> {
@@ -465,7 +545,11 @@ mod tests {
 
     fn proof_and_rows_agree(text: &str) -> bool {
         let proven = is_json(text);
-        assert_eq!(proven, json_rows(text, 0, &UNLIMITED).is_some(), "{text:?}");
+        assert_eq!(
+            proven,
+            matches!(json_rows(text, 0, &UNLIMITED), JsonOutcome::Rows(_)),
+            "{text:?}"
+        );
         proven
     }
 
@@ -566,7 +650,7 @@ mod tests {
 
     #[test]
     fn value_indices_count_on_from_where_they_are_told_to_start() {
-        let rows = json_rows("[[1]]", 40, &UNLIMITED).unwrap();
+        let rows = rows_from(json_rows("[[1]]", 40, &UNLIMITED));
         let indices: Vec<_> = rows
             .iter()
             .map(|row| (row.value_index, row.parent_index))
@@ -620,24 +704,48 @@ mod tests {
         assert!(!proof_and_rows_agree(&arrays(129)));
     }
 
+    fn limited(rows: usize, text_bytes: usize) -> Limits {
+        Limits {
+            rows,
+            text_bytes,
+            depth: 0,
+        }
+    }
+
     #[test]
     fn a_document_over_a_limit_has_no_rows() {
         let text = r#"{"name":["value"]}"#;
         let text_bytes = rows(text).iter().map(JsonRow::text_bytes).sum::<usize>();
         assert_eq!(text_bytes, 2 + 8 + 13 + 7 + 5);
-        let at = |rows, text_bytes| {
-            json_rows(
-                text,
-                0,
-                &Limits {
-                    rows,
-                    text_bytes,
-                    depth: 0,
-                },
-            )
-        };
-        assert!(at(3, text_bytes).is_some());
-        assert!(at(2, text_bytes).is_none());
-        assert!(at(3, text_bytes - 1).is_none());
+        let at = |rows, text_bytes| json_rows(text, 0, &limited(rows, text_bytes));
+        assert!(matches!(at(3, text_bytes), JsonOutcome::Rows(_)));
+        assert_eq!(at(2, text_bytes), JsonOutcome::OverLimit);
+        assert_eq!(at(3, text_bytes - 1), JsonOutcome::OverLimit);
+    }
+
+    #[test]
+    fn only_json_is_ever_over_a_limit() {
+        assert_eq!(
+            json_rows("[0]", 0, &limited(1, 100)),
+            JsonOutcome::OverLimit
+        );
+        assert_eq!(json_rows("[0,]", 0, &limited(1, 100)), JsonOutcome::NotJson);
+        assert_eq!(
+            json_rows(r#"["long", 1"#, 0, &limited(100, 3)),
+            JsonOutcome::NotJson
+        );
+    }
+
+    #[test]
+    fn running_out_of_value_indices_is_over_a_limit() {
+        assert_eq!(
+            json_rows("[0]", usize::MAX, &UNLIMITED),
+            JsonOutcome::OverLimit
+        );
+        let last: Vec<_> = rows_from(json_rows("[0]", usize::MAX - 1, &UNLIMITED))
+            .iter()
+            .map(|row| row.value_index)
+            .collect();
+        assert_eq!(last, [usize::MAX - 1, usize::MAX]);
     }
 }

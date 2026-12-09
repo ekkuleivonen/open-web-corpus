@@ -4,14 +4,16 @@ mod saved_responses;
 
 use std::time::{Duration, Instant};
 
-use owc_parse::{Format, JsonKind, JsonRow, Limits, characters, format, is_json, json_rows};
+use owc_parse::{
+    Format, JsonKind, JsonOutcome, JsonRow, Limits, characters, format, is_json, json_rows,
+};
 use saved_responses::{Saved, saved_responses};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 const UNLIMITED: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
-    depth: usize::MAX,
+    depth: 0,
 };
 
 fn saved_json() -> Vec<(&'static Saved, String)> {
@@ -26,44 +28,79 @@ fn saved_json() -> Vec<(&'static Saved, String)> {
         .collect()
 }
 
-fn last_name(path: &str) -> String {
-    let steps: Vec<Value> = serde_json::from_str(path).unwrap();
-    steps.last().unwrap().as_str().unwrap().to_owned()
+#[derive(Debug, PartialEq, Eq)]
+enum Token<'t> {
+    Mark(char),
+    Name(String),
+    Value(&'t str),
 }
 
-fn rebuild(rows: &[JsonRow], at: &mut usize) -> Value {
-    let row = &rows[*at];
-    *at += 1;
-    let children = |at: &mut usize| {
-        let mut children = Vec::new();
-        while *at < rows.len() && rows[*at].parent_index == Some(row.value_index) {
-            children.push((last_name_or_none(&rows[*at]), rebuild(rows, at)));
-        }
-        children
-    };
-    match row.kind {
-        JsonKind::Object => Value::Object(
-            children(at)
-                .into_iter()
-                .map(|(name, value)| (name.unwrap(), value))
-                .collect::<Map<String, Value>>(),
-        ),
-        JsonKind::Array => Value::Array(children(at).into_iter().map(|(_, value)| value).collect()),
-        _ => {
-            let raw = row.raw.as_deref().unwrap();
-            let value: Value = serde_json::from_str(raw).unwrap();
-            if row.kind == JsonKind::String {
-                assert_eq!(row.string_value.as_deref(), value.as_str());
-            } else {
-                assert_eq!(row.string_value, None);
+fn tokens_of_text(text: &str) -> Vec<Token<'_>> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        match bytes[at] {
+            b' ' | b'\t' | b'\n' | b'\r' => at += 1,
+            mark @ (b'{' | b'}' | b'[' | b']' | b',' | b':') => {
+                tokens.push(Token::Mark(char::from(mark)));
+                at += 1;
             }
-            value
+            b'"' => {
+                at += 1;
+                while bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+                let string = &text[start..at];
+                if text[at..].trim_start().starts_with(':') {
+                    tokens.push(Token::Name(serde_json::from_str(string).unwrap()));
+                } else {
+                    tokens.push(Token::Value(string));
+                }
+            }
+            _ => {
+                while at < bytes.len() && !b" \t\n\r{}[],:".contains(&bytes[at]) {
+                    at += 1;
+                }
+                tokens.push(Token::Value(&text[start..at]));
+            }
         }
     }
+    tokens
 }
 
-fn last_name_or_none(row: &JsonRow) -> Option<String> {
-    row.path.ends_with("\"]").then(|| last_name(&row.path))
+fn tokens_of_rows<'r>(rows: &'r [JsonRow], at: &mut usize, tokens: &mut Vec<Token<'r>>) {
+    let row = &rows[*at];
+    *at += 1;
+    let (open, close) = match row.kind {
+        JsonKind::Object => ('{', '}'),
+        JsonKind::Array => ('[', ']'),
+        _ => {
+            let raw = row.raw.as_deref().unwrap();
+            let read: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(row.string_value.as_deref(), read.as_str(), "{raw}");
+            tokens.push(Token::Value(raw));
+            return;
+        }
+    };
+    tokens.push(Token::Mark(open));
+    let mut first = true;
+    while *at < rows.len() && rows[*at].parent_index == Some(row.value_index) {
+        if !first {
+            tokens.push(Token::Mark(','));
+        }
+        first = false;
+        if row.kind == JsonKind::Object {
+            let path: Vec<Value> = serde_json::from_str(&rows[*at].path).unwrap();
+            let name = path.last().unwrap().as_str().unwrap().to_owned();
+            tokens.push(Token::Name(name));
+            tokens.push(Token::Mark(':'));
+        }
+        tokens_of_rows(rows, at, tokens);
+    }
+    tokens.push(Token::Mark(close));
 }
 
 #[test]
@@ -71,19 +108,23 @@ fn every_saved_json_document_rebuilds_from_its_rows_with_every_value_as_written(
     let saved = saved_json();
     assert_eq!(saved.len(), 22);
     for (response, text) in saved {
-        let rows = json_rows(&text, 0, &UNLIMITED)
-            .unwrap_or_else(|| panic!("{}: proven JSON has no rows", response.id));
+        let JsonOutcome::Rows(rows) = json_rows(&text, 0, &UNLIMITED) else {
+            panic!("{}: proven JSON has no rows", response.id);
+        };
+        let mut rebuilt = Vec::new();
         let mut at = 0;
-        let rebuilt = rebuild(&rows, &mut at);
+        tokens_of_rows(&rows, &mut at, &mut rebuilt);
         assert_eq!(at, rows.len(), "{}", response.id);
-        let expected: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(rebuilt, expected, "{}", response.id);
-        let mut cursor = 0;
-        for raw in rows.iter().filter_map(|row| row.raw.as_deref()) {
-            let found = text[cursor..]
-                .find(raw)
-                .unwrap_or_else(|| panic!("{}: {raw} is not in the text", response.id));
-            cursor += found + raw.len();
+        let written = tokens_of_text(&text);
+        if let Some(differs) = (0..written.len().max(rebuilt.len()))
+            .find(|&index| written.get(index) != rebuilt.get(index))
+        {
+            panic!(
+                "{}: token {differs} is {:?} in the text and {:?} from the rows",
+                response.id,
+                written.get(differs),
+                rebuilt.get(differs)
+            );
         }
     }
 }
@@ -99,7 +140,7 @@ fn every_saved_response_the_proof_calls_json_has_rows_and_no_other_does() {
         );
         assert_eq!(
             is_json(&text),
-            json_rows(&text, 0, &UNLIMITED).is_some(),
+            matches!(json_rows(&text, 0, &UNLIMITED), JsonOutcome::Rows(_)),
             "{}",
             saved.id
         );
@@ -115,7 +156,7 @@ fn read_in_bounded_time(text: &str) -> Duration {
         &Limits {
             rows: 1_000_000,
             text_bytes: 64 << 20,
-            depth: usize::MAX,
+            depth: 0,
         },
     );
     started.elapsed()
