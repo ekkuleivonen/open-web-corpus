@@ -11,6 +11,8 @@ The tables come in two sets:
 
 Types are written plainly: text, integer, timestamp (always UTC), boolean, map, array.
 
+A column that does not apply to a row is empty, which in SQL is `NULL`. That is not the same as a text with nothing in it: an `<a>` with no text has the `anchor_text` `''`, and a link that is not an `<a>` has none.
+
 ## How the corpus tables fit together
 
 ```
@@ -116,7 +118,7 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 | `capture_id` | text | The capture the text came from |
 | `text` | text | The whole document, turned into characters |
 
-The characters come from a fixed rule for each format: a byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
+The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
 `documents` is always there. What a parser makes of a document is extra, in the four tables below. A capture has no rows there when no parser reads its format, when its parser refused it (XML that is not well formed, CSV with broken quoting), or when it is over the limit for that table.
 
@@ -130,7 +132,7 @@ ORDER BY n DESC;
 ```
 
 ```sql
--- XML that the parser refused
+-- XML that the parser refused, or that was over a limit
 SELECT c.url
 FROM captures c
 WHERE c.format = 'xml'
@@ -139,17 +141,17 @@ WHERE c.format = 'xml'
 
 ### `links`
 
-One row per link that points to an `http` or `https` address, found in an HTML page, a sitemap or a feed. A link to anything else, such as `mailto:`, has no row here: it is in `dom`, in the element's attributes.
+One row per link that a crawl could follow: one that points to an `http` or `https` address with no user name or password in it, found in an HTML or XHTML page, a sitemap or a feed. A link to anything else, such as `mailto:`, has no row here: it is in `dom`, in the element's attributes.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture it was found in |
 | `node_index` | integer | The `dom` node that is the link |
-| `raw_href` | text | The link before it was resolved: an attribute's value, or for a sitemap or an RSS link, the element's text |
+| `raw_href` | text | The link before it was resolved: an attribute's value, the address in a `<meta>` refresh, or for a sitemap or an RSS link, the element's text |
 | `anchor_text` | text | For an `<a>`: the text inside it, with each run of whitespace made one space, up to 512 characters. Empty for other links. |
-| `target_url` | text | The address it points to, resolved and in its normal form. `raw_href` keeps it as written. |
+| `target_url` | text | The address it points to, resolved and in its normal form. `raw_href` keeps it as it was before that. |
 | `target_host` | text | That address's host name |
-| `fragment` | text | The part after `#`, if any |
+| `fragment` | text | The part after `#`. Empty when the link has no `#`. |
 
 ### `dom`
 
@@ -167,7 +169,7 @@ One row per node of an HTML or XML page, as the parser built its tree. HTML is r
 | `name` | text | For an element: `h1`, `p`, `a`, `td` and so on, without any prefix. For a doctype, its name. For a processing instruction, its target. |
 | `namespace` | text | For an element: the namespace it belongs to. Every HTML element has the XHTML namespace. |
 | `value` | text | For a `text`, `cdata`, `comment` or `processing_instruction` node: its content, as written |
-| `attributes` | map of text to text | For an element: its attributes |
+| `attributes` | map of text to text | For an element: its attributes, in order of their names. Empty for other nodes. |
 | `text_direct` | text | The text directly under the node, without what is inside its child elements |
 | `text` | text | The text of everything inside it |
 | `text_start` | integer | Where the node's `text` begins in the page's text, counted in characters (Unicode code points) from zero |
@@ -198,9 +200,9 @@ One row per value in a JSON response, and in every `<script>` of a page whose wh
 | `value_index` | integer | Its place in the capture, in document order, counted through every script of a page |
 | `parent_index` | integer | The `value_index` of the object or array that holds it. Empty for a top value. |
 | `path` | text | Where it sits, as a JSON array with no spaces, such as `["jobs",null,"title"]`, where `null` stands for any position in an array. The top value's path is `[]`. |
-| `array_indices` | array of integer | The actual positions for each `null` in the path, counted from zero |
+| `array_indices` | array of integer | The actual positions for each `null` in the path, counted from zero. An array with nothing in it when the path has no `null`. |
 | `kind` | text | `object`, `array`, `string`, `number`, `boolean` or `null` |
-| `raw` | text | The value as written. Empty for objects and arrays. |
+| `raw` | text | The value as written, a string with its quotes. Empty for objects and arrays. |
 | `string_value` | text | For a string: its content, unescaped. Empty when the string holds half of a pair of characters, which cannot be written as text. |
 
 ```sql

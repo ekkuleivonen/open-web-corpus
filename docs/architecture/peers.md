@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46]
 ---
 
 # Peers

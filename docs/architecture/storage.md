@@ -15,7 +15,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
 | Document | The text that came back: the response body after any compression is undone, and before any decoding of characters. Its fingerprint covers exactly those bytes. |
 | Note | A signed statement made later: a crawl request, a removal, a change to the network record. |
-| Rows | What the parsers make of a document: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV. Each set of rows carries the version of the parsers that made it. |
+| Rows | What the parsers make of a document: `dom` and `links` for HTML and XML, `json` for JSON and for the JSON inside pages, `csv` for CSV and TSV. Each set of rows carries the version of the parsers that made it. |
 
 A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
 

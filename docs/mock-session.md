@@ -97,9 +97,9 @@ subtree_end_index  integer  node_index of the last node inside this one
 sibling_index      integer  place among its siblings
 depth              integer  how deep in the tree
 kind               text     document, element, text, comment ...
-name               text     h1, p, a, td ... for an element
+name               text     h1, p, a, td ... for an element, and a doctype's name
 namespace          text     the namespace an element belongs to
-value              text     for a text, cdata or comment node
+value              text     what a text, cdata or comment node holds
 attributes         map      an element's attributes
 text_direct        text     the text directly under this node
 text               text     the text of everything inside it
