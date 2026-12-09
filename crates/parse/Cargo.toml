@@ -29,3 +29,7 @@ stats_alloc = "0.1.10"
 [[test]]
 name = "crash"
 harness = false
+
+[[test]]
+name = "misbehaving"
+harness = false
