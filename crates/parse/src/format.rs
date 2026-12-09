@@ -1,4 +1,4 @@
-use serde::de::IgnoredAny;
+use crate::is_json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -75,7 +75,8 @@ const HTML_PATTERNS: [&[u8]; 17] = [
 ];
 
 fn proven_format(document: &[u8]) -> Option<Format> {
-    let start = skip_whitespace(document.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(document));
+    let document = document.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(document);
+    let start = skip_whitespace(document);
     if start.starts_with(b"<?xml") {
         return Some(Format::Xml);
     }
@@ -85,9 +86,7 @@ fn proven_format(document: &[u8]) -> Option<Format> {
     {
         return Some(Format::Html);
     }
-    if matches!(start.first(), Some(b'{' | b'['))
-        && serde_json::from_slice::<IgnoredAny>(start).is_ok()
-    {
+    if std::str::from_utf8(document).is_ok_and(is_json) {
         return Some(Format::Json);
     }
     None
