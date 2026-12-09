@@ -121,6 +121,14 @@ fn drop_a_running_parse_and_exit(path: &Path) {
     while heartbeat(path).is_none() {
         std::thread::sleep(Duration::from_millis(5));
     }
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    for _ in 0..cores {
+        std::thread::spawn(|| {
+            loop {
+                std::hint::spin_loop();
+            }
+        });
+    }
     drop(running);
     std::process::exit(0);
 }
