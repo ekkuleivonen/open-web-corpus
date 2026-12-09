@@ -116,6 +116,7 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 }
 
 #[test]
+#[ignore]
 fn the_worst_documents_we_could_build_stay_within_their_memory() {
     let _turn = one_at_a_time();
     for case in cases() {

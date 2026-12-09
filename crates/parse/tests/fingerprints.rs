@@ -181,14 +181,17 @@ fn tables_of(saved: &Saved) -> Vec<(&'static str, String)> {
 }
 
 fn dependencies_in_manifest(manifest: &str) -> BTreeSet<String> {
-    manifest
-        .lines()
-        .skip_while(|line| line.trim() != "[dependencies]")
-        .skip(1)
-        .take_while(|line| !line.trim_start().starts_with('['))
-        .filter_map(|line| line.split_once('=').map(|(name, _)| name.trim().to_owned()))
-        .filter(|name| !name.is_empty())
-        .collect()
+    let mut built_with = false;
+    let mut names = BTreeSet::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            built_with = line.ends_with("dependencies]") && !line.ends_with("dev-dependencies]");
+        } else if built_with && let Some((name, _)) = line.split_once('=') {
+            names.insert(name.trim().to_owned());
+        }
+    }
+    names.remove("");
+    names
 }
 
 struct Package {
@@ -427,8 +430,10 @@ fn the_rows_of_every_saved_response_and_what_they_are_built_with_are_as_kept() {
     let differences = kept.differences(&now);
     let version_raised = kept.parser_version != now.parser_version;
     if std::env::var_os(WRITE_AGAIN).is_some() {
+        let raised_above = now.parser_version.parse::<u64>().unwrap()
+            > kept.parser_version.parse::<u64>().unwrap();
         assert!(
-            differences.is_empty() || version_raised,
+            differences.is_empty() || raised_above,
             "These differ from {}, and the parser version is still {}. Raise PARSER_VERSION \
              in crates/parse/src/lib.rs first, then run make fingerprints again.\n{}",
             path.display(),
