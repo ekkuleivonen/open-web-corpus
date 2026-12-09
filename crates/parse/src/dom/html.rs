@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
@@ -9,57 +9,30 @@ use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_docu
 use super::Dom;
 use super::rows::rows;
 use super::tree::{DOCUMENT, Data, Tree};
-use crate::{Characters, Limits};
+use crate::Characters;
 
-const CHUNK_BYTES: usize = 16 * 1024;
-
-pub fn html(characters: &Characters, limits: &Limits) -> Option<Dom> {
+pub fn html(characters: &Characters) -> Dom {
     let sink = Sink {
         tree: RefCell::new(Tree::new()),
         extras: RefCell::new(vec![Extra {
             name: None,
             integration_point: false,
-            depth: 0,
         }]),
         added_names: RefCell::new(HashMap::new()),
-        held_bytes: Cell::new(0),
-        limits: *limits,
-        over: Cell::new(false),
     };
-    let mut parser = parse_document(sink, ParseOpts::default());
-    let mut rest = characters.text.as_str();
-    while !rest.is_empty() {
-        let mut end = rest.len().min(CHUNK_BYTES);
-        while !rest.is_char_boundary(end) {
-            end += 1;
-        }
-        let (chunk, after) = rest.split_at(end);
-        parser.process(StrTendril::from_slice(chunk));
-        if parser.tokenizer.sink.sink.over.get() {
-            return None;
-        }
-        rest = after;
-    }
-    let sink = parser.finish();
-    if sink.over.get() {
-        return None;
-    }
-    rows(&sink.tree.into_inner(), characters.character_set, limits)
+    let sink = parse_document(sink, ParseOpts::default()).one(characters.text.as_str());
+    rows(&sink.tree.into_inner(), characters.character_set)
 }
 
 struct Extra {
     name: Option<QualName>,
     integration_point: bool,
-    depth: usize,
 }
 
 struct Sink {
     tree: RefCell<Tree>,
     extras: RefCell<Vec<Extra>>,
     added_names: RefCell<HashMap<usize, HashSet<String>>>,
-    held_bytes: Cell<usize>,
-    limits: Limits,
-    over: Cell<bool>,
 }
 
 #[derive(Debug)]
@@ -75,13 +48,6 @@ impl ElemName for Name {
     }
 }
 
-fn written_length(name: &QualName) -> usize {
-    match &name.prefix {
-        Some(prefix) => prefix.len() + 1 + name.local.len(),
-        None => name.local.len(),
-    }
-}
-
 fn written(name: &QualName) -> String {
     match &name.prefix {
         Some(prefix) => format!("{prefix}:{}", name.local),
@@ -90,43 +56,16 @@ fn written(name: &QualName) -> String {
 }
 
 impl Sink {
-    fn hold(&self, bytes: usize) -> bool {
-        let held = self.held_bytes.get() + bytes;
-        self.held_bytes.set(held);
-        if held > self.limits.text_bytes {
-            self.over.set(true);
-        }
-        !self.over.get()
-    }
-
     fn create(&self, data: Data, name: Option<QualName>, integration_point: bool) -> usize {
         let node = self.tree.borrow_mut().create(data);
         self.extras.borrow_mut().push(Extra {
             name,
             integration_point,
-            depth: 0,
         });
-        if node >= self.limits.rows {
-            self.over.set(true);
-        }
         node
     }
 
-    fn placed(&self, child: usize) {
-        let tree = self.tree.borrow();
-        let Some(parent) = tree.nodes[child].parent else {
-            return;
-        };
-        let mut extras = self.extras.borrow_mut();
-        let depth = extras[parent].depth + 1;
-        extras[child].depth = depth;
-        if depth > self.limits.depth {
-            self.over.set(true);
-        }
-    }
-
     fn text_into(&self, parent: usize, text: &str) {
-        self.hold(3 * text.len());
         let mut tree = self.tree.borrow_mut();
         let last = tree.nodes[parent].last_child;
         if let Some(existing) = tree.text_mut(last) {
@@ -136,11 +75,9 @@ impl Sink {
         drop(tree);
         let node = self.create(Data::Text(text.to_owned()), None, false);
         self.tree.borrow_mut().append(parent, node);
-        self.placed(node);
     }
 
     fn text_before(&self, sibling: usize, text: &str) {
-        self.hold(3 * text.len());
         let mut tree = self.tree.borrow_mut();
         let previous = tree.nodes[sibling].previous;
         if let Some(existing) = tree.text_mut(previous) {
@@ -150,7 +87,6 @@ impl Sink {
         drop(tree);
         let node = self.create(Data::Text(text.to_owned()), None, false);
         self.tree.borrow_mut().insert_before(sibling, node);
-        self.placed(node);
     }
 }
 
@@ -184,19 +120,10 @@ impl TreeSink for Sink {
         attributes: Vec<Attribute>,
         flags: ElementFlags,
     ) -> usize {
-        let bytes = name.local.len()
-            + name.ns.len()
-            + attributes
-                .iter()
-                .map(|attribute| written_length(&attribute.name) + attribute.value.len())
-                .sum::<usize>();
-        let attributes: Vec<(String, String)> = match self.hold(bytes) {
-            true => attributes
-                .iter()
-                .map(|attribute| (written(&attribute.name), attribute.value.to_string()))
-                .collect(),
-            false => Vec::new(),
-        };
+        let attributes = attributes
+            .iter()
+            .map(|attribute| (written(&attribute.name), attribute.value.to_string()))
+            .collect();
         let contents = flags
             .template
             .then(|| self.create(Data::DocumentFragment, None, false));
@@ -213,15 +140,10 @@ impl TreeSink for Sink {
     }
 
     fn create_comment(&self, text: StrTendril) -> usize {
-        let text = match self.hold(text.len()) {
-            true => text.to_string(),
-            false => String::new(),
-        };
-        self.create(Data::Comment(text), None, false)
+        self.create(Data::Comment(text.to_string()), None, false)
     }
 
     fn create_pi(&self, target: StrTendril, data: StrTendril) -> usize {
-        self.hold(target.len() + data.len());
         self.create(
             Data::ProcessingInstruction {
                 target: target.to_string(),
@@ -234,10 +156,7 @@ impl TreeSink for Sink {
 
     fn append(&self, parent: &usize, child: NodeOrText<usize>) {
         match child {
-            NodeOrText::AppendNode(node) => {
-                self.tree.borrow_mut().append(*parent, node);
-                self.placed(node);
-            }
+            NodeOrText::AppendNode(node) => self.tree.borrow_mut().append(*parent, node),
             NodeOrText::AppendText(text) => self.text_into(*parent, &text),
         }
     }
@@ -261,10 +180,8 @@ impl TreeSink for Sink {
         _public: StrTendril,
         _system: StrTendril,
     ) {
-        self.hold(name.len());
         let doctype = self.create(Data::Doctype(name.to_string()), None, false);
         self.tree.borrow_mut().append(DOCUMENT, doctype);
-        self.placed(doctype);
     }
 
     fn get_template_contents(&self, target: &usize) -> usize {
@@ -285,10 +202,7 @@ impl TreeSink for Sink {
 
     fn append_before_sibling(&self, sibling: &usize, new_node: NodeOrText<usize>) {
         match new_node {
-            NodeOrText::AppendNode(node) => {
-                self.tree.borrow_mut().insert_before(*sibling, node);
-                self.placed(node);
-            }
+            NodeOrText::AppendNode(node) => self.tree.borrow_mut().insert_before(*sibling, node),
             NodeOrText::AppendText(text) => self.text_before(*sibling, &text),
         }
     }
@@ -308,7 +222,7 @@ impl TreeSink for Sink {
             .or_insert_with(|| existing.iter().map(|(name, _)| name.clone()).collect());
         for attribute in attributes {
             let name = written(&attribute.name);
-            if present.insert(name.clone()) && self.hold(name.len() + attribute.value.len()) {
+            if present.insert(name.clone()) {
                 existing.push((name, attribute.value.to_string()));
             }
         }
@@ -324,7 +238,6 @@ impl TreeSink for Sink {
                 return;
             };
             self.tree.borrow_mut().append(*new_parent, child);
-            self.placed(child);
         }
     }
 

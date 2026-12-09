@@ -1,71 +1,30 @@
-use crate::Limits;
+use minicbor::{Decode, Encode};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct CsvRow {
+    #[n(0)]
     pub row_index: usize,
+    #[n(1)]
     pub cells: Vec<String>,
+    #[n(2)]
     pub raw: String,
 }
 
-pub fn csv_rows(text: &str, limits: &Limits) -> Option<Vec<CsvRow>> {
-    rows(text, limits, csv_record)
+pub fn csv_rows(text: &str) -> Option<Vec<CsvRow>> {
+    rows(text, csv_record)
 }
 
-pub fn tsv_rows(text: &str, limits: &Limits) -> Option<Vec<CsvRow>> {
-    rows(text, limits, tsv_record)
+pub fn tsv_rows(text: &str) -> Option<Vec<CsvRow>> {
+    rows(text, tsv_record)
 }
 
-type Record = fn(&mut Budget) -> Option<(Vec<String>, usize)>;
+type Record = fn(&str, usize) -> Option<(Vec<String>, usize)>;
 
-struct Budget<'a> {
-    text: &'a str,
-    start: usize,
-    until: usize,
-    left: usize,
-    used: usize,
-}
-
-impl Budget<'_> {
-    fn spend(&mut self, end: usize, bytes: usize) -> Option<()> {
-        let total = end - self.start + self.used + bytes;
-        if total > self.left {
-            return None;
-        }
-        self.used += bytes;
-        Some(())
-    }
-
-    fn scan(&self, from: usize, stops: impl Fn(u8) -> bool) -> usize {
-        self.text.as_bytes()[from..self.until]
-            .iter()
-            .position(|&byte| stops(byte))
-            .map_or(self.until, |at| from + at)
-    }
-
-    fn plain(&mut self, from: usize, stops: impl Fn(u8) -> bool) -> Option<(String, usize)> {
-        let end = self.scan(from, stops);
-        self.spend(end, end - from)?;
-        Some((self.text[from..end].to_owned(), end))
-    }
-}
-
-fn rows(text: &str, limits: &Limits, record: Record) -> Option<Vec<CsvRow>> {
+fn rows(text: &str, record: Record) -> Option<Vec<CsvRow>> {
     let mut rows = Vec::new();
-    let mut left = limits.text_bytes;
     let mut start = 0;
     while start < text.len() {
-        if rows.len() == limits.rows {
-            return None;
-        }
-        let mut budget = Budget {
-            text,
-            start,
-            until: text.len().min(start.saturating_add(left).saturating_add(1)),
-            left,
-            used: 0,
-        };
-        let (cells, end) = record(&mut budget)?;
-        left -= end - start + budget.used;
+        let (cells, end) = record(text, start)?;
         rows.push(CsvRow {
             row_index: rows.len(),
             cells,
@@ -88,30 +47,38 @@ fn is_line_ending(byte: u8) -> bool {
     matches!(byte, b'\r' | b'\n')
 }
 
-fn tsv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
+fn scan(text: &str, from: usize, stops: impl Fn(u8) -> bool) -> usize {
+    text.as_bytes()[from..]
+        .iter()
+        .position(|&byte| stops(byte))
+        .map_or(text.len(), |at| from + at)
+}
+
+fn tsv_record(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
     let mut cells = Vec::new();
-    let mut at = budget.start;
+    let mut at = start;
     loop {
-        let (cell, end) = budget.plain(at, |byte| byte == b'\t' || is_line_ending(byte))?;
-        cells.push(cell);
-        match budget.text.as_bytes().get(end) {
+        let end = scan(text, at, |byte| byte == b'\t' || is_line_ending(byte));
+        cells.push(text[at..end].to_owned());
+        match text.as_bytes().get(end) {
             Some(b'\t') => at = end + 1,
             _ => return Some((cells, end)),
         }
     }
 }
 
-fn csv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
-    let bytes = budget.text.as_bytes();
+fn csv_record(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
+    let bytes = text.as_bytes();
     let mut cells = Vec::new();
-    let mut at = budget.start;
+    let mut at = start;
     loop {
-        let (cell, after) = if at < budget.until && bytes[at] == b'"' {
-            quoted_cell(budget, at + 1)?
+        let (cell, after) = if bytes.get(at) == Some(&b'"') {
+            quoted_cell(text, at + 1)?
         } else {
-            budget.plain(at, |byte| {
+            let end = scan(text, at, |byte| {
                 byte == b',' || byte == b'"' || is_line_ending(byte)
-            })?
+            });
+            (text[at..end].to_owned(), end)
         };
         cells.push(cell);
         match bytes.get(after) {
@@ -123,42 +90,33 @@ fn csv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
     }
 }
 
-fn quoted_cell(budget: &mut Budget, from: usize) -> Option<(String, usize)> {
-    let bytes = budget.text.as_bytes();
+fn quoted_cell(text: &str, from: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
     let mut close = from;
-    let mut doubled = 0;
     loop {
-        close = budget.scan(close, |byte| byte == b'"');
-        if close == budget.until {
+        close = scan(text, close, |byte| byte == b'"');
+        if close == text.len() {
             return None;
         }
-        if close + 1 == budget.until || bytes[close + 1] != b'"' {
+        if bytes.get(close + 1) != Some(&b'"') {
             break;
         }
-        doubled += 1;
         close += 2;
     }
-    budget.spend(close + 1, close - from - doubled)?;
-    Some((budget.text[from..close].replace("\"\"", "\""), close + 1))
+    Some((text[from..close].replace("\"\"", "\""), close + 1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const NO_LIMITS: Limits = Limits {
-        rows: usize::MAX,
-        text_bytes: usize::MAX,
-        depth: usize::MAX,
-    };
-
-    type Reader = fn(&str, &Limits) -> Option<Vec<CsvRow>>;
+    type Reader = fn(&str) -> Option<Vec<CsvRow>>;
 
     fn read(read: Reader, text: &str) -> Option<Vec<(Vec<String>, String)>> {
-        let rows = read(text, &NO_LIMITS)?;
+        let rows = read(text)?;
         for (index, row) in rows.iter().enumerate() {
             assert_eq!(row.row_index, index);
-            let again = read(&format!("{}\n", row.raw), &NO_LIMITS).unwrap();
+            let again = read(&format!("{}\n", row.raw)).unwrap();
             assert_eq!(again.len(), 1, "{:?}", row.raw);
             assert_eq!(again[0].cells, row.cells, "{:?}", row.raw);
         }
@@ -250,29 +208,6 @@ mod tests {
                 row(&["e", ""], "e,"),
             ])
         );
-    }
-
-    #[test]
-    fn a_document_gets_rows_only_when_its_text_fits_wherever_the_limit_falls() {
-        for (reader, text, holds) in [
-            (csv_rows as Reader, "a,\"b\"\"c\",\r\n\"d\ne\"\n,f", 24),
-            (csv_rows, ",\"b\"", 5),
-            (tsv_rows, "a\t\"b\"\r\n\tc\n", 12),
-        ] {
-            let read = |text_bytes| {
-                reader(
-                    text,
-                    &Limits {
-                        text_bytes,
-                        ..NO_LIMITS
-                    },
-                )
-            };
-            assert!(read(holds).is_some(), "{text:?}");
-            for text_bytes in 0..holds {
-                assert_eq!(read(text_bytes), None, "{text:?} {text_bytes}");
-            }
-        }
     }
 
     #[test]

@@ -4,15 +4,9 @@ mod saved_responses;
 
 use std::time::{Duration, Instant};
 
-use owc_parse::{Format, JsonKind, JsonOutcome, JsonRow, Limits, characters, is_json, json_rows};
+use owc_parse::{Format, JsonKind, JsonRow, characters, is_json, json_rows};
 use saved_responses::{Saved, saved_responses};
 use serde_json::Value;
-
-const UNLIMITED: Limits = Limits {
-    rows: usize::MAX,
-    text_bytes: usize::MAX,
-    depth: 0,
-};
 
 fn saved_json() -> Vec<(&'static Saved, String)> {
     saved_responses()
@@ -106,7 +100,7 @@ fn every_saved_json_document_rebuilds_from_its_rows_with_every_value_as_written(
     let saved = saved_json();
     assert_eq!(saved.len(), 22);
     for (response, text) in saved {
-        let JsonOutcome::Rows(rows) = json_rows(&text, 0, &UNLIMITED) else {
+        let Some(rows) = json_rows(&text, 0) else {
             panic!("{}: proven JSON has no rows", response.id);
         };
         let mut rebuilt = Vec::new();
@@ -138,38 +132,33 @@ fn every_saved_response_the_proof_calls_json_has_rows_and_no_other_does() {
         );
         assert_eq!(
             is_json(&text),
-            matches!(json_rows(&text, 0, &UNLIMITED), JsonOutcome::Rows(_)),
+            json_rows(&text, 0).is_some(),
             "{}",
             saved.id
         );
     }
 }
 
-fn read_in_bounded_time(text: &str) -> Duration {
-    let started = Instant::now();
-    is_json(text);
-    json_rows(
-        text,
-        0,
-        &Limits {
-            rows: 1_000_000,
-            text_bytes: 64 << 20,
-            depth: 0,
-        },
-    );
-    started.elapsed()
+fn fastest_proof(text: &str) -> Duration {
+    (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            is_json(text);
+            started.elapsed()
+        })
+        .min()
+        .unwrap()
 }
 
 #[test]
-fn ten_mebibytes_of_nesting_or_of_values_is_read_in_bounded_time() {
-    let size = 10 << 20;
-    let deep = "[".repeat(size);
-    assert!(!is_json(&deep));
-    let mut wide = String::from("[0");
-    wide.push_str(&",0".repeat(size / 2 - 2));
-    wide.push(']');
-    assert!(is_json(&wide));
-    let limit = Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 3 });
-    assert!(read_in_bounded_time(&deep) < limit);
-    assert!(read_in_bounded_time(&wide) < limit);
+fn the_proof_takes_time_in_line_with_the_size_of_nesting_or_of_values() {
+    let deep = |size: usize| format!("{}0{}", "[".repeat(size), "]".repeat(size));
+    let wide = |size: usize| format!("[0{}]", ",0".repeat(size));
+    for document in [deep, wide] {
+        let small = document(1 << 19);
+        let large = document(24 << 19);
+        assert!(is_json(&small) && is_json(&large));
+        let (small, large) = (fastest_proof(&small), fastest_proof(&large));
+        assert!(large < small * 96, "{small:?} then {large:?}");
+    }
 }

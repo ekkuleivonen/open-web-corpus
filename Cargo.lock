@@ -251,6 +251,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "cap"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f125eb85b84a24c36b02ed1d22c9dd8632f53b3cde6e4d23512f94021030003"
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1297,6 +1303,7 @@ dependencies = [
  "owc-control",
  "owc-crawl",
  "owc-fetcher",
+ "owc-parse",
  "owc-store",
  "reqwest",
  "serde_json",
@@ -1352,10 +1359,11 @@ dependencies = [
 name = "owc-parse"
 version = "0.1.0"
 dependencies = [
+ "cap",
  "encoding_rs",
  "html5ever",
  "markup5ever_rcdom",
- "peak_alloc",
+ "minicbor",
  "roxmltree",
  "serde_json",
  "sha2",
@@ -1428,12 +1436,6 @@ dependencies = [
  "twox-hash",
  "zstd",
 ]
-
-[[package]]
-name = "peak_alloc"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "percent-encoding"

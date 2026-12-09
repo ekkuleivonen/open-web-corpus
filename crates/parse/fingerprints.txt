@@ -1,7 +1,7 @@
-parser-version 1
-limits rows 1000000 text-bytes 67108864 depth 256
+parser-version 2
 toolchain rustc 1.100.1 (20ddd0171 2026-11-25)
 library bitflags 2.13.2
+library cap 0.1.2
 library cfg-if 1.0.5
 library core_detect 1.0.0
 library displaydoc 0.2.7
@@ -24,6 +24,8 @@ library lock_api 0.4.14
 library log 0.4.35
 library markup5ever 0.40.0
 library memchr 2.8.4
+library minicbor 2.3.1
+library minicbor-derive 0.19.5
 library multiversion_no_op 1.0.0
 library new_debug_unreachable 1.0.6
 library parking_lot 0.12.5
@@ -49,6 +51,7 @@ library smallvec 1.16.6
 library stable_deref_trait 1.2.1
 library string_cache 0.11.0
 library string_cache_codegen 0.11.2
+library syn 2.0.119
 library syn 3.0.10
 library synstructure 0.14.0
 library tendril 0.5.1
@@ -97,7 +100,7 @@ r027 documents c2accb97f3dd3f098ff7335da88a4a6ce955abe960c653facaca84d060714d3a 
 r028 documents 47346e1f6887eabec695fbd040ce71d298408878264516630fe1aa0ea25fe4cb json 4cbc5da0e7622ef1c4be9f661d8a74fae739c1c4d1ddbc0af455231d80ad822d
 r029 documents c9dd6b68ce85d8dc59f7be549d351b9c98a83008319412a0168ec66e2e359063
 r030 documents e35a6cafaefba352981617417a1e19f1e457b051877965161fcc5eeeb0af42f2
-r031 documents af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc
+r031 documents af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc parse_error document_malformed
 r032 documents 2de6d53529e925910e6d9c93ec0d1449366bce89015eb2693ad7e5e5c7cb216f dom 645cf7f961311393d59d61165dc1f8d2de557a9371989ee37d5d2d3fc690794f
 r033 documents f5051e64811cc2dc1912a51ff28a2fd456dd7466d9759c999a372493a605e946 dom 6c74aede2ec27b5388de48512d163eb965e12c6fc9ab7a2d069ccdfac63f7db8 links 13fa76bae03e8c08ad6495fa984c610a4a5ef36ccccf5d50d561bd1f435b4692
 r034 documents 40d1b278d2a135dea37d92488da92ec3c2ad361fb822f886f8480a5da3daf7cb dom 0849e39ba1129b5ce0344d79bc6fc890c9e5537735a2190e96b6acad5405989d

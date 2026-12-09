@@ -7,10 +7,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{OnlyThis, TestLookup, TestServer, addresses, stored};
+use common::{OnlyThis, TestLookup, TestServer, addresses, parse_program, stored};
 use owc_crawl::file::{CrawlFile, State};
 use owc_crawl::{CEILING, CrawlRequest, Pattern, crawl};
 use owc_fetcher::{Fetcher, Limits, Pace};
+use owc_parse::ParseLimits;
 use owc_store::Store;
 
 const PATTERN: &str = "*.small.co.uk/*";
@@ -39,9 +40,16 @@ fn keep_crawling(data: &Path, port: u16) {
             from: None,
             limit: CEILING,
         };
-        crawl(&fetcher, &mut store, data, &request, |_| {})
-            .await
-            .unwrap();
+        crawl(
+            &fetcher,
+            &mut store,
+            data,
+            &request,
+            &parse_program(ParseLimits::default()),
+            |_| {},
+        )
+        .await
+        .unwrap();
         println!("finished");
     });
 }

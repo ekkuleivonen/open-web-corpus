@@ -5,16 +5,10 @@ mod saved_responses;
 use std::sync::OnceLock;
 
 use owc_parse::{
-    Characters, Dom, Format, JsonKind, JsonOutcome, JsonRow, Limits, NodeKind, ScriptJsonOutcome,
-    characters, dom, json_rows, script_json_rows,
+    Characters, Dom, Format, JsonKind, JsonRow, NodeKind, characters, dom, json_rows,
+    script_json_rows,
 };
 use saved_responses::saved_responses;
-
-const NO_LIMITS: Limits = Limits {
-    rows: usize::MAX,
-    text_bytes: usize::MAX,
-    depth: usize::MAX,
-};
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
 
@@ -33,10 +27,10 @@ fn pages() -> &'static [Page] {
                 let format = saved.format();
                 let characters = characters(&saved.body, format, saved.content_type.as_deref());
                 let dom = match format {
-                    Format::Html => dom::html(&characters, &NO_LIMITS),
-                    Format::Xml => dom::xml(&characters, &NO_LIMITS),
-                    _ => None,
-                }?;
+                    Format::Html => dom::html(&characters),
+                    Format::Xml => dom::xml(&characters)?,
+                    _ => return None,
+                };
                 Some(Page {
                     id: saved.id.clone(),
                     dom,
@@ -79,15 +73,8 @@ fn scripts(dom: &Dom) -> Vec<(usize, String)> {
         .collect()
 }
 
-fn rows_of(dom: &Dom, limits: &Limits) -> Vec<JsonRow> {
-    match script_json_rows(dom, limits) {
-        ScriptJsonOutcome::Rows(rows) => rows,
-        ScriptJsonOutcome::OverLimit => panic!("over a limit"),
-    }
-}
-
 fn page_rows(dom: &Dom) -> Vec<JsonRow> {
-    rows_of(dom, &NO_LIMITS)
+    script_json_rows(dom)
 }
 
 #[test]
@@ -98,7 +85,7 @@ fn a_script_in_a_saved_page_gives_the_rows_its_text_gives_as_a_document() {
         let mut expected = Vec::new();
         for (script, text) in scripts(&page.dom) {
             scripts_seen += 1;
-            if let JsonOutcome::Rows(found) = json_rows(&text, 0, &NO_LIMITS) {
+            if let Some(found) = json_rows(&text, 0) {
                 json_scripts += 1;
                 let first = expected.len();
                 expected.extend(found.into_iter().map(|row| JsonRow {
@@ -114,28 +101,20 @@ fn a_script_in_a_saved_page_gives_the_rows_its_text_gives_as_a_document() {
     assert_eq!((json_scripts, scripts_seen), (105, 1_236));
 }
 
+fn characters_of(page: &str) -> Characters {
+    Characters {
+        text: page.to_owned(),
+        replaced: false,
+        character_set: encoding_rs::UTF_8,
+    }
+}
+
 fn html(page: &str) -> Dom {
-    dom::html(
-        &Characters {
-            text: page.to_owned(),
-            replaced: false,
-            character_set: encoding_rs::UTF_8,
-        },
-        &NO_LIMITS,
-    )
-    .unwrap()
+    dom::html(&characters_of(page))
 }
 
 fn xml(page: &str) -> Dom {
-    dom::xml(
-        &Characters {
-            text: page.to_owned(),
-            replaced: false,
-            character_set: encoding_rs::UTF_8,
-        },
-        &NO_LIMITS,
-    )
-    .unwrap()
+    dom::xml(&characters_of(page)).unwrap()
 }
 
 fn script_index(dom: &Dom, nth: usize) -> usize {
@@ -340,57 +319,4 @@ fn scripts_that_are_not_json_do_not_disturb_the_one_between_them() {
             (fourth, 3, Some(2), "[null]", &[0], Null, Some("null"), None),
         ])
     );
-}
-
-#[test]
-fn a_script_nested_129_deep_gives_no_rows_beside_a_good_one() {
-    use JsonKind::*;
-    let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
-    let dom = html(&format!("<script>{deep}</script><script>{{}}</script>"));
-    let good = script_index(&dom, 1);
-    assert_eq!(
-        page_rows(&dom),
-        written(&[(good, 0, None, "[]", &[], Object, None, None)])
-    );
-}
-
-fn limited(rows: usize, text_bytes: usize) -> Limits {
-    Limits {
-        rows,
-        text_bytes,
-        depth: usize::MAX,
-    }
-}
-
-fn is_over(dom: &Dom, limits: Limits) -> bool {
-    script_json_rows(dom, &limits) == ScriptJsonOutcome::OverLimit
-}
-
-#[test]
-fn the_limits_count_the_rows_of_every_script_together() {
-    let dom = html(r#"<script>["abc"]</script><script>no</script><script>{"d":0}</script>"#);
-    let rows = page_rows(&dom);
-    let text_bytes: usize = rows.iter().map(JsonRow::text_bytes).sum();
-    assert_eq!((rows.len(), text_bytes), (4, 2 + 6 + 5 + 3 + 2 + 5 + 1));
-    assert!(!is_over(&dom, limited(4, text_bytes)));
-    assert!(is_over(&dom, limited(3, text_bytes)));
-    assert!(is_over(&dom, limited(4, text_bytes - 1)));
-}
-
-fn the_most_rows() -> (&'static Page, Vec<JsonRow>) {
-    pages()
-        .iter()
-        .map(|page| (page, page_rows(&page.dom)))
-        .max_by_key(|(_, rows)| rows.len())
-        .unwrap()
-}
-
-#[test]
-fn a_saved_page_loses_all_its_json_rows_just_over_each_limit() {
-    let (page, rows) = the_most_rows();
-    let text_bytes: usize = rows.iter().map(JsonRow::text_bytes).sum();
-    assert!(rows.len() > 1_000, "{}", rows.len());
-    assert_eq!(rows_of(&page.dom, &limited(rows.len(), text_bytes)), rows);
-    assert!(is_over(&page.dom, limited(rows.len() - 1, text_bytes)));
-    assert!(is_over(&page.dom, limited(rows.len(), text_bytes - 1)));
 }

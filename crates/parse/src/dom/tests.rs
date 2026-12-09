@@ -1,11 +1,5 @@
 use super::{Dom, html, xml};
-use crate::{Characters, Limits};
-
-const NO_LIMITS: Limits = Limits {
-    rows: usize::MAX,
-    text_bytes: usize::MAX,
-    depth: usize::MAX,
-};
+use crate::Characters;
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const SVG: &str = "http://www.w3.org/2000/svg";
@@ -20,15 +14,15 @@ fn characters(text: &str) -> Characters {
 }
 
 fn html_dom(page: &str) -> Dom {
-    html(&characters(page), &NO_LIMITS).unwrap()
+    html(&characters(page))
 }
 
 fn xml_dom(document: &str) -> Dom {
-    xml(&characters(document), &NO_LIMITS).unwrap()
+    xml(&characters(document)).unwrap()
 }
 
 fn refused(document: &str) -> bool {
-    xml(&characters(document), &NO_LIMITS).is_none()
+    xml(&characters(document)).is_none()
 }
 
 fn line(dom: &Dom, index: usize) -> String {
@@ -496,8 +490,8 @@ fn xml_whose_bytes_did_not_all_decode_is_refused() {
         replaced: true,
         character_set: encoding_rs::UTF_8,
     };
-    assert!(xml(&broken, &NO_LIMITS).is_none());
-    assert!(xml(&characters("<a>\u{FFFD}</a>"), &NO_LIMITS).is_some());
+    assert!(xml(&broken).is_none());
+    assert!(xml(&characters("<a>\u{FFFD}</a>")).is_some());
 }
 
 #[test]
@@ -550,23 +544,13 @@ fn deepest(dom: &Dom) -> usize {
     dom.nodes.iter().map(|node| node.depth).max().unwrap()
 }
 
-const SHALLOW: Limits = Limits {
-    depth: 64,
-    ..NO_LIMITS
-};
-
 #[test]
-fn a_page_nested_100000_deep_gives_its_rows_or_none_on_a_small_stack() {
+fn a_page_nested_100000_deep_gives_its_rows_on_a_small_stack() {
     on_a_one_mebibyte_stack(|| {
         for (open, levels) in [("<b>", 1), ("<table><tr><td>", 4)] {
-            let page = characters(&open.repeat(DEEP));
-            let dom = html(&page, &NO_LIMITS).unwrap();
-            assert_eq!(deepest(&dom), DEEP * levels + 2, "{open}");
-            assert!(html(&page, &SHALLOW).is_none(), "{open}");
+            let page = html(&characters(&open.repeat(DEEP)));
+            assert_eq!(deepest(&page), DEEP * levels + 2, "{open}");
         }
-        assert!(html(&characters(&"<div>".repeat(DEEP)), &SHALLOW).is_none());
-        let document = characters(&("<a>".repeat(DEEP) + &"</a>".repeat(DEEP)));
-        assert!(xml(&document, &SHALLOW).is_none());
     });
 }
 
@@ -574,28 +558,16 @@ fn a_page_nested_100000_deep_gives_its_rows_or_none_on_a_small_stack() {
 #[ignore]
 fn deep_plain_elements_give_their_rows_on_a_small_stack() {
     on_a_one_mebibyte_stack(|| {
-        let page = html(&characters(&"<div>".repeat(DEEP)), &NO_LIMITS).unwrap();
+        let page = html(&characters(&"<div>".repeat(DEEP)));
         assert_eq!(deepest(&page), DEEP + 2);
         let document = characters(&("<a>".repeat(DEEP) + &"</a>".repeat(DEEP)));
-        assert_eq!(deepest(&xml(&document, &NO_LIMITS).unwrap()), DEEP);
+        assert_eq!(deepest(&xml(&document).unwrap()), DEEP);
     });
 }
 
 #[test]
-fn a_text_deeper_than_the_limit_refuses_the_document() {
-    let at_most = |depth: usize| Limits { depth, ..NO_LIMITS };
-    let document = characters("<a><b>x</b></a>");
-    assert!(xml(&document, &at_most(3)).is_some());
-    assert!(xml(&document, &at_most(2)).is_none());
-}
-
-#[test]
-fn a_node_the_parser_drops_still_counts_toward_the_rows() {
-    let page = characters("<b><frameset>");
-    assert_eq!(html(&page, &NO_LIMITS).unwrap().nodes.len(), 4);
-    let rows = |rows: usize| Limits { rows, ..NO_LIMITS };
-    assert!(html(&page, &rows(5)).is_none());
-    assert!(html(&page, &rows(6)).is_some());
+fn a_node_the_parser_drops_has_no_row() {
+    assert_eq!(html_dom("<b><frameset>").nodes.len(), 4);
 }
 
 #[test]
@@ -622,7 +594,7 @@ fn attributes_added_by_repeated_body_tags_cost_linear_time() {
     let timed = |size: usize| {
         let page: String = (0..size).map(|index| format!("<body a{index}>")).collect();
         let started = std::time::Instant::now();
-        assert!(html(&characters(&page), &NO_LIMITS).is_some());
+        html(&characters(&page));
         started.elapsed()
     };
     let small = timed(10_000);

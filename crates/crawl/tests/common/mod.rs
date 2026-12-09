@@ -3,12 +3,17 @@
 #[path = "../../../test_server.rs"]
 mod test_server;
 
+#[path = "../../../parse_program.rs"]
+mod parse_program;
+
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
 use owc_crawl::{CrawlRequest, Pattern, Report, crawl};
+use owc_parse::ParseLimits;
 use owc_store::{Part, Store, Stored};
+pub use parse_program::parse_program;
 use serde_json::Value;
 pub use test_server::*;
 use url::Url;
@@ -48,7 +53,16 @@ impl TestServer {
             limit,
         };
         let data = peer.data.path().to_owned();
-        crawl(&self.fetcher(), &mut peer.store, &data, &request, |_| {}).await
+        let program = parse_program(ParseLimits::default());
+        crawl(
+            &self.fetcher(),
+            &mut peer.store,
+            &data,
+            &request,
+            &program,
+            |_| {},
+        )
+        .await
     }
 }
 

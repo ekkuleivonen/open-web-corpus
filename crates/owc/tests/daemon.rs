@@ -14,11 +14,16 @@ use owc_control::{
 };
 use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
+use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{Part, Store};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep};
+
+fn parse_program() -> ParseProgram {
+    ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default())
+}
 
 fn short_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -65,7 +70,7 @@ async fn parallel_crawls_of_different_sites_run_at_once_and_status_stays_respons
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(40));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, async {
+        serve(data, fetcher, parse_program(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -178,7 +183,7 @@ async fn same_pattern_concurrent_crawl_does_not_resume_active_crawl() {
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(30));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, async {
+        serve(data, fetcher, parse_program(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -245,7 +250,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(20));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, async {
+        serve(data, fetcher, parse_program(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -306,7 +311,7 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(60));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, async {
+        serve(data, fetcher, parse_program(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -360,7 +365,7 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
     let data2 = dir.path().to_path_buf();
     let fetcher2 = server.fetcher();
     let daemon2 = tokio::spawn(async move {
-        serve(data2, fetcher2, async {
+        serve(data2, fetcher2, parse_program(), async {
             let _ = shutdown_rx2.await;
         })
         .await
@@ -410,7 +415,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, async {
+        serve(data, fetcher, parse_program(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -493,7 +498,7 @@ async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, async {
+        serve(data, fetcher, parse_program(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -532,9 +537,16 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve_with(data, fetcher, 1, Duration::from_millis(100), async {
-            let _ = shutdown_rx.await;
-        })
+        serve_with(
+            data,
+            fetcher,
+            parse_program(),
+            1,
+            Duration::from_millis(100),
+            async {
+                let _ = shutdown_rx.await;
+            },
+        )
         .await
     });
     wait_ready(dir.path()).await;

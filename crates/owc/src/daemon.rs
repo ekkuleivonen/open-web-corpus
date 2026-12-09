@@ -11,6 +11,7 @@ use owc_control::{
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
+use owc_parse::ParseProgram;
 use owc_store::Store;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -47,6 +48,7 @@ impl Drop for ActiveCounter {
 pub async fn serve<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
+    program: ParseProgram,
     shutdown: F,
 ) -> Result<(), String>
 where
@@ -57,6 +59,7 @@ where
     serve_with(
         data,
         fetcher,
+        program,
         DEFAULT_PROGRESS_CAPACITY,
         DEFAULT_WRITE_TIMEOUT,
         shutdown,
@@ -67,6 +70,7 @@ where
 pub async fn serve_with<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
+    program: ParseProgram,
     progress_capacity: usize,
     write_timeout: Duration,
     shutdown: F,
@@ -80,7 +84,7 @@ where
     let peer_id = Arc::new(hex(&store.peer()));
     let listener =
         ControlListener::bind(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-    let crawl_store = Arc::new(CrawlStore::new(store));
+    let crawl_store = Arc::new(CrawlStore::new(store, program));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
@@ -477,7 +481,10 @@ mod tests {
             .tempdir_in("/tmp")
             .unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let crawl_store = Arc::new(CrawlStore::new(store));
+        let crawl_store = Arc::new(CrawlStore::new(
+            store,
+            ParseProgram::new("owc", Default::default()),
+        ));
         let fetcher = Arc::new(Fetcher::with(
             NoLookup,
             RefuseAll,

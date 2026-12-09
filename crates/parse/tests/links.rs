@@ -1,18 +1,7 @@
-#[allow(dead_code)]
-#[path = "../../saved_responses.rs"]
-mod saved_responses;
-
 use owc_parse::{
-    Characters, Dom, Format, Limits, LinkKind, LinkRow, characters, dom, links, refresh_address,
+    Characters, Dom, Format, LinkKind, LinkRow, characters, dom, links, refresh_address,
 };
-use saved_responses::saved_responses;
 use url::Url;
-
-const NO_LIMITS: Limits = Limits {
-    rows: usize::MAX,
-    text_bytes: usize::MAX,
-    depth: usize::MAX,
-};
 
 const PAGE: &str = "http://example.com/dir/page.html";
 
@@ -53,11 +42,10 @@ fn read(text: &str, format: Format) -> (Dom, Vec<LinkRow>) {
         character_set: encoding_rs::UTF_8,
     };
     let tree = match format {
-        Format::Html => dom::html(&characters, &NO_LIMITS),
-        _ => dom::xml(&characters, &NO_LIMITS),
-    }
-    .expect("the document is read");
-    let found = links(&tree, &Url::parse(PAGE).unwrap(), &NO_LIMITS).unwrap();
+        Format::Html => dom::html(&characters),
+        _ => dom::xml(&characters).expect("the document is read"),
+    };
+    let found = links(&tree, &Url::parse(PAGE).unwrap());
     (tree, found)
 }
 
@@ -494,67 +482,6 @@ fn an_rss_link_needs_its_root() {
 }
 
 #[test]
-fn the_row_limit_counts_rows_and_not_the_links_that_give_none() {
-    let text = r#"<a href="mailto:a@example.com">m</a><a href="/a">a</a><a href="/b">b</a>"#;
-    let characters = Characters {
-        text: text.to_owned(),
-        replaced: false,
-        character_set: encoding_rs::UTF_8,
-    };
-    let tree = dom::html(&characters, &NO_LIMITS).unwrap();
-    let page = Url::parse(PAGE).unwrap();
-    let at = |rows| links(&tree, &page, &Limits { rows, ..NO_LIMITS }).map(|found| found.len());
-    assert_eq!(at(2), Some(2));
-    assert_eq!(at(1), None);
-}
-
-#[test]
-fn each_limit_takes_every_row_from_a_saved_page_that_passes_it() {
-    let mut checked = 0;
-    for saved in saved_responses().iter().filter(|saved| saved.is_text()) {
-        let format = saved.format();
-        if !matches!(format, Format::Html | Format::Xml) {
-            continue;
-        }
-        let characters = characters(&saved.body, format, saved.content_type.as_deref());
-        let tree = match format {
-            Format::Html => dom::html(&characters, &NO_LIMITS),
-            _ => dom::xml(&characters, &NO_LIMITS),
-        };
-        let Some(tree) = tree else {
-            continue;
-        };
-        let page = Url::parse(&saved.url).unwrap();
-        let full = links(&tree, &page, &NO_LIMITS).unwrap();
-        if full.len() < 2 {
-            continue;
-        }
-        let bytes: usize = full.iter().map(LinkRow::text_bytes).sum();
-        let with = |rows, text_bytes| {
-            links(
-                &tree,
-                &page,
-                &Limits {
-                    rows,
-                    text_bytes,
-                    depth: 0,
-                },
-            )
-        };
-        assert_eq!(
-            with(full.len(), bytes).as_ref(),
-            Some(&full),
-            "{}",
-            saved.id
-        );
-        assert_eq!(with(full.len() - 1, bytes), None, "{}", saved.id);
-        assert_eq!(with(full.len(), bytes - 1), None, "{}", saved.id);
-        checked += 1;
-    }
-    assert!(checked > 50, "{checked}");
-}
-
-#[test]
 fn a_refresh_whose_address_is_written_and_empty_is_a_link_to_the_page_itself() {
     assert_eq!(
         html(r#"<meta http-equiv="refresh" content="0; url=">"#),
@@ -570,12 +497,10 @@ fn in_windows_1252(text: &str, format: Format) -> Vec<String> {
 fn resolved(document: &[u8], format: Format, content_type: &str) -> Vec<String> {
     let characters = characters(document, format, Some(content_type));
     let tree = match format {
-        Format::Html => dom::html(&characters, &NO_LIMITS),
-        _ => dom::xml(&characters, &NO_LIMITS),
-    }
-    .unwrap();
-    links(&tree, &Url::parse(PAGE).unwrap(), &NO_LIMITS)
-        .unwrap()
+        Format::Html => dom::html(&characters),
+        _ => dom::xml(&characters).unwrap(),
+    };
+    links(&tree, &Url::parse(PAGE).unwrap())
         .into_iter()
         .map(|row| row.resolved.to_string())
         .collect()

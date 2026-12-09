@@ -146,14 +146,41 @@ async fn a_body_that_claims_gzip_and_is_not_is_a_network_error() {
 }
 
 #[tokio::test]
-async fn documents_over_the_limit_are_too_large_however_they_arrive() {
+async fn documents_far_over_the_limit_are_refused_soon_however_they_arrive() {
     let server = TestServer::start().await;
     for path in ["/over-limit/stated", "/over-limit/unstated", "/bomb"] {
         let started = Instant::now();
         let capture = server.fetch("size.test", path).await;
-        assert_eq!(capture.error, Some(CaptureError::TooLarge), "{path}");
+        assert_eq!(
+            capture.error,
+            Some(CaptureError::DocumentTooLarge),
+            "{path}"
+        );
         assert!(capture.document.is_none(), "{path}");
         assert!(started.elapsed() < Duration::from_secs(10), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_document_of_exactly_24_mebibytes_is_kept_and_one_a_byte_larger_is_not() {
+    let server = TestServer::start().await;
+    let limit = 24 << 20;
+    for path in ["/over-limit/stated", "/over-limit/unstated", "/bomb"] {
+        for bytes in [limit, limit + 1] {
+            let capture = server
+                .fetch("size.test", &format!("{path}?bytes={bytes}"))
+                .await;
+            let kept = capture.document.as_ref().map(|document| document.len());
+            if bytes == limit {
+                assert_eq!((capture.error, kept), (None, Some(limit)), "{path}");
+            } else {
+                assert_eq!(
+                    (capture.error, kept),
+                    (Some(CaptureError::DocumentTooLarge), None),
+                    "{path}"
+                );
+            }
+        }
     }
 }
 
@@ -165,7 +192,7 @@ async fn a_smaller_limit_is_kept_too() {
         ..Limits::default()
     });
     let capture = fetcher.fetch(&server.url("size.test", "/gzip")).await;
-    assert_eq!(capture.error, Some(CaptureError::TooLarge));
+    assert_eq!(capture.error, Some(CaptureError::DocumentTooLarge));
 }
 
 #[tokio::test]
@@ -194,7 +221,7 @@ async fn slow_and_broken_answers_end_within_the_time_limit() {
         assert!(
             matches!(
                 capture.error,
-                Some(CaptureError::NetworkError | CaptureError::TooLarge)
+                Some(CaptureError::NetworkError | CaptureError::DocumentTooLarge)
             ),
             "{path}: {capture:?}"
         );

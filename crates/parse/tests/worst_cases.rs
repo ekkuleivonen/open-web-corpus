@@ -1,147 +1,77 @@
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use owc_parse::{
-    Characters, JsonOutcome, LIMITS, ScriptJsonOutcome, csv_rows, dom, json_rows, links,
-    script_json_rows,
-};
-use peak_alloc::PeakAlloc;
+use owc_parse::{Format, ParseError, ParseLimits, ParseProgram};
 use url::Url;
 
-#[global_allocator]
-static COUNTING: PeakAlloc = PeakAlloc;
+const LARGEST_DOCUMENT: usize = 24 << 20;
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-const LARGEST_DOCUMENT: usize = 10 << 20;
-const MIB: usize = 1 << 20;
-
-struct Case {
-    name: &'static str,
-    document: String,
-    read: fn(String),
-    most_memory: usize,
+fn filled(start: &str, repeated: &str, end: &str) -> String {
+    let room = LARGEST_DOCUMENT - start.len() - end.len();
+    format!("{start}{}{end}", repeated.repeat(room / repeated.len()))
 }
 
-fn characters(text: String) -> Characters {
-    Characters {
-        text,
-        replaced: false,
-        character_set: encoding_rs::UTF_8,
-    }
-}
-
-fn whole_page(text: String) {
-    let tree = dom::html(&characters(text), &LIMITS).unwrap();
-    let page = Url::parse("http://example.com/").unwrap();
-    let links = links(&tree, &page, &LIMITS);
-    let json = script_json_rows(&tree, &LIMITS);
-    assert!(links.is_some() && matches!(json, ScriptJsonOutcome::Rows(_)));
-}
-
-fn xml_tree(text: String) {
-    assert!(dom::xml(&characters(text), &LIMITS).is_some());
-}
-
-fn json(text: String) {
-    assert!(matches!(json_rows(&text, 0, &LIMITS), JsonOutcome::Rows(_)));
-}
-
-fn csv(text: String) {
-    assert!(csv_rows(&text, &LIMITS).is_some());
-}
-
-fn cases() -> Vec<Case> {
-    let elements = LIMITS.rows - 10;
+fn cases() -> Vec<(&'static str, Format, String)> {
     vec![
-        Case {
-            name: "elements with as many attributes as fit",
-            document: "<p a b c d><p a b c>".repeat(elements / 2),
-            read: whole_page,
-            most_memory: 1_000 * MIB,
-        },
-        Case {
-            name: "links",
-            document: "<a href=x>".repeat(elements),
-            read: whole_page,
-            most_memory: 800 * MIB,
-        },
-        Case {
-            name: "a script of JSON",
-            document: format!("<script>[0{}]</script>", ",0".repeat(elements)),
-            read: whole_page,
-            most_memory: 500 * MIB,
-        },
-        Case {
-            name: "XML elements",
-            document: format!("<r>{}</r>", "<a/>".repeat(elements)),
-            read: xml_tree,
-            most_memory: 560 * MIB,
-        },
-        Case {
-            name: "the attributes of one XML element",
-            document: format!(
+        (
+            "elements with as many attributes as fit",
+            Format::Html,
+            filled("", "<p a b c d><p a b c>", ""),
+        ),
+        ("links", Format::Html, filled("", "<a href=x>", "")),
+        (
+            "a script of JSON",
+            Format::Html,
+            filled("<script>[0", ",0", "]</script>"),
+        ),
+        ("XML elements", Format::Xml, filled("<r>", "<a/>", "</r>")),
+        (
+            "the attributes of one XML element",
+            Format::Xml,
+            format!(
                 "<r{}/>",
-                (0..960_000)
+                (0..2_000_000)
                     .map(|index| format!(" a{index}=''"))
                     .collect::<String>()
             ),
-            read: xml_tree,
-            most_memory: 250 * MIB,
-        },
-        Case {
-            name: "JSON nested as deep as the text allows",
-            document: format!(
-                "{}0{}]{}",
-                "[".repeat(13),
-                ",0".repeat(LIMITS.rows - 14),
-                "]".repeat(12)
+        ),
+        (
+            "JSON nested as deep as the text allows",
+            Format::Json,
+            format!(
+                "{}{}",
+                "[".repeat(LARGEST_DOCUMENT / 2),
+                "]".repeat(LARGEST_DOCUMENT / 2)
             ),
-            read: json,
-            most_memory: 480 * MIB,
-        },
-        Case {
-            name: "CSV records of empty cells",
-            document: format!("{}\n", ",".repeat(33)).repeat(300_000),
-            read: csv,
-            most_memory: 580 * MIB,
-        },
+        ),
+        ("JSON values", Format::Json, filled("[0", ",0", "]")),
+        (
+            "CSV records of empty cells",
+            Format::Csv,
+            filled("", &format!("{}\n", ",".repeat(33)), ""),
+        ),
     ]
 }
 
-fn one_at_a_time() -> MutexGuard<'static, ()> {
-    ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[test]
 #[ignore]
-fn the_worst_documents_we_could_build_stay_within_their_memory() {
-    let _turn = one_at_a_time();
-    for case in cases() {
-        assert!(case.document.len() <= LARGEST_DOCUMENT, "{}", case.name);
-        COUNTING.reset_peak_usage();
-        let before = COUNTING.current_usage();
-        (case.read)(case.document);
-        let allocated = COUNTING.peak_usage() - before;
-        assert!(
-            allocated < case.most_memory,
-            "{}: {} MiB",
-            case.name,
-            allocated / MIB
-        );
-    }
-}
-
-#[test]
-#[ignore]
-fn the_worst_documents_we_could_build_are_read_within_five_seconds() {
-    let _turn = one_at_a_time();
-    for case in cases() {
+fn the_worst_documents_we_could_build_end_as_rows_or_stopped_at_a_limit() {
+    let program = ParseProgram::new(env!("CARGO_BIN_EXE_owc-parse"), ParseLimits::default());
+    let page = Url::parse("http://example.com/").unwrap();
+    for (name, format, document) in cases() {
+        assert!(document.len() <= LARGEST_DOCUMENT, "{name}");
         let started = Instant::now();
-        (case.read)(case.document);
-        let took = started.elapsed();
-        assert!(took < Duration::from_secs(5), "{}: {took:?}", case.name);
+        let parsed = program.parse(document.as_bytes(), format, None, &page);
+        let ended = match &parsed {
+            Ok(_) => "rows",
+            Err(error) => error.as_str(),
+        };
+        println!("{name}: {ended} after {:?}", started.elapsed());
+        assert!(
+            matches!(
+                parsed,
+                Ok(_) | Err(ParseError::TimedOut | ParseError::MemoryExceeded)
+            ),
+            "{name}: {ended}"
+        );
     }
 }
