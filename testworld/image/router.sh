@@ -34,7 +34,7 @@ fi
 
 if [ "$MODE" = "symmetric" ]; then
   OUTSIDE_IP=$(ip -o -4 addr show dev "$OUTSIDE" | awk '{split($4, a, "/"); print a[1]; exit}')
-  LEAVING_RULES="oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}11 snat to ${OUTSIDE_IP}:40000-44999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}12 snat to ${OUTSIDE_IP}:45000-49999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}13 snat to ${OUTSIDE_IP}:50000-54999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}14 snat to ${OUTSIDE_IP}:55000-59999; oifname \"$OUTSIDE\" masquerade;"
+  LEAVING_RULES="oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}11 snat to ${OUTSIDE_IP}:40000-44999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}12 snat to ${OUTSIDE_IP}:45000-49999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}13 snat to ${OUTSIDE_IP}:50000-54999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}14 snat to ${OUTSIDE_IP}:55000-59999; oifname \"$OUTSIDE\" ip protocol udp ip daddr ${INTERNET_PREFIX}20-${INTERNET_PREFIX}29 snat to ${OUTSIDE_IP}:60000-64999; oifname \"$OUTSIDE\" masquerade;"
 else
   LEAVING_RULES="oifname \"$OUTSIDE\" masquerade;"
 fi
