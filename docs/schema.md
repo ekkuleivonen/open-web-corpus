@@ -236,7 +236,7 @@ One row per peer.
 |---|---|---|
 | `peer` | text | The peer's id |
 | `member` | text | The member id of the member it belongs to |
-| `reach` | text | How other peers can connect to it: `open`, `easy` or `hard` |
+| `reach` | text | How other peers can connect to it: `open`, `easy`, `hard`, or `closed` (when not open and not yet classified as `easy` or `hard`) |
 | `storage_offered` | integer | Storage it offers |
 | `storage_used` | integer | Storage it is using |
 | `bandwidth_offered` | integer | Bandwidth it offers per day |

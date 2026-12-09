@@ -11,6 +11,7 @@ use minicbor::{Decode, Decoder, Encode};
 use tokio::time::Instant;
 
 use crate::policy::DialPolicy;
+use crate::reach::Reach;
 
 pub(crate) const LINE_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/line/1.0.0");
 pub(crate) const LINE_VERSION: u32 = 1;
@@ -29,6 +30,7 @@ pub(crate) const REQ_REQUEST_CALLBACK: u32 = 5;
 pub(crate) const REQ_CALLBACK_NOTICE: u32 = 6;
 pub(crate) const REQ_DIRECT_MESSAGE: u32 = 7;
 pub(crate) const REQ_UNREGISTER_LINE: u32 = 8;
+pub(crate) const REQ_LINE_CLOSED: u32 = 11;
 
 pub(crate) const RESP_REGISTERED: u32 = 1;
 pub(crate) const RESP_LINES: u32 = 2;
@@ -57,6 +59,12 @@ pub struct LineHolder {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineLookup {
+    pub reach: Reach,
+    pub holders: Vec<LineHolder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SmallMessage {
     pub from: [u8; 32],
     pub payload: Vec<u8>,
@@ -79,10 +87,12 @@ pub(crate) struct WireRequest {
     pub(crate) addrs: Option<Vec<String>>,
     #[n(5)]
     pub(crate) holders: Option<Vec<LineHolder>>,
+    #[n(6)]
+    pub(crate) reach: Option<u32>,
 }
 
 impl WireRequest {
-    pub(crate) fn register_line(announced_holders: Vec<LineHolder>) -> WireRequest {
+    pub(crate) fn register_line(announced_holders: Vec<LineHolder>, reach: Reach) -> WireRequest {
         WireRequest {
             version: LINE_VERSION,
             kind: REQ_REGISTER_LINE,
@@ -90,6 +100,7 @@ impl WireRequest {
             payload: None,
             addrs: None,
             holders: Some(announced_holders),
+            reach: Some(reach.to_wire()),
         }
     }
 
@@ -101,6 +112,7 @@ impl WireRequest {
             payload: None,
             addrs: None,
             holders: None,
+            reach: None,
         }
     }
 
@@ -112,6 +124,7 @@ impl WireRequest {
             payload: Some(payload),
             addrs: None,
             holders: None,
+            reach: None,
         }
     }
 
@@ -123,6 +136,7 @@ impl WireRequest {
             payload: Some(payload),
             addrs: None,
             holders: None,
+            reach: None,
         }
     }
 
@@ -134,6 +148,7 @@ impl WireRequest {
             payload: None,
             addrs: Some(addrs),
             holders: None,
+            reach: None,
         }
     }
 
@@ -145,6 +160,7 @@ impl WireRequest {
             payload: None,
             addrs: Some(addrs),
             holders: None,
+            reach: None,
         }
     }
 
@@ -156,6 +172,7 @@ impl WireRequest {
             payload: Some(payload),
             addrs: None,
             holders: None,
+            reach: None,
         }
     }
 
@@ -167,6 +184,19 @@ impl WireRequest {
             payload: None,
             addrs: None,
             holders: None,
+            reach: None,
+        }
+    }
+
+    pub(crate) fn line_closed() -> WireRequest {
+        WireRequest {
+            version: LINE_VERSION,
+            kind: REQ_LINE_CLOSED,
+            peer: None,
+            payload: None,
+            addrs: None,
+            holders: None,
+            reach: None,
         }
     }
 }
@@ -186,6 +216,8 @@ pub(crate) struct WireResponse {
     pub(crate) error_code: Option<u32>,
     #[n(5)]
     pub(crate) error_message: Option<String>,
+    #[n(6)]
+    pub(crate) reach: Option<u32>,
 }
 
 impl WireResponse {
@@ -197,10 +229,11 @@ impl WireResponse {
             holders: None,
             error_code: None,
             error_message: None,
+            reach: None,
         }
     }
 
-    pub(crate) fn lines(holders: Vec<LineHolder>) -> WireResponse {
+    pub(crate) fn lines(reach: Reach, holders: Vec<LineHolder>) -> WireResponse {
         WireResponse {
             version: LINE_VERSION,
             kind: RESP_LINES,
@@ -208,6 +241,7 @@ impl WireResponse {
             holders: Some(holders),
             error_code: None,
             error_message: None,
+            reach: Some(reach.to_wire()),
         }
     }
 
@@ -219,6 +253,7 @@ impl WireResponse {
             holders: None,
             error_code: None,
             error_message: None,
+            reach: None,
         }
     }
 
@@ -230,6 +265,7 @@ impl WireResponse {
             holders: None,
             error_code: None,
             error_message: None,
+            reach: None,
         }
     }
 
@@ -241,6 +277,7 @@ impl WireResponse {
             holders: None,
             error_code: None,
             error_message: None,
+            reach: None,
         }
     }
 
@@ -252,6 +289,7 @@ impl WireResponse {
             holders: None,
             error_code: Some(code),
             error_message: Some(message.into()),
+            reach: None,
         }
     }
 }
@@ -379,10 +417,9 @@ pub(crate) fn validate_holders(holders: &[LineHolder]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn parse_direct_quic_addr<P: DialPolicy>(
+pub(crate) fn parse_direct_quic_addr_raw(
     raw: &str,
     expected_peer: Option<PeerId>,
-    policy: &P,
 ) -> Result<(Multiaddr, IpAddr), String> {
     if raw.len() > MAX_ADDR_LEN {
         return Err(format!("address exceeds {MAX_ADDR_LEN} bytes"));
@@ -417,9 +454,6 @@ pub(crate) fn parse_direct_quic_addr<P: DialPolicy>(
         }
         Some(_) => return Err(format!("unexpected trailing protocol in {raw}")),
     }
-    if !policy.allows(ip) {
-        return Err(format!("address {ip} is not allowed by policy"));
-    }
     let mut clean = Multiaddr::empty();
     match ip {
         IpAddr::V4(v4) => clean.push(Protocol::Ip4(v4)),
@@ -427,6 +461,18 @@ pub(crate) fn parse_direct_quic_addr<P: DialPolicy>(
     }
     clean.push(Protocol::Udp(port));
     clean.push(Protocol::QuicV1);
+    Ok((clean, ip))
+}
+
+pub(crate) fn parse_direct_quic_addr<P: DialPolicy>(
+    raw: &str,
+    expected_peer: Option<PeerId>,
+    policy: &P,
+) -> Result<(Multiaddr, IpAddr), String> {
+    let (clean, ip) = parse_direct_quic_addr_raw(raw, expected_peer)?;
+    if !policy.allows(ip) {
+        return Err(format!("address {ip} is not allowed by policy"));
+    }
     Ok((clean, ip))
 }
 

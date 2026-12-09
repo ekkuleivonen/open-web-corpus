@@ -31,7 +31,7 @@ PEER_LOG = "/tmp/owc-peer.log"
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
-ROUTER_MODES = ("closed", "upnp", "cgnat", "upnp_blocked")
+ROUTER_MODES = ("closed", "upnp", "cgnat", "upnp_blocked", "symmetric")
 
 
 class Missing(Exception):
@@ -443,6 +443,51 @@ class World:
         )
         run("docker", "exec", self.container(ROUTER), "sh", "-c", script)
         return new_ip
+
+    def reboot_router(self, keep_upnp=False):
+        prefix = f"{cgnat(self.number)}." if self.router == "cgnat" else f"{internet(self.number)}."
+        parts = [
+            "set -e",
+            "if [ -f /tmp/miniupnpd.pid ]; then kill $(cat /tmp/miniupnpd.pid) 2>/dev/null || true; rm -f /tmp/miniupnpd.pid; fi",
+            "nft flush chain inet filter prerouting_miniupnpd 2>/dev/null || true",
+            "nft flush chain inet filter postrouting_miniupnpd 2>/dev/null || true",
+            "nft flush chain inet filter miniupnpd 2>/dev/null || true",
+            "conntrack -F 2>/dev/null || true",
+        ]
+        if keep_upnp:
+            parts.extend([
+                "miniupnpd -f /tmp/miniupnpd.conf -P /tmp/miniupnpd.pid -4",
+                "tries=0",
+                f"until python3 /opt/fetch.py 'http://{self.router_address}:5000/rootDesc.xml' > /dev/null 2>&1; do "
+                "tries=$((tries + 1)); [ $tries -le 100 ] || exit 1; sleep 0.1; done",
+            ])
+        else:
+            parts.extend([
+                f"OUTSIDE=$(ip -o -4 addr | awk -v p='{prefix}' 'index($4, p) == 1 {{print $2; exit}}')",
+                "nft flush chain ip router passing",
+                "nft add rule ip router passing iifname \"$OUTSIDE\" ct state established,related accept",
+                "nft add rule ip router passing iifname \"$OUTSIDE\" drop",
+            ])
+        run("docker", "exec", self.container(ROUTER), "sh", "-c", "; ".join(parts))
+
+    def block_inbound(self, peer):
+        if peer not in self.peers:
+            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        rules = (
+            "table ip peer_fw {\n"
+            "  chain inbound {\n"
+            "    type filter hook input priority 0; policy drop;\n"
+            "    iif lo accept;\n"
+            "    ct state established,related accept;\n"
+            "  }\n"
+            "}\n"
+        )
+        run(
+            "docker", "run", "--rm", "--interactive",
+            "--network", f"container:{self.container(peer)}",
+            "--cap-add", "NET_ADMIN", IMAGE, "nft", "-f", "-",
+            input=rules,
+        )
 
     def canary_visits(self):
         visits = {}
