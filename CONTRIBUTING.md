@@ -37,6 +37,8 @@ One habit worth knowing: a mechanism that guards against a misuse nobody has see
 
 Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. It is written in Rust, as one Cargo workspace: one crate per part in `crates/`, and the program itself in `crates/owc`, kept thin. `make test` runs the Rust tests and the test server's tests, and `make lint` checks formatting and runs clippy. Both run on every push. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host, and CI runs it nightly when `main` has changed.
 
+Every saved response must give the same rows on every system and with every build, so a fingerprint of its rows is kept in `crates/parse/fingerprints.txt`, beside the parser version and what the parsers are built with. When a change makes any of it differ, the tests fail until the parser version is raised and `make fingerprints` writes the file again ([decision 46](docs/decisions/046-one-parser-version.md)). CI checks the fingerprints on Linux, macOS and Windows.
+
 The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. Its tests should pass before and after any change to it.
 
 The [test world](testworld/README.md) runs the real `owc` behind a home router on a fake internet, in Docker. `make world-up` starts one to act on by hand, and `make world-test` runs the tests of the program as shipped. They run on every push too. It is test tooling too, in Python with the standard library only.
