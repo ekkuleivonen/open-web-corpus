@@ -282,6 +282,20 @@ fn a_script_split_into_several_nodes_is_read_as_one_text() {
 }
 
 #[test]
+fn text_inside_a_child_element_is_not_the_scripts_own_text() {
+    let dom = xml(&format!(
+        "<script xmlns='{XHTML}'>[1<x>ignored</x>2]</script>"
+    ));
+    assert_eq!(
+        page_rows(&dom)
+            .iter()
+            .map(|row| row.raw.as_deref())
+            .collect::<Vec<_>>(),
+        [None, Some("12")]
+    );
+}
+
+#[test]
 fn a_script_may_not_start_with_a_byte_order_mark() {
     assert_eq!(page_rows(&html("<script>\u{FEFF}{}</script>")), []);
 }
