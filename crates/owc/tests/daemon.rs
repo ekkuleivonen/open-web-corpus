@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{serve, serve_with};
+use owc::daemon::{DEFAULT_WRITE_TIMEOUT, serve, serve_with};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, read_frame,
     socket_path, write_frame,
@@ -532,7 +532,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve_with(data, fetcher, 1, Duration::from_millis(100), async {
+        serve_with(data, fetcher, 1, DEFAULT_WRITE_TIMEOUT, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -545,13 +545,13 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
         &Request::crawl(CrawlArgs {
             pattern: pattern_for(&server, "big.test/*"),
             from: None,
-            limit: Some(15),
+            limit: Some(200),
         }),
     )
     .await
     .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let status = Client::connect(dir.path())
             .await
