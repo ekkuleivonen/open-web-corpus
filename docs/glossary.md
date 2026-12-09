@@ -102,7 +102,7 @@ Giving the same output for the same input, every time, on every machine.
 
 ## Document
 
-The text a page returned: the response body after any compression is undone, and before any decoding of characters. For a rendered page, the finished page.
+The text a page returned: the response body after any compression is undone, and before any decoding of characters. For a rendered page, the finished page. Its characters are the `text` of its row in `documents`.
 
 - **It is not** an image or other media, and it is not one of this project's own documents.
 - **Use instead of:** payload, raw page, blob.
@@ -111,7 +111,7 @@ The text a page returned: the response body after any compression is undone, and
 
 One piece of a page's structure, such as a heading, a paragraph or a table cell.
 
-- **It is not** every row of `dom`. Runs of text and comments are rows too. The word for any row of `dom` is node.
+- **It is not** every row of `dom`. Pieces of text and comments are rows too. The word for any row of `dom` is node.
 - **Use instead of:** tag.
 
 ## Fingerprint
@@ -123,7 +123,7 @@ A short value computed from some bytes, which changes if they change. OWC uses S
 
 ## Format
 
-How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. Decided at capture, from the bytes where they prove it, otherwise from the media type.
+How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. Decided at capture, from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv`.
 
 - **It is not** the media type. The two are recorded side by side, and differ when a server declares the wrong one.
 - **Use instead of:** detected type, sniffed type, actual type.
@@ -221,7 +221,7 @@ The signed, numbered configuration of a network: name, rules, capabilities, limi
 
 ## Node
 
-One row of the `dom` table: an element, a run of text or a comment in a parsed page, with its place in the page's tree.
+One row of the `dom` table: the document itself, an element, a piece of text, a comment or one of four rarer kinds in a parsed page, with its place in the page's tree.
 
 - **It is not** a computer in the network. That is a peer.
 
@@ -266,6 +266,13 @@ One address on the web with at least one complete capture, whose latest complete
 
 - **It is not** a capture, and it is not a site. An address that has only ever failed, or that now redirects, has captures and no page.
 - **Use instead of:** resource, entry, URL record.
+
+## Parser version
+
+One number for all the parsers, raised whenever any row of any document would come out different. It is kept once with each set of rows.
+
+- **It is not** the version of the program, or of the capture record.
+- **Use instead of:** schema version, recipe, contract version.
 
 ## Part
 

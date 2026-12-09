@@ -1,0 +1,20 @@
+---
+id: 50
+title: "CSV and TSV are read strictly"
+status: decided
+topics: [storage]
+summary: "CSV is read by its standard, with commas and double quotes. TSV is split on tabs with no quoting. A file with broken quoting gets no rows. No delimiter is guessed."
+---
+
+# 50. CSV and TSV are read strictly
+
+**CSV** is read as its standard, RFC 4180, describes it. Cells are separated by commas. A cell may be wrapped in double quotes, and inside one a doubled quote stands for a quote. A record ends at a line ending, which may be a line feed, a carriage return or both, unless it is inside quotes.
+
+**TSV** is split on tabs, and its records end at the same line endings. It has no quoting.
+
+- No header row is assumed, and no types are worked out.
+- Records may have different numbers of cells. An empty line is a record with one empty cell.
+- `raw` is the record as written, without its line ending.
+- A CSV document whose quoting breaks the standard is refused and gets no rows in `csv` ([decision 45](045-the-whole-text-is-always-there.md)). All the saved CSV and TSV responses pass.
+
+**No delimiter is guessed.** A file that separates cells with semicolons, as many European ones do, comes out as one cell per record. None of the saved responses does this. If the crawl of real sites shows many, one fixed rule on the first line can be added, and rows are rebuilt from the kept text.

@@ -15,7 +15,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Capture | One fetch of one address at one moment, whether it succeeded or failed. Never changed. |
 | Document | The text that came back: the response body after any compression is undone, and before any decoding of characters. Its fingerprint covers exactly those bytes. |
 | Note | A signed statement made later: a crawl request, a removal, a change to the network record. |
-| Rows | The parsed response: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV, and `unparsed` for any other text. Each row carries the version of the parser that made it. |
+| Rows | What the parsers make of a document: `dom` and `links` for HTML and XML, `json` for JSON, `csv` for CSV and TSV. Each set of rows carries the version of the parsers that made it. |
 
 A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
 
@@ -50,11 +50,12 @@ The part and the sequence number are not in the record: they are kept beside it 
 1. A format proven from the bytes comes first. After an optional UTF-8 byte order mark and whitespace, a document that starts with one of the HTML patterns of the WHATWG MIME Sniffing Standard, such as `<!doctype html`, `<html` or `<!--`, is `html`, and one that starts with `<?xml` is `xml`. A document that parses whole as JSON, with an object or an array at the top, is `json`.
 2. A proven format beats the media type, except that a page declared as HTML that looks like XML stays `html`.
 3. Otherwise the media type decides, if it names a format the parsers read: `text/html` is `html`; `application/xml`, `text/xml` and any `…+xml` are `xml`; `text/csv` and `application/csv` are `csv`; `text/tab-separated-values` is `tsv`. JSON is used only when the bytes parse.
-4. Otherwise the format is `unparsed`, and the text goes into the `unparsed` table.
+4. Otherwise the address decides, for CSV and TSV only: when the media type is `text/plain` or `application/octet-stream` and the path of the capture's address ends in `.csv` or `.tsv`, the format is `csv` or `tsv`. File hosts send every file under those two types.
+5. Otherwise the format is `unparsed`, and no parser reads it.
 
-This matters at capture and not only for the tables: the fetching peer finds links in what it reads as HTML or XML, so an HTML page sent as `text/plain` still has its links followed. What piles up in `unparsed` shows which parsers to add next. Since rows are rebuilt from the kept text, adding one needs no new fetching.
+This matters at capture and not only for the tables: the fetching peer finds links in what it reads as HTML or XML, so an HTML page sent as `text/plain` still has its links followed. The media types that pile up under `unparsed` show which parsers to add next. Since rows are rebuilt from the kept text, adding one needs no new fetching.
 
-Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV, TSV and other text sent with the wrong media type are read as `unparsed`.
+Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV and TSV sent with the wrong media type from an address that does not end in `.csv` or `.tsv`, and other text sent with the wrong media type, are read as `unparsed`.
 
 **Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is a complete capture of its own address, recorded with where it pointed. The crawl fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a "prove you are human" page is captured exactly as served.
 
@@ -66,7 +67,19 @@ Accepted for now: a text document with one stray control byte is not kept, nor i
 
 Keeping a page's history together is what makes several things cheap: finding the latest version of a page, comparing it with the one before, and storing an unchanged page only once.
 
-**Rows.** The peer that fetches a page parses it there and then, to find its links. The rows that are stored are built by each holder from the text, with the same fixed parser, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. A holder builds rows once per distinct text, however many captures point to it. When the parser changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
+**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. So a holder builds rows once for each distinct text that is read the same way, however many captures point to it. When the parser version changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
+
+**How a document is read.** *(Decided: decisions 44 to 50.)*
+
+- **Characters first.** Each format has one fixed order for finding its character set: the byte order mark, the header, what the document says of itself, then UTF-8. Nothing is guessed from the bytes (decision 44).
+- **The whole text is always there.** Every kept capture has a row in `documents`. What a parser makes of it is extra. A document its parser refuses, or one that would make more rows than the limit for its format, has only that row (decision 45). The limits are set in S2, from the saved responses. *(Proposed: the numbers.)*
+- **HTML and XML become a tree** in `dom`, as a browser with scripting on builds it. XML is read strictly and may declare no entities, so a document cannot make the parser read a file, fetch an address or expand without end. A node's text is a slice of the page's text (decision 47).
+- **Links** come from the same parser the crawl uses: from HTML, XHTML, sitemaps and feeds, and only those that point to an `http` or `https` address (decision 48).
+- **JSON becomes one row per value**, as written, for a JSON document and for every script in a page whose whole text is JSON. One reader proves JSON at capture and builds the rows (decision 49).
+- **CSV and TSV are read strictly**, with no header, no types and no guessed delimiter (decision 50).
+- **One parser version** covers all of it, raised whenever any row would come out different (decision 46).
+
+Whether a table's rows are kept on disk or built when a query reads them is open. `documents.text` and `dom.text` can be built from what is already kept, and `json` makes about one row for every 30 bytes of JSON. It is settled with the SQL engine in S2, by measuring storage per page. *(Open)*
 
 **An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. It is not built in S1, where each crawl captures a page once; it comes with part 13 in N1a. The record keeps the fingerprint, so adding it needs no change of format. *(Proposed)*
 

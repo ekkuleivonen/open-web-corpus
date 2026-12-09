@@ -17,14 +17,14 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `hosts` | Host name in the corpus |
 | `pages` | Address, pointing at its latest complete capture |
 | `captures` | Fetch, failed ones included |
-| `links` | Link found in a page or a sitemap |
+| `documents` | Kept capture, with its whole text |
+| `links` | Link to an `http` or `https` address, found in a page, a sitemap or a feed |
 | `dom` | Node of an HTML or XML page |
-| `json` | Value in a JSON response |
+| `json` | Value in a JSON response, or in a script of a page whose whole text is JSON |
 | `csv` | Record in a CSV or TSV response |
-| `unparsed` | Kept capture that no parser reads, with its text |
 | `peers`, `members`, `crawl_requests`, `removals`, `removed_captures` | The network's own state |
 
-`links`, `dom`, `json`, `csv` and `unparsed` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
+`documents`, `links`, `dom`, `json` and `csv` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
 Deciding by fixed rules that a response is not the real page, such as a "prove you are human" page, so that `is_complete` can say so, is open.
 
