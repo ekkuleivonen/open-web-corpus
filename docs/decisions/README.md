@@ -51,6 +51,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [36. How a crawl runs on one peer](036-how-a-crawl-runs.md)
 - [40. Protecting the connection a peer runs on](040-protecting-the-connection.md)
 - [41. Each peer says which sites it works on](041-site-minimums.md)
+- [53. Bot blockers are not got past](053-bot-blockers-are-not-got-past.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
