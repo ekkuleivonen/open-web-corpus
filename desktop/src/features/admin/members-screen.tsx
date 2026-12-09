@@ -6,6 +6,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useMembership } from "@/features/network/queries";
 import type { Member, Membership, Role } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
+import { Tag } from "@/components/ui/tag";
+import { count } from "@/lib/text";
 import { AdminOnly } from "./admin-only";
 import { type MemberAction, memberActions } from "./member-actions";
 import { useMembers, useRemoveMember, useSetRole } from "./queries";
@@ -29,8 +31,9 @@ function Members() {
   const removeMember = useRemoveMember();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
-  const selected = members.find((member) => member.memberId === selectedId);
-  const admins = members.filter((member) => member.role !== "member").length;
+  const selected = members.find((member) => member.memberId === selectedId) ?? members[0];
+  const owners = members.filter((member) => member.role === "owner").length;
+  const admins = members.filter((member) => member.role === "admin").length;
 
   function perform(member: Member, action: MemberAction) {
     if (action.kind === "remove") removeMember.mutate(member.memberId);
@@ -48,7 +51,7 @@ function Members() {
     void showContextMenu([
       ...actions.map((action) => ({ label: action.label, enabled: action.enabled, action: () => request(member, action) })),
       ...(actions.length > 0 ? (["separator"] as const) : []),
-      { label: "Copy Member ID", action: () => copyText(member.memberId) },
+      { label: "Copy member id", action: () => copyText(member.memberId) },
     ]);
   }
 
@@ -59,18 +62,23 @@ function Members() {
       cell: (member) => (
         <span className="inline-flex items-center gap-2">
           <span className="font-mono">{member.memberId}</span>
-          {member.memberId === viewer?.memberId && <span className="text-muted-foreground">you</span>}
+          {member.memberId === viewer?.memberId && <Tag>you</Tag>}
         </span>
       ),
     },
     { key: "role", header: "Role", cell: (member) => member.role },
-    { key: "approved", header: "Approved", cell: (member) => <span className="text-muted-foreground">{member.approvedAt}</span> },
+    {
+      key: "approved",
+      header: "Approved",
+      className: "font-mono tabular-nums text-muted-foreground",
+      cell: (member) => member.approvedAt,
+    },
   ];
 
   return (
     <Screen
       title="Members"
-      subtitle={`${members.length} members, ${admins} of them admins or owners`}
+      subtitle={`${count(members.length, "member")} · ${count(owners, "owner")}, ${count(admins, "admin")}`}
       inspector={
         <Inspector>
           {selected && viewer ? (
@@ -86,7 +94,7 @@ function Members() {
         rows={members}
         columns={columns}
         rowKey={(member) => member.memberId}
-        selectedKey={selectedId}
+        selectedKey={selected?.memberId}
         onSelect={(member) => setSelectedId(member.memberId)}
         onContextMenu={openMenu}
       />
@@ -127,7 +135,7 @@ function MemberDetails({ member, viewer, onAction }: { member: Member; viewer: M
               <div key={action.label} className="space-y-1">
                 <Button
                   size="sm"
-                  variant={action.kind === "remove" ? "destructive" : "outline"}
+                  variant={action.kind === "remove" ? "destructive-outline" : "outline"}
                   className="w-full"
                   disabled={!action.enabled}
                   onClick={() => onAction(action)}

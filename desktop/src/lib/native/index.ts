@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { save } from "@tauri-apps/plugin-dialog";
 import { Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
 import { useEffect, useRef } from "react";
 
@@ -39,6 +41,13 @@ export async function showContextMenu(items: ContextMenuItem[]) {
   );
   const menu = await Menu.new({ items: built });
   await menu.popup();
+}
+
+export async function saveTextFile(suggestedName: string, contents: string) {
+  const path = await save({ defaultPath: suggestedName, filters: [{ name: "CSV", extensions: ["csv"] }] });
+  if (!path) return false;
+  await invoke("write_text_file", { path, contents });
+  return true;
 }
 
 export function copyText(text: string) {

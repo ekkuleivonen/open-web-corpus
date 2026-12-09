@@ -41,6 +41,13 @@ impl From<StatusInfo> for PeerStatus {
 }
 
 #[tauri::command]
+async fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    tokio::fs::write(&path, contents)
+        .await
+        .map_err(|error| format!("could not write {path}: {error}"))
+}
+
+#[tauri::command]
 async fn status() -> Result<NetworkStatus, String> {
     let data = resolve_data_dir(None)?;
     check_legacy_layout(&data)?;
@@ -139,7 +146,8 @@ pub fn run() {
         .on_menu_event(|app, event| {
             let _ = app.emit(MENU_EVENT, event.id().as_ref());
         })
-        .invoke_handler(tauri::generate_handler![status])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![status, write_text_file])
         .run(tauri::generate_context!())
         .expect("the desktop app failed to start");
 }

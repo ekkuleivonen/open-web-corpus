@@ -22,12 +22,3 @@ export function StateLabel({ tone, children }: { tone: Tone; children: string })
     </span>
   );
 }
-
-export function Progress({ value, total }: { value: number; total: number }) {
-  const share = total === 0 ? 0 : Math.min(1, value / total);
-  return (
-    <span className="inline-block h-1 w-20 overflow-hidden rounded-full bg-muted-foreground/20 align-middle">
-      <span className="block h-full rounded-full bg-current opacity-70" style={{ width: `${share * 100}%` }} />
-    </span>
-  );
-}

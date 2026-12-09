@@ -1,19 +1,23 @@
-import { Plus } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { Plus, SquareTerminal } from "lucide-react";
 import { useState } from "react";
+import { Breakable } from "@/components/breakable";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
-import { Progress, StateLabel, type Tone } from "@/components/state-dot";
+import { StateLabel, type Tone } from "@/components/state-dot";
+import { TileProgress } from "@/components/tile-progress";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import type { CrawlRequest, CrawlState } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
+import { count, formatNumber } from "@/lib/text";
+import { siteQuery } from "@/features/query/sql-templates";
 import { setNewCrawlOpen } from "./new-crawl-dialog";
 import { useCrawls, useRequestCrawl } from "./queries";
 
-const numberFormat = new Intl.NumberFormat("en");
-
 const stateTone: Record<CrawlState, Tone> = {
   crawling: "info",
-  waiting: "warning",
+  waiting: "idle",
   paused: "warning",
   done: "success",
 };
@@ -22,41 +26,55 @@ const columns: Column<CrawlRequest>[] = [
   { key: "pattern", header: "Pattern", cell: (crawl) => <span className="font-mono">{crawl.pattern}</span> },
   { key: "site", header: "Site", cell: (crawl) => <span className="text-muted-foreground">{crawl.site}</span> },
   { key: "state", header: "State", cell: (crawl) => <StateLabel tone={stateTone[crawl.state]}>{crawl.state}</StateLabel> },
-  { key: "progress", header: "Progress", cell: (crawl) => <Progress value={crawl.captured} total={crawl.captured + crawl.pending} /> },
-  { key: "captured", header: "Captured", align: "right", cell: (crawl) => numberFormat.format(crawl.captured) },
-  { key: "pending", header: "Pending", align: "right", cell: (crawl) => numberFormat.format(crawl.pending) },
+  {
+    key: "progress",
+    header: "Progress",
+    cell: (crawl) => (
+      <TileProgress value={crawl.captured} total={crawl.captured + crawl.pending} working={crawl.state === "crawling"} />
+    ),
+  },
+  { key: "captured", header: "Captured", align: "right", cell: (crawl) => formatNumber(crawl.captured) },
+  { key: "pending", header: "Pending", align: "right", cell: (crawl) => formatNumber(crawl.pending) },
 ];
 
 export function CrawlsScreen() {
   const crawls = useCrawls().data ?? [];
   const requestCrawl = useRequestCrawl();
+  const navigate = useNavigate();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = crawls.find((crawl) => crawl.id === selectedId);
+  const selected = crawls.find((crawl) => crawl.id === selectedId) ?? crawls[0];
   const running = crawls.filter((crawl) => crawl.state === "crawling").length;
+
+  const querySite = (crawl: CrawlRequest) => void navigate({ to: "/", search: { sql: siteQuery(crawl.site) } });
+  const requestAgain = (crawl: CrawlRequest) => requestCrawl.mutate({ pattern: crawl.pattern, from: null, limit: crawl.limit });
 
   function openMenu(crawl: CrawlRequest) {
     void showContextMenu([
-      { label: "Copy Pattern", action: () => copyText(crawl.pattern) },
+      { label: "Query this site", action: () => querySite(crawl) },
+      { label: "Request again", action: () => requestAgain(crawl) },
       "separator",
-      {
-        label: "Request Again",
-        action: () => requestCrawl.mutate({ pattern: crawl.pattern, from: null, limit: crawl.limit }),
-      },
+      { label: "Copy pattern", action: () => copyText(crawl.pattern) },
     ]);
   }
 
   return (
     <Screen
       title="Crawls"
-      subtitle={`${crawls.length} requests, ${running} crawling`}
+      subtitle={`${count(crawls.length, "request")}, ${formatNumber(running)} crawling`}
       actions={
-        <Button variant="ghost" size="icon-sm" onClick={() => setNewCrawlOpen(true)} title="New Crawl Request (⌘N)">
+        <Button variant="outline" size="sm" onClick={() => setNewCrawlOpen(true)}>
           <Plus />
+          New crawl
+          <Kbd>⌘N</Kbd>
         </Button>
       }
       inspector={
         <Inspector>
-          {selected ? <CrawlDetails crawl={selected} /> : <EmptyState className="h-full">No crawl selected</EmptyState>}
+          {selected ? (
+            <CrawlDetails crawl={selected} onQuery={() => querySite(selected)} onRequestAgain={() => requestAgain(selected)} />
+          ) : (
+            <EmptyState className="h-full">No crawl selected</EmptyState>
+          )}
         </Inspector>
       }
     >
@@ -68,7 +86,7 @@ export function CrawlsScreen() {
           rows={crawls}
           columns={columns}
           rowKey={(crawl) => crawl.id}
-          selectedKey={selectedId}
+          selectedKey={selected?.id}
           onSelect={(crawl) => setSelectedId(crawl.id)}
           onContextMenu={openMenu}
         />
@@ -77,20 +95,29 @@ export function CrawlsScreen() {
   );
 }
 
-function CrawlDetails({ crawl }: { crawl: CrawlRequest }) {
+type CrawlDetailsProps = {
+  crawl: CrawlRequest;
+  onQuery: () => void;
+  onRequestAgain: () => void;
+};
+
+function CrawlDetails({ crawl, onQuery, onRequestAgain }: CrawlDetailsProps) {
   return (
     <>
       <InspectorSection>
-        <p className="font-mono text-xs break-all select-text">{crawl.pattern}</p>
+        <p className="font-mono text-xs select-text">
+          <Breakable text={crawl.pattern} />
+        </p>
         <StateLabel tone={stateTone[crawl.state]}>{crawl.state}</StateLabel>
         {crawl.reason && <p className="text-xs text-muted-foreground">{crawl.reason}</p>}
       </InspectorSection>
       <InspectorSection title="Progress">
+        <TileProgress value={crawl.captured} total={crawl.captured + crawl.pending} working={crawl.state === "crawling"} />
         <PropertyList
           rows={[
-            ["Captured", numberFormat.format(crawl.captured)],
-            ["Pending", numberFormat.format(crawl.pending)],
-            ["Limit", crawl.limit === null ? "none" : numberFormat.format(crawl.limit)],
+            ["Captured", formatNumber(crawl.captured)],
+            ["Pending", formatNumber(crawl.pending)],
+            ["Limit", crawl.limit === null ? "none" : formatNumber(crawl.limit)],
           ]}
         />
       </InspectorSection>
@@ -101,6 +128,17 @@ function CrawlDetails({ crawl }: { crawl: CrawlRequest }) {
             ["Requested", crawl.requestedAt],
           ]}
         />
+      </InspectorSection>
+      <InspectorSection>
+        <div className="space-y-2">
+          <Button variant="outline" size="sm" className="w-full" onClick={onQuery}>
+            <SquareTerminal />
+            Query this site
+          </Button>
+          <Button variant="ghost" size="sm" className="w-full" onClick={onRequestAgain}>
+            Request again
+          </Button>
+        </div>
       </InspectorSection>
     </>
   );

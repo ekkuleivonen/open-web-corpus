@@ -11,7 +11,14 @@ import { Shell } from "./shell";
 const rootRoute = createRootRoute({ component: Shell });
 
 const routeTree = rootRoute.addChildren([
-  createRoute({ getParentRoute: () => rootRoute, path: "/", component: QueryScreen, staticData: { sampleData: true } }),
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: QueryScreen,
+    staticData: { sampleData: true },
+    validateSearch: (search: Record<string, unknown>): { sql?: string } =>
+      typeof search.sql === "string" ? { sql: search.sql } : {},
+  }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen, staticData: { sampleData: true } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/peers", component: PeersScreen, staticData: { sampleData: true } }),
   createRoute({

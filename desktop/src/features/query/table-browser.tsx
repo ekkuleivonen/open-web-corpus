@@ -1,52 +1,105 @@
-import { ChevronRight, Table2 } from "lucide-react";
+import { ChevronRight, Play } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import type { TableInfo } from "@/lib/control";
 import { useTables } from "./queries";
 
-export function TableBrowser({ onPick }: { onPick: (table: TableInfo) => void }) {
+const GROUPS: { title: string; tables: string[] }[] = [
+  { title: "Corpus", tables: ["hosts", "pages", "captures", "documents"] },
+  { title: "Parsed", tables: ["dom", "links", "json", "csv"] },
+  { title: "Network", tables: ["peers", "members", "crawl_requests", "removals", "removed_captures"] },
+];
+
+type TableBrowserProps = {
+  onPreview: (table: TableInfo) => void;
+  onInsert: (text: string) => void;
+};
+
+export function TableBrowser({ onPreview, onInsert }: TableBrowserProps) {
   const tables = useTables().data ?? [];
   const [open, setOpen] = useState<string | null>(null);
+  const grouped = GROUPS.map((group) => ({
+    title: group.title,
+    tables: group.tables.flatMap((name) => tables.filter((table) => table.name === name)),
+  }));
+  const known = new Set(GROUPS.flatMap((group) => group.tables));
+  const others = tables.filter((table) => !known.has(table.name));
+  if (others.length > 0) grouped.push({ title: "Other", tables: others });
 
   return (
-    <div className="space-y-0.5 p-2">
-      <h2 className="px-2 pt-1 pb-2 text-[11px] font-medium text-muted-foreground">Tables</h2>
-      {tables.map((table) => {
-        const expanded = open === table.name;
-        return (
-          <div key={table.name}>
-            <div className="group flex items-center rounded-md hover:bg-accent">
-              <button
-                type="button"
-                className="flex size-6 shrink-0 items-center justify-center text-muted-foreground"
-                onClick={() => setOpen(expanded ? null : table.name)}
-                aria-label={expanded ? `Hide columns of ${table.name}` : `Show columns of ${table.name}`}
-              >
-                <ChevronRight className={cn("size-3.5 transition-transform", expanded && "rotate-90")} />
-              </button>
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-2 text-left font-mono text-xs"
-                onClick={() => onPick(table)}
-                title={table.summary}
-              >
-                <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{table.name}</span>
-              </button>
-            </div>
-            {expanded && (
-              <ul className="mb-1 ml-6 border-l pl-2">
-                {table.columns.map((column) => (
-                  <li key={column.name} className="flex gap-2 py-0.5 text-[11px]" title={column.meaning}>
-                    <span className="truncate font-mono">{column.name}</span>
-                    <span className="ml-auto shrink-0 text-muted-foreground">{column.type}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        );
-      })}
+    <div className="space-y-4 p-2">
+      {grouped.map((group) => (
+        <section key={group.title}>
+          <h2 className="px-2 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">{group.title}</h2>
+          {group.tables.map((table) => (
+            <TableEntry
+              key={table.name}
+              table={table}
+              expanded={open === table.name}
+              onToggle={() => setOpen(open === table.name ? null : table.name)}
+              onPreview={() => onPreview(table)}
+              onInsert={onInsert}
+            />
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+type TableEntryProps = {
+  table: TableInfo;
+  expanded: boolean;
+  onToggle: () => void;
+  onPreview: () => void;
+  onInsert: (text: string) => void;
+};
+
+function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEntryProps) {
+  return (
+    <div>
+      <div className="group/entry flex h-7 items-center rounded-md hover:bg-foreground/5">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-1.5 text-left font-mono text-xs"
+        >
+          <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
+          <span className="truncate">{table.name}</span>
+          <span className="ml-auto pr-1 font-sans text-[11px] text-muted-foreground tabular-nums group-hover/entry:hidden">
+            {table.columns.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onPreview}
+          title={`Replace the query with a preview of ${table.name}`}
+          className="mr-1 hidden size-5 items-center justify-center rounded text-muted-foreground group-hover/entry:flex hover:bg-foreground/10 hover:text-foreground"
+        >
+          <Play className="size-3" />
+        </button>
+      </div>
+      {expanded && (
+        <div className="mb-2 ml-3.5 border-l pl-2.5">
+          <p className="py-1.5 text-[11px] leading-snug text-muted-foreground">{table.summary}</p>
+          <ul>
+            {table.columns.map((column) => (
+              <li key={column.name}>
+                <button
+                  type="button"
+                  onClick={() => onInsert(column.name)}
+                  title={`${column.meaning}. Click to insert at the cursor.`}
+                  className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-foreground/5"
+                >
+                  <span className="truncate font-mono">{column.name}</span>
+                  <span className="ml-auto shrink-0 text-muted-foreground">{column.type}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,11 +1,17 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, keymap, placeholder as placeholderText } from "@codemirror/view";
-import { useEffect, useRef } from "react";
+import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 import { cn } from "cn";
 import { editorTheme } from "./theme";
 
+export type CodeEditorHandle = {
+  insert: (text: string) => void;
+  focus: () => void;
+};
+
 type CodeEditorProps = {
+  ref?: Ref<CodeEditorHandle>;
   value: string;
   onChange: (value: string) => void;
   label: string;
@@ -19,6 +25,7 @@ type CodeEditorProps = {
 const NO_EXTENSIONS: Extension = [];
 
 export function CodeEditor({
+  ref,
   value,
   onChange,
   label,
@@ -34,6 +41,16 @@ export function CodeEditor({
   const readOnlySlot = useRef(new Compartment());
   const changed = useRef(onChange);
   changed.current = onChange;
+
+  useImperativeHandle(ref, () => ({
+    insert: (text) => {
+      const editor = view.current;
+      if (!editor) return;
+      editor.dispatch(editor.state.replaceSelection(text));
+      editor.focus();
+    },
+    focus: () => view.current?.focus(),
+  }));
 
   useEffect(() => {
     if (!host.current) return;

@@ -76,7 +76,7 @@ export const sampleCrawls: CrawlRequest[] = [
 
 export const sampleOwnPeers: OwnPeer[] = [
   {
-    peerId: "peer-7f3a…c21e",
+    peerId: "7f3a9b21e4c05d8a6f12b3c47e9d0a51f6b28c3d94e1a7f05c6d2b8e3a91fc21e",
     thisMachine: true,
     online: true,
     open: true,
@@ -84,7 +84,7 @@ export const sampleOwnPeers: OwnPeer[] = [
     doing: "Crawling 3 sites",
   },
   {
-    peerId: "peer-c7d0…4e18",
+    peerId: "c7d04a1e9b3f62d85c0e7a4b19f3d6c28e5a0b7d41c96e2f3a8b5d0c7e1f4e18",
     thisMachine: false,
     online: true,
     open: false,

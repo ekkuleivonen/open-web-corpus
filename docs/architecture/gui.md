@@ -12,8 +12,8 @@ The desktop app is a window for members who do not live in a terminal. It is a c
 
 It is laid out like a desktop app rather than a web page. A sidebar holds the network and four screens. Each screen fills the window: a list on the left, and the details of the selected row on the right. A status bar along the bottom shows whether this computer's peer is running, in which network, and what it is doing.
 
-- **Query**, the first screen: a SQL editor, the rows it returns with their count and time, and the tables with their columns.
-- **Crawls**: the member's crawl requests with their state and progress. A new crawl request opens in a sheet.
+- **Query**, the first screen: a SQL editor, the rows it returns with their count and time, and the tables grouped as corpus, parsed and network, each with its columns. Before a query runs it offers a few starting queries. A result can be copied or exported as CSV, and a selected row shows every value in full. A query that returns no rows says that zero rows describes the corpus, not the web, and offers to request a crawl.
+- **Crawls**: the member's crawl requests with their state and progress. A new crawl request opens in a sheet, and a crawl's details lead to a query of its site.
 - **Peers**: the member's peers. This computer's row shows its real status: its peer id, whether it is an open peer, how many peers it is connected to, its running crawls and the addresses it listens on. If no peer is running, it says to start one with `owc peer start`.
 - **Admin**, a group shown only to admins and owners, with three screens: **Access requests** to approve, each with the newcomer's note, **Content removals**, where an admin sees every removal and removes a page, a host or a capture with an optional public note, and **Members**, where an admin removes a member or makes one an admin, and an owner also makes an admin an owner, takes the admin role away, or steps down. And **Network record**, where an owner edits the network record as text and publishes it as a new version after seeing the change, like `owc network edit`. Admins can read it. Its file format is not settled; the sample is TOML.
 

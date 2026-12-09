@@ -5,6 +5,7 @@ import { EmptyState, Inspector, InspectorSection, Screen } from "@/components/la
 import { Button } from "@/components/ui/button";
 import type { AccessRequest } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
+import { count } from "@/lib/text";
 import { AdminOnly } from "./admin-only";
 import { useAccessRequests, useApprove } from "./queries";
 
@@ -13,7 +14,7 @@ const columns: Column<AccessRequest>[] = [
   {
     key: "note",
     header: "Note",
-    className: "max-w-0 w-full truncate",
+    className: "max-w-[60ch]",
     cell: (request) =>
       request.note ? <span className="truncate">{request.note}</span> : <span className="text-muted-foreground">No note</span>,
   },
@@ -32,20 +33,20 @@ function AccessRequests() {
   const requests = useAccessRequests().data ?? [];
   const approve = useApprove();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = requests.find((request) => request.memberId === selectedId);
+  const selected = requests.find((request) => request.memberId === selectedId) ?? requests[0];
 
   function openMenu(request: AccessRequest) {
     void showContextMenu([
       { label: "Approve", action: () => approve.mutate(request.memberId) },
       "separator",
-      { label: "Copy Member ID", action: () => copyText(request.memberId) },
+      { label: "Copy member id", action: () => copyText(request.memberId) },
     ]);
   }
 
   return (
     <Screen
       title="Access requests"
-      subtitle={`${requests.length} waiting to join`}
+      subtitle={`${count(requests.length, "person", "people")} waiting to join`}
       inspector={
         <Inspector>
           {selected ? (
@@ -82,7 +83,7 @@ function AccessRequests() {
           rows={requests}
           columns={columns}
           rowKey={(request) => request.memberId}
-          selectedKey={selectedId}
+          selectedKey={selected?.memberId}
           onSelect={(request) => setSelectedId(request.memberId)}
           onContextMenu={openMenu}
         />

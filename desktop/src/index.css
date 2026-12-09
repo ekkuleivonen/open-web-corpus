@@ -42,6 +42,8 @@
     --color-warning: var(--warning);
     --color-warning-foreground: var(--warning-foreground);
     --color-border: var(--border);
+    --color-panel: var(--panel);
+    --color-table-header: var(--table-header);
     --color-input: var(--input);
     --color-ring: var(--ring);
     --color-sidebar: var(--sidebar);
@@ -80,6 +82,8 @@
     --border: var(--color-zinc-200);
     --input: var(--color-zinc-300);
     --ring: var(--color-zinc-400);
+    --panel: var(--color-white);
+    --table-header: var(--color-zinc-50);
     --sidebar: var(--color-zinc-50);
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
@@ -108,8 +112,10 @@
         --info-foreground: var(--color-blue-400);
         --success-foreground: var(--color-emerald-400);
         --warning-foreground: var(--color-amber-400);
-        --border: --alpha(var(--color-white) / 8%);
-        --input: --alpha(var(--color-white) / 11%);
+        --border: --alpha(var(--color-white) / 11%);
+        --input: --alpha(var(--color-white) / 13%);
+        --panel: #0a0a0a;
+        --table-header: #0d0d0d;
         --sidebar: #000;
         --sidebar-muted-foreground: #a3a3a3;
         --sidebar-row-hover: --alpha(var(--color-white) / 8%);

@@ -13,7 +13,7 @@ export function memberActions(viewer: Membership, member: Member): MemberAction[
       ? [
           {
             kind: "set-role",
-            label: "Step Down",
+            label: "Step down",
             role: "admin",
             enabled: true,
             confirm: "You will stay an admin. Only another owner can make you an owner again.",
@@ -24,12 +24,12 @@ export function memberActions(viewer: Membership, member: Member): MemberAction[
 
   const actions: MemberAction[] = [];
   if (member.role === "member") {
-    actions.push({ kind: "set-role", label: "Make Admin", role: "admin", enabled: true });
+    actions.push({ kind: "set-role", label: "Make admin", role: "admin", enabled: true });
   }
   if (member.role === "admin") {
     actions.push({
       kind: "set-role",
-      label: "Make Owner",
+      label: "Make owner",
       role: "owner",
       enabled: isOwner,
       reason: isOwner ? undefined : "Only an owner can make another owner.",
@@ -37,7 +37,7 @@ export function memberActions(viewer: Membership, member: Member): MemberAction[
     });
     actions.push({
       kind: "set-role",
-      label: "Remove Admin Role",
+      label: "Remove admin role",
       role: "member",
       enabled: isOwner,
       reason: isOwner ? undefined : "Only an owner can take the admin role away.",
@@ -45,7 +45,7 @@ export function memberActions(viewer: Membership, member: Member): MemberAction[
   }
   actions.push({
     kind: "remove",
-    label: "Remove from Network",
+    label: "Remove from network",
     enabled: !isSelf,
     reason: isSelf ? "To go, leave the network with owc peer leave." : undefined,
     confirm: "This removes the member and all their peers from the network.",

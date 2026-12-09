@@ -3,8 +3,8 @@ import { PostgreSQL, sql } from "@codemirror/lang-sql";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { Prec } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
-import { useMemo, useRef } from "react";
-import { CodeEditor } from "@/components/code-editor";
+import { type Ref, useMemo, useRef } from "react";
+import { CodeEditor, type CodeEditorHandle } from "@/components/code-editor";
 import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import type { TableInfo } from "@/lib/control";
 import { sqlHighlighting } from "./sql-theme";
@@ -12,13 +12,14 @@ import { sqlHighlighting } from "./sql-theme";
 const EDITOR_HEIGHT = { initial: 176, min: 72, max: 640 };
 
 type SqlEditorProps = {
+  ref?: Ref<CodeEditorHandle>;
   value: string;
   onChange: (value: string) => void;
   onRun: () => void;
   tables: TableInfo[];
 };
 
-export function SqlEditor({ value, onChange, onRun, tables }: SqlEditorProps) {
+export function SqlEditor({ ref, value, onChange, onRun, tables }: SqlEditorProps) {
   const { size: height, resize, reset } = useResizableSize("sql-editor", EDITOR_HEIGHT);
   const run = useRef(onRun);
   run.current = onRun;
@@ -50,6 +51,7 @@ export function SqlEditor({ value, onChange, onRun, tables }: SqlEditorProps) {
   return (
     <div style={{ height }} className="relative shrink-0 border-b">
       <CodeEditor
+        ref={ref}
         label="SQL query"
         value={value}
         onChange={onChange}

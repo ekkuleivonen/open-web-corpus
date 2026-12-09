@@ -40,6 +40,11 @@ export function DataTable<T>({
   const { widths, update, reset } = useColumnWidths(label);
   const fixed = columns.every((column) => widths[column.key] !== undefined);
   const total = columns.reduce((sum, column) => sum + (widths[column.key] ?? 0), 0);
+  const selectedIndex = rows.findIndex((row) => rowKey(row) === selectedKey);
+
+  useEffect(() => {
+    body.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selectedKey]);
 
   const measured = (key: string) => widths[key] ?? headers.current[key]?.offsetWidth ?? MIN_COLUMN_WIDTH;
 
@@ -53,12 +58,6 @@ export function DataTable<T>({
     if (Object.keys(others).length === 0) reset();
     else update(others);
   }
-
-  const selectedIndex = rows.findIndex((row) => rowKey(row) === selectedKey);
-
-  useEffect(() => {
-    body.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [selectedKey]);
 
   function moveSelection(event: KeyboardEvent) {
     if (!onSelect || rows.length === 0) return;
@@ -90,7 +89,7 @@ export function DataTable<T>({
             <col />
           </colgroup>
         )}
-        <thead className="sticky top-0 z-10 bg-background/90 backdrop-blur">
+        <thead className="sticky top-0 z-10 bg-table-header">
           <tr>
             {columns.map((column) => (
               <th
@@ -113,7 +112,7 @@ export function DataTable<T>({
                 />
               </th>
             ))}
-            {fixed && <th aria-hidden className="border-b" />}
+            <th aria-hidden className={cn("border-b", !fixed && "w-full")} />
           </tr>
         </thead>
         <tbody ref={body}>
@@ -132,16 +131,16 @@ export function DataTable<T>({
                     : undefined
                 }
                 className={cn(
-                  "h-8",
+                  "h-8 hover:bg-foreground/4",
                   animateArrival && "animate-[owc-row-in_240ms_ease-out_both] motion-reduce:animate-none",
-                  "data-[selected=true]:bg-foreground/6 group-focus-within/table:data-[selected=true]:bg-foreground/12",
+                  "data-[selected=true]:bg-foreground/7 group-focus-within/table:data-[selected=true]:bg-foreground/12",
                 )}
               >
                 {columns.map((column) => (
                   <td
                     key={column.key}
                     className={cn(
-                      "truncate border-b border-border/60 px-3 py-1.5 whitespace-nowrap",
+                      "truncate border-b px-3 py-1.5 whitespace-nowrap",
                       column.align === "right" && "text-right font-mono tabular-nums",
                       column.className,
                     )}
@@ -149,7 +148,7 @@ export function DataTable<T>({
                     {column.cell(row)}
                   </td>
                 ))}
-                {fixed && <td aria-hidden className="border-b border-border/60" />}
+                <td aria-hidden className="border-b" />
               </tr>
             );
           })}

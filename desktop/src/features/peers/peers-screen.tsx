@@ -2,6 +2,8 @@ import { useState } from "react";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
+import { Tag } from "@/components/ui/tag";
+import { count } from "@/lib/text";
 import type { NetworkStatus, OwnPeer } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
 import { useOwnPeers, useStatus } from "./queries";
@@ -23,7 +25,7 @@ const columns: Column<PeerRow>[] = [
     cell: (peer) => (
       <span className="inline-flex items-center gap-2">
         <span className="font-mono">{shorten(peer.peerId)}</span>
-        {peer.thisMachine && <span className="text-muted-foreground">this computer</span>}
+        {peer.thisMachine && <Tag>this computer</Tag>}
       </span>
     ),
   },
@@ -33,7 +35,12 @@ const columns: Column<PeerRow>[] = [
     cell: (peer) => <StateLabel tone={peer.online ? "success" : "idle"}>{peer.online ? "online" : "offline"}</StateLabel>,
   },
   { key: "reach", header: "Reach", cell: (peer) => peer.reach },
-  { key: "storage", header: "Storage", align: "right", cell: (peer) => peer.storage },
+  {
+    key: "storage",
+    header: "Storage",
+    align: "right",
+    cell: (peer) => peer.storage || <span className="text-muted-foreground">—</span>,
+  },
   { key: "doing", header: "Doing", cell: (peer) => <span className="text-muted-foreground">{peer.doing}</span> },
 ];
 
@@ -42,10 +49,10 @@ export function PeersScreen() {
   const ownPeers = useOwnPeers().data ?? [];
   const rows = [...thisMachineRow(status.data), ...ownPeers.filter((peer) => !peer.thisMachine).map(sampleRow)];
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = rows.find((row) => row.peerId === selectedId);
+  const selected = rows.find((row) => row.peerId === selectedId) ?? rows[0];
 
   function openMenu(peer: PeerRow) {
-    void showContextMenu([{ label: "Copy Peer ID", action: () => copyText(peer.peerId) }]);
+    void showContextMenu([{ label: "Copy peer id", action: () => copyText(peer.peerId) }]);
   }
 
   return (
@@ -70,7 +77,7 @@ export function PeersScreen() {
           rows={rows}
           columns={columns}
           rowKey={(peer) => peer.peerId}
-          selectedKey={selectedId}
+          selectedKey={selected?.peerId}
           onSelect={(peer) => setSelectedId(peer.peerId)}
           onContextMenu={openMenu}
         />
@@ -84,7 +91,10 @@ function PeerDetails({ peer }: { peer: PeerRow }) {
     <>
       <InspectorSection>
         <p className="font-mono text-xs break-all select-text">{peer.peerId}</p>
-        <StateLabel tone={peer.online ? "success" : "idle"}>{peer.thisMachine ? "this computer" : "another computer"}</StateLabel>
+        <div className="flex items-center gap-2">
+          <StateLabel tone={peer.online ? "success" : "idle"}>{peer.online ? "online" : "offline"}</StateLabel>
+          <Tag>{peer.thisMachine ? "this computer" : "another computer"}</Tag>
+        </div>
       </InspectorSection>
       <InspectorSection title="Details">
         <PropertyList rows={peer.details} />
@@ -103,7 +113,7 @@ function thisMachineRow(status: NetworkStatus | undefined): PeerRow[] {
       online: true,
       reach: peer.reach ?? "unknown",
       storage: "",
-      doing: `${peer.activeCrawls} crawls, ${peer.connectedPeers ?? 0} peers connected`,
+      doing: `Crawling ${count(peer.activeCrawls, "site")}, ${count(peer.connectedPeers ?? 0, "peer")} connected`,
       details: [
         ["Reach", peer.reach ?? "unknown"],
         ["Connected peers", peer.connectedPeers?.toString() ?? "unknown"],

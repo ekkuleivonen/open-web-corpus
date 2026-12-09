@@ -39,7 +39,7 @@ export function Screen({ title, subtitle, actions, inspector, children }: Screen
 export function Inspector({ children }: { children: ReactNode }) {
   const { size: width, resize, reset } = useResizableSize("inspector", INSPECTOR_WIDTH);
   return (
-    <aside style={{ width }} className="relative flex shrink-0 flex-col border-l bg-background">
+    <aside style={{ width }} className="relative flex shrink-0 flex-col border-l bg-panel">
       <ResizeHandle edge="left" size={width} onResize={resize} onReset={reset} label="Resize details" />
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
     </aside>

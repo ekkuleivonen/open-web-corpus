@@ -41,13 +41,13 @@ export function CrawlForm({ onDone }: { onDone: () => void }) {
       <div className="grid grid-cols-[1fr_7rem] gap-3">
         <div className="space-y-1.5">
           <Label htmlFor="crawl-from" className="text-xs">
-            Start from
+            Start from <span className="font-normal text-muted-foreground">(optional)</span>
           </Label>
           <Input
             id="crawl-from"
             value={from}
             onChange={(event) => setFrom(event.target.value)}
-            placeholder="optional"
+            placeholder="en.wikipedia.org/wiki/Special:Categories"
             className="font-mono text-xs"
           />
         </div>
@@ -57,12 +57,11 @@ export function CrawlForm({ onDone }: { onDone: () => void }) {
           </Label>
           <Input
             id="crawl-limit"
-            type="number"
-            min={1}
+            inputMode="numeric"
             value={limit}
-            onChange={(event) => setLimit(event.target.value)}
+            onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, ""))}
             placeholder="none"
-            className="text-xs"
+            className="font-mono text-xs tabular-nums"
           />
         </div>
       </div>
