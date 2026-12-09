@@ -6,7 +6,7 @@ decisions: [13, 15, 17, 20, 36, 37, 38, 40, 41, 43, 51]
 
 # Command line
 
-Everything a member does is a command at the command line, and an AI agent uses the same commands. An agent interface and an app can come later. *(Decided)* One `owc` binary runs both each peer (`owc peer run`) and the short-lived commands that talk to it over its control socket ([decision 51](../decisions/051-peer-process-and-control.md)). *(Decided)*
+Everything a member does is a command at the command line, and an AI agent uses the same commands. The [desktop app](gui.md) talks to a peer the same way. *(Decided)* One `owc` binary runs both each peer (`owc peer run`) and the short-lived commands that talk to it over its control socket ([decision 51](../decisions/051-peer-process-and-control.md)). *(Decided)*
 
 Every command accepts two global flags:
 
@@ -30,7 +30,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 
 | Command | What it does |
 |---|---|
-| `owc peer join` | Sets up a peer on this machine for a network (the main network by default, or `--address <addr>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request, and starts the peer automatically (`--no-start` skips starting it). `owc peer join --code <code>` links another of the member's machines instead. |
+| `owc peer join` | Sets up a peer on this machine for a network (the main network by default, or `--address <addr>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request to the admins, with the request's note if given (`--note <text>`, up to 280 characters, [decision 55](../decisions/055-an-access-request-carries-a-note.md)), and starts the peer automatically (`--no-start` skips starting it). `owc peer join --code <code>` links another of the member's machines instead. |
 | `owc peer add` | Shows a one-time code for adding another machine as one of the member's peers in this network. The code also carries this network's member key to the new machine. |
 | `owc peer list` | Lists the member's peers in the selected network. |
 | `owc peer start` | Starts this machine's peer for the selected network in the background and waits until its control socket is ready. |
@@ -53,7 +53,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 
 | Command | What it does |
 |---|---|
-| `owc member requests` | Lists the access requests, each with its member id. |
+| `owc member requests` | Lists the access requests, each with its member id and the request's note, if there is one. |
 | `owc member approve <member>` | Approves an access request by signing its member id. |
 | `owc member remove <member>` | Removes a member, and with them all their peers. |
 | `owc member make-admin <member>` | Makes another member an admin. |

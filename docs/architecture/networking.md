@@ -18,7 +18,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 | Your internet provider | That you run OWC, and which sites your peer fetches from. Not what your peer and other peers say to each other. |
 | A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it keeps that site's books, a query if it holds the data. |
 | Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer. Not your queries, which are in no table. Not your network address either, unless their peer connects to yours. |
-| An admin or an owner | What any member sees, and your access request. |
+| An admin or an owner | What any member sees, and your access request with the request's note, if you wrote one. |
 | Someone outside the network | Nothing from the network. A peer answers only peers that show a pass. |
 
 **Your network address.** Two kinds of onlooker learn it.

@@ -15,8 +15,9 @@ The design is split by area of work. Each file starts with a one-line summary an
 | [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
 | [removal](removal.md) | An admin's removal, what is deleted, the trace that stays, and the blacklist |
 | [cli](cli.md) | The commands a member and an admin type |
+| [gui](gui.md) | The desktop app, and how it talks to a peer |
 
-The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions. A graphical interface is not designed yet, so it has no file.
+The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions.
 
 ## How choices are marked
 
@@ -53,4 +54,5 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 19 | Installers and update notice | [cli](cli.md) | Build | N2 |
 | 20 | Access requests, the `owc member` admin commands, and admins and owners | [admin](admin.md) | Build | N2 |
 | 21 | Browser rendering as a network capability | [crawling](crawling.md) | Reuse an installed browser | SX |
-| 22 | Later, by demand: helper functions, search, an agent interface, an app. See the project's discussions. | [project](project.md) | Build | Later |
+| 22 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |
+| 23 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |
