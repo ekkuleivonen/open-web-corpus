@@ -269,7 +269,7 @@ One address on the web with at least one complete capture, whose latest complete
 
 ## Parser version
 
-One number for all the parsers, raised whenever any row of any document would come out different. It is kept once with each set of rows.
+One number for all the parsers, raised whenever any row of any document would come out different. It is kept once with each set of rows, beside the limits they were built under.
 
 - **It is not** the version of the program, or of the capture record.
 - **Use instead of:** schema version, recipe, contract version.
