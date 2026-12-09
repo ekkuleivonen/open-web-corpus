@@ -72,7 +72,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 **How a document is read.** *(Decided: decisions 44 to 50.)*
 
 - **Characters first.** Each format has one fixed order for finding its character set: the byte order mark, the header, what the document says of itself, then UTF-8. Nothing is guessed from the bytes (decision 44).
-- **The whole text is always there.** Every kept capture has a row in `documents`. What a parser makes of it is extra. A document its parser refuses, or one over a limit on its rows, has no rows from that parser (decision 45). The limits are set in S2, from the saved responses. *(Open: the numbers.)*
+- **The whole text is always there.** Every kept capture has a row in `documents`. What a parser makes of it is extra. A document its parser refuses, or one over a limit on its rows, has no rows from that parser (decision 45). One capture may make up to 1,000,000 rows in a table, holding up to 64 MiB of text, and a `dom` tree may go 256 levels deep.
 - **HTML and XML become a tree** in `dom`. HTML is read the way a browser with scripting on builds it. XML is read strictly and may declare nothing of its own, so a document cannot make the parser read a file, fetch an address or expand without end. A node's text is a slice of the page's text (decision 47).
 - **Links** come from the same parser the crawl uses: from HTML, XHTML, sitemaps and feeds, and only those that point to an `http` or `https` address (decision 48).
 - **JSON becomes one row per value**, as written, for a JSON document and for every script in a page whose whole text is JSON. One reader proves JSON at capture and builds the rows (decision 49).
