@@ -210,11 +210,11 @@ impl<'a> Reader<'a> {
                 }
                 let length = resolved_length(value.as_str())?;
                 self.hold(written_length(prefix.as_str(), local.as_str()) + length)?;
-                self.start.as_mut()?.attributes.push((
-                    prefix.as_str(),
-                    local.as_str(),
-                    value.as_str(),
-                ));
+                let attributes = &mut self.start.as_mut()?.attributes;
+                if attributes.len() == self.limits.attributes_or_cells {
+                    return None;
+                }
+                attributes.push((prefix.as_str(), local.as_str(), value.as_str()));
                 Some(())
             }
             Token::ElementEnd { end, span } => match end {

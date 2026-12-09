@@ -90,6 +90,13 @@ fn written(name: &QualName) -> String {
 }
 
 impl Sink {
+    fn counts_attributes(&self, count: usize) -> bool {
+        if count > self.limits.attributes_or_cells {
+            self.over.set(true);
+        }
+        !self.over.get()
+    }
+
     fn hold(&self, bytes: usize) -> bool {
         let held = self.held_bytes.get() + bytes;
         self.held_bytes.set(held);
@@ -190,7 +197,8 @@ impl TreeSink for Sink {
                 .iter()
                 .map(|attribute| written_length(&attribute.name) + attribute.value.len())
                 .sum::<usize>();
-        let attributes: Vec<(String, String)> = match self.hold(bytes) {
+        let fits = self.counts_attributes(attributes.len()) && self.hold(bytes);
+        let attributes: Vec<(String, String)> = match fits {
             true => attributes
                 .iter()
                 .map(|attribute| (written(&attribute.name), attribute.value.to_string()))
@@ -312,6 +320,7 @@ impl TreeSink for Sink {
                 existing.push((name, attribute.value.to_string()));
             }
         }
+        self.counts_attributes(existing.len());
     }
 
     fn remove_from_parent(&self, target: &usize) {

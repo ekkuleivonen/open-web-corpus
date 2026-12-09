@@ -5,6 +5,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
@@ -614,6 +615,27 @@ fn attributes_a_repeated_body_adds_are_kept_once_and_the_first_value_wins() {
             ("c".to_owned(), "5".to_owned()),
         ])
     );
+}
+
+fn at_most_attributes(attributes_or_cells: usize) -> Limits {
+    Limits {
+        attributes_or_cells,
+        ..NO_LIMITS
+    }
+}
+
+#[test]
+fn attributes_a_repeated_body_adds_count_toward_the_limit() {
+    let page = characters("<body a=1><body a=2 b=3><body b=4 c=5>");
+    assert!(html(&page, &at_most_attributes(3)).is_some());
+    assert!(html(&page, &at_most_attributes(2)).is_none());
+}
+
+#[test]
+fn the_xmlns_attributes_count_toward_the_limit() {
+    let document = characters("<a xmlns='u' xmlns:p='v' p:b='1' c='2'/>");
+    assert!(xml(&document, &at_most_attributes(4)).is_some());
+    assert!(xml(&document, &at_most_attributes(3)).is_none());
 }
 
 #[test]

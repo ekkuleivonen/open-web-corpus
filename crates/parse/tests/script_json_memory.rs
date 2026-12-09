@@ -10,6 +10,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 fn page_of_scripts(script: &str, count: usize) -> Dom {

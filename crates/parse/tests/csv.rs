@@ -12,6 +12,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 const RECORDS_COUNTED_BY_HAND: [(&str, usize); 8] = [

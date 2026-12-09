@@ -1,7 +1,7 @@
 use std::alloc::System;
 use std::sync::{Mutex, MutexGuard};
 
-use owc_parse::{Characters, Limits, dom};
+use owc_parse::{Characters, LIMITS, Limits, dom};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
@@ -13,12 +13,14 @@ const SMALL: Limits = Limits {
     rows: 16,
     text_bytes: 16,
     depth: 16,
+    attributes_or_cells: usize::MAX,
 };
 
 const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 fn characters(text: String) -> Characters {
@@ -100,4 +102,27 @@ fn namespaces_declared_once_cost_memory_in_line_with_the_document() {
     let small = memory(2_000);
     let large = memory(16_000);
     assert!(large < small * 12, "{small} then {large}");
+}
+
+fn name(mut index: usize) -> String {
+    let mut name = String::new();
+    loop {
+        name.push(char::from(b'a' + (index % 26) as u8));
+        index /= 26;
+        if index == 0 {
+            return name;
+        }
+    }
+}
+
+#[test]
+fn an_xml_element_of_a_million_attributes_is_refused_in_little_memory() {
+    let _turn = one_at_a_time();
+    let attributes: String = (0..1_000_000)
+        .map(|index| format!(" {}=''", name(index)))
+        .collect();
+    let document = characters(format!("<a{attributes}/>"));
+    assert!(document.text.len() <= 10 << 20);
+    let used = allocated(|| assert!(dom::xml(&document, &LIMITS).is_none()));
+    assert!(used < 8 << 20, "{used}");
 }

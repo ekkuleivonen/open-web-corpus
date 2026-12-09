@@ -1,10 +1,19 @@
 use std::alloc::System;
+use std::sync::{Mutex, MutexGuard};
 
-use owc_parse::{CsvRow, Limits, csv_rows, tsv_rows};
+use owc_parse::{CsvRow, LIMITS, Limits, csv_rows, tsv_rows};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
 static COUNTING: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 type Reader = fn(&str, &Limits) -> Option<Vec<CsvRow>>;
 
@@ -13,6 +22,7 @@ fn memory_to_refuse(reader: Reader, text: &str, text_bytes: usize) -> usize {
         rows: usize::MAX,
         text_bytes,
         depth: 0,
+        attributes_or_cells: usize::MAX,
     };
     let region = Region::new(COUNTING);
     assert_eq!(reader(text, &limits), None);
@@ -21,6 +31,7 @@ fn memory_to_refuse(reader: Reader, text: &str, text_bytes: usize) -> usize {
 
 #[test]
 fn what_is_allocated_stays_within_the_text_limit() {
+    let _turn = one_at_a_time();
     let long = "x".repeat(1 << 20);
     for (name, reader, text) in [
         ("commas", csv_rows as Reader, ",".repeat(100_000)),
@@ -31,4 +42,14 @@ fn what_is_allocated_stays_within_the_text_limit() {
         let allocated = memory_to_refuse(reader, &text, 16);
         assert!(allocated < 4 << 10, "{name}: {allocated}");
     }
+}
+
+#[test]
+fn a_record_of_ten_million_empty_cells_is_refused_in_little_memory() {
+    let _turn = one_at_a_time();
+    let text = ",".repeat(10_000_000);
+    let region = Region::new(COUNTING);
+    assert_eq!(csv_rows(&text, &LIMITS), None);
+    let allocated = region.change().bytes_allocated;
+    assert!(allocated < 4 << 20, "{allocated}");
 }

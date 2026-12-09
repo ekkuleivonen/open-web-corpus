@@ -13,6 +13,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -494,6 +495,12 @@ fn limits_of(dom: &Dom) -> Limits {
         rows: dom.nodes.len(),
         text_bytes: held_bytes(dom),
         depth: dom.nodes.iter().map(|node| node.depth).max().unwrap(),
+        attributes_or_cells: dom
+            .nodes
+            .iter()
+            .filter_map(|node| node.attributes.as_ref().map(Vec::len))
+            .max()
+            .unwrap(),
     }
 }
 
@@ -525,6 +532,10 @@ fn the_largest_pages_lose_all_their_rows_just_over_each_limit() {
             },
             Limits {
                 depth: exact.depth - 1,
+                ..exact
+            },
+            Limits {
+                attributes_or_cells: exact.attributes_or_cells - 1,
                 ..exact
             },
         ] {

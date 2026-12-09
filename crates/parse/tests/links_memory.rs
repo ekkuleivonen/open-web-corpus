@@ -11,6 +11,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 fn memory_to_refuse(rows: usize, text_bytes: usize) -> usize {
@@ -29,6 +30,7 @@ fn memory_to_refuse(rows: usize, text_bytes: usize) -> usize {
         rows,
         text_bytes,
         depth: usize::MAX,
+        attributes_or_cells: usize::MAX,
     };
     let region = Region::new(COUNTING);
     assert_eq!(links(&tree, &page, &limits), None);

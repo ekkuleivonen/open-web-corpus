@@ -11,6 +11,7 @@ fn memory_to_refuse(text: &str, text_bytes: usize) -> usize {
         rows: usize::MAX,
         text_bytes,
         depth: 0,
+        attributes_or_cells: usize::MAX,
     };
     let region = Region::new(COUNTING);
     assert_eq!(json_rows(text, 0, &limits), JsonOutcome::OverLimit);

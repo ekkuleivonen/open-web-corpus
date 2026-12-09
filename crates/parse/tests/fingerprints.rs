@@ -301,8 +301,8 @@ impl Kept {
         Kept {
             parser_version: PARSER_VERSION.to_string(),
             limits: format!(
-                "rows {} text-bytes {} depth {}",
-                LIMITS.rows, LIMITS.text_bytes, LIMITS.depth
+                "rows {} text-bytes {} depth {} attributes-or-cells {}",
+                LIMITS.rows, LIMITS.text_bytes, LIMITS.depth, LIMITS.attributes_or_cells
             ),
             toolchain: toolchain(),
             libraries: libraries(),

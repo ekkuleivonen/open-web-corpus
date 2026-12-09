@@ -7,6 +7,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 struct Random(u64);
@@ -40,25 +41,29 @@ fn csv_and_tsv_limits_agree_with_the_unlimited_answer() {
         let text = random.text(&pieces, 14);
         let read = if round % 2 == 0 { csv_rows } else { tsv_rows };
         let full = read(&text, &NO_LIMITS);
-        let (rows, bytes) = match &full {
+        let (rows, bytes, cells) = match &full {
             Some(rows) => (
                 rows.len(),
                 rows.iter()
                     .map(|row| row.raw.len() + row.cells.iter().map(String::len).sum::<usize>())
                     .sum::<usize>(),
+                rows.iter().map(|row| row.cells.len()).max().unwrap_or(0),
             ),
-            None => (0, 0),
+            None => (0, 0, 0),
         };
         for _ in 0..4 {
             let limits = Limits {
                 rows: random.below(rows + 3),
                 text_bytes: random.below(bytes + 4),
                 depth: 0,
+                attributes_or_cells: random.below(cells + 3),
             };
             let got = read(&text, &limits);
-            let expected = full
-                .clone()
-                .filter(|_| limits.rows >= rows && limits.text_bytes >= bytes);
+            let expected = full.clone().filter(|_| {
+                limits.rows >= rows
+                    && limits.text_bytes >= bytes
+                    && limits.attributes_or_cells >= cells
+            });
             assert_eq!(got, expected, "{text:?} {limits:?}");
             kept += usize::from(got.is_some());
         }
@@ -109,6 +114,7 @@ fn json_limits_agree_with_the_unlimited_answer() {
                 rows: random.below(rows + 3),
                 text_bytes: random.below(bytes + 4),
                 depth: 0,
+                attributes_or_cells: usize::MAX,
             };
             let got = json_rows(&text, first, &limits);
             match &full {
@@ -202,10 +208,17 @@ fn dom_under_limits_is_refused_or_the_same_tree() {
         for node in &full.nodes {
             let _ = full.text_of(node.node_index);
         }
+        let attributes = full
+            .nodes
+            .iter()
+            .filter_map(|node| node.attributes.as_ref().map(Vec::len))
+            .max()
+            .unwrap_or(0);
         let limits = Limits {
             rows: random.below(full.nodes.len() * 2 + 2),
             text_bytes: random.below(characters.text.len() * 8 + 64),
             depth: random.below(12),
+            attributes_or_cells: random.below(attributes * 2 + 2),
         };
         match read(&characters, &limits) {
             Some(got) => {
@@ -255,6 +268,7 @@ fn script_json_limits_agree_with_the_unlimited_answer() {
                 rows: random.below(full.len() + 3),
                 text_bytes: random.below(bytes + 4),
                 depth: 0,
+                attributes_or_cells: usize::MAX,
             };
             let got = script_json_rows(&page, &limits);
             if limits.rows >= full.len() && limits.text_bytes >= bytes {

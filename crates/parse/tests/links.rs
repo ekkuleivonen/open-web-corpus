@@ -12,6 +12,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 const PAGE: &str = "http://example.com/dir/page.html";
@@ -538,6 +539,7 @@ fn each_limit_takes_every_row_from_a_saved_page_that_passes_it() {
                     rows,
                     text_bytes,
                     depth: 0,
+                    attributes_or_cells: usize::MAX,
                 },
             )
         };

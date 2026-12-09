@@ -500,6 +500,7 @@ mod tests {
         rows: usize::MAX,
         text_bytes: usize::MAX,
         depth: 0,
+        attributes_or_cells: usize::MAX,
     };
 
     type Expected<'a> = (
@@ -709,6 +710,7 @@ mod tests {
             rows,
             text_bytes,
             depth: 0,
+            attributes_or_cells: usize::MAX,
         }
     }
 

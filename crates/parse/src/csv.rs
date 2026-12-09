@@ -23,6 +23,7 @@ struct Budget<'a> {
     until: usize,
     left: usize,
     used: usize,
+    most_cells: usize,
 }
 
 impl Budget<'_> {
@@ -32,6 +33,14 @@ impl Budget<'_> {
             return None;
         }
         self.used += bytes;
+        Some(())
+    }
+
+    fn keep(&self, cells: &mut Vec<String>, cell: String) -> Option<()> {
+        if cells.len() == self.most_cells {
+            return None;
+        }
+        cells.push(cell);
         Some(())
     }
 
@@ -63,6 +72,7 @@ fn rows(text: &str, limits: &Limits, record: Record) -> Option<Vec<CsvRow>> {
             until: text.len().min(start.saturating_add(left).saturating_add(1)),
             left,
             used: 0,
+            most_cells: limits.attributes_or_cells,
         };
         let (cells, end) = record(&mut budget)?;
         left -= end - start + budget.used;
@@ -93,7 +103,7 @@ fn tsv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
     let mut at = budget.start;
     loop {
         let (cell, end) = budget.plain(at, |byte| byte == b'\t' || is_line_ending(byte))?;
-        cells.push(cell);
+        budget.keep(&mut cells, cell)?;
         match budget.text.as_bytes().get(end) {
             Some(b'\t') => at = end + 1,
             _ => return Some((cells, end)),
@@ -113,7 +123,7 @@ fn csv_record(budget: &mut Budget) -> Option<(Vec<String>, usize)> {
                 byte == b',' || byte == b'"' || is_line_ending(byte)
             })?
         };
-        cells.push(cell);
+        budget.keep(&mut cells, cell)?;
         match bytes.get(after) {
             Some(b',') => at = after + 1,
             Some(&byte) if is_line_ending(byte) => return Some((cells, after)),
@@ -150,6 +160,7 @@ mod tests {
         rows: usize::MAX,
         text_bytes: usize::MAX,
         depth: usize::MAX,
+        attributes_or_cells: usize::MAX,
     };
 
     type Reader = fn(&str, &Limits) -> Option<Vec<CsvRow>>;

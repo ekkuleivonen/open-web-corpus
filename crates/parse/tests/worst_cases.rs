@@ -51,6 +51,31 @@ fn csv(text: String) {
     assert!(csv_rows(&text, &LIMITS).is_some());
 }
 
+fn xml_refused(text: String) {
+    assert!(dom::xml(&characters(text), &LIMITS).is_none());
+}
+
+fn csv_refused(text: String) {
+    assert!(csv_rows(&text, &LIMITS).is_none());
+}
+
+fn name(mut index: usize) -> String {
+    let mut name = String::new();
+    loop {
+        name.push(char::from(b'a' + (index % 26) as u8));
+        index /= 26;
+        if index == 0 {
+            return name;
+        }
+    }
+}
+
+fn attributes(count: usize, value: &str) -> String {
+    (0..count)
+        .map(|index| format!(" {}{value}", name(index)))
+        .collect()
+}
+
 fn cases() -> Vec<Case> {
     let elements = LIMITS.rows - 10;
     vec![
@@ -79,15 +104,22 @@ fn cases() -> Vec<Case> {
             most_memory: 560 * MIB,
         },
         Case {
-            name: "the attributes of one XML element",
-            document: format!(
-                "<r{}/>",
-                (0..960_000)
-                    .map(|index| format!(" a{index}=''"))
-                    .collect::<String>()
-            ),
+            name: "one HTML tag with as many attributes as are allowed",
+            document: format!("<p{}>", attributes(LIMITS.attributes_or_cells, "")),
+            read: whole_page,
+            most_memory: 32 * MIB,
+        },
+        Case {
+            name: "one XML element with as many attributes as are allowed",
+            document: format!("<r{}/>", attributes(LIMITS.attributes_or_cells, "=''")),
             read: xml_tree,
-            most_memory: 250 * MIB,
+            most_memory: 32 * MIB,
+        },
+        Case {
+            name: "one XML element with a million attributes",
+            document: format!("<r{}/>", attributes(1_000_000, "=''")),
+            read: xml_refused,
+            most_memory: 16 * MIB,
         },
         Case {
             name: "JSON nested as deep as the text allows",
@@ -99,6 +131,12 @@ fn cases() -> Vec<Case> {
             ),
             read: json,
             most_memory: 480 * MIB,
+        },
+        Case {
+            name: "one CSV record of ten million empty cells",
+            document: ",".repeat(10_000_000),
+            read: csv_refused,
+            most_memory: 8 * MIB,
         },
         Case {
             name: "CSV records of empty cells",

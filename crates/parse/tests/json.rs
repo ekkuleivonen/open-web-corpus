@@ -12,6 +12,7 @@ const UNLIMITED: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: 0,
+    attributes_or_cells: usize::MAX,
 };
 
 fn saved_json() -> Vec<(&'static Saved, String)> {
@@ -155,6 +156,7 @@ fn read_in_bounded_time(text: &str) -> Duration {
             rows: 1_000_000,
             text_bytes: 64 << 20,
             depth: 0,
+            attributes_or_cells: usize::MAX,
         },
     );
     started.elapsed()

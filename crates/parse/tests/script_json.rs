@@ -14,6 +14,7 @@ const NO_LIMITS: Limits = Limits {
     rows: usize::MAX,
     text_bytes: usize::MAX,
     depth: usize::MAX,
+    attributes_or_cells: usize::MAX,
 };
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
@@ -359,6 +360,7 @@ fn limited(rows: usize, text_bytes: usize) -> Limits {
         rows,
         text_bytes,
         depth: usize::MAX,
+        attributes_or_cells: usize::MAX,
     }
 }
 
