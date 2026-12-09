@@ -16,4 +16,4 @@ summary: "Links are whatever a browser navigates to, error pages included, and f
 
 **The ceiling.** Until a network record sets one, a crawl captures at most 1,000,000 pages, beside the program's other ceilings in [crawling](../architecture/crawling.md). `--limit` sets a lower cap.
 
-**The command.** S1 has `owc crawl <pattern> [--from <address>] [--limit <n>] [--data <dir>]`, which runs the crawl on this peer and writes one line per HTTP request, with the time it was sent, so the rate limit can be checked against a log.
+**The command.** `owc peer run` runs the peer for the selected network (`--data` and `--network`), and `owc crawl <pattern> [--from <address>] [--limit <n>]` talks to it over its control socket ([decision 51](051-peer-process-and-control.md)), writing one line per HTTP request, with the time it was sent, so the rate limit can be checked against a log. An unfinished crawl carries on when the same crawl is requested again.

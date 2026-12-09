@@ -1,0 +1,600 @@
+#[allow(dead_code)]
+#[path = "../../test_server.rs"]
+mod test_server;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use owc::daemon::{serve, serve_with};
+use owc_control::{
+    Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, read_frame,
+    socket_path, write_frame,
+};
+use owc_crawl::file::{CrawlFile, State};
+use owc_fetcher::{Fetcher, Limits, Pace};
+use owc_store::{Part, Store};
+use test_server::{OnlyThis, TestLookup, TestServer};
+use tokio::net::UnixStream;
+use tokio::sync::oneshot;
+use tokio::time::{Instant, sleep};
+
+fn short_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+fn pattern_for(server: &TestServer, text: &str) -> String {
+    let (host, path) = text.split_once('/').unwrap_or((text, ""));
+    format!("http://{host}:{}/{path}", server.main)
+}
+
+fn paced_fetcher(server: &TestServer, interval: Duration) -> Fetcher<TestLookup, OnlyThis> {
+    Fetcher::with(
+        TestLookup::new(),
+        OnlyThis(server.address()),
+        Limits::default(),
+        Pace {
+            interval,
+            longest_wait: Duration::from_secs(2),
+        },
+    )
+}
+
+async fn wait_ready(data: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(client) = Client::connect(data).await
+            && client.status().await.is_ok()
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "daemon never became ready");
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn parallel_crawls_of_different_sites_run_at_once_and_status_stays_responsive() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = paced_fetcher(&server, Duration::from_millis(40));
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let first_data = dir.path().to_path_buf();
+    let first_pattern = pattern_for(&server, "*.small.co.uk/*");
+    let first = tokio::spawn(async move {
+        let mut events = Vec::new();
+        let report = Client::connect(&first_data)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: first_pattern,
+                    from: None,
+                    limit: Some(5),
+                },
+                |event| events.push(event),
+            )
+            .await
+            .unwrap();
+        (report, events)
+    });
+
+    let second_data = dir.path().to_path_buf();
+    let second_pattern = pattern_for(&server, "big.test/*");
+    let second = tokio::spawn(async move {
+        let mut events = Vec::new();
+        let report = Client::connect(&second_data)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: second_pattern,
+                    from: None,
+                    limit: Some(5),
+                },
+                |event| events.push(event),
+            )
+            .await
+            .unwrap();
+        (report, events)
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_two_active = false;
+    while Instant::now() < deadline {
+        let status = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        if status.active_crawls == 2 {
+            saw_two_active = true;
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        saw_two_active,
+        "status never saw both crawls active at once"
+    );
+
+    let (first_report, first_events) = first.await.unwrap();
+    let (second_report, second_events) = second.await.unwrap();
+    assert_ne!(first_report.crawl, second_report.crawl);
+    assert_eq!(first_report.captured, 5);
+    assert_eq!(second_report.captured, 5);
+    assert_eq!(first_events.len(), 5);
+    assert_eq!(second_events.len(), 5);
+
+    let idle = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(idle.active_crawls, 0);
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        store
+            .captures(&Part::whole_site("small.co.uk"))
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        store.captures(&Part::whole_site("big.test")).unwrap().len(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn same_pattern_concurrent_crawl_does_not_resume_active_crawl() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = paced_fetcher(&server, Duration::from_millis(30));
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let pattern = pattern_for(&server, "big.test/*");
+    let data_a = dir.path().to_path_buf();
+    let pattern_a = pattern.clone();
+    let crawl_a = tokio::spawn(async move {
+        Client::connect(&data_a)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: pattern_a,
+                    from: None,
+                    limit: Some(4),
+                },
+                |_| {},
+            )
+            .await
+            .unwrap()
+    });
+    let data_b = dir.path().to_path_buf();
+    let crawl_b = tokio::spawn(async move {
+        Client::connect(&data_b)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern,
+                    from: None,
+                    limit: Some(4),
+                },
+                |_| {},
+            )
+            .await
+            .unwrap()
+    });
+
+    let report_a = crawl_a.await.unwrap();
+    let report_b = crawl_b.await.unwrap();
+    assert_ne!(report_a.crawl, report_b.crawl);
+    assert!(!report_a.carried_on);
+    assert!(!report_b.carried_on);
+    assert_eq!(report_a.captured, 4);
+    assert_eq!(report_b.captured, 4);
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn client_disconnect_leaves_crawl_running_to_completion() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = paced_fetcher(&server, Duration::from_millis(20));
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let mut raw = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    write_frame(
+        &mut raw,
+        &Request::crawl(CrawlArgs {
+            pattern: pattern_for(&server, "big.test/*"),
+            from: None,
+            limit: Some(4),
+        }),
+    )
+    .await
+    .unwrap();
+    let first: Response = read_frame(&mut raw).await.unwrap().unwrap();
+    assert!(first.capture.is_some());
+    drop(raw);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        let files = CrawlFile::all(dir.path()).unwrap();
+        if status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped {
+            break;
+        }
+        assert!(Instant::now() < deadline, "detached crawl did not finish");
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        store.captures(&Part::whole_site("big.test")).unwrap().len(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = paced_fetcher(&server, Duration::from_millis(60));
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let pattern = pattern_for(&server, "big.test/*");
+    let (captured_tx, mut captured_rx) = tokio::sync::mpsc::unbounded_channel();
+    let crawl_data = dir.path().to_path_buf();
+    let crawl_pattern = pattern.clone();
+    let crawl_task = tokio::spawn(async move {
+        Client::connect(&crawl_data)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: crawl_pattern,
+                    from: None,
+                    limit: Some(10),
+                },
+                move |event| {
+                    let _ = captured_tx.send(event);
+                },
+            )
+            .await
+    });
+
+    captured_rx.recv().await.unwrap();
+    captured_rx.recv().await.unwrap();
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    assert!(!socket_path(dir.path()).exists());
+
+    let crawl_result = crawl_task.await.unwrap();
+    assert!(matches!(
+        crawl_result,
+        Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::Cancelled
+    ));
+    daemon.await.unwrap().unwrap();
+
+    let files = CrawlFile::all(dir.path()).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].state, State::Running);
+
+    let (_shutdown_tx2, shutdown_rx2) = oneshot::channel::<()>();
+    let data2 = dir.path().to_path_buf();
+    let fetcher2 = server.fetcher();
+    let daemon2 = tokio::spawn(async move {
+        serve(data2, fetcher2, async {
+            let _ = shutdown_rx2.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let resumed = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .crawl(
+            CrawlArgs {
+                pattern,
+                from: None,
+                limit: Some(10),
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert!(resumed.carried_on);
+    assert_eq!(resumed.crawl, files[0].id);
+    assert_eq!(resumed.captured, 10);
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon2.await.unwrap().unwrap();
+
+    let store = Store::open(dir.path()).unwrap();
+    let stored = store.captures(&Part::whole_site("big.test")).unwrap();
+    let unique: BTreeSet<&str> = stored
+        .iter()
+        .map(|entry| entry.record.url.as_str())
+        .collect();
+    assert_eq!(stored.len(), 10);
+    assert_eq!(unique.len(), 10);
+}
+
+#[tokio::test]
+async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let mut wrong_version = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    write_frame(
+        &mut wrong_version,
+        &Request {
+            version: PROTOCOL_VERSION + 1,
+            command: 1,
+            crawl: None,
+        },
+    )
+    .await
+    .unwrap();
+    let response: Response = read_frame(&mut wrong_version).await.unwrap().unwrap();
+    assert_eq!(
+        response.error.unwrap().error_code(),
+        ErrorCode::IncompatibleVersion
+    );
+
+    let mut unknown_command = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    write_frame(
+        &mut unknown_command,
+        &Request {
+            version: PROTOCOL_VERSION,
+            command: 99,
+            crawl: None,
+        },
+    )
+    .await
+    .unwrap();
+    let response: Response = read_frame(&mut unknown_command).await.unwrap().unwrap();
+    assert_eq!(
+        response.error.unwrap().error_code(),
+        ErrorCode::UnknownCommand
+    );
+
+    let invalid = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .crawl(
+            CrawlArgs {
+                pattern: "ftp://example.com/*".to_owned(),
+                from: None,
+                limit: Some(1),
+            },
+            |_| {},
+        )
+        .await;
+    assert!(matches!(
+        invalid,
+        Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::InvalidRequest
+    ));
+
+    let status = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(status.active_crawls, 0);
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    fs::write(dir.path().join("parts"), b"blocks directory creation").unwrap();
+
+    let result = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .crawl(
+            CrawlArgs {
+                pattern: pattern_for(&server, "big.test/*"),
+                from: None,
+                limit: Some(1),
+            },
+            |_| {},
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::StorageFailed
+    ));
+
+    let exit = daemon.await.unwrap();
+    assert!(exit.is_err());
+    assert!(!socket_path(dir.path()).exists());
+}
+
+#[tokio::test]
+async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon = tokio::spawn(async move {
+        serve_with(data, fetcher, 1, Duration::from_millis(100), async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let mut stalled = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    write_frame(
+        &mut stalled,
+        &Request::crawl(CrawlArgs {
+            pattern: pattern_for(&server, "big.test/*"),
+            from: None,
+            limit: Some(15),
+        }),
+    )
+    .await
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        let files = CrawlFile::all(dir.path()).unwrap();
+        if status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped {
+            break;
+        }
+        assert!(Instant::now() < deadline, "crawl did not finish");
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut saw_eof = false;
+    let read_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < read_deadline {
+        match tokio::time::timeout(
+            Duration::from_millis(200),
+            read_frame::<_, Response>(&mut stalled),
+        )
+        .await
+        {
+            Ok(Ok(None)) => {
+                saw_eof = true;
+                break;
+            }
+            Ok(Ok(Some(_))) => {}
+            Ok(Err(_)) => {
+                saw_eof = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(saw_eof, "stalled subscriber socket was never closed");
+
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+}

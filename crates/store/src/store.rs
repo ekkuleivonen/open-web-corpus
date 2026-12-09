@@ -173,6 +173,10 @@ impl Store {
         self.parts.keys().cloned().collect()
     }
 
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
     fn part_dir(&self, part: &Part) -> PathBuf {
         self.dir.join("parts").join(part.dir())
     }

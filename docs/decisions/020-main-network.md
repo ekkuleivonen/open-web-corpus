@@ -8,4 +8,4 @@ summary: "A new installation asks to join it. Making a network worth joining is 
 
 # 20. The main network is the default
 
-The default network is the main one, started by this project. Making a network worth joining is the job of whoever starts it.
+When no other network is chosen, a new installation joins the main network, started by this project. Making a network worth joining is the job of whoever starts it.

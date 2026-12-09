@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38]
+decisions: [37, 38, 42]
 ---
 
 # Networking

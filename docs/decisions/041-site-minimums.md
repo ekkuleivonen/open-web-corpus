@@ -15,7 +15,7 @@ What differs is which peers do the work. Each peer has two **site minimums**:
 - how many other sites must link to a site, and
 - how many members must have asked for a crawl of it.
 
-A peer fetches and keeps a site only when the site meets both. 0 means no minimum. Both are 0 by default, which is every site. The defaults are in the network record, `owc init` proposes them, and a member can raise them for any of their peers at any time. This is how a member decides what their own connection and disk are used for.
+A peer fetches and keeps a site only when the site meets both. 0 means no minimum. Both are 0 by default, which is every site. The defaults are in the network record, `owc peer join` proposes them, and a member can raise them for any of their peers at any time with `owc peer offer`. This is how a member decides what their own connection and disk are used for.
 
 - **A member's own peers always take the member's own crawl requests,** whatever their site minimums: they fetch for them and keep what was fetched. So a member can always bring in a new site.
 - **One member counts once,** however many peers they run and however often they ask. A member who wants a site crawled more widely asks for it too.

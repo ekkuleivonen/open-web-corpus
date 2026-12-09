@@ -17,6 +17,6 @@ class RefusesPrivateAddresses(WorldTest):
         not_refused = []
         for address in listed + on_the_router:
             printed = world.owc("laptop-1", "crawl", address)
-            if " refused " not in printed.splitlines()[0]:
+            if not any(" refused " in line for line in printed.splitlines()):
                 not_refused.append(printed)
         self.assertEqual((not_refused, world.canary_visits()), ([], reachable))

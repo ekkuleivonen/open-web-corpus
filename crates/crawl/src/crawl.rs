@@ -1,11 +1,13 @@
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
 use owc_store::{CaptureRecord, Part, Store, header};
+use tokio::sync::watch;
 use url::Url;
 
 use crate::file::{CrawlFile, State};
@@ -279,13 +281,131 @@ fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found
     Ok(found)
 }
 
-pub async fn crawl<L: Lookup, C: AddressCheck>(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CrawlOutcome {
+    Finished(Report),
+    Cancelled,
+}
+
+struct SharedState {
+    store: Store,
+    active: HashSet<String>,
+    last_id: u64,
+}
+
+pub struct CrawlStore {
+    inner: Mutex<SharedState>,
+}
+
+impl CrawlStore {
+    pub fn new(store: Store) -> CrawlStore {
+        CrawlStore {
+            inner: Mutex::new(SharedState {
+                store,
+                active: HashSet::new(),
+                last_id: 0,
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SharedState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub fn peer(&self) -> [u8; 32] {
+        self.lock().store.peer()
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.lock().store.is_broken()
+    }
+}
+
+trait StoreLock {
+    fn with_state<R>(
+        &mut self,
+        action: impl FnOnce(&mut Store, &mut HashSet<String>, &mut u64) -> R,
+    ) -> R;
+    fn mark_active(&mut self, id: String);
+}
+
+struct ExclusiveLock<'a> {
+    store: &'a mut Store,
+    active: HashSet<String>,
+    last_id: u64,
+}
+
+impl StoreLock for ExclusiveLock<'_> {
+    fn with_state<R>(
+        &mut self,
+        action: impl FnOnce(&mut Store, &mut HashSet<String>, &mut u64) -> R,
+    ) -> R {
+        action(self.store, &mut self.active, &mut self.last_id)
+    }
+
+    fn mark_active(&mut self, id: String) {
+        self.active.insert(id);
+    }
+}
+
+struct SharedLock<'a> {
+    store: &'a CrawlStore,
+    active_id: Option<String>,
+}
+
+impl Drop for SharedLock<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.active_id.take() {
+            self.store.lock().active.remove(&id);
+        }
+    }
+}
+
+impl StoreLock for SharedLock<'_> {
+    fn with_state<R>(
+        &mut self,
+        action: impl FnOnce(&mut Store, &mut HashSet<String>, &mut u64) -> R,
+    ) -> R {
+        let mut guard = self.store.lock();
+        let SharedState {
+            store,
+            active,
+            last_id,
+        } = &mut *guard;
+        action(store, active, last_id)
+    }
+
+    fn mark_active(&mut self, id: String) {
+        self.active_id = Some(id);
+    }
+}
+
+fn is_cancelled(cancel: &Option<watch::Receiver<bool>>) -> bool {
+    cancel.as_ref().is_some_and(|receiver| *receiver.borrow())
+}
+
+async fn wait_cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
+    match cancel {
+        Some(receiver) => {
+            let _ = receiver.wait_for(|cancelled| *cancelled).await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     fetcher: &Fetcher<L, C>,
-    store: &mut Store,
+    store: &mut S,
     data: &Path,
     request: &CrawlRequest,
+    mut cancel: Option<watch::Receiver<bool>>,
     mut log: impl FnMut(&Capture),
-) -> io::Result<Report> {
+) -> io::Result<CrawlOutcome> {
+    if is_cancelled(&cancel) {
+        return Ok(CrawlOutcome::Cancelled);
+    }
     let start = request
         .from
         .clone()
@@ -300,25 +420,6 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         limit: request.limit,
         state: State::Running,
     };
-    let unfinished = CrawlFile::all(data)?.into_iter().find(|file| {
-        file.state == State::Running
-            && file.pattern == wanted.pattern
-            && file.from == wanted.from
-            && file.limit == wanted.limit
-    });
-    let carried_on = unfinished.is_some();
-    let mut file = match unfinished {
-        Some(file) => file,
-        None => {
-            let started = nanoseconds(SystemTime::now());
-            let file = CrawlFile {
-                id: format!("{started:x}p{}", std::process::id()),
-                ..wanted
-            };
-            file.write(data)?;
-            file
-        }
-    };
     let mut crawl = Crawl {
         request,
         start,
@@ -327,12 +428,47 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         kept: 0,
         left_out: false,
     };
-    if carried_on {
-        crawl.carry_on(store, &part, &file.id)?;
-    } else {
-        crawl.queue_start();
-    }
+    let (mut file, carried_on) = store.with_state(|store, active, last_id| -> io::Result<_> {
+        if store.is_broken() {
+            return Err(io::Error::other(
+                "an earlier write failed: the store must be opened again",
+            ));
+        }
+        let unfinished = CrawlFile::all(data)?.into_iter().find(|file| {
+            file.state == State::Running
+                && !active.contains(&file.id)
+                && file.pattern == wanted.pattern
+                && file.from == wanted.from
+                && file.limit == wanted.limit
+        });
+        let carried_on = unfinished.is_some();
+        let file = match unfinished {
+            Some(file) => file,
+            None => {
+                let now = nanoseconds(SystemTime::now()).max(0) as u64;
+                let started = now.max(last_id.saturating_add(1));
+                *last_id = started;
+                let file = CrawlFile {
+                    id: format!("{started:x}p{}", std::process::id()),
+                    ..wanted
+                };
+                file.write(data)?;
+                file
+            }
+        };
+        if carried_on {
+            crawl.carry_on(store, &part, &file.id)?;
+        } else {
+            crawl.queue_start();
+        }
+        active.insert(file.id.clone());
+        Ok((file, carried_on))
+    })?;
+    store.mark_active(file.id.clone());
     let ending = loop {
+        if is_cancelled(&cancel) {
+            return Ok(CrawlOutcome::Cancelled);
+        }
         if crawl.queue.is_empty() {
             break if crawl.left_out {
                 Ending::Capped
@@ -344,12 +480,18 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
             break Ending::Capped;
         }
         let item = crawl.queue.pop_front().expect("the queue is not empty");
-        let capture = fetcher.fetch(&item.address).await;
+        let capture = tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
+            capture = fetcher.fetch(&item.address) => capture,
+        };
         log(&capture);
         let record = record_of(&capture, &item, &file.id);
         let found = found_on(&record, capture.document.as_deref())?;
         let capture_id = if item.keep {
-            let kept = store.record(&part, record, capture.document.as_deref())?;
+            let kept = store.with_state(|store, _, _| {
+                store.record(&part, record, capture.document.as_deref())
+            })?;
             crawl.kept += 1;
             Some(kept.capture_id)
         } else {
@@ -360,18 +502,53 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
             crawl.queue_front_page();
         }
     };
-    store.seal(&part)?;
-    file.state = match ending {
-        Ending::Finished => State::Finished,
-        Ending::Capped => State::Capped,
-    };
-    file.write(data)?;
-    Ok(Report {
+    store.with_state(|store, _, _| -> io::Result<()> {
+        store.seal(&part)?;
+        file.state = match ending {
+            Ending::Finished => State::Finished,
+            Ending::Capped => State::Capped,
+        };
+        file.write(data)
+    })?;
+    Ok(CrawlOutcome::Finished(Report {
         crawl: file.id,
         captured: crawl.kept,
         ending,
         carried_on,
-    })
+    }))
+}
+
+pub async fn crawl<L: Lookup, C: AddressCheck>(
+    fetcher: &Fetcher<L, C>,
+    store: &mut Store,
+    data: &Path,
+    request: &CrawlRequest,
+    log: impl FnMut(&Capture),
+) -> io::Result<Report> {
+    let mut lock = ExclusiveLock {
+        store,
+        active: HashSet::new(),
+        last_id: 0,
+    };
+    match crawl_with(fetcher, &mut lock, data, request, None, log).await? {
+        CrawlOutcome::Finished(report) => Ok(report),
+        CrawlOutcome::Cancelled => unreachable!(),
+    }
+}
+
+pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
+    fetcher: &Fetcher<L, C>,
+    store: &CrawlStore,
+    data: &Path,
+    request: &CrawlRequest,
+    cancel: watch::Receiver<bool>,
+    log: impl FnMut(&Capture),
+) -> io::Result<CrawlOutcome> {
+    let mut lock = SharedLock {
+        store,
+        active_id: None,
+    };
+    crawl_with(fetcher, &mut lock, data, request, Some(cancel), log).await
 }
 
 #[cfg(test)]

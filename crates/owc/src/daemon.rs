@@ -1,0 +1,529 @@
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use owc_control::{
+    COMMAND_CRAWL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent, ControlError, ControlListener,
+    CrawlReport, ErrorCode, PROTOCOL_VERSION, Request, Response, StatusInfo, read_frame,
+    write_frame,
+};
+use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
+use owc_fetcher::{AddressCheck, Fetcher, Lookup};
+use owc_store::Store;
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use crate::format::{capture_event, hex, parse_crawl_request};
+
+pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct CrawlSubmission {
+    request: CrawlRequest,
+    progress: mpsc::Sender<CaptureEvent>,
+    done: oneshot::Sender<Result<CrawlReport, ControlError>>,
+    drop_subscriber: watch::Sender<bool>,
+}
+
+struct ActiveCounter(Arc<AtomicU32>);
+
+impl ActiveCounter {
+    fn enter(counter: Arc<AtomicU32>) -> ActiveCounter {
+        counter.fetch_add(1, Ordering::Relaxed);
+        ActiveCounter(counter)
+    }
+}
+
+impl Drop for ActiveCounter {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub async fn serve<L, C, F>(
+    data: PathBuf,
+    fetcher: Fetcher<L, C>,
+    shutdown: F,
+) -> Result<(), String>
+where
+    L: Lookup + Send + Sync + 'static,
+    C: AddressCheck + Send + Sync + 'static,
+    F: Future<Output = ()>,
+{
+    serve_with(
+        data,
+        fetcher,
+        DEFAULT_PROGRESS_CAPACITY,
+        DEFAULT_WRITE_TIMEOUT,
+        shutdown,
+    )
+    .await
+}
+
+pub async fn serve_with<L, C, F>(
+    data: PathBuf,
+    fetcher: Fetcher<L, C>,
+    progress_capacity: usize,
+    write_timeout: Duration,
+    shutdown: F,
+) -> Result<(), String>
+where
+    L: Lookup + Send + Sync + 'static,
+    C: AddressCheck + Send + Sync + 'static,
+    F: Future<Output = ()>,
+{
+    let store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    let peer_id = Arc::new(hex(&store.peer()));
+    let listener =
+        ControlListener::bind(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    let crawl_store = Arc::new(CrawlStore::new(store));
+    let fetcher = Arc::new(fetcher);
+    let data = Arc::new(data);
+    let active_crawls = Arc::new(AtomicU32::new(0));
+
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<UnixStream>();
+    let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
+    let (crawl_req_tx, mut crawl_req_rx) = mpsc::unbounded_channel::<CrawlSubmission>();
+
+    let mut crawl_tasks = JoinSet::new();
+    let mut conn_tasks = JoinSet::new();
+    let mut stop_waiters = Vec::new();
+    let mut fatal_error = None;
+
+    tokio::pin!(shutdown);
+
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => {
+                break;
+            }
+            Some(stream) = stop_rx.recv() => {
+                stop_waiters.push(stream);
+                break;
+            }
+            Some(error) = fatal_rx.recv() => {
+                fatal_error = Some(error);
+                break;
+            }
+            Some(submission) = crawl_req_rx.recv() => {
+                let fetcher = Arc::clone(&fetcher);
+                let crawl_store = Arc::clone(&crawl_store);
+                let data = Arc::clone(&data);
+                let active_crawls = Arc::clone(&active_crawls);
+                let cancel = cancel_rx.clone();
+                let fatal_tx = fatal_tx.clone();
+                crawl_tasks.spawn(async move {
+                    run_crawl_worker(
+                        fetcher,
+                        crawl_store,
+                        data,
+                        active_crawls,
+                        cancel,
+                        fatal_tx,
+                        submission,
+                    )
+                    .await;
+                });
+            }
+            Some(_) = crawl_tasks.join_next(), if !crawl_tasks.is_empty() => {}
+            Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok(stream) => {
+                        let peer_id = Arc::clone(&peer_id);
+                        let active_crawls = Arc::clone(&active_crawls);
+                        let stop_tx = stop_tx.clone();
+                        let crawl_req_tx = crawl_req_tx.clone();
+                        conn_tasks.spawn(async move {
+                            handle_connection(
+                                stream,
+                                peer_id,
+                                active_crawls,
+                                progress_capacity,
+                                write_timeout,
+                                stop_tx,
+                                crawl_req_tx,
+                            )
+                            .await;
+                        });
+                    }
+                    Err(error) => {
+                        fatal_error = Some(format!("control socket accept failed: {error}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    crawl_req_rx.close();
+    while let Some(submission) = crawl_req_rx.recv().await {
+        let _ = submission.done.send(Err(ControlError::new(
+            ErrorCode::Cancelled,
+            "peer is stopping",
+        )));
+    }
+
+    let _ = cancel_tx.send(true);
+    while crawl_tasks.join_next().await.is_some() {}
+
+    if fatal_error.is_none()
+        && let Ok(error) = fatal_rx.try_recv()
+    {
+        fatal_error = Some(error);
+    }
+
+    let _ = timeout(Duration::from_secs(1), async {
+        while conn_tasks.join_next().await.is_some() {}
+    })
+    .await;
+    conn_tasks.abort_all();
+
+    let remove_result = listener.remove();
+    drop(crawl_store);
+
+    while let Ok(stream) = stop_rx.try_recv() {
+        stop_waiters.push(stream);
+    }
+    for mut stream in stop_waiters {
+        let _ = timeout(
+            write_timeout,
+            write_frame(&mut stream, &Response::stopped()),
+        )
+        .await;
+    }
+
+    if let Some(error) = fatal_error {
+        return Err(error);
+    }
+    remove_result.map_err(|error| format!("removing control socket failed: {error}"))
+}
+
+async fn run_crawl_worker<L, C>(
+    fetcher: Arc<Fetcher<L, C>>,
+    crawl_store: Arc<CrawlStore>,
+    data: Arc<PathBuf>,
+    active_crawls: Arc<AtomicU32>,
+    cancel: watch::Receiver<bool>,
+    fatal_tx: mpsc::UnboundedSender<String>,
+    submission: CrawlSubmission,
+) where
+    L: Lookup + Send + Sync + 'static,
+    C: AddressCheck + Send + Sync + 'static,
+{
+    let _active = ActiveCounter::enter(active_crawls);
+    let mut progress = Some(submission.progress);
+    let mut done = Some(submission.done);
+    let mut drop_subscriber = Some(submission.drop_subscriber);
+    let result = crawl_shared(
+        &fetcher,
+        &crawl_store,
+        &data,
+        &submission.request,
+        cancel,
+        |capture| {
+            let Some(sender) = progress.as_ref() else {
+                return;
+            };
+            if sender.try_send(capture_event(capture)).is_err() {
+                progress = None;
+                done = None;
+                if let Some(notify) = drop_subscriber.take() {
+                    let _ = notify.send(true);
+                }
+            }
+        },
+    )
+    .await;
+
+    drop(progress);
+
+    match result {
+        Ok(CrawlOutcome::Finished(report)) => {
+            if let Some(done) = done {
+                let _ = done.send(Ok(CrawlReport {
+                    crawl: report.crawl,
+                    captured: report.captured,
+                    capped: report.ending == Ending::Capped,
+                    carried_on: report.carried_on,
+                }));
+            }
+        }
+        Ok(CrawlOutcome::Cancelled) => {
+            if let Some(done) = done {
+                let _ = done.send(Err(ControlError::new(
+                    ErrorCode::Cancelled,
+                    "peer is stopping",
+                )));
+            }
+        }
+        Err(error) => {
+            let message = error.to_string();
+            if crawl_store.is_broken() {
+                if let Some(done) = done {
+                    let _ = done.send(Err(ControlError::new(
+                        ErrorCode::StorageFailed,
+                        message.clone(),
+                    )));
+                }
+                let _ = fatal_tx.send(message);
+            } else if let Some(done) = done {
+                let _ = done.send(Err(ControlError::new(ErrorCode::Internal, message)));
+            }
+        }
+    }
+}
+
+async fn write_bounded(stream: &mut UnixStream, response: &Response, limit: Duration) -> bool {
+    matches!(
+        timeout(limit, write_frame(stream, response)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn wait_dropped(rx: &mut watch::Receiver<bool>) -> bool {
+    rx.wait_for(|dropped| *dropped).await.is_ok()
+}
+
+async fn handle_connection(
+    mut stream: UnixStream,
+    peer_id: Arc<String>,
+    active_crawls: Arc<AtomicU32>,
+    progress_capacity: usize,
+    write_timeout: Duration,
+    stop_tx: mpsc::UnboundedSender<UnixStream>,
+    crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
+) {
+    let request: Request = match timeout(write_timeout, read_frame(&mut stream)).await {
+        Ok(Ok(Some(request))) => request,
+        Ok(Ok(None)) | Err(_) => return,
+        Ok(Err(error)) => {
+            let _ = write_bounded(
+                &mut stream,
+                &Response::error(ErrorCode::InvalidRequest, error.to_string()),
+                write_timeout,
+            )
+            .await;
+            return;
+        }
+    };
+
+    if request.version != PROTOCOL_VERSION {
+        let _ = write_bounded(
+            &mut stream,
+            &Response::error(
+                ErrorCode::IncompatibleVersion,
+                format!(
+                    "unsupported control protocol version {}; peer speaks version {PROTOCOL_VERSION}",
+                    request.version
+                ),
+            ),
+            write_timeout,
+        )
+        .await;
+        return;
+    }
+
+    match request.command {
+        COMMAND_STATUS => {
+            let info = StatusInfo {
+                peer_id: (*peer_id).clone(),
+                protocol_version: PROTOCOL_VERSION,
+                active_crawls: active_crawls.load(Ordering::Relaxed),
+                pid: Some(std::process::id()),
+            };
+            let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
+        }
+        COMMAND_STOP => {
+            if let Err(error) = stop_tx.send(stream) {
+                let mut stream = error.0;
+                let _ = write_bounded(&mut stream, &Response::stopped(), write_timeout).await;
+            }
+        }
+        COMMAND_CRAWL => {
+            let Some(args) = request.crawl else {
+                let _ = write_bounded(
+                    &mut stream,
+                    &Response::error(ErrorCode::InvalidRequest, "missing crawl arguments"),
+                    write_timeout,
+                )
+                .await;
+                return;
+            };
+            let crawl_request = match parse_crawl_request(&args) {
+                Ok(crawl_request) => crawl_request,
+                Err(error) => {
+                    let _ = write_bounded(
+                        &mut stream,
+                        &Response::error(ErrorCode::InvalidRequest, error),
+                        write_timeout,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let (progress_tx, mut progress_rx) = mpsc::channel(progress_capacity.max(1));
+            let (done_tx, done_rx) = oneshot::channel();
+            let (drop_tx, mut drop_rx) = watch::channel(false);
+            if crawl_req_tx
+                .send(CrawlSubmission {
+                    request: crawl_request,
+                    progress: progress_tx,
+                    done: done_tx,
+                    drop_subscriber: drop_tx,
+                })
+                .is_err()
+            {
+                let _ = write_bounded(
+                    &mut stream,
+                    &Response::error(ErrorCode::Cancelled, "peer is stopping"),
+                    write_timeout,
+                )
+                .await;
+                return;
+            }
+
+            let mut drop_closed = false;
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    dropped = wait_dropped(&mut drop_rx), if !drop_closed => {
+                        if dropped {
+                            return;
+                        }
+                        drop_closed = true;
+                        continue;
+                    }
+                    event = progress_rx.recv() => event,
+                };
+                let Some(event) = next else {
+                    break;
+                };
+                let response = Response::capture(event);
+                let written = tokio::select! {
+                    biased;
+                    dropped = wait_dropped(&mut drop_rx), if !drop_closed => {
+                        if dropped {
+                            return;
+                        }
+                        drop_closed = true;
+                        write_bounded(&mut stream, &response, write_timeout).await
+                    }
+                    ok = write_bounded(&mut stream, &response, write_timeout) => ok,
+                };
+                if !written {
+                    return;
+                }
+            }
+
+            if let Ok(result) = done_rx.await {
+                let response = match result {
+                    Ok(report) => Response::crawl_done(report),
+                    Err(error) => Response::error(error.error_code(), error.message),
+                };
+                let _ = write_bounded(&mut stream, &response, write_timeout).await;
+            }
+        }
+        other => {
+            let _ = write_bounded(
+                &mut stream,
+                &Response::error(
+                    ErrorCode::UnknownCommand,
+                    format!("unknown command {other}"),
+                ),
+                write_timeout,
+            )
+            .await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::Duration;
+
+    use owc_crawl::Pattern;
+    use owc_fetcher::{AddressCheck, Limits, Lookup, Pace};
+
+    use super::*;
+
+    struct NoLookup;
+
+    impl Lookup for NoLookup {
+        async fn lookup(&self, _name: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+            Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9)])
+        }
+    }
+
+    struct RefuseAll;
+
+    impl AddressCheck for RefuseAll {
+        fn allows(&self, _address: SocketAddr) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_subscriber_channel_overflow_drops_subscriber_and_finishes_crawl() {
+        let dir = tempfile::Builder::new()
+            .prefix("owc")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let crawl_store = Arc::new(CrawlStore::new(store));
+        let fetcher = Arc::new(Fetcher::with(
+            NoLookup,
+            RefuseAll,
+            Limits::default(),
+            Pace {
+                interval: Duration::from_millis(1),
+                longest_wait: Duration::from_secs(1),
+            },
+        ));
+        let active_crawls = Arc::new(AtomicU32::new(0));
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
+        let (progress_tx, mut progress_rx) = mpsc::channel(1);
+        let (done_tx, done_rx) = oneshot::channel();
+        let (drop_tx, drop_rx) = watch::channel(false);
+        let request = CrawlRequest {
+            pattern: Pattern::parse("http://example.test/a/*").unwrap(),
+            from: None,
+            limit: 5,
+        };
+
+        run_crawl_worker(
+            fetcher,
+            Arc::clone(&crawl_store),
+            Arc::new(dir.path().to_path_buf()),
+            Arc::clone(&active_crawls),
+            cancel_rx,
+            fatal_tx,
+            CrawlSubmission {
+                request,
+                progress: progress_tx,
+                done: done_tx,
+                drop_subscriber: drop_tx,
+            },
+        )
+        .await;
+
+        assert_eq!(active_crawls.load(Ordering::Relaxed), 0);
+        assert!(fatal_rx.try_recv().is_err());
+        assert!(progress_rx.recv().await.is_some());
+        assert!(progress_rx.recv().await.is_none());
+        assert!(done_rx.await.is_err());
+        assert!(*drop_rx.borrow());
+
+        let files = owc_crawl::file::CrawlFile::all(dir.path()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].state, owc_crawl::file::State::Finished);
+    }
+}
