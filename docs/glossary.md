@@ -40,6 +40,12 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 - **It is not** written in advance. Nothing is on it until a removal has put it there. It is not the removed list either, which holds the ids of removed members.
 - **Use instead of:** blocklist, denylist, forbidden list.
 
+## Bot blocker
+
+What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, with the error `blocked`.
+
+- **Use instead of:** bot wall, challenge page, captcha page, anti-bot.
+
 ## Bookkeeper
 
 A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. A peer that offers more bandwidth comes up more often, and so keeps more sites' books. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
@@ -49,7 +55,7 @@ A reliable peer doing a chore for one site: keeping its to-do list, handing out 
 
 ## Capability
 
-Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, rendering pages in a browser, getting past bot blockers.
+Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, and rendering pages in a browser.
 
 - **It is not** a choice a peer makes. A member does every kind of work its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one. Which sites a peer works on is a different thing: its site minimums.
 - **Use instead of:** feature, option, mode.
@@ -65,7 +71,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
 
-- **It is not** a promise that the server sent the real page. A "prove you are human" page that came back whole is complete. Telling the two apart by fixed rules is an open question.
+- **It is not** a promise that the server sent the real page. A bot blocker's page is not complete: it carries the error `blocked`. Recognising one by fixed rules is an open question, and until then such a page counts as complete.
 - **Use instead of:** successful, ok, valid.
 
 ## Contribution
@@ -248,7 +254,7 @@ A signed statement other than a capture: a crawl request, a removal, a change to
 
 ## Open file
 
-The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there. Queries can read it at once.
+The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there. Queries do not read it: a capture can be queried once its open file is sealed.
 
 - **It is not** a segment: it grows, and a segment never changes.
 - **Use instead of:** log, journal, write-ahead log, buffer.

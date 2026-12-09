@@ -26,8 +26,9 @@ hosts ──< pages ──1 captures ──1 documents
 - **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest complete capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
-- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads, or that its parser refused, has only its `documents` row.
+- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. So does one whose parse gave no rows, and `parse_error` there says why.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
+- **Every table shows what is sealed.** A capture appears in these tables once its segment is sealed, and in a network once that segment is placed ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one that can be queried yet.
 
 So a question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -100,7 +101,7 @@ One row per fetch.
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
 | `is_complete` | boolean | True when the page came back whole and was read fully |
-| `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `document_too_large`, `not_text` or `refused` |
+| `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `document_too_large`, `not_text`, `refused` or `blocked` (a [bot blocker](glossary.md#bot-blocker)'s page, not the real page) |
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |

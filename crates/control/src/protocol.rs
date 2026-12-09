@@ -7,12 +7,20 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
 pub const COMMAND_STOP: u32 = 3;
+pub const COMMAND_FIND_LINES: u32 = 4;
+pub const COMMAND_SEND_MESSAGE: u32 = 5;
+pub const COMMAND_SEND_DIRECT: u32 = 6;
+pub const COMMAND_CALLBACK: u32 = 7;
+pub const COMMAND_TAKE_MESSAGES: u32 = 8;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
 pub const RESPONSE_CRAWL_DONE: u32 = 3;
 pub const RESPONSE_STOPPED: u32 = 4;
 pub const RESPONSE_ERROR: u32 = 5;
+pub const RESPONSE_OK: u32 = 6;
+pub const RESPONSE_LINES: u32 = 7;
+pub const RESPONSE_MESSAGES: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -84,6 +92,32 @@ impl fmt::Display for ControlError {
 
 impl std::error::Error for ControlError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerReach {
+    Unknown,
+    Open,
+    Closed,
+}
+
+impl PeerReach {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PeerReach::Unknown => "unknown",
+            PeerReach::Open => "open",
+            PeerReach::Closed => "closed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<PeerReach> {
+        match raw {
+            "unknown" => Some(PeerReach::Unknown),
+            "open" => Some(PeerReach::Open),
+            "closed" => Some(PeerReach::Closed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct StatusInfo {
@@ -95,6 +129,28 @@ pub struct StatusInfo {
     pub active_crawls: u32,
     #[n(3)]
     pub pid: Option<u32>,
+    #[n(4)]
+    pub reach: Option<String>,
+    #[n(5)]
+    pub listen_addresses: Option<Vec<String>>,
+    #[n(6)]
+    pub external_addresses: Option<Vec<String>>,
+    #[n(7)]
+    pub mapped_port: Option<u16>,
+    #[n(8)]
+    pub connected_peers: Option<u32>,
+    #[n(9)]
+    pub port_map_status: Option<String>,
+    #[n(10)]
+    pub open_lines: Option<Vec<String>>,
+    #[n(11)]
+    pub held_lines: Option<u32>,
+}
+
+impl StatusInfo {
+    pub fn peer_reach(&self) -> Option<PeerReach> {
+        self.reach.as_deref().and_then(PeerReach::parse)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -136,6 +192,46 @@ pub struct CrawlReport {
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
+pub struct LineQueryArgs {
+    #[n(0)]
+    pub via: String,
+    #[n(1)]
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct SendMessageArgs {
+    #[n(0)]
+    pub via: Option<String>,
+    #[n(1)]
+    pub target: String,
+    #[n(2)]
+    #[cbor(with = "minicbor::bytes")]
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct LineHolderInfo {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub addrs: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct InboxMessage {
+    #[n(0)]
+    pub from: String,
+    #[n(1)]
+    #[cbor(with = "minicbor::bytes")]
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 pub struct Request {
     #[n(0)]
     pub version: u32,
@@ -143,6 +239,10 @@ pub struct Request {
     pub command: u32,
     #[n(2)]
     pub crawl: Option<CrawlArgs>,
+    #[n(3)]
+    pub line_query: Option<LineQueryArgs>,
+    #[n(4)]
+    pub message: Option<SendMessageArgs>,
 }
 
 impl Request {
@@ -151,6 +251,8 @@ impl Request {
             version: PROTOCOL_VERSION,
             command: COMMAND_STATUS,
             crawl: None,
+            line_query: None,
+            message: None,
         }
     }
 
@@ -159,6 +261,8 @@ impl Request {
             version: PROTOCOL_VERSION,
             command: COMMAND_CRAWL,
             crawl: Some(args),
+            line_query: None,
+            message: None,
         }
     }
 
@@ -167,6 +271,58 @@ impl Request {
             version: PROTOCOL_VERSION,
             command: COMMAND_STOP,
             crawl: None,
+            line_query: None,
+            message: None,
+        }
+    }
+
+    pub fn find_lines(args: LineQueryArgs) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_FIND_LINES,
+            crawl: None,
+            line_query: Some(args),
+            message: None,
+        }
+    }
+
+    pub fn send_message(args: SendMessageArgs) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_SEND_MESSAGE,
+            crawl: None,
+            line_query: None,
+            message: Some(args),
+        }
+    }
+
+    pub fn send_direct(args: SendMessageArgs) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_SEND_DIRECT,
+            crawl: None,
+            line_query: None,
+            message: Some(args),
+        }
+    }
+
+    pub fn callback(args: LineQueryArgs) -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_CALLBACK,
+            crawl: None,
+            line_query: Some(args),
+            message: None,
+        }
+    }
+
+    pub fn take_messages() -> Request {
+        Request {
+            version: PROTOCOL_VERSION,
+            command: COMMAND_TAKE_MESSAGES,
+            crawl: None,
+            line_query: None,
+            message: None,
         }
     }
 }
@@ -186,6 +342,10 @@ pub struct Response {
     pub crawl_done: Option<CrawlReport>,
     #[n(5)]
     pub error: Option<ControlError>,
+    #[n(6)]
+    pub lines: Option<Vec<LineHolderInfo>>,
+    #[n(7)]
+    pub messages: Option<Vec<InboxMessage>>,
 }
 
 impl Response {
@@ -197,6 +357,8 @@ impl Response {
             capture: None,
             crawl_done: None,
             error: None,
+            lines: None,
+            messages: None,
         }
     }
 
@@ -208,6 +370,8 @@ impl Response {
             capture: Some(event),
             crawl_done: None,
             error: None,
+            lines: None,
+            messages: None,
         }
     }
 
@@ -219,6 +383,8 @@ impl Response {
             capture: None,
             crawl_done: Some(report),
             error: None,
+            lines: None,
+            messages: None,
         }
     }
 
@@ -230,6 +396,47 @@ impl Response {
             capture: None,
             crawl_done: None,
             error: None,
+            lines: None,
+            messages: None,
+        }
+    }
+
+    pub fn ok() -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_OK,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: None,
+            lines: None,
+            messages: None,
+        }
+    }
+
+    pub fn lines(holders: Vec<LineHolderInfo>) -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_LINES,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: None,
+            lines: Some(holders),
+            messages: None,
+        }
+    }
+
+    pub fn messages(items: Vec<InboxMessage>) -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_MESSAGES,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: None,
+            lines: None,
+            messages: Some(items),
         }
     }
 
@@ -241,6 +448,8 @@ impl Response {
             capture: None,
             crawl_done: None,
             error: Some(ControlError::new(code, message)),
+            lines: None,
+            messages: None,
         }
     }
 }

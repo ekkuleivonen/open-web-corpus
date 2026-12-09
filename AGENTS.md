@@ -17,10 +17,10 @@ The design is in the repository:
 
 The program is in Rust, one Cargo workspace:
 
-- `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1, all built. `control` holds the versioned local control protocol between a running peer (`owc peer start` / `owc peer run`) and commands (`owc status`, `owc crawl`, `owc peer stop`, `owc network list`, `owc network use`). `parse` holds the parsers of stage S2, which are being built. `crates/test_server.rs` starts the test server for the Rust tests of every crate, and `crates/saved_responses.rs` reads the saved responses of `testdata/` for them.
-- `make test` runs the Rust tests and the test server's tests. `make lint` checks formatting and runs clippy. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host; CI runs them nightly when `main` has changed.
+- `crates/`: one crate per part. `owc` is the program itself. `address` holds the shared public-address check used by `fetcher` and `net`. `fetcher`, `crawl` and `store` are the parts of stage S1, all built. `control` holds the versioned local control protocol between a running peer (`owc peer start` / `owc peer run`) and commands (`owc status`, `owc crawl`, `owc peer stop`, `owc network list`, `owc network use`), plus local open-line diagnostic commands driven by `testworld`. `parse` holds the parsers of stage S2, which are being built. `net` holds the QUIC peer-to-peer transport, router port mapping, open-peer check, and open-line protocol (keeping lines, small messages, and direct call-backs) of stage N1a. `crates/test_server.rs` starts the test server for the Rust tests of every crate, and `crates/saved_responses.rs` reads the saved responses of `testdata/` for them.
+- `make test` runs the Rust tests and the test server's tests. `make lint` checks formatting and runs clippy. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host; CI runs them nightly when `main` has changed. Pull requests that change only documents skip the tests.
 - `make world-test` runs the tests of the program as shipped, in the test world. They need Docker, and `make test` does not.
-- `crates/parse/fingerprints.txt` keeps a fingerprint of the rows of every saved response, with the parser version, the limits, the toolchain and every library the parsers pull in. A test fails when any of it changes: raise `PARSER_VERSION` in `crates/parse/src/lib.rs`, then `make fingerprints` writes the file again. `make fingerprint-test` runs that test alone, and CI runs it on macOS and Windows as well as Linux.
+- `crates/parse/fingerprints.txt` keeps a fingerprint of the rows of every saved response, with the parser version, the limits, the toolchain and every library the parsers pull in. A test fails when any of it changes: raise `PARSER_VERSION` in `crates/parse/src/lib.rs`, then `make fingerprints` writes the file again. `make fingerprint-test` runs that test alone. CI runs it on Linux with every pull request, and on macOS and Windows nightly when `main` has changed.
 
 The test tooling is next to it:
 
@@ -30,7 +30,7 @@ The test tooling is next to it:
 
 The plan is on GitHub:
 
-- Milestones are the roadmap: one per stage, in the order S1, S2, N1a, N1b, N2, N3, SX, N4, N5. Each has a "scope and exit test" issue that lists what is built, the test that ends the stage, and the open questions it needs settled.
+- Milestones are the roadmap: one per stage, in the order S1, S2, N1a, N1b, N2, SX. Work after them is chosen by measurement and tracked as issues. Each has a "scope and exit test" issue that lists what is built, the test that ends the stage, and the open questions it needs settled.
 - Issues are work that can be done now.
 - Discussions are everything that is not ready to build: ideas, and open questions about the design.
 

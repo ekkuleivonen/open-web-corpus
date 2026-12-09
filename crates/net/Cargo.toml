@@ -1,0 +1,20 @@
+[package]
+name = "owc-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures = "0.3"
+igd-next = { version = "0.18.0", default-features = false, features = ["aio_tokio"] }
+libp2p = { version = "0.57.1", features = ["autonat", "ed25519", "identify", "macros", "ping", "quic", "request-response", "tokio"] }
+minicbor = { version = "2", features = ["alloc", "derive"] }
+owc-address = { version = "0.1.0", path = "../address" }
+rand = "0.10"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }

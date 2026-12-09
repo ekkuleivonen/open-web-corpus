@@ -139,6 +139,9 @@ fn main() {
     if arguments.get(1).map(String::as_str) == Some("child") {
         keep_recording(Path::new(&arguments[2]));
     }
+    if arguments.iter().any(|argument| argument == "--ignored") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     kill_at_random_moments(dir.path());
 }

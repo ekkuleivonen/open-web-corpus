@@ -30,7 +30,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 | 4 | `crawl` | The crawl it was fetched in |
 | 5 | `fetch_method` | How it was fetched: `http` |
 | 6 | `http_status` | The status, if an answer came |
-| 7 | `error` | `http_error`, `network_error`, `document_too_large`, `not_text` or `refused`, if it is not complete |
+| 7 | `error` | `http_error`, `network_error`, `document_too_large`, `not_text`, `refused` or `blocked`, if it is not complete |
 | 8 | `request_headers` | The headers sent: a list of name and value byte strings, in order |
 | 9 | `response_headers` | The headers received, the same way |
 | 10 | `redirect_url` | Where a redirect pointed |
@@ -57,7 +57,7 @@ This matters at capture and not only for the tables: the fetching peer finds lin
 
 Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV and TSV sent with the wrong media type from an address that does not end in `.csv` or `.tsv`, and other text sent with the wrong media type, are read as `unparsed`.
 
-**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `document_too_large`, `not_text`, or `refused` (a rule of the network forbade the fetch). A redirect is a complete capture of its own address, recorded with where it pointed. The crawl fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a "prove you are human" page is captured exactly as served.
+**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `document_too_large`, `not_text`, `refused` (a rule of the network forbade the fetch), or `blocked` (a bot blocker's page came back, not the real page; decision 53). A redirect is a complete capture of its own address, recorded with where it pointed. The crawl fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a bot blocker's page is captured exactly as served. How a bot blocker's page is recognised by fixed rules is open.
 
 **Time** comes from the observing peer's clock. A peer whose operating system reports an unsynchronized clock does not crawl.
 
@@ -65,9 +65,9 @@ Accepted for now: a text document with one stray control byte is not kept, nor i
 
 **A site does not have to fit on one peer.** A site is split into **parts** by address: every page belongs to exactly one part, and every capture of that page, from every crawl, goes to that part. So a page's whole history always sits together. Each part is a series of **segments** of bounded size, and all the segments of a part are kept by the same peers, as many as the network record asks for where that many are willing. A large site is spread over many parts and many peers. Its bookkeepers keep the list of which peers hold which part. *(Proposed)*
 
-Keeping a page's history together is what makes several things cheap: finding the latest version of a page, comparing it with the one before, and storing an unchanged page only once.
+Keeping a page's history together is what makes several things cheap: finding the latest version of a page, and comparing it with the one before.
 
-**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. Whether a peer finishes the parse within its time and memory can depend on the machine (decision 45); the rows of a finished parse cannot. So a holder builds rows once for each distinct text that is read the same way, however many captures point to it. When the parser version changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
+**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. Whether a peer finishes the parse within its time and memory can depend on the machine (decision 45); the rows of a finished parse cannot. So every holder builds the same rows for each capture. When the parser version changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
 
 **How a document is read.** *(Decided: decisions 44 to 50.)*
 
@@ -82,9 +82,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 
 Rows are built once and kept, as decision 11 says. Two columns are not kept a second time: `documents.text` is the kept document turned into characters when it is read, and a node's `text` in `dom` is a slice of the page's text. How rows are laid out in files comes with the SQL engine in S2, where storage per page is measured. `json` is the table to watch: it makes about one row for every 30 bytes of JSON. *(Proposed: the two columns made when read.)*
 
-**An unchanged page is stored once.** If a new capture of a page has exactly the same text as the one before, it records the capture and points to that text instead of storing it again. Removing one of those captures deletes the text only when no remaining capture points to it. Many pages change rarely, so this saves much of the storage and copying for sites crawled more than once. It is not built in S1, where each crawl captures a page once; it comes with part 13 in N1a. The record keeps the fingerprint, so adding it needs no change of format. *(Decided: an unchanged page is stored once, see decision 11. Proposed: the rest.)*
-
-**Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a crawl ends. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
+**Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a crawl ends. Queries read segments only, so a capture can be queried once its open file is sealed. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
 
 **Segments never change, except by removal.** A segment is named by the fingerprint of its capture ids in sequence order, so any copy is as good as any other, whatever its file bytes, and a query can use whichever holder answers. A removal rewrites the segments it touches under new fingerprints and deletes the old copies. *(Proposed)*
 

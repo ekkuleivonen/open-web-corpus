@@ -69,7 +69,7 @@ Zero rows describes the corpus, not the web. Checking coverage is one query away
 
 1. History begins when a site is first crawled, and grows only as often as members request it again.
 2. Pages are read as the server sends them, so a page that a browser assembles with JavaScript may arrive nearly empty. Browser rendering is planned.
-3. A "prove you are human" page sent as a normal page counts as captured. Getting past such blocks is planned.
+3. A page behind a bot blocker, such as a "prove you are human" check, is captured as it came back and is never got past. It is marked so, once fixed rules can recognise it.
 4. Every crawl request is queued with all the others. It is scheduled at once, and how soon it comes back depends on how busy the network is. How long that takes is something the first networks will teach us.
 
 ## 4. Who it is for
@@ -78,7 +78,7 @@ Researchers, journalists, analysts and developers who need web evidence, and the
 
 The typical member joins a network that already holds what they need, and starts with a query. Today that person would use a hosted scraper, an archiving tool, or a script and a local database, and would spend most of their effort collecting.
 
-A network is worth joining for what it holds, and filling it is the job of whoever starts it. The first network grows in steps: machines in one lab, then machines in several places far apart, then developers who run their own peers, then universities.
+A network is worth joining for what it holds, and filling it is the job of whoever starts it. The first network grows in steps: machines in one lab, then friends and developers invited a few at a time, each running their own peers, then universities.
 
 ## 5. Eight commitments
 
@@ -119,12 +119,12 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 | **Latency.** Every crawl request is scheduled at once, but shares capacity and each site's rate limit with everyone else's. | Measured in the first network. The maintainer decides what is bearable. |
 | **Crawling "all" of a site.** Some sites never end, and some are enormous. | Crawl requests carry a pattern and an optional limit, and the network sets a ceiling. `hosts` shows what has been found and captured, not a share of the real site. |
 | **Connecting peers.** Hiding peers' addresses from each other needs middlemen, and middlemen become bottlenecks. | Peers connect directly and see each other's network addresses, and we say so. A member has one id, and their peers show it, so inside a network a member and their network address are known together. A peer at home is made callable where its router allows, and otherwise keeps a line open to peers that are. |
-| **Whose connection fetches.** A site sees the internet address of whoever fetched. | Every member fetches. A site may block that address or challenge it, which also affects ordinary browsing from the same connection. Joining a network means accepting what it does. What a member can set is which sites their own computers work on. Someone who houses a machine for the maintainer is told what it does, and agrees. |
+| **Whose connection fetches.** A site sees the internet address of whoever fetched. | Every member fetches. A site may block that address or challenge it, which also affects ordinary browsing from the same connection. Joining a network means accepting what it does. What a member can set is which sites their own computers work on. |
 | **What should not be kept, and what should.** Prevention is impossible at scale. | Any member can ask for any site, and no list says which may be crawled. Each member sets which sites their own computers fetch and keep: how many other sites must link to a site, and how many members must have asked for it. Only admins remove content, each alone and at once. What was removed, by which admin and why, stays public in `removals`. |
 | **An admin can be wrong.** | Accepted. An owner can take the admin role away, and the check on the whole network is leaving. |
-| **Cheating.** A peer can report a page it never saw, return a false count, or claim storage it does not give. A few members together can make a site look more wanted than it is. | Accepted until it is seen. Each has a named remedy that is not built. Networks whose admins approve each member are far less exposed. |
+| **Cheating.** A peer can report a page it never saw, return a false count, or claim storage it does not give. A few members together can make a site look more wanted than it is. | Accepted until it is seen. Each has a named remedy that is not built. Admins approving each member keeps this small. |
 | **Different laws in different countries.** | Each network's admins answer for the network, and each member for joining it. There is no partial membership. |
-| **One maintainer.** | Everything up to stage N2 runs on the maintainer's own machines, and is worth having if the work stops there. |
+| **One maintainer.** | Everything up to stage N1b runs on the maintainer's own machines, and is worth having if the work stops there. |
 
 ## 8. What others have already taught us
 

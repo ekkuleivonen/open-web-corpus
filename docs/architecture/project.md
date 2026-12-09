@@ -17,7 +17,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 5. **SQL in, results out.** A query returns the rows it asked for and nothing else. Coverage, verification, removals and membership are all tables, there for anyone who asks. Nothing is attached to a result that the member did not ask for. *(Decided)*
 6. **The program carries mechanisms. Each network carries its own policy.** Nothing about law or morals is built in. What leaves a corpus is decided by the network's admins. The only limits the program enforces by itself are technical. *(Decided)*
 7. **Build the simplest thing each stage needs.** A mechanism that guards against a misuse nobody has seen yet is named, and not built. *(Decided)*
-8. **The tables you query are not how data is stored.** The tables in the [schema](../schema.md) are what members see and write SQL against. Underneath, storage is arranged for crawling, copying and answering: parts, segments, text stored once, rows rebuilt by each holder, summaries made at capture. Either side can change without the other. *(Decided)*
+8. **The tables you query are not how data is stored.** The tables in the [schema](../schema.md) are what members see and write SQL against. Underneath, storage is arranged for crawling, copying and answering: parts, segments, text, rows rebuilt by each holder, summaries made at capture. Either side can change without the other. *(Decided)*
 
 ## Licence and language
 

@@ -1,7 +1,7 @@
 ---
 topic: admin
 summary: "A network's configuration, its admins and owners, and how members join and are removed."
-decisions: [4, 5, 17, 20, 26, 37, 40, 43]
+decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53]
 ---
 
 # Admin
@@ -13,7 +13,7 @@ A network is the peers that share one corpus. Whoever starts it is its first **o
 A network has a signed, numbered **network record**. It holds the network's configuration. Its owners choose every setting in it, within the technical limits the program enforces, and the right values are found by running a network.
 
 - its name, and its **rules** in plain words, which the program does not read
-- its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser and whether bot blockers are got past
+- its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser
 - its **limits**: the rate per site for one peer, the rate per site for the whole network, the most pages one crawl may capture, and the three limits on one document: its size, and the memory and the time of its parse
 - its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
@@ -25,10 +25,10 @@ A network has a signed, numbered **network record**. It holds the network's conf
 
 ## Admins
 
-What admins do. *(Decided: see decisions 17 and 37.)*
+What admins do. *(Decided: see decisions 17, 37 and 52.)*
 
 - **Approve.** A person joins by sending an access request from their first peer. It carries their member id and nothing else: what their peers offer is whatever those peers announce once they are in. Before it is sent, setup states the risks of fetching from this connection (decision 40). An admin approves it by signing the member id, and that signature puts the member on the member list. The newcomer learns of it from `owc status`. There is no email.
-- **An admin approves a person, once.** The request shows a member id beside a network address. How an admin knows whose member id it is happens outside the program.
+- **An admin approves a person, once.** Every member is approved by an admin. No rule admits people in an admin's place. The request shows a member id beside a network address. How an admin knows whose member id it is happens outside the program.
 - **Passes.** The admin's signature on a member id is the member's **membership pass**. A peer's pass is a signature on its peer id made with its member's key, together with the admin's signature on that member id. A peer shows its pass when it connects to another peer, and anyone can check it knowing only the admins' ids. The ids of former admins stay in the network record, so the passes they signed stay valid after they leave.
 - **Remove a member.** An admin signs the removal of a member id, which goes on a short removed list that every peer holds. The member's crawl requests and queries stop, and all their peers are refused. What they asked for stays in the corpus, and the copies their peers held are made again from the other holders. An admin cannot remove a member who is an admin or an owner.
 - **Clear out members who are gone.** Nothing removes a member whose peers have not been seen for a long time. An admin finds them with a query on `peers` and removes them by hand.
