@@ -27,7 +27,9 @@ Most JSON on the web sits inside pages: the facts a page states about itself, su
 
 **What may surround it.** Only the whitespace JSON itself allows: a space, a tab, a line feed and a carriage return. A document may start with a byte order mark; a script may not.
 
-**How deep.** Up to 128 objects and arrays may sit inside one another. JSON nested deeper is not JSON by the proof: a document that deep has the format `unparsed`, and a script that deep gets no rows. This is part of what counts as JSON here, not one of the limits of [decision 45](045-the-whole-text-is-always-there.md). A JSON document whose parse is stopped by one of those keeps the format `json` and has no rows.
+**How deep.** Up to 128 objects and arrays may sit inside one another. JSON nested deeper is not JSON by the proof: a document that deep has the format `unparsed`, and a script that deep gets no rows. This is part of what counts as JSON here, not one of the limits of [decision 45](045-the-whole-text-is-always-there.md).
+
+**The proof is not the parse.** The fetching peer runs the proof itself, when it decides the format ([decision 29](029-text-and-format.md)). The proof reads the document once and builds no rows, and the 128 bounds what it holds, so it needs no limit. Building the rows is the parse, and that runs under the limits of decision 45. So a JSON document whose parse is stopped already has the format `json`, and keeps it, with no rows.
 
 **Left out, and named:**
 
