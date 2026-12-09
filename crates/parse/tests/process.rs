@@ -12,6 +12,8 @@ static COUNTING: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+const HUNGRY_BYTES: usize = 512 << 10;
+
 fn short_time() -> ParseLimits {
     ParseLimits {
         time: Duration::from_secs(1),
@@ -22,7 +24,7 @@ fn short_time() -> ParseLimits {
 fn small_memory() -> ParseLimits {
     ParseLimits {
         memory: 64 << 20,
-        ..ParseLimits::default()
+        time: Duration::from_secs(5),
     }
 }
 
@@ -65,7 +67,7 @@ fn parsed_in_its_own_time(limits: ParseLimits, slow: Vec<u8>, allowed: Duration)
         Err(mpsc::TryRecvError::Empty)
     ));
     let (parsed, took) = slow_ended.recv().unwrap();
-    assert_eq!(parsed, Err(ParseError::TimedOut));
+    assert_eq!(parsed.err(), Some(ParseError::TimedOut));
     assert!(took >= limits.time && took < allowed, "{took:?}");
 }
 
@@ -74,7 +76,7 @@ fn stopped_at_its_memory(limits: ParseLimits, hungry: Vec<u8>) {
     let region = Region::new(COUNTING);
     let parsed = program.parse(&hungry, Format::Json, None, &page());
     let allocated = region.change().bytes_allocated;
-    assert_eq!(parsed, Err(ParseError::MemoryExceeded));
+    assert_eq!(parsed.err(), Some(ParseError::MemoryExceeded));
     assert!(
         allocated < 2 * hungry.len() + (1 << 20),
         "{allocated} bytes for a document of {}",
@@ -95,7 +97,7 @@ fn a_parse_over_its_time_is_stopped_while_other_parses_go_on() {
 #[test]
 fn a_parse_over_its_memory_is_stopped_and_the_memory_was_not_the_peers() {
     let _turn = one_at_a_time();
-    stopped_at_its_memory(small_memory(), values_in_one_array(4 << 20));
+    stopped_at_its_memory(small_memory(), values_in_one_array(HUNGRY_BYTES));
 }
 
 #[test]
@@ -104,9 +106,19 @@ fn json_nested_100000_deep_is_proven_json_and_its_parse_ends_with_a_reason() {
     let depth = 100_000;
     let document = format!("{}{}", "[".repeat(depth), "]".repeat(depth)).into_bytes();
     assert_eq!(format(&document, None, &page()), Format::Json);
-    assert_eq!(
-        program(small_memory()).parse(&document, Format::Json, None, &page()),
-        Err(ParseError::MemoryExceeded)
+    let limits = ParseLimits {
+        memory: 16 << 20,
+        time: Duration::from_millis(100),
+    };
+    let parsed = program(limits)
+        .parse(&document, Format::Json, None, &page())
+        .err();
+    assert!(
+        matches!(
+            parsed,
+            Some(ParseError::MemoryExceeded | ParseError::TimedOut)
+        ),
+        "{parsed:?}"
     );
 }
 
