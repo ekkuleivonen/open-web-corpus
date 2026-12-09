@@ -1,10 +1,10 @@
 use std::alloc::{Layout, System, handle_alloc_error};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cap::Cap;
 use minicbor::encode::write::Writer;
@@ -16,6 +16,10 @@ use crate::{Format, ParseError, Rows, parse};
 pub const PARSE_ARGUMENT: &str = "parse-document";
 
 const OUT_OF_MEMORY: &[u8] = b"memory allocation of ";
+
+const ERROR_OUTPUT_KEPT: usize = 4 << 10;
+
+const EXIT_POLL: Duration = Duration::from_millis(1);
 
 pub type Memory = Cap<System>;
 
@@ -59,20 +63,20 @@ struct Request<'a> {
 }
 
 enum Event {
-    Ended(io::Result<Ended>),
+    Output(io::Result<Option<Vec<u8>>>),
+    Errors(Vec<u8>),
     Stop,
 }
 
-struct Ended {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub struct Running {
+    stop: Sender<Event>,
+    finished: Receiver<()>,
 }
-
-pub struct Running(Sender<Event>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.0.send(Event::Stop);
+        let _ = self.stop.send(Event::Stop);
+        let _ = self.finished.recv();
     }
 }
 
@@ -115,10 +119,16 @@ impl ParseProgram {
         })
         .expect("encoding into memory cannot fail");
         let (sender, events) = mpsc::channel();
-        let running = Running(sender.clone());
-        let (path, time) = (self.path.clone(), self.limits.time);
+        let (finished_sender, finished) = mpsc::channel();
+        let running = Running {
+            stop: sender.clone(),
+            finished,
+        };
+        let (path, limits) = (self.path.clone(), self.limits);
         thread::spawn(move || {
-            if let Some(parsed) = supervise(&path, time, request, sender, events) {
+            let parsed = supervise(&path, limits, request, sender, events);
+            drop(finished_sender);
+            if let Some(parsed) = parsed {
                 done(parsed);
             }
         });
@@ -128,7 +138,7 @@ impl ParseProgram {
 
 fn supervise(
     path: &Path,
-    time: Duration,
+    limits: ParseLimits,
     request: Vec<u8>,
     sender: Sender<Event>,
     events: Receiver<Event>,
@@ -142,42 +152,84 @@ fn supervise(
     else {
         return Some(Err(ParseError::Crashed));
     };
+    let deadline = Instant::now() + limits.time;
     let mut stdin = child.stdin.take().expect("stdin is piped");
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
     thread::spawn(move || {
         let _ = stdin.write_all(&request);
-        drop(stdin);
-        let mut ended = Ended {
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
-        let read = stdout
-            .read_to_end(&mut ended.stdout)
-            .and_then(|_| stderr.read_to_end(&mut ended.stderr))
-            .map(|_| ended);
-        let _ = sender.send(Event::Ended(read));
     });
-    match events.recv_timeout(time) {
-        Ok(Event::Ended(Ok(ended))) => Some(match child.wait() {
-            Ok(status) if status.success() => {
-                minicbor::decode(&ended.stdout).unwrap_or(Err(ParseError::Crashed))
+    let output_sender = sender.clone();
+    thread::spawn(move || {
+        let _ = output_sender.send(Event::Output(read_at_most(stdout, limits.memory)));
+    });
+    thread::spawn(move || {
+        let _ = sender.send(Event::Errors(read_the_start(stderr)));
+    });
+    let (mut output, mut errors) = (None, None);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let wait = match (&output, &errors) {
+            (Some(_), Some(_)) => left.min(EXIT_POLL),
+            _ => left,
+        };
+        match events.recv_timeout(wait) {
+            Ok(Event::Output(Ok(Some(kept)))) => output = Some(kept),
+            Ok(Event::Output(Ok(None))) => {
+                stop(&mut child);
+                return Some(Err(ParseError::MemoryExceeded));
             }
-            Ok(_) if ended.stderr.starts_with(OUT_OF_MEMORY) => Err(ParseError::MemoryExceeded),
-            _ => Err(ParseError::Crashed),
-        }),
-        Ok(Event::Ended(Err(_))) => {
-            stop(&mut child);
-            Some(Err(ParseError::Crashed))
+            Ok(Event::Output(Err(_))) => {
+                stop(&mut child);
+                return Some(Err(ParseError::Crashed));
+            }
+            Ok(Event::Errors(kept)) => errors = Some(kept),
+            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                stop(&mut child);
+                return None;
+            }
+            Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                stop(&mut child);
+                return Some(Err(ParseError::TimedOut));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if let (Some(output), Some(errors)) = (&output, &errors) {
+                    match child.try_wait() {
+                        Ok(Some(status)) => return Some(outcome(status.success(), output, errors)),
+                        Ok(None) => {}
+                        Err(_) => {
+                            stop(&mut child);
+                            return Some(Err(ParseError::Crashed));
+                        }
+                    }
+                }
+            }
         }
-        Err(RecvTimeoutError::Timeout) => {
-            stop(&mut child);
-            Some(Err(ParseError::TimedOut))
-        }
-        Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => {
-            stop(&mut child);
-            None
-        }
+    }
+}
+
+fn read_at_most(stdout: ChildStdout, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut kept = Vec::new();
+    stdout
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut kept)?;
+    Ok((kept.len() <= limit).then_some(kept))
+}
+
+fn read_the_start(mut stderr: ChildStderr) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let _ = (&mut stderr)
+        .take(ERROR_OUTPUT_KEPT as u64)
+        .read_to_end(&mut kept);
+    let _ = io::copy(&mut stderr, &mut io::sink());
+    kept
+}
+
+fn outcome(success: bool, output: &[u8], errors: &[u8]) -> Result<Rows, ParseError> {
+    match success {
+        true => minicbor::decode(output).unwrap_or(Err(ParseError::Crashed)),
+        false if errors.starts_with(OUT_OF_MEMORY) => Err(ParseError::MemoryExceeded),
+        false => Err(ParseError::Crashed),
     }
 }
 
