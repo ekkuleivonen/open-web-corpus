@@ -20,7 +20,7 @@ The rows a parser makes are extra: `dom` and `links` for HTML and XML, `json` fo
 | How much memory one parse may use | 1 GiB |
 | How long one parse may take | 30 seconds |
 
-Nothing else is limited: not rows, not text, not how deep a tree goes. One rule of a format looks like a limit and is not one of these: JSON nested more than 128 deep is not JSON here ([decision 49](049-json-rows.md)). Limits of that kind stand in for memory and time, and every hostile document we found needed one more of them. Measuring the two real things covers such documents, the ones nobody has built yet included.
+Nothing else is limited: not rows, not text, not how deep a tree goes. Limits of that kind stand in for memory and time, and every hostile document we found needed one more of them. Measuring the two real things covers such documents, the ones nobody has built yet included.
 
 **Each document is parsed in a process of its own.** The peer stops that process when its time or its memory is used up, wherever the parser is in its work. A parser that crashes takes only its own document with it.
 
