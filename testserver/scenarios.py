@@ -272,14 +272,15 @@ async def slow(request, conn):
 _gzip_bombs: dict[int, bytes] = {}
 
 
-def gzip_bomb(megabytes: int) -> bytes:
-    if megabytes not in _gzip_bombs:
+def gzip_bomb(total: int) -> bytes:
+    if total not in _gzip_bombs:
         packer = zlib.compressobj(9, zlib.DEFLATED, 31)
         block = b"a" * (1 << 20)
-        parts = [packer.compress(block) for _ in range(megabytes)]
+        parts = [packer.compress(block) for _ in range(total // len(block))]
+        parts.append(packer.compress(block[:total % len(block)]))
         parts.append(packer.flush())
-        _gzip_bombs[megabytes] = b"".join(parts)
-    return _gzip_bombs[megabytes]
+        _gzip_bombs[total] = b"".join(parts)
+    return _gzip_bombs[total]
 
 
 async def size(request, conn):
@@ -294,7 +295,7 @@ async def size(request, conn):
                  ("/wrong-length/less", "A stated length shorter than the body"),
                  ("/bomb", "A small compressed body that unpacks to a large one")]
         return Response(body=page("Size and compression", links,
-                                  "Sizes can be set: ?bytes= on the large bodies, ?mb= on the last one."), content_type=HTML)
+                                  "Sizes can be set with ?bytes= on the large bodies and the last one."), content_type=HTML)
     if path in ("/over-limit/stated", "/over-limit/unstated"):
         total = max(0, request.query_value("bytes", 50 * 1024 * 1024))
         stated = path.endswith("/stated")
@@ -324,8 +325,8 @@ async def size(request, conn):
         await conn.write(sample)
         return None
     if path == "/bomb":
-        megabytes = min(max(1, request.query_value("mb", 100)), 4096)
-        body = await asyncio.get_running_loop().run_in_executor(None, gzip_bomb, megabytes)
+        total = min(max(1, request.query_value("bytes", 100 * 1024 * 1024)), 4096 * 1024 * 1024)
+        body = await asyncio.get_running_loop().run_in_executor(None, gzip_bomb, total)
         return Response(headers=[("Content-Encoding", "gzip")], body=body, content_type=TEXT)
     return not_found(request)
 

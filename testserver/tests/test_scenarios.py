@@ -61,7 +61,7 @@ class Core(unittest.TestCase):
                              ("slow.test", "/endless"), ("slow.test", "/endless-chunked"), ("slow.test", "/delay?ms=1"),
                              ("size.test", "/wrong-length/more"), ("size.test", "/wrong-length/less"),
                              ("size.test", "/over-limit/stated"), ("size.test", "/over-limit/unstated"),
-                             ("size.test", "/gzip"), ("size.test", "/bomb?mb=1"), ("status.test", "/code/404"),
+                             ("size.test", "/gzip"), ("size.test", "/bomb?bytes=1048576"), ("status.test", "/code/404"),
                              ("big.test", "/"), ("trap.test", "/"), ("replay.test", "/")):
             reply = fetch(host, target, method="HEAD", timeout=5)
             self.assertTrue(reply.has_head, target)
@@ -365,10 +365,10 @@ class Size(unittest.TestCase):
         self.assertEqual(int(less.header("content-length")), len(less.body) - 500)
 
     def test_a_small_body_that_unpacks_to_a_large_one(self):
-        reply = fetch("size.test", "/bomb?mb=5")
+        reply = fetch("size.test", "/bomb?bytes=5242881")
         self.assertEqual(reply.header("content-encoding"), "gzip")
         self.assertLess(len(reply.body), 20_000)
-        self.assertEqual(len(gzip.decompress(reply.body)), 5 * 1024 * 1024)
+        self.assertEqual(len(gzip.decompress(reply.body)), 5 * 1024 * 1024 + 1)
 
 
 class RateAndResetOnAServerOfTheirOwn(unittest.TestCase):

@@ -13,6 +13,7 @@ use owc_control::{
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_net::{Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
+use owc_parse::ParseProgram;
 use owc_store::Store;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -84,6 +85,7 @@ impl Drop for ActiveCounter {
 pub async fn serve<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
+    program: ParseProgram,
     shutdown: F,
 ) -> Result<(), String>
 where
@@ -91,12 +93,13 @@ where
     C: AddressCheck + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
-    serve_with_options(data, fetcher, DaemonOptions::default(), shutdown).await
+    serve_with_options(data, fetcher, program, DaemonOptions::default(), shutdown).await
 }
 
 pub async fn serve_with_options<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
+    program: ParseProgram,
     options: DaemonOptions,
     shutdown: F,
 ) -> Result<(), String>
@@ -134,7 +137,7 @@ where
             return Err(format!("{}: {error}", data.display()));
         }
     };
-    let crawl_store = Arc::new(CrawlStore::new(store));
+    let crawl_store = Arc::new(CrawlStore::new(store, program));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
@@ -709,7 +712,8 @@ mod tests {
             .tempdir_in("/tmp")
             .unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let crawl_store = Arc::new(CrawlStore::new(store));
+        let program = ParseProgram::new("owc", Default::default());
+        let crawl_store = Arc::new(CrawlStore::new(store, program));
         let fetcher = Arc::new(Fetcher::with(
             NoLookup,
             RefuseAll,

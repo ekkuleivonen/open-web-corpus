@@ -171,7 +171,7 @@ The endless bodies stop after ten minutes, as a safety, also for a client that h
 | `/gzip-empty` | A redirect labelled gzip, with no body at all |
 | `/wrong-length/more` | A `Content-Length` 500 bytes longer than the body |
 | `/wrong-length/less` | A `Content-Length` 500 bytes shorter than the body |
-| `/bomb` | About 100 KB of gzip that unpacks to 100 MB. `?mb=` changes the size |
+| `/bomb` | About 100 KB of gzip that unpacks to 100 MB. `?bytes=` changes the size |
 
 ### The two rate hosts
 

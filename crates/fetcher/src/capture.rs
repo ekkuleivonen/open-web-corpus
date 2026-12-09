@@ -10,7 +10,7 @@ use owc_parse::Format;
 pub enum CaptureError {
     Refused,
     NetworkError,
-    TooLarge,
+    DocumentTooLarge,
     NotText,
     HttpError,
 }
@@ -20,7 +20,7 @@ impl CaptureError {
         match self {
             CaptureError::Refused => "refused",
             CaptureError::NetworkError => "network_error",
-            CaptureError::TooLarge => "too_large",
+            CaptureError::DocumentTooLarge => "document_too_large",
             CaptureError::NotText => "not_text",
             CaptureError::HttpError => "http_error",
         }

@@ -1,11 +1,12 @@
 use std::borrow::Cow;
 
 use encoding_rs::{EncoderResult, Encoding, UTF_8};
+use minicbor::{Decode, Encode};
 use url::Url;
 
 use crate::dom::XHTML;
 use crate::normal::normal_form;
-use crate::{Dom, Limits, Node, NodeKind};
+use crate::{Dom, Node, NodeKind};
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const ATOM: &str = "http://www.w3.org/2005/Atom";
@@ -14,32 +15,32 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const RSS_1: &str = "http://purl.org/rss/1.0/";
 const ANCHOR_TEXT_LENGTH: usize = 512;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum LinkKind {
+    #[n(0)]
     Refresh,
+    #[n(1)]
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct LinkRow {
+    #[n(0)]
     pub node_index: usize,
+    #[n(1)]
     pub raw_href: String,
+    #[n(2)]
     pub anchor_text: Option<String>,
+    #[n(3)]
     pub target_url: String,
+    #[n(4)]
     pub target_host: String,
+    #[n(5)]
     pub fragment: Option<String>,
+    #[n(6)]
     pub kind: LinkKind,
+    #[cbor(n(7), with = "crate::wire::address")]
     pub resolved: Url,
-}
-
-impl LinkRow {
-    pub fn text_bytes(&self) -> usize {
-        self.raw_href.len()
-            + self.anchor_text.as_ref().map_or(0, String::len)
-            + self.target_url.len()
-            + self.target_host.len()
-            + self.fragment.as_ref().map_or(0, String::len)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,14 +56,13 @@ struct Written<'a> {
     is_anchor: bool,
 }
 
-pub fn links(dom: &Dom, page: &Url, limits: &Limits) -> Option<Vec<LinkRow>> {
+pub fn links(dom: &Dom, page: &Url) -> Vec<LinkRow> {
     let root = dom
         .nodes
         .iter()
         .find(|node| node.kind == NodeKind::Element && node.parent_index == Some(0));
     let base = base(dom, page);
     let mut rows = Vec::new();
-    let mut text_bytes = 0usize;
     let mut index = 0;
     while let Some(node) = dom.nodes.get(index) {
         if node.is_element(XHTML, "template") {
@@ -81,14 +81,6 @@ pub fn links(dom: &Dom, page: &Url, limits: &Limits) -> Option<Vec<LinkRow>> {
             continue;
         };
         let target_url = normal_form(&resolved).to_string();
-        text_bytes = text_bytes
-            .checked_add(link.raw_href.len())?
-            .checked_add(target_url.len())?
-            .checked_add(resolved.host_str().map_or(0, str::len))?
-            .checked_add(resolved.fragment().map_or(0, str::len))?;
-        if rows.len() >= limits.rows || text_bytes > limits.text_bytes {
-            return None;
-        }
         rows.push(LinkRow {
             node_index: node.node_index,
             raw_href: link.raw_href.into_owned(),
@@ -109,18 +101,13 @@ pub fn links(dom: &Dom, page: &Url, limits: &Limits) -> Option<Vec<LinkRow>> {
         })
         .collect::<Vec<_>>();
     if anchors.is_empty() {
-        return Some(rows);
+        return rows;
     }
     let collapsed = Collapsed::new(&dom.text, anchors);
     for row in rows.iter_mut().filter(|row| row.anchor_text.is_some()) {
-        let anchor_text = collapsed.anchor_text(dom.byte_range(row.node_index));
-        text_bytes = text_bytes.checked_add(anchor_text.len())?;
-        if text_bytes > limits.text_bytes {
-            return None;
-        }
-        row.anchor_text = Some(anchor_text);
+        row.anchor_text = Some(collapsed.anchor_text(dom.byte_range(row.node_index)));
     }
-    Some(rows)
+    rows
 }
 
 fn base(dom: &Dom, page: &Url) -> Url {

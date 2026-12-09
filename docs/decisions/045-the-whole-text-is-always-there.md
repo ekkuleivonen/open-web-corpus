@@ -41,7 +41,10 @@ A document over the fetch limit is not kept at all, so it has no row in `documen
 
 **Looked at, and dropped.** Handing a heavy document to a peer with more memory, and counting what a document would need before parsing it. Both add rules that the three limits make unnecessary.
 
-**Left open.** Time depends on the machine, so in a network a fast peer may finish a document that a slow peer stops, and the two would then hold different rows for it. What holders do about that is a question for the network stages.
+**Left open.**
+
+- Time depends on the machine, so in a network a fast peer may finish a document that a slow peer stops, and the two would then hold different rows for it. What holders do about that is a question for the network stages.
+- The memory limit covers the parse process. The peer reads the rows back and holds them as well. What it keeps of the process's output is bounded by the limit; the rows it builds from that output are not. For the largest results of four kinds of document that fit a limit, we measured the peer itself using about the limit again. That is a measurement, not a bound. So one parse can cost a peer twice the limit or more, until rows go from the parse process to where they are stored without passing whole through the peer.
 
 **It costs no storage.** The store keeps every document. The `text` column is that document turned into characters by the rule for its format ([decision 44](044-how-a-document-becomes-characters.md)). The parsers start from the same characters. What they build can differ: where the text of a page has `&amp;`, `dom` has `&`.
 
