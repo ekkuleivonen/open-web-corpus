@@ -3,7 +3,7 @@ id: 32
 title: "How a fetch is made"
 status: decided
 topics: [crawling]
-summary: "An honest User-Agent with a contact address, gzip only, no credentials, and the first limits: 10 MiB, 10 s to connect, 30 s to answer, 1 request a second per peer per site."
+summary: "An honest User-Agent with a contact address, gzip only, no credentials, and the first limits: 24 MiB, 10 s to connect, 30 s to answer, 1 request a second per peer per site."
 ---
 
 # 32. How a fetch is made
@@ -16,7 +16,7 @@ summary: "An honest User-Agent with a contact address, gzip only, no credentials
 
 **The first limits.** Until a network record sets them, the program uses these, per peer:
 
-- At most 10 MiB of document, counted after compression is undone.
+- At most 24 MiB of document, counted after compression is undone. It is the size at which the parsers' limits still keep the rows of every real document that fits, on the smallest peer we plan for ([decision 45](045-the-whole-text-is-always-there.md)).
 - 10 seconds to connect, and 30 seconds for the whole response.
 - At most 1 request a second to one site, and one at a time.
 
