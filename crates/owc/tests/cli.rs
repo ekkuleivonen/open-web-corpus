@@ -4,8 +4,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use owc::format::{MAIN_NETWORK, network_dir};
-use owc_control::{ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, socket_path};
+use owc_control::{
+    ControlListener, MAIN_NETWORK, MAX_SOCKET_PATH_BYTES, RUN_DIR, network_dir, socket_path,
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::sleep;
