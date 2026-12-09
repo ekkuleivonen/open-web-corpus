@@ -15,6 +15,7 @@ fn characters(text: &str) -> Characters {
     Characters {
         text: text.to_owned(),
         replaced: false,
+        character_set: encoding_rs::UTF_8,
     }
 }
 
@@ -493,6 +494,7 @@ fn xml_whose_bytes_did_not_all_decode_is_refused() {
     let broken = Characters {
         text: "<a>\u{FFFD}</a>".to_owned(),
         replaced: true,
+        character_set: encoding_rs::UTF_8,
     };
     assert!(xml(&broken, &NO_LIMITS).is_none());
     assert!(xml(&characters("<a>\u{FFFD}</a>"), &NO_LIMITS).is_some());

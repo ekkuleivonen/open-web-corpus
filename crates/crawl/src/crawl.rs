@@ -9,11 +9,16 @@ use owc_store::{CaptureRecord, Part, Store, header};
 use url::Url;
 
 use crate::file::{CrawlFile, State};
-use crate::links::{Found, html_links, refresh_target, resolve};
-use crate::normal::normal_form;
 use crate::pattern::Pattern;
+use owc_parse::{Limits, LinkKind, characters, dom, links, normal_form, refresh_address, resolve};
 
 pub const CEILING: u64 = 1_000_000;
+
+const LINK_LIMITS: Limits = Limits {
+    rows: usize::MAX,
+    text_bytes: usize::MAX,
+    depth: usize::MAX,
+};
 
 #[derive(Clone, Debug)]
 pub struct CrawlRequest {
@@ -49,6 +54,11 @@ struct Queued {
     follows: Option<[u8; 32]>,
     keep: bool,
     role: Role,
+}
+
+struct Found {
+    links: Vec<Url>,
+    jumps: Vec<Url>,
 }
 
 struct Crawl<'a> {
@@ -219,13 +229,45 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record
 }
 
+fn first_header<'a>(record: &'a CaptureRecord, name: &[u8]) -> Option<&'a [u8]> {
+    record
+        .response_headers
+        .iter()
+        .find(|(header, _)| header.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_slice())
+}
+
+fn in_document(record: &CaptureRecord, document: &[u8], page: &Url) -> Found {
+    let mut found = Found {
+        links: Vec::new(),
+        jumps: Vec::new(),
+    };
+    let format = match record.format.as_deref() {
+        Some(format) if format == Format::Html.as_str() => Format::Html,
+        Some(format) if format == Format::Xml.as_str() => Format::Xml,
+        _ => return found,
+    };
+    let content_type = first_header(record, b"content-type").map(String::from_utf8_lossy);
+    let characters = characters(document, format, content_type.as_deref());
+    let tree = match format {
+        Format::Html => dom::html(&characters, &LINK_LIMITS),
+        _ => dom::xml(&characters, &LINK_LIMITS),
+    };
+    let rows = tree.and_then(|tree| links(&tree, page, &LINK_LIMITS));
+    for row in rows.into_iter().flatten() {
+        match row.kind {
+            LinkKind::Refresh => found.jumps.push(row.resolved),
+            LinkKind::Other => found.links.push(row.resolved),
+        }
+    }
+    found
+}
+
 fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found> {
     let page = Url::parse(&record.url).map_err(io::Error::other)?;
     let mut found = match document {
-        Some(document) if record.format.as_deref() == Some(Format::Html.as_str()) => {
-            html_links(document, &page)
-        }
-        _ => Found {
+        Some(document) => in_document(record, document, &page),
+        None => Found {
             links: Vec::new(),
             jumps: Vec::new(),
         },
@@ -234,15 +276,11 @@ fn found_on(record: &CaptureRecord, document: Option<&[u8]>) -> io::Result<Found
         .redirect_url
         .as_deref()
         .and_then(|target| Url::parse(target).ok());
-    let refresh = record
-        .response_headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(b"refresh"))
-        .map(|(_, value)| String::from_utf8_lossy(value).into_owned());
+    let refresh = first_header(record, b"refresh").map(String::from_utf8_lossy);
     let refreshed = refresh
         .as_deref()
-        .and_then(refresh_target)
-        .and_then(|target| resolve(&page, target));
+        .and_then(refresh_address)
+        .and_then(|address| resolve(&page, address));
     found.jumps.extend(redirect.into_iter().chain(refreshed));
     Ok(found)
 }

@@ -57,6 +57,71 @@ async def formats(request, conn):
     return Response(body=fixture(entry[0]), content_type=entry[1])
 
 
+FEED_PAGES = ("sitemap/1", "sitemap/2", "plain-sitemap/1", "atom/1", "rss2/1", "rss1/1")
+XML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n'
+SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
+
+
+def sitemap_index(origin: str) -> str:
+    return (f'{XML_HEAD}<sitemapindex xmlns="{SITEMAP_NAMESPACE}">\n'
+            f"<sitemap><loc>{origin}/sitemap.xml</loc></sitemap>\n"
+            f"<sitemap><loc>{origin}/plain-sitemap.xml</loc></sitemap>\n</sitemapindex>\n")
+
+
+def sitemap(origin: str) -> str:
+    return (f'{XML_HEAD}<urlset xmlns="{SITEMAP_NAMESPACE}">\n'
+            f"<url><loc>{origin}/from/sitemap/1</loc><lastmod>2026-12-01</lastmod></url>\n"
+            f"<url><loc>\n  {origin}/from/sitemap/2\n</loc></url>\n</urlset>\n")
+
+
+def plain_sitemap(origin: str) -> str:
+    return f"{XML_HEAD}<urlset>\n<url><loc><![CDATA[{origin}/from/plain-sitemap/1]]></loc></url>\n</urlset>\n"
+
+
+def atom(origin: str) -> str:
+    return (f'{XML_HEAD}<feed xmlns="http://www.w3.org/2005/Atom">\n<title>Feeds</title>\n'
+            '<link rel="self" href="/atom.xml"/>\n<link rel="alternate" href="/"/>\n'
+            '<entry><title>One</title><link href="from/atom/1"/></entry>\n</feed>\n')
+
+
+def rss2(origin: str) -> str:
+    return (f'{XML_HEAD}<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>\n'
+            f"<title>Feeds</title><link>{origin}/</link>\n"
+            f'<atom:link rel="self" href="{origin}/rss2.xml"/>\n'
+            f"<item><title>One</title><link>{origin}/from/rss2/1</link></item>\n</channel></rss>\n")
+
+
+def rss1(origin: str) -> str:
+    return (f'{XML_HEAD}<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+            'xmlns="http://purl.org/rss/1.0/">\n'
+            f"<channel><title>Feeds</title><link>{origin}/</link></channel>\n"
+            f"<item><title>One</title><link>{origin}/from/rss1/1</link></item>\n</rdf:RDF>\n")
+
+
+FEEDS = {
+    "/sitemap-index.xml": (sitemap_index, "application/xml"),
+    "/sitemap.xml": (sitemap, "application/xml"),
+    "/plain-sitemap.xml": (plain_sitemap, "text/xml; charset=utf-8"),
+    "/atom.xml": (atom, "application/atom+xml"),
+    "/rss2.xml": (rss2, "application/rss+xml"),
+    "/rss1.rdf": (rss1, "application/rdf+xml"),
+}
+FEEDS_LINKED_FROM_THE_FRONT_PAGE = ("/sitemap-index.xml", "/atom.xml", "/rss2.xml", "/rss1.rdf")
+
+
+async def feeds(request, conn):
+    origin = f"http://{request.host_with_client_port(request.host)}"
+    if request.target == "/":
+        return Response(body=page("Sitemaps and feeds", [(path, path) for path in FEEDS_LINKED_FROM_THE_FRONT_PAGE],
+                                  "Every other page here is linked only from a sitemap or a feed."), content_type=HTML)
+    if request.target in FEEDS:
+        write, content_type = FEEDS[request.target]
+        return Response(body=write(origin).encode(), content_type=content_type)
+    if request.target.startswith("/from/") and request.target[6:] in FEED_PAGES:
+        return Response(body=page(f"Found through {request.target[6:]}", [("/", "Back")]), content_type=HTML)
+    return not_found(request)
+
+
 ERROR_CODES = (403, 404, 410, 429, 500, 503)
 
 

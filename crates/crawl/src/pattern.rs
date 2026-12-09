@@ -2,7 +2,7 @@ use std::fmt;
 
 use url::Url;
 
-use crate::normal::{consistent_percent, normal_form};
+use owc_parse::normal::{consistent_percent, normal_form};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {

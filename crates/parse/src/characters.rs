@@ -10,6 +10,7 @@ const HTTP_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 pub struct Characters {
     pub text: String,
     pub replaced: bool,
+    pub character_set: &'static Encoding,
 }
 
 pub fn characters(document: &[u8], format: Format, content_type: Option<&str>) -> Characters {
@@ -24,6 +25,7 @@ pub fn characters(document: &[u8], format: Format, content_type: Option<&str>) -
     Characters {
         text: text.into_owned(),
         replaced,
+        character_set: encoding,
     }
 }
 

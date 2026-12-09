@@ -15,17 +15,19 @@ summary: "One row per link in a document that points to an http or https address
 **In HTML**, a link is what [decision 36](036-how-a-crawl-runs.md) says a browser navigates to and that sits in the page: `<a href>`, `<area href>`, `<iframe src>`, `<frame src>` and `<meta http-equiv="refresh">`. Nothing inside a `<template>` is a link. A redirect and a `Refresh` header are not in the document, so they are not rows: a redirect is in `captures`.
 
 - An `<a href>` counts whether it is an HTML element or an SVG one, since a browser follows both. `xlink:href` is not read.
-- A `<meta>` refresh is read by the HTML Standard's steps for its `content`. One with a number and no address is not a link.
-- **The base.** Links are read against the page's address, or against the first HTML `<base>` that has an `href`. That first one decides even when its address cannot be used, as when it is not `http` or `https`: the page's own address is then used, and a later `<base>` is not looked at.
+- A `<meta>` refresh is read by the HTML Standard's steps for its `content`. One with a number and no address is not a link. One whose address is written and empty, as in `0; url=`, is a link to the page itself.
+- **The base.** Links are read against the page's address, or against the first HTML `<base>` that has an `href`. That first one decides even when its address cannot be used, as when it is not `http` or `https` or has a user name or password in it: the page's own address is then used, and a later `<base>` is not looked at.
 
 **In XML**, a link is one of:
 
-- an element in the XHTML namespace that would be a link in HTML, read against the same base;
+- an element that would be a link in HTML, read against the same base: one of those elements in the XHTML namespace, or an `<a href>` in the SVG namespace. Nothing inside an XHTML `<template>` is a link, as in HTML;
 - a `<loc>` in a sitemap, at `urlset/url/loc`, or in a sitemap index, at `sitemapindex/sitemap/loc`, with all three elements in the sitemap namespace or all three in none, since many sitemaps leave it out;
 - a `<link>` in the Atom namespace that has an `href`, wherever it sits, so also inside an RSS feed;
 - a `<link>` directly under a `channel` or an `item` in an RSS feed: with no namespace under an `rss` root, or in the RSS 1.0 namespace under an `rdf:RDF` root.
 
 A link written as text, as in `<loc>` and RSS `<link>`, is the element's own text joined with nothing between its pieces. An address is not prose, so the one-space rule of [decision 47](047-what-dom-holds.md) does not apply.
+
+**The character set of a query.** A character outside ASCII in the part of a link after `?` is written in the bytes of the document's character set ([decision 44](044-how-a-document-becomes-characters.md)), as a browser writes it, so a crawl asks for the address a browser would. On a page in `windows-1252`, `?q=ä` becomes `?q=%E4`. A character that set does not have is written as a browser writes it too: `&#`, its number and `;`, each with `%` in front. The rest of an address is always in UTF-8. This holds for every kind of link.
 
 **`raw_href`** is the link before it is resolved. For a link in an attribute, it is the attribute's value as the tree has it: character references are already read, so `&amp;` is `&`, and whitespace is untouched. For a `<meta>` refresh, it is the address part of its `content`. For a link written as text, it is that text.
 
