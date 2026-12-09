@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
-use owc::format::{
-    answer_table, check_legacy_layout, crawl_summary, list_networks, log_line, network_dir,
-    parse_crawl_request, resolve_data_dir, resolve_network, selected_network, set_selected_network,
-    start_command_hint,
+use owc::format::{answer_table, crawl_summary, log_line, parse_crawl_request, start_command_hint};
+use owc_control::{
+    Client, ClientError, CrawlArgs, PeerReach, StatusInfo, check_legacy_layout, list_networks,
+    network_dir, prepare_run_dir, resolve_data_dir, resolve_network, selected_network,
+    set_selected_network,
 };
-use owc_control::{Client, ClientError, CrawlArgs, PeerReach, StatusInfo, prepare_run_dir};
 use owc_fetcher::Fetcher;
 use owc_net::Multiaddr;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};

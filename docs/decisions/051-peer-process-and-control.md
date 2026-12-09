@@ -11,7 +11,7 @@ summary: "One owc binary plays two roles: owc peer run keeps one peer running pe
 `owc` is one headless program with two roles:
 
 - **`owc peer run`** keeps one peer running for the selected network. It holds the lock on `<data>/networks/<name>/`, opens the store, keeps the shared fetcher and its per-site rate limits, and listens on that peer's [control socket](../glossary.md#control-socket).
-- **Short-lived commands** connect to the selected network's control socket, send one command, and print what comes back. A future graphical interface uses the same control protocol.
+- **Short-lived commands** connect to the selected network's control socket, send one command, and print what comes back. The [desktop app](054-the-desktop-app-is-a-control-client.md) uses the same control protocol.
 
 **Networks on one machine.** A peer still belongs to one network (decision 3), and each network you join has its own member key (decision 37). One machine can run separate peers for different networks at the same time: each lives in its own folder under `<data>/networks/<name>/` and runs as its own OS process, so a storage failure or stop in one network never disturbs another. Every command acts on the network chosen with `owc network use <name>` (which requires an existing network folder, falling back to `owc-main` when none is selected, decision 20), and `-n` / `--network <name>` overrides it for one command.
 

@@ -2,7 +2,9 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-test
 
-.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints query-answers $(WORLD_COMMANDS)
+.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+
+DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 
 export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS TEST KEEP BUILD
 
@@ -31,3 +33,18 @@ query-answers:
 
 $(WORLD_COMMANDS):
 	$(PYTHON) -m testworld $(@:world-%=%)
+
+desktop/node_modules: desktop/package-lock.json
+	cd desktop && npm ci
+	touch $@
+
+desktop-dev: desktop/node_modules
+	cd desktop && npm run tauri dev
+
+desktop-build: desktop/node_modules
+	cd desktop && npm run tauri build
+
+desktop-lint: desktop/node_modules
+	cd desktop && npm run build
+	cargo fmt $(DESKTOP_CARGO) --check
+	cargo clippy $(DESKTOP_CARGO) --all-targets -- -D warnings

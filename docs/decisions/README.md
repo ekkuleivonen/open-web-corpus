@@ -31,6 +31,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [17. Admins and owners](017-admins-and-owners.md)
 - [20. The main network is the default](020-main-network.md)
 - [52. An admin approves every member](052-an-admin-approves-every-member.md)
+- [55. An access request carries an optional note](055-an-access-request-carries-a-note.md)
 
 **[networking](../architecture/networking.md)**: how peers connect, and what others can see
 
@@ -84,7 +85,9 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [51. The peer runs on its own, and commands talk to it](051-peer-process-and-control.md)
 
-The topic `gui` has no decisions of its own yet.
+**[gui](../architecture/gui.md)**: the desktop app
+
+- [54. The desktop app is a control client](054-the-desktop-app-is-a-control-client.md)
 
 ## Changing the list
 
