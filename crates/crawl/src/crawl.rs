@@ -10,15 +10,9 @@ use url::Url;
 
 use crate::file::{CrawlFile, State};
 use crate::pattern::Pattern;
-use owc_parse::{Limits, LinkKind, characters, dom, links, normal_form, refresh_address, resolve};
+use owc_parse::{LIMITS, LinkKind, characters, dom, links, normal_form, refresh_address, resolve};
 
 pub const CEILING: u64 = 1_000_000;
-
-const LINK_LIMITS: Limits = Limits {
-    rows: usize::MAX,
-    text_bytes: usize::MAX,
-    depth: usize::MAX,
-};
 
 #[derive(Clone, Debug)]
 pub struct CrawlRequest {
@@ -250,10 +244,10 @@ fn in_document(record: &CaptureRecord, document: &[u8], page: &Url) -> Found {
     let content_type = first_header(record, b"content-type").map(String::from_utf8_lossy);
     let characters = characters(document, format, content_type.as_deref());
     let tree = match format {
-        Format::Html => dom::html(&characters, &LINK_LIMITS),
-        _ => dom::xml(&characters, &LINK_LIMITS),
+        Format::Html => dom::html(&characters, &LIMITS),
+        _ => dom::xml(&characters, &LIMITS),
     };
-    let rows = tree.and_then(|tree| links(&tree, page, &LINK_LIMITS));
+    let rows = tree.and_then(|tree| links(&tree, page, &LIMITS));
     for row in rows.into_iter().flatten() {
         match row.kind {
             LinkKind::Refresh => found.jumps.push(row.resolved),
@@ -449,5 +443,31 @@ mod tests {
                 "https://example.com/d"
             ]
         );
+    }
+
+    #[test]
+    fn a_page_over_a_limit_gives_no_links_but_its_redirect_and_refresh_are_followed() {
+        let found = |levels: usize| {
+            let mut record = CaptureRecord::new("https://example.com/", 1, "c");
+            record.format = Some(Format::Html.as_str().to_owned());
+            record.redirect_url = Some("https://example.com/moved".to_owned());
+            record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
+            let page = format!("{}<a href='/linked'>x</a>", "<div>".repeat(levels));
+            let found = found_on(&record, Some(page.as_bytes())).unwrap();
+            let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
+            (strings(found.links), strings(found.jumps))
+        };
+        let jumps = [
+            "https://example.com/moved".to_owned(),
+            "https://example.com/refreshed".to_owned(),
+        ];
+        assert_eq!(
+            found(10),
+            (
+                vec!["https://example.com/linked".to_owned()],
+                jumps.to_vec()
+            )
+        );
+        assert_eq!(found(LIMITS.depth + 10), (Vec::new(), jumps.to_vec()));
     }
 }

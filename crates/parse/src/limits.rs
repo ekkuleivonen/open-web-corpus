@@ -4,3 +4,9 @@ pub struct Limits {
     pub text_bytes: usize,
     pub depth: usize,
 }
+
+pub const LIMITS: Limits = Limits {
+    rows: 1_000_000,
+    text_bytes: 64 << 20,
+    depth: 256,
+};

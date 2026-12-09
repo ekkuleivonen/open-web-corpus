@@ -20,6 +20,7 @@ The program is in Rust, one Cargo workspace:
 - `crates/`: one crate per part. `owc` is the program itself. `fetcher`, `crawl` and `store` are the parts of stage S1, all built. `parse` holds the parsers of stage S2, which are being built. `owc crawl` runs a crawl on this peer. `crates/test_server.rs` starts the test server for the Rust tests of every crate, and `crates/saved_responses.rs` reads the saved responses of `testdata/` for them.
 - `make test` runs the Rust tests and the test server's tests. `make lint` checks formatting and runs clippy. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host; CI runs them nightly when `main` has changed.
 - `make world-test` runs the tests of the program as shipped, in the test world. They need Docker, and `make test` does not.
+- `crates/parse/fingerprints.txt` keeps a fingerprint of the rows of every saved response, with the parser version, the limits, the toolchain and every library the parsers pull in. A test fails when any of it changes: raise `PARSER_VERSION` in `crates/parse/src/lib.rs`, then `make fingerprints` writes the file again. `make fingerprint-test` runs that test alone, and CI runs it on macOS and Windows as well as Linux.
 
 The test tooling is next to it:
 

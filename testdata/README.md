@@ -12,6 +12,10 @@ tar -xzf testdata/batch-001.tar.gz -C /tmp
 
 This makes `/tmp/batch-001/`.
 
+## The parsers' fingerprints
+
+`crates/parse/fingerprints.txt` keeps a fingerprint of the rows the parsers make from every text response in the batches. A new batch, or a response taken out, changes that file without changing any rows, so after either, run `make fingerprints` to write it again. The parser version is raised only when the rows of a response already there change.
+
 ## Layout of a batch
 
 ```
