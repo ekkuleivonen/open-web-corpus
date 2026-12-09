@@ -100,7 +100,7 @@ One row per fetch.
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
 | `is_complete` | boolean | True when the page came back whole and was read fully |
-| `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `too_large`, `not_text` or `refused` |
+| `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `document_too_large`, `not_text` or `refused` |
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |
@@ -117,10 +117,11 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
 | `text` | text | The whole document, turned into characters |
+| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. |
 
 The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
-`documents` is always there. What a parser makes of a document is extra, in the four tables below. A capture has no rows there when no parser reads its format, when its parser refused it (XML that is not well formed, CSV with broken quoting), or when it is over the limit for that table.
+`documents` is always there. What a parser makes of a document is extra, in the four tables below. A capture has no rows there when no parser reads its format, or when `parse_error` says why: the document cannot be read (XML that is not well formed, CSV with broken quoting), or its parse was stopped at the time or the memory limit ([decision 45](decisions/045-the-whole-text-is-always-there.md)).
 
 ```sql
 -- which media types no parser reads, and how often
@@ -132,11 +133,11 @@ ORDER BY n DESC;
 ```
 
 ```sql
--- XML that the parser refused, or that was over a limit
-SELECT c.url
-FROM captures c
-WHERE c.format = 'xml'
-  AND NOT EXISTS (SELECT 1 FROM dom d WHERE d.capture_id = c.capture_id);
+-- documents that have no rows, and why
+SELECT c.url, c.format, d.parse_error
+FROM documents d
+JOIN captures c USING (capture_id)
+WHERE d.parse_error IS NOT NULL;
 ```
 
 ### `links`

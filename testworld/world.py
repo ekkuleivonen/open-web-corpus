@@ -24,12 +24,14 @@ CARGO_VOLUME = "owc-world-cargo"
 CANARY_PORT = 8082
 CONTROL = "http://127.0.0.1:8081"
 ROUTER = "router-1"
+CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
+ROUTER_MODES = ("closed", "upnp", "cgnat", "upnp_blocked")
 
 
 class Missing(Exception):
@@ -127,20 +129,30 @@ def home(number):
     return f"192.168.{number + 1}"
 
 
+def cgnat(number):
+    return f"100.64.{number}"
+
+
 def free_number():
     networks = run("docker", "network", "ls", "--quiet").split()
     listed = run("docker", "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *networks)
     taken = [ipaddress.ip_network(text) for text in listed.split()]
     for number in range(100):
-        wanted = [ipaddress.ip_network(f"{prefix}.0/24") for prefix in (internet(number), home(number))]
+        wanted = [ipaddress.ip_network(f"{prefix}.0/24") for prefix in (internet(number), home(number), cgnat(number))]
         if not any(one.version == 4 and one.overlaps(other) for one in taken for other in wanted):
             return number
     raise Missing("Docker has no address range left for another world. Take one down: make world-down WORLD=<name>")
 
 
 class World:
-    def __init__(self, peers=1):
-        self.peers = [f"laptop-{number}" for number in range(1, peers + 1)]
+    def __init__(self, peers=1, open_peers=0, router="closed", auto_start=True):
+        if router not in ROUTER_MODES:
+            raise Missing(f"Unknown router mode {router!r}. Expected one of: {', '.join(ROUTER_MODES)}")
+        self.home_peers = [f"laptop-{number}" for number in range(1, peers + 1)]
+        self.open_peers = [f"open-{number}" for number in range(1, open_peers + 1)]
+        self.peers = [*self.home_peers, *self.open_peers]
+        self.router = router
+        self.auto_start = auto_start
         self.name = None
         self.number = None
 
@@ -150,7 +162,11 @@ class World:
         world.name = checked(name)
         if (world.folder / "world.json").exists():
             saved = json.loads((world.folder / "world.json").read_text())
-            world.number, world.peers = saved["number"], saved["peers"]
+            world.number = saved["number"]
+            world.router = saved["router"]
+            world.home_peers = saved["home_peers"]
+            world.open_peers = saved["open_peers"]
+            world.peers = [*world.home_peers, *world.open_peers]
         return world
 
     def must_be_up(self):
@@ -176,21 +192,45 @@ class World:
 
     @property
     def router_outside(self):
+        if self.router == "cgnat":
+            return f"{cgnat(self.number)}.20"
         return f"{internet(self.number)}.20"
+
+    @property
+    def carrier_outside(self):
+        return f"{internet(self.number)}.20"
+
+    @property
+    def carrier_inside(self):
+        return f"{cgnat(self.number)}.1"
 
     @property
     def router_address(self):
         return f"{home(self.number)}.1"
 
     def peer_address(self, peer):
-        return f"{home(self.number)}.{11 + self.peers.index(peer)}"
+        if peer in self.open_peers:
+            return f"{internet(self.number)}.{11 + self.open_peers.index(peer)}"
+        return f"{home(self.number)}.{11 + self.home_peers.index(peer)}"
 
     def container(self, service):
         return f"{self.project}-{service}"
 
+    def router_services(self):
+        return [ROUTER, CARRIER] if self.router == "cgnat" else [ROUTER]
+
     def compose(self, target):
         closed = lambda prefix: {"driver": "macvlan", "internal": True,
                                  "ipam": {"config": [{"subnet": f"{prefix}.0/24", "gateway": f"{prefix}.254"}]}}
+        networks = {"internet": closed(internet(self.number)), "home": closed(home(self.number))}
+        if self.router == "cgnat":
+            networks["cgnat"] = closed(cgnat(self.number))
+            router_cmd = ["/opt/router.sh", cgnat(self.number) + ".", self.router_address, "80", "cgnat", self.carrier_inside]
+            router_nets = {"cgnat": {"ipv4_address": self.router_outside}, "home": {"ipv4_address": self.router_address}}
+        else:
+            router_cmd = ["/opt/router.sh", internet(self.number) + ".", self.router_address, "80", self.router]
+            router_nets = {"internet": {"ipv4_address": self.router_outside}, "home": {"ipv4_address": self.router_address}}
+
         services = {
             "server": {
                 "working_dir": "/repo",
@@ -203,22 +243,36 @@ class World:
             ROUTER: {
                 "cap_add": ["NET_ADMIN"],
                 "sysctls": {"net.ipv4.ip_forward": "1"},
-                "command": ["/opt/router.sh", internet(self.number) + ".", self.router_address, "80"],
+                "command": router_cmd,
                 "healthcheck": READY,
-                "networks": {"internet": {"ipv4_address": self.router_outside}, "home": {"ipv4_address": self.router_address}},
+                "networks": router_nets,
             },
         }
-        for peer in self.peers:
+        if self.router == "cgnat":
+            services[CARRIER] = {
+                "cap_add": ["NET_ADMIN"],
+                "sysctls": {"net.ipv4.ip_forward": "1"},
+                "command": ["/opt/router.sh", internet(self.number) + ".", self.carrier_inside, "80", "closed"],
+                "healthcheck": READY,
+                "networks": {"internet": {"ipv4_address": self.carrier_outside}, "cgnat": {"ipv4_address": self.carrier_inside}},
+            }
+        for peer in self.home_peers:
             services[peer] = {
                 "volumes": [f"{target}:/target:ro"],
                 "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
                 "healthcheck": READY,
                 "networks": {"home": {"ipv4_address": self.peer_address(peer)}},
             }
+        for peer in self.open_peers:
+            services[peer] = {
+                "volumes": [f"{target}:/target:ro"],
+                "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
+                "healthcheck": READY,
+                "networks": {"internet": {"ipv4_address": self.peer_address(peer)}},
+            }
         for service, settings in services.items():
             settings.update(image=IMAGE, container_name=self.container(service))
-        described = {"name": self.project, "services": services,
-                     "networks": {"internet": closed(internet(self.number)), "home": closed(home(self.number))}}
+        described = {"name": self.project, "services": services, "networks": networks}
         if target == TARGET_VOLUME:
             described["volumes"] = {TARGET_VOLUME: {"external": True}}
         return described
@@ -233,22 +287,36 @@ class World:
         try:
             run("docker", "compose", "--file", self.folder / "compose.yaml", "up", "--detach", "--wait")
             names = [entry["host"] for entry in self.hosts()["hosts"]]
-            lines = "".join(f"{self.server_address} {name}\n" for name in names) + f"{self.router_address} {ROUTER_NAME}\n"
-            for peer in self.peers:
+            home_hosts = "".join(f"{self.server_address} {name}\n" for name in names) + f"{self.router_address} {ROUTER_NAME}\n"
+            internet_hosts = "".join(f"{self.server_address} {name}\n" for name in names)
+            for peer in self.home_peers:
                 run("docker", "run", "--rm", "--network", f"container:{self.container(peer)}", "--cap-add", "NET_ADMIN",
                     IMAGE, "ip", "route", "replace", "default", "via", self.router_address)
-                run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=lines)
-                self.start_peer(peer)
+                run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=home_hosts)
+            for peer in self.open_peers:
+                run("docker", "exec", "--interactive", self.container(peer), "sh", "-c", "cat >> /etc/hosts", input=internet_hosts)
+            if self.auto_start:
+                for peer in self.peers:
+                    self.start_peer(peer)
         except BaseException:
             self.save_logs()
             self.down(keep_folder=True)
             say(f"The world did not start. What its containers printed is in {self.folder.relative_to(ROOT)}/")
             raise
-        (self.folder / "world.json").write_text(json.dumps({"number": self.number, "peers": self.peers}))
+        (self.folder / "world.json").write_text(json.dumps({
+            "number": self.number,
+            "peers": self.peers,
+            "home_peers": self.home_peers,
+            "open_peers": self.open_peers,
+            "router": self.router,
+        }))
 
-    def start_peer(self, peer):
+    def start_peer(self, peer, *extra_args):
+        if peer not in self.peers:
+            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
         container = self.container(peer)
-        run("docker", "exec", "--detach", container, "sh", "-c", f"owc peer run > {PEER_LOG} 2>&1")
+        cmd = shlex.join(["owc", "peer", "run", *extra_args])
+        run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} > {PEER_LOG} 2>&1")
         deadline = time.monotonic() + PEER_READY_SECONDS
         last_output = ""
         probe = ["docker", "exec", container, "owc", "status"]
@@ -276,7 +344,7 @@ class World:
             details += f"\nlast status probe:\n{last_output}"
         if peer_log:
             details += f"\npeer log:\n{peer_log}"
-        raise CommandFailed(["owc", "peer", "run"], details)
+        raise CommandFailed(["owc", "peer", "run", *extra_args], details)
 
     def down(self, keep_folder=False):
         run("docker", "compose", "--project-name", self.project, "down", "--timeout", "1")
@@ -325,9 +393,26 @@ class World:
     def fetch_without_owc(self, peer, address):
         return run("docker", "exec", self.container(peer), *FETCH, address)
 
+    def send_udp_without_owc(self, peer, address, port):
+        script = (
+            "import socket, sys; "
+            "family = socket.AF_INET6 if ':' in sys.argv[1] else socket.AF_INET; "
+            "s = socket.socket(family, socket.SOCK_DGRAM); "
+            "s.sendto(b'canary-ping', (sys.argv[1], int(sys.argv[2]))); "
+            "s.close()"
+        )
+        return run("docker", "exec", self.container(peer), "python3", "-c", script, address, str(port))
+
+    def router_mappings(self):
+        if self.router == "cgnat":
+            output = run("docker", "exec", self.container(ROUTER), "cat", "/tmp/cgnat_mappings.log")
+            return [line.strip() for line in output.splitlines() if line.strip()]
+        output = run("docker", "exec", self.container(ROUTER), "nft", "list", "chain", "inet", "filter", "prerouting_miniupnpd")
+        return [line.strip() for line in output.splitlines() if "dnat" in line]
+
     def canary_visits(self):
         visits = {}
-        for service in [ROUTER, *self.peers]:
+        for service in [*self.router_services(), *self.peers]:
             printed = run("docker", "logs", self.container(service))
             visits[service] = [line for line in printed.splitlines() if line.startswith("VISIT ")]
         return visits
@@ -343,17 +428,20 @@ class World:
                      "--format", "{{.Names}}\t{{.Status}}")
         states = dict(line.split("\t") for line in listed.splitlines())
         rows = [("test server", "server", self.server_address),
-                ("home router", ROUTER, f"{self.router_outside} and {self.router_address}")]
-        rows += [("peer", peer, f"{self.peer_address(peer)}, behind {ROUTER}") for peer in self.peers]
+                ("home router", ROUTER, f"{self.router_outside} and {self.router_address} ({self.router})")]
+        if self.router == "cgnat":
+            rows.append(("carrier nat", CARRIER, f"{self.carrier_outside} and {self.carrier_inside}"))
+        rows += [("peer", peer, f"{self.peer_address(peer)}, behind {ROUTER}") for peer in self.home_peers]
+        rows += [("open peer", peer, f"{self.peer_address(peer)}, direct") for peer in self.open_peers]
         table = [f"world {self.name}"]
         for kind, service, addresses in rows:
-            table.append(f"  {kind:<12} {service:<10} {addresses:<32} {states.get(self.container(service), 'not there')}")
+            table.append(f"  {kind:<12} {service:<10} {addresses:<36} {states.get(self.container(service), 'not there')}")
         return "\n".join(table)
 
     def save_logs(self):
         with contextlib.suppress(CommandFailed):
             (self.folder / "requests.jsonl").write_text(self.control("/log"))
-        for service in ["server", ROUTER, *self.peers]:
+        for service in ["server", *self.router_services(), *self.peers]:
             with contextlib.suppress(CommandFailed):
                 (self.folder / f"{service}.container.log").write_text(run("docker", "logs", self.container(service)))
         for peer in self.peers:

@@ -84,6 +84,32 @@ impl fmt::Display for ControlError {
 
 impl std::error::Error for ControlError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerReach {
+    Unknown,
+    Open,
+    Closed,
+}
+
+impl PeerReach {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PeerReach::Unknown => "unknown",
+            PeerReach::Open => "open",
+            PeerReach::Closed => "closed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<PeerReach> {
+        match raw {
+            "unknown" => Some(PeerReach::Unknown),
+            "open" => Some(PeerReach::Open),
+            "closed" => Some(PeerReach::Closed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct StatusInfo {
@@ -95,6 +121,24 @@ pub struct StatusInfo {
     pub active_crawls: u32,
     #[n(3)]
     pub pid: Option<u32>,
+    #[n(4)]
+    pub reach: Option<String>,
+    #[n(5)]
+    pub listen_addresses: Option<Vec<String>>,
+    #[n(6)]
+    pub external_addresses: Option<Vec<String>>,
+    #[n(7)]
+    pub mapped_port: Option<u16>,
+    #[n(8)]
+    pub connected_peers: Option<u32>,
+    #[n(9)]
+    pub port_map_status: Option<String>,
+}
+
+impl StatusInfo {
+    pub fn peer_reach(&self) -> Option<PeerReach> {
+        self.reach.as_deref().and_then(PeerReach::parse)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

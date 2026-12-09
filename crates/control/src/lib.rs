@@ -9,7 +9,7 @@ pub mod transport;
 pub use frame::{FrameError, MAX_FRAME_BYTES, read_frame, write_frame};
 pub use protocol::{
     COMMAND_CRAWL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent, ControlError, CrawlArgs,
-    CrawlReport, ErrorCode, PROTOCOL_VERSION, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
+    CrawlReport, ErrorCode, PROTOCOL_VERSION, PeerReach, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
     RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, StatusInfo,
 };
 
