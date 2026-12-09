@@ -26,7 +26,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest complete capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
-- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads, or that its parser refused, has only its `documents` row.
+- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads, or whose parse gave no rows, has only its `documents` row, and `parse_error` there says why.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
 - **Every table shows what is sealed.** A capture appears in these tables once its segment is sealed, and in a network once that segment is placed ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one that can be queried yet.
 
