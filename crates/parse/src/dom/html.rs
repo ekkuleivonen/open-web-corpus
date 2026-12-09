@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
@@ -20,6 +21,7 @@ pub fn html(characters: &Characters, limits: &Limits) -> Option<Dom> {
             integration_point: false,
             depth: 0,
         }]),
+        added_names: RefCell::new(HashMap::new()),
         held_bytes: Cell::new(0),
         limits: *limits,
         over: Cell::new(false),
@@ -54,6 +56,7 @@ struct Extra {
 struct Sink {
     tree: RefCell<Tree>,
     extras: RefCell<Vec<Extra>>,
+    added_names: RefCell<HashMap<usize, HashSet<String>>>,
     held_bytes: Cell<usize>,
     limits: Limits,
     over: Cell<bool>,
@@ -284,9 +287,13 @@ impl TreeSink for Sink {
         else {
             return;
         };
+        let mut added_names = self.added_names.borrow_mut();
+        let present = added_names
+            .entry(*target)
+            .or_insert_with(|| existing.iter().map(|(name, _)| name.clone()).collect());
         for attribute in attributes {
             let name = written(&attribute.name);
-            if !existing.iter().any(|(present, _)| *present == name) {
+            if present.insert(name.clone()) {
                 self.hold(name.len() + attribute.value.len());
                 existing.push((name, attribute.value.to_string()));
             }

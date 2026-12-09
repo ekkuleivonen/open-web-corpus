@@ -333,23 +333,102 @@ fn a_cdata_section_is_its_own_node() {
 fn xml_that_is_not_well_formed_is_refused() {
     assert!(!refused("<a><b/></a>"));
     assert!(refused("<a><b></a>"));
+    assert!(refused("<a><b></b>"));
+    assert!(refused("<a><b></a></b>"));
+    assert!(refused("<a:b xmlns:a='u' xmlns:c='u'></c:b>"));
     assert!(refused("<a/><b/>"));
     assert!(refused("<a x='1' x='2'/>"));
-    assert!(refused("<a>&nbsp;</a>"));
     assert!(refused("<a>\u{1}</a>"));
     assert!(refused("<a>x</a>y"));
     assert!(refused(" <?xml version='1.0'?><a/>"));
+    assert!(refused("<?XML version='1.0'?><a/>"));
+    assert!(refused("<a><?p:i?></a>"));
+    assert!(refused(""));
+}
+
+#[test]
+fn references_are_read_and_only_the_five_named_ones_exist() {
+    let dom = xml_dom("<a b='&#9;&lt;\t&#10;'>&amp;&#x1F600;&#65;&gt;</a>");
+    assert_eq!(dom.text, "&\u{1F600}A>");
+    assert_eq!(
+        dom.nodes[1].attributes,
+        Some(vec![("b".to_owned(), "\t< \n".to_owned())])
+    );
+    for broken in [
+        "<a>&nbsp;</a>",
+        "<a>a&b</a>",
+        "<a>&amp</a>",
+        "<a>&#0;</a>",
+        "<a>&#xD800;</a>",
+        "<a>&#xFFFE;</a>",
+        "<a>&#+65;</a>",
+        "<a>&#x;</a>",
+        "<a b='&nbsp;'/>",
+    ] {
+        assert!(refused(broken), "{broken}");
+    }
 }
 
 #[test]
 fn xml_that_breaks_the_rules_of_namespaces_is_refused() {
-    assert!(!refused("<p:a xmlns:p='u'/>"));
-    assert!(refused("<p:a/>"));
-    assert!(refused("<a p:x='1'/>"));
-    assert!(refused("<a xmlns:p=''/>"));
-    assert!(refused("<a xmlns:p='u' xmlns:q='u' p:x='1' q:x='2'/>"));
-    assert!(refused("<a xmlns:xml='urn:other'/>"));
-    assert!(refused("<a:b:c xmlns:a='u'/>"));
+    for broken in [
+        "<p:a/>",
+        "<a p:x='1'/>",
+        "<a xmlns:p=''/>",
+        "<a xmlns:p='u' xmlns:q='u' p:x='1' q:x='2'/>",
+        "<a xmlns:p='u' xmlns:p='v'/>",
+        "<a xmlns='u' xmlns='v'/>",
+        "<a xmlns:xml='urn:other'/>",
+        "<a xmlns:p='http://www.w3.org/XML/1998/namespace'/>",
+        "<a xmlns='http://www.w3.org/XML/1998/namespace'/>",
+        "<p:a xmlns:p='http://www.w3.org/2000/xmlns/'/>",
+        "<a xmlns='http://www.w3.org/2000/xmlns/'/>",
+        "<a xmlns:xmlns='urn:x'/>",
+        "<xmlns:a/>",
+        "<a:b:c xmlns:a='u'/>",
+        "<:a/>",
+        "<a :b='1'/>",
+        "<a><b xmlns:p='u'/><p:c/></a>",
+    ] {
+        assert!(refused(broken), "{broken}");
+    }
+}
+
+#[test]
+fn legal_uses_of_namespaces_are_accepted() {
+    let namespaces = |document: &str| -> Vec<(String, Option<String>)> {
+        xml_dom(document)
+            .nodes
+            .iter()
+            .filter(|node| node.name.is_some())
+            .map(|node| (node.name.clone().unwrap(), node.namespace.clone()))
+            .collect()
+    };
+    let named = |pairs: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+        pairs
+            .iter()
+            .map(|(name, namespace)| (name.to_string(), namespace.map(str::to_owned)))
+            .collect()
+    };
+    assert_eq!(
+        namespaces("<xml:a xmlns:xml='http://www.w3.org/XML/1998/namespace'/>"),
+        named(&[("a", Some("http://www.w3.org/XML/1998/namespace"))])
+    );
+    assert_eq!(namespaces("<a xmlns='xml'/>"), named(&[("a", Some("xml"))]));
+    assert_eq!(
+        namespaces("<a xmlns='xmlns'/>"),
+        named(&[("a", Some("xmlns"))])
+    );
+    assert_eq!(
+        namespaces("<a xmlns='u'><b xmlns=''/><c/></a>"),
+        named(&[("a", Some("u")), ("b", None), ("c", Some("u"))])
+    );
+    assert_eq!(
+        namespaces("<p:a xmlns:p='u'><p:b xmlns:p='v'/><p:c/></p:a>"),
+        named(&[("a", Some("u")), ("b", Some("v")), ("c", Some("u"))])
+    );
+    assert!(!refused("<a xmlns:p='u' x='1' p:x='2'/>"));
+    assert!(!refused("<a xmlns:p='u' xmlns:q='v' p:x='1' q:x='2'/>"));
 }
 
 #[test]
@@ -477,4 +556,69 @@ fn a_text_deeper_than_the_limit_refuses_the_document() {
     let document = characters("<a><b>x</b></a>");
     assert!(xml(&document, &at_most(3)).is_some());
     assert!(xml(&document, &at_most(2)).is_none());
+}
+
+#[test]
+fn a_node_the_parser_drops_still_counts_toward_the_rows() {
+    let page = characters("<b><frameset>");
+    assert_eq!(html(&page, &NO_LIMITS).unwrap().nodes.len(), 4);
+    let rows = |rows: usize| Limits { rows, ..NO_LIMITS };
+    assert!(html(&page, &rows(5)).is_none());
+    assert!(html(&page, &rows(6)).is_some());
+}
+
+#[test]
+fn attributes_a_repeated_body_adds_are_kept_once_and_the_first_value_wins() {
+    let dom = html_dom("<body a=1><body a=2 b=3><body b=4 c=5>");
+    let body = dom
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("body"))
+        .unwrap();
+    assert_eq!(
+        body.attributes,
+        Some(vec![
+            ("a".to_owned(), "1".to_owned()),
+            ("b".to_owned(), "3".to_owned()),
+            ("c".to_owned(), "5".to_owned()),
+        ])
+    );
+}
+
+fn time_grows_linearly(run: impl Fn(usize)) {
+    let timed = |size: usize| {
+        (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                run(size);
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let small = timed(2_000);
+    let large = timed(16_000);
+    assert!(large < small * 24, "{small:?} then {large:?}");
+}
+
+#[test]
+fn namespaces_declared_once_cost_linear_time_however_many_children_use_them() {
+    time_grows_linearly(|size| {
+        let mut document = String::from("<a");
+        for declaration in 0..size {
+            document.push_str(&format!(" xmlns:p{declaration}='u'"));
+        }
+        document.push('>');
+        document.push_str(&"<b/>".repeat(size));
+        document.push_str("</a>");
+        assert!(xml(&characters(&document), &NO_LIMITS).is_some());
+    });
+}
+
+#[test]
+fn attributes_added_by_repeated_body_tags_cost_linear_time() {
+    time_grows_linearly(|size| {
+        let page: String = (0..size).map(|index| format!("<body a{index}>")).collect();
+        assert!(html(&characters(&page), &NO_LIMITS).is_some());
+    });
 }
