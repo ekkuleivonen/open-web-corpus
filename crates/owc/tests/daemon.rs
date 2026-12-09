@@ -424,6 +424,8 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             version: PROTOCOL_VERSION + 1,
             command: 1,
             crawl: None,
+            line_query: None,
+            message: None,
         },
     )
     .await
@@ -441,6 +443,8 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             version: PROTOCOL_VERSION,
             command: 99,
             crawl: None,
+            line_query: None,
+            message: None,
         },
     )
     .await
