@@ -39,7 +39,7 @@ Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/mi
 
 **What you need.** Rust, which `rustup` installs at the version `rust-toolchain.toml` names; `make`; Python 3, for the test server that the Rust tests start (`PYTHON=…` names another one, for `make` and for those tests alike); and `tar`, which unpacks the saved responses. `make world-test` also needs Docker.
 
-Every saved response must give the same rows on every system and with every build, so a fingerprint of its rows is kept in `crates/parse/fingerprints.txt`, beside the parser version and what the parsers are built with. When a change makes any of it differ, the tests fail until the parser version is raised and `make fingerprints` writes the file again ([decision 46](docs/decisions/046-one-parser-version.md)). CI checks the fingerprints on Linux, macOS and Windows.
+Every saved response must give the same rows on every system and with every build, so a fingerprint of its rows is kept in `crates/parse/fingerprints.txt`, beside the parser version and what the parsers are built with. When a change makes any of it differ, the tests fail until the parser version is raised and `make fingerprints` writes the file again ([decision 46](docs/decisions/046-one-parser-version.md)). CI checks the fingerprints on Linux with every pull request, and on macOS and Windows nightly.
 
 The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. Its tests should pass before and after any change to it.
 
