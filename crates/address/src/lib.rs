@@ -1,4 +1,8 @@
+mod site;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+pub use site::{site, suffix};
 
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {

@@ -19,6 +19,9 @@ const QUESTIONS: &[&str] = &[
     "SELECT NULL AS nothing, '' AS empty",
     "SELECT * FROM pages ORDER BY url",
     "SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, l.node_index",
+    "SELECT * FROM hosts ORDER BY host",
+    "SELECT host, links_to['example.org'] AS to_example_org, map_keys(links_to) AS sites FROM hosts ORDER BY host",
+    "SELECT map_entries(links_to) AS entries, arrow_cast(map_keys(links_to), 'LargeList(Utf8)') AS large FROM hosts WHERE host = 'example.com'",
     "SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures",
 ];
 
@@ -199,10 +202,54 @@ const FETCHES: &[Fetch] = &[
             "<urlset xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'><url><loc> https://example.com/links </loc></url></urlset>",
         ),
     },
+    Fetch {
+        second: 15,
+        requested: None,
+        url: "https://example.com/outward",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some(
+            "<a href=https://example.org/a>a</a><a href=https://example.org/b>b</a><a href=https://other.net/>other</a>",
+        ),
+    },
+    Fetch {
+        second: 16,
+        requested: None,
+        url: "https://example.com/outward",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some(
+            "<a href=https://example.org/c>c</a><a href=https://www.example.org/>www</a><a href=/self>self</a><a href=https://[2606:4700::1]/>ip</a>",
+        ),
+    },
+    Fetch {
+        second: 17,
+        requested: None,
+        url: "https://old.example.org/",
+        status: Some(301),
+        error: None,
+        redirect: Some("https://example.org/"),
+        document: None,
+    },
+    Fetch {
+        second: 18,
+        requested: None,
+        url: "http://93.184.215.14/",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some(
+            "<a href=/again>again</a><a href=http://./>dot</a><a href=https://example.com/>out</a>",
+        ),
+    },
 ];
 
 fn site_of(url: &str) -> &'static str {
-    if url.contains("example.org") {
+    if url.contains("93.184.215.14") {
+        "93.184.215.14"
+    } else if url.contains("example.org") {
         "example.org"
     } else {
         "example.com"
@@ -320,6 +367,7 @@ async fn a_store_with_nothing_sealed_answers_with_no_rows() {
     for question in [
         "SELECT host, url FROM captures",
         "SELECT * FROM captures ORDER BY url",
+        "SELECT * FROM hosts",
     ] {
         let (_, rows) = whole(dir.path(), question).await.unwrap();
         assert!(rows.is_empty(), "{question}");
@@ -350,6 +398,17 @@ async fn only_questions_are_answered() {
         fs::read_to_string(dir.path().join("outside.csv")).unwrap(),
         "secret\n"
     );
+}
+
+#[tokio::test]
+async fn the_functions_hosts_is_made_with_are_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    for question in [
+        "SELECT site_of('shop.example.com')",
+        "SELECT suffix_of('shop.example.com')",
+    ] {
+        assert!(whole(dir.path(), question).await.is_err(), "{question}");
+    }
 }
 
 #[tokio::test]

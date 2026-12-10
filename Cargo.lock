@@ -3447,6 +3447,9 @@ dependencies = [
 [[package]]
 name = "owc-address"
 version = "0.1.0"
+dependencies = [
+ "psl",
+]
 
 [[package]]
 name = "owc-control"
@@ -3482,7 +3485,6 @@ dependencies = [
  "httpdate",
  "owc-address",
  "owc-parse",
- "psl",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -3528,8 +3530,10 @@ version = "0.1.0"
 dependencies = [
  "datafusion",
  "futures",
+ "owc-address",
  "owc-parse",
  "owc-store",
+ "serde_json",
  "tempfile",
  "tokio",
  "url",
