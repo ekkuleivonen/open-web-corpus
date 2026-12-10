@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -56,11 +56,19 @@ enum Cell {
     Text(String),
 }
 
+const JAVASCRIPT_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
 impl From<Value> for Cell {
     fn from(value: Value) -> Cell {
         match value {
             Value::Null => Cell::Null,
+            Value::Integer(number)
+                if !(-JAVASCRIPT_SAFE_INTEGER..=JAVASCRIPT_SAFE_INTEGER).contains(&number) =>
+            {
+                Cell::Text(number.to_string())
+            }
             Value::Integer(number) => Cell::Integer(number),
+            Value::Float(number) if !number.is_finite() => Cell::Text(number.to_string()),
             Value::Float(number) => Cell::Float(number),
             Value::Boolean(truth) => Cell::Boolean(truth),
             Value::Text(text) => Cell::Text(text),
@@ -74,8 +82,13 @@ struct Answer {
     rows: Vec<Vec<Cell>>,
 }
 
+enum Run {
+    Started(AbortHandle),
+    CancelledBeforeStart,
+}
+
 #[derive(Default)]
-struct RunningQueries(Mutex<HashMap<u32, AbortHandle>>);
+struct RunningQueries(Mutex<HashMap<u32, Run>>);
 
 fn selected_peer() -> Result<(String, PathBuf), String> {
     let data = resolve_data_dir(None)?;
@@ -85,9 +98,16 @@ fn selected_peer() -> Result<(String, PathBuf), String> {
     Ok((network, peer_dir))
 }
 
-async fn answer(peer_dir: PathBuf, sql: String) -> Result<Answer, ClientError> {
+async fn answer(sql: String) -> Result<Answer, String> {
+    let (_, peer_dir) = selected_peer()?;
+    collect(&peer_dir, sql)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn collect(peer_dir: &Path, sql: String) -> Result<Answer, ClientError> {
     let mut answer = Answer::default();
-    Client::connect(&peer_dir)
+    Client::connect(peer_dir)
         .await?
         .sql(sql, |frame| {
             answer.columns = frame.columns;
@@ -104,21 +124,32 @@ async fn answer(peer_dir: PathBuf, sql: String) -> Result<Answer, ClientError> {
 
 #[tauri::command]
 async fn sql(running: State<'_, RunningQueries>, id: u32, sql: String) -> Result<Answer, String> {
-    let (_, peer_dir) = selected_peer()?;
-    let task = tokio::spawn(answer(peer_dir, sql));
-    running.0.lock().unwrap().insert(id, task.abort_handle());
+    let task = tokio::spawn(answer(sql));
+    {
+        let mut runs = running.0.lock().unwrap();
+        if let Some(Run::CancelledBeforeStart) = runs.remove(&id) {
+            task.abort();
+        } else {
+            runs.insert(id, Run::Started(task.abort_handle()));
+        }
+    }
     let outcome = task.await;
     running.0.lock().unwrap().remove(&id);
     match outcome {
-        Ok(answer) => answer.map_err(|error| error.to_string()),
-        Err(_) => Err("the query was cancelled".to_owned()),
+        Ok(answer) => answer,
+        Err(error) if error.is_cancelled() => Err("the query was cancelled".to_owned()),
+        Err(error) => Err(format!("the query stopped: {error}")),
     }
 }
 
 #[tauri::command]
 fn cancel_sql(running: State<'_, RunningQueries>, id: u32) {
-    if let Some(task) = running.0.lock().unwrap().remove(&id) {
-        task.abort();
+    let mut runs = running.0.lock().unwrap();
+    match runs.remove(&id) {
+        Some(Run::Started(task)) => task.abort(),
+        _ => {
+            runs.insert(id, Run::CancelledBeforeStart);
+        }
     }
 }
 

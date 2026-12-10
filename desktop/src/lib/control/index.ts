@@ -38,10 +38,8 @@ function sample<T>(value: T): Promise<T> {
 
 type Answer = { columns: string[]; rows: Value[][] };
 
-let lastQuery = 0;
-
 async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
-  const id = ++lastQuery;
+  const [id] = crypto.getRandomValues(new Uint32Array(1));
   const startedAt = performance.now();
   const cancel = () => void invoke("cancel_sql", { id });
   signal?.addEventListener("abort", cancel, { once: true });

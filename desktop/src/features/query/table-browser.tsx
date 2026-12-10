@@ -21,14 +21,18 @@ export function TableBrowser({ onPreview, onInsert }: TableBrowserProps) {
   const grouped = GROUPS.map((group) => ({
     title: group.title,
     tables: group.tables.flatMap((name) => tables.filter((table) => table.name === name)),
-  }));
+  })).filter((group) => group.tables.length > 0);
   const known = new Set(GROUPS.flatMap((group) => group.tables));
   const others = tables.filter((table) => !known.has(table.name));
   if (others.length > 0) grouped.push({ title: "Other", tables: others });
 
   return (
     <div className="space-y-4 p-2">
-      {error && <p className="px-2 pt-1 text-[11px] leading-snug text-muted-foreground">{String(error)}</p>}
+      {error && (
+        <p className="px-2 pt-1 text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+          {error instanceof Error ? error.message : String(error)}
+        </p>
+      )}
       {grouped.map((group) => (
         <section key={group.title}>
           <h2 className="px-2 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">{group.title}</h2>

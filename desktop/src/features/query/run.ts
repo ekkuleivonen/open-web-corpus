@@ -30,7 +30,7 @@ export function cancelQuery() {
   const current = queryRun.get();
   if (current.status !== "running") return;
   current.controller.abort();
-  queryRun.set({ status: "idle", id: current.id });
+  queryRun.set({ status: "idle", id: current.id + 1 });
 }
 
 export function clearQuery() {
