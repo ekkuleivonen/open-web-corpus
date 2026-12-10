@@ -57,7 +57,7 @@ url | host | site | capture_id | observed_at | last_attempt_at | last_attempt_ht
 "https://example.com/twice" | "example.com" | "example.com" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | "2026-05-28T20:26:51Z" | "2026-05-28T20:26:51Z" | 200
 "https://example.org/data.json" | "example.org" | "example.org" | "008c7d76bdf2f3087f5397c86074ba4499425a6900649584fa18255f4ee36e5e" | "2026-05-28T20:26:45Z" | "2026-05-28T20:26:45Z" | 200
 
-> SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, l.node_index
+> SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, l.node_index
 url | capture_id | node_index | raw_href | anchor_text | target_url | target_host | fragment
 "http://93.184.215.14/" | "ab722a659661dd0ca2a2c966a99750acba03410ebc9d83ce450606e0c00a7c9d" | 4 | "/again" | "again" | "http://93.184.215.14/again" | "93.184.215.14" | NULL
 "http://93.184.215.14/" | "ab722a659661dd0ca2a2c966a99750acba03410ebc9d83ce450606e0c00a7c9d" | 6 | "http://./" | "dot" | "http://./" | "." | NULL
@@ -65,10 +65,10 @@ url | capture_id | node_index | raw_href | anchor_text | target_url | target_hos
 "https://example.com/links" | "4195d8f0e565ce3da577f147405d8cad6895bc89efdc95a0c33d621c4857e085" | 4 | "/about#team" | "About us" | "https://example.com/about" | "example.com" | "team"
 "https://example.com/links" | "4195d8f0e565ce3da577f147405d8cad6895bc89efdc95a0c33d621c4857e085" | 6 | "https://Shop.Example.com/" | "" | "https://shop.example.com/" | "shop.example.com" | NULL
 "https://example.com/outward" | "f74b64e81997e9d715fb8c52ff12e8df5881039edf4ac61a4f316de231c8ea50" | 4 | "https://example.org/a" | "a" | "https://example.org/a" | "example.org" | NULL
-"https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 4 | "https://example.org/c" | "c" | "https://example.org/c" | "example.org" | NULL
 "https://example.com/outward" | "f74b64e81997e9d715fb8c52ff12e8df5881039edf4ac61a4f316de231c8ea50" | 6 | "https://example.org/b" | "b" | "https://example.org/b" | "example.org" | NULL
-"https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 6 | "https://www.example.org/" | "www" | "https://www.example.org/" | "www.example.org" | NULL
 "https://example.com/outward" | "f74b64e81997e9d715fb8c52ff12e8df5881039edf4ac61a4f316de231c8ea50" | 8 | "https://other.net/" | "other" | "https://other.net/" | "other.net" | NULL
+"https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 4 | "https://example.org/c" | "c" | "https://example.org/c" | "example.org" | NULL
+"https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 6 | "https://www.example.org/" | "www" | "https://www.example.org/" | "www.example.org" | NULL
 "https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 8 | "/self" | "self" | "https://example.com/self" | "example.com" | NULL
 "https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 10 | "https://[2606:4700::1]/" | "ip" | "https://[2606:4700::1]/" | "[2606:4700::1]" | NULL
 "https://example.com/sitemap.xml" | "b8e6e5727712dd132616bdb119db78fc138c60e176a837ea3eb10b1d943bdac6" | 3 | " https://example.com/links " | NULL | "https://example.com/links" | "example.com" | NULL

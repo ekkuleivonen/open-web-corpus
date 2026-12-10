@@ -18,7 +18,7 @@ const QUESTIONS: &[&str] = &[
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
     "SELECT NULL AS nothing, '' AS empty",
     "SELECT * FROM pages ORDER BY url",
-    "SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, l.node_index",
+    "SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, l.node_index",
     "SELECT * FROM hosts ORDER BY host",
     "SELECT host, links_to['example.org'] AS to_example_org, map_keys(links_to) AS sites FROM hosts ORDER BY host",
     "SELECT map_entries(links_to) AS entries, arrow_cast(map_keys(links_to), 'LargeList(Utf8)') AS large FROM hosts WHERE host = 'example.com'",
