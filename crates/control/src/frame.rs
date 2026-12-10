@@ -4,7 +4,8 @@ use std::io;
 use minicbor::{Decode, Encode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 80 * 1024 * 1024;
+pub const MAX_REQUEST_FRAME_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug)]
 pub enum FrameError {
@@ -62,6 +63,17 @@ where
     R: AsyncRead + Unpin,
     T: for<'b> Decode<'b, ()>,
 {
+    read_frame_with_limit(reader, MAX_FRAME_BYTES).await
+}
+
+pub async fn read_frame_with_limit<R, T>(
+    reader: &mut R,
+    max: usize,
+) -> Result<Option<T>, FrameError>
+where
+    R: AsyncRead + Unpin,
+    T: for<'b> Decode<'b, ()>,
+{
     let mut header = [0u8; 4];
     let mut read = 0;
     while read < header.len() {
@@ -81,11 +93,8 @@ where
     if length == 0 {
         return Err(FrameError::Empty);
     }
-    if length > MAX_FRAME_BYTES {
-        return Err(FrameError::TooLarge {
-            length,
-            max: MAX_FRAME_BYTES,
-        });
+    if length > max {
+        return Err(FrameError::TooLarge { length, max });
     }
     let mut payload = vec![0u8; length];
     reader.read_exact(&mut payload).await?;

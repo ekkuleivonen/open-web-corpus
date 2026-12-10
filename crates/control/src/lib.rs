@@ -7,7 +7,10 @@ pub mod client;
 #[cfg(unix)]
 pub mod transport;
 
-pub use frame::{FrameError, MAX_FRAME_BYTES, read_frame, write_frame};
+pub use frame::{
+    FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, read_frame, read_frame_with_limit,
+    write_frame,
+};
 pub use networks::{
     MAIN_NETWORK, MAX_NETWORK_NAME_LEN, NETWORKS_DIR, SELECTED_NETWORK_FILE, check_legacy_layout,
     data_dir, list_networks, network_dir, resolve_data_dir, resolve_network, selected_network,

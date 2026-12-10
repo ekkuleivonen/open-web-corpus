@@ -6,9 +6,10 @@ use std::os::unix::net::UnixListener as StdUnixListener;
 use minicbor::Encoder;
 use owc_control::{
     COMMAND_CRAWL, COMMAND_STATUS, CaptureEvent, Client, ClientError, ControlError,
-    ControlListener, CrawlArgs, ErrorCode, FrameError, MAX_FRAME_BYTES, MAX_SOCKET_PATH_BYTES,
-    PROTOCOL_VERSION, QueryAnswer, RESPONSE_ANSWER, RESPONSE_ERROR, RESPONSE_STATUS, Request,
-    Response, StatusInfo, Value, read_frame, socket_path, write_frame,
+    ControlListener, CrawlArgs, ErrorCode, FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES,
+    MAX_SOCKET_PATH_BYTES, PROTOCOL_VERSION, QueryAnswer, RESPONSE_ANSWER, RESPONSE_ERROR,
+    RESPONSE_STATUS, Request, Response, StatusInfo, Value, read_frame, read_frame_with_limit,
+    socket_path, write_frame,
 };
 use tokio::net::UnixStream;
 
@@ -154,6 +155,17 @@ async fn malformed_empty_and_oversized_frames_are_refused() {
     assert!(matches!(
         read_frame::<_, Request>(&mut huge_header).await,
         Err(FrameError::TooLarge { length, max }) if length == MAX_FRAME_BYTES + 1 && max == MAX_FRAME_BYTES
+    ));
+
+    let mut huge_request = Cursor::new(
+        ((MAX_REQUEST_FRAME_BYTES + 1) as u32)
+            .to_be_bytes()
+            .to_vec(),
+    );
+    assert!(matches!(
+        read_frame_with_limit::<_, Request>(&mut huge_request, MAX_REQUEST_FRAME_BYTES).await,
+        Err(FrameError::TooLarge { length, max })
+            if length == MAX_REQUEST_FRAME_BYTES + 1 && max == MAX_REQUEST_FRAME_BYTES
     ));
 
     let mut u32_max_header = Cursor::new(u32::MAX.to_be_bytes().to_vec());

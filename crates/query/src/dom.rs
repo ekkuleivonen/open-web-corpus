@@ -5,11 +5,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, RecordBatch, RecordBatchOptions, StringArray,
-    StringBuilder, UInt32Array,
+    Array, AsArray, BooleanArray, RecordBatch, RecordBatchOptions, StringBuilder, UInt32Array,
 };
 use datafusion::arrow::compute::{filter_record_batch, take_record_batch};
-use datafusion::arrow::datatypes::{DataType, Field, Int64Type, Schema, SchemaRef};
+use datafusion::arrow::datatypes::{Int64Type, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema};
@@ -25,10 +24,8 @@ use datafusion::physical_plan::{
 };
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use owc_store::{dom_columns, sealed_dom};
+use owc_store::{RowsTable, read_rows_batches};
 use tokio::sync::mpsc::Sender;
-
-use crate::captures::hex;
 
 const MAX_OPEN_SEGMENTS: usize = 4;
 const BATCHES_WAITING: usize = 2;
@@ -37,18 +34,7 @@ const MARK_EVERY: usize = 32;
 const NEEDED_FOR_TEXT: [&str; 5] = ["capture_id", "node_index", "text", "text_start", "text_end"];
 
 pub fn schema() -> SchemaRef {
-    let fields: Vec<Field> = dom_columns()
-        .fields()
-        .iter()
-        .map(|field| {
-            let data_type = match field.data_type() {
-                DataType::FixedSizeBinary(_) => DataType::Utf8,
-                other => other.clone(),
-            };
-            Field::new(field.name(), data_type, true)
-        })
-        .collect();
-    Arc::new(Schema::new(fields))
+    RowsTable::Dom.schema()
 }
 
 #[derive(Debug)]
@@ -343,14 +329,21 @@ impl Reading<'_> {
     }
 
     fn all(&mut self) -> Result<()> {
-        let batches = sealed_dom(self.folder, &self.scan.stored, self.batch_size)
-            .map_err(|error| DataFusionError::External(Box::new(error)))?;
-        for stored in batches {
+        let mut batches = read_rows_batches(
+            self.folder,
+            RowsTable::Dom,
+            Some(&self.scan.stored),
+            self.batch_size,
+        )
+        .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        loop {
             if self.sender.is_closed() {
                 break;
             }
-            let stored = stored.map_err(|error| DataFusionError::External(Box::new(error)))?;
-            let batch = self.typed(&stored)?;
+            let Some(batch) = batches.next() else {
+                break;
+            };
+            let batch = batch.map_err(|error| DataFusionError::External(Box::new(error)))?;
             let keep = self.keep(&batch)?;
             let going = if self.scan.slices {
                 self.sliced(&batch, keep.as_deref())?
@@ -367,33 +360,6 @@ impl Reading<'_> {
             }
         }
         Ok(())
-    }
-
-    fn typed(&self, stored: &RecordBatch) -> Result<RecordBatch> {
-        let columns = self
-            .scan
-            .read
-            .fields()
-            .iter()
-            .map(|field| {
-                let column = stored
-                    .column_by_name(field.name())
-                    .ok_or_else(|| self.malformed())?;
-                if field.name() != "capture_id" {
-                    return Ok(Arc::clone(column));
-                }
-                let ids = column
-                    .as_fixed_size_binary_opt()
-                    .filter(|ids| ids.value_length() == 32)
-                    .ok_or_else(|| self.malformed())?;
-                Ok(Arc::new(ids.iter().map(|id| id.map(hex)).collect::<StringArray>()) as ArrayRef)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(RecordBatch::try_new_with_options(
-            Arc::clone(&self.scan.read),
-            columns,
-            &rows(stored.num_rows()),
-        )?)
     }
 
     fn keep(&self, batch: &RecordBatch) -> Result<Option<Vec<bool>>> {
