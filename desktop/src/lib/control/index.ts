@@ -7,9 +7,7 @@ import {
   sampleNetworks,
   sampleOwnPeers,
   sampleRecord,
-  sampleQueryResult,
   sampleRemovals,
-  sampleTables,
 } from "./samples";
 import type {
   AccessRequest,
@@ -27,25 +25,61 @@ import type {
   RecordChange,
   Removal,
   TableInfo,
+  Value,
 } from "./types";
 
 export type * from "./types";
 
 const SAMPLE_DELAY_MS = 250;
-const SAMPLE_QUERY_MS = { least: 4000, most: 9000 };
 
-function sample<T>(value: T, delay = SAMPLE_DELAY_MS, signal?: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(structuredClone(value)), delay);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true },
-    );
-  });
+function sample<T>(value: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), SAMPLE_DELAY_MS));
+}
+
+type Answer = { columns: string[]; rows: Value[][] };
+
+async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
+  const [id] = crypto.getRandomValues(new Uint32Array(1));
+  const startedAt = performance.now();
+  const cancel = () => void invoke("cancel_sql", { id });
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const answer = await invoke<Answer>("sql", { id, sql: query });
+    return { ...answer, elapsedMs: Math.round(performance.now() - startedAt) };
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+function typeName(arrowType: string) {
+  if (/^(Large)?Utf8(View)?$/.test(arrowType)) return "text";
+  if (/^U?Int\d+$/.test(arrowType)) return "integer";
+  if (/^Float\d+$/.test(arrowType)) return "float";
+  if (arrowType === "Boolean") return "boolean";
+  if (arrowType.startsWith("Timestamp")) return "timestamp";
+  return arrowType;
+}
+
+function columnOf(answer: QueryResult, name: string) {
+  const index = answer.columns.indexOf(name);
+  if (index < 0) throw new Error(`the peer's answer has no ${name} column`);
+  return answer.rows.map((row) => String(row[index]));
+}
+
+async function tables(): Promise<TableInfo[]> {
+  const shown = await sql("SHOW TABLES");
+  const schemas = columnOf(shown, "table_schema");
+  const names = columnOf(shown, "table_name").filter((_, row) => schemas[row] !== "information_schema");
+  return Promise.all(
+    names.map(async (name) => {
+      const described = await sql(`DESCRIBE ${name}`);
+      const types = columnOf(described, "data_type");
+      return {
+        name,
+        columns: columnOf(described, "column_name").map((column, row) => ({ name: column, type: typeName(types[row]) })),
+      };
+    }),
+  );
 }
 
 export const control = {
@@ -56,11 +90,8 @@ export const control = {
     for (const network of sampleNetworks) network.selected = network.name === name;
     return sample(undefined);
   },
-  tables: (): Promise<TableInfo[]> => sample(sampleTables),
-  sql: (_query: string, signal?: AbortSignal): Promise<QueryResult> => {
-    const delay = SAMPLE_QUERY_MS.least + Math.random() * (SAMPLE_QUERY_MS.most - SAMPLE_QUERY_MS.least);
-    return sample({ ...sampleQueryResult, elapsedMs: Math.round(delay) }, delay, signal);
-  },
+  tables,
+  sql,
   crawls: (): Promise<CrawlRequest[]> => sample(sampleCrawls),
   requestCrawl: (crawl: NewCrawl): Promise<CrawlRequest> => {
     const site = crawl.pattern.replace(/^\*\./, "").split("/")[0];

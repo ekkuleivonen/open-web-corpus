@@ -5,8 +5,12 @@ mod links;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, RecordBatch};
-use datafusion::arrow::datatypes::{DataType, Schema, SchemaRef};
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
+use datafusion::arrow::compute::cast;
+use datafusion::arrow::datatypes::{
+    DataType, Float64Type, Int64Type, Schema, SchemaRef, UInt64Type,
+};
+use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
 use datafusion::catalog::TableProvider;
 use datafusion::catalog::empty::EmptyTable;
@@ -16,16 +20,35 @@ use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionContext};
+use futures::StreamExt;
 use owc_store::{Part, rows_folder, sealed_links, sealed_records, sealed_segments};
 
 use crate::captures::{CAPTURES, Capture};
 use crate::column::Column;
 use crate::links::LINKS;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    Text(String),
+}
+
 pub struct Answer {
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
+    batches: SendableRecordBatchStream,
+}
+
+impl Answer {
+    pub async fn next_rows(&mut self) -> Option<Result<Vec<Vec<Value>>, String>> {
+        let batch = match self.batches.next().await? {
+            Ok(batch) => batch,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        Some(rows_of(&batch).map_err(|error| error.to_string()))
+    }
 }
 
 const VIEWS: &[(&str, &str)] = &[("pages", include_str!("pages.sql"))];
@@ -191,7 +214,7 @@ fn only_questions() -> SQLOptions {
         .with_allow_statements(false)
 }
 
-pub async fn run(data: &Path, sql: &str) -> Result<Answer, String> {
+pub async fn ask(data: &Path, sql: &str) -> Result<Answer, String> {
     let context = corpus(data).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
@@ -203,35 +226,68 @@ pub async fn run(data: &Path, sql: &str) -> Result<Answer, String> {
         .iter()
         .map(|field| field.name().clone())
         .collect();
-    let batches = frame.collect().await.map_err(|error| error.to_string())?;
-    let mut rows = Vec::new();
-    let options = FormatOptions::default();
-    for batch in &batches {
-        let nulls: Vec<_> = batch
-            .columns()
-            .iter()
-            .map(|array| array.logical_nulls())
-            .collect();
-        let formatters = batch
-            .columns()
-            .iter()
-            .map(|array| ArrayFormatter::try_new(array.as_ref(), &options))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        for index in 0..batch.num_rows() {
-            rows.push(
-                nulls
-                    .iter()
-                    .zip(&formatters)
-                    .map(|(nulls, formatter)| {
-                        nulls
-                            .as_ref()
-                            .is_none_or(|nulls| nulls.is_valid(index))
-                            .then(|| formatter.value(index).to_string())
-                    })
-                    .collect(),
-            );
+    let batches = frame
+        .execute_stream()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Answer { columns, batches })
+}
+
+fn rows_of(batch: &RecordBatch) -> Result<Vec<Vec<Value>>, ArrowError> {
+    let cells = batch
+        .columns()
+        .iter()
+        .map(values_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((0..batch.num_rows())
+        .map(|index| cells.iter().map(|column| column[index].clone()).collect())
+        .collect())
+}
+
+fn values_of(array: &ArrayRef) -> Result<Vec<Value>, ArrowError> {
+    let nulls = array.logical_nulls();
+    let present = |index: usize| nulls.as_ref().is_none_or(|nulls| nulls.is_valid(index));
+    let value = |index: usize, make: &dyn Fn(usize) -> Value| {
+        if present(index) {
+            make(index)
+        } else {
+            Value::Null
         }
-    }
-    Ok(Answer { columns, rows })
+    };
+    let rows = 0..array.len();
+    let data_type = array.data_type();
+    let values = if *data_type == DataType::Boolean {
+        let booleans = array.as_boolean();
+        rows.map(|index| value(index, &|index| Value::Boolean(booleans.value(index))))
+            .collect()
+    } else if *data_type == DataType::UInt64 {
+        let numbers = array.as_primitive::<UInt64Type>();
+        rows.map(|index| {
+            value(index, &|index| {
+                let number = numbers.value(index);
+                i64::try_from(number)
+                    .map_or_else(|_| Value::Text(number.to_string()), Value::Integer)
+            })
+        })
+        .collect()
+    } else if data_type.is_integer() {
+        let wide = cast(array, &DataType::Int64)?;
+        let numbers = wide.as_primitive::<Int64Type>();
+        rows.map(|index| value(index, &|index| Value::Integer(numbers.value(index))))
+            .collect()
+    } else if data_type.is_floating() {
+        let wide = cast(array, &DataType::Float64)?;
+        let numbers = wide.as_primitive::<Float64Type>();
+        rows.map(|index| value(index, &|index| Value::Float(numbers.value(index))))
+            .collect()
+    } else {
+        let formatter = ArrayFormatter::try_new(array.as_ref(), &FormatOptions::default())?;
+        rows.map(|index| {
+            value(index, &|index| {
+                Value::Text(formatter.value(index).to_string())
+            })
+        })
+        .collect()
+    };
+    Ok(values)
 }

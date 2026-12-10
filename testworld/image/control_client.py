@@ -5,7 +5,7 @@ import struct
 import sys
 from pathlib import Path
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 3
 COMMAND_FIND_LINES = 4
 COMMAND_SEND_MESSAGE = 5
 COMMAND_SEND_DIRECT = 6

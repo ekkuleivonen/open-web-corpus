@@ -1,8 +1,10 @@
 use std::fmt;
 
-use minicbor::{Decode, Encode};
+use minicbor::data::Type;
+use minicbor::encode::Write;
+use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -24,6 +26,7 @@ pub const RESPONSE_OK: u32 = 6;
 pub const RESPONSE_LINES: u32 = 7;
 pub const RESPONSE_MESSAGES: u32 = 8;
 pub const RESPONSE_ANSWER: u32 = 9;
+pub const RESPONSE_ANSWER_DONE: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -258,13 +261,59 @@ pub struct InboxMessage {
     pub payload: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    Text(String),
+}
+
+impl<C> Encode<C> for Value {
+    fn encode<W: Write>(
+        &self,
+        encoder: &mut Encoder<W>,
+        _context: &mut C,
+    ) -> Result<(), encode::Error<W::Error>> {
+        match self {
+            Value::Null => encoder.null()?,
+            Value::Integer(value) => encoder.i64(*value)?,
+            Value::Float(value) => encoder.f64(*value)?,
+            Value::Boolean(value) => encoder.bool(*value)?,
+            Value::Text(value) => encoder.str(value)?,
+        };
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for Value {
+    fn decode(decoder: &mut Decoder<'b>, _context: &mut C) -> Result<Value, decode::Error> {
+        match decoder.datatype()? {
+            Type::Null => decoder.null().map(|()| Value::Null),
+            Type::Bool => decoder.bool().map(Value::Boolean),
+            Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64 => decoder.i64().map(Value::Integer),
+            Type::F32 | Type::F64 => decoder.f64().map(Value::Float),
+            Type::String => decoder.str().map(|text| Value::Text(text.to_owned())),
+            other => Err(decode::Error::type_mismatch(other)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct QueryAnswer {
     #[n(0)]
     pub columns: Vec<String>,
     #[n(1)]
-    pub rows: Vec<Vec<Option<String>>>,
+    pub rows: Vec<Vec<Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -396,7 +445,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct Response {
     #[n(0)]
@@ -539,6 +588,21 @@ impl Response {
             messages: None,
             reach: None,
             answer: Some(answer),
+        }
+    }
+
+    pub fn answer_done() -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_ANSWER_DONE,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: None,
+            lines: None,
+            messages: None,
+            reach: None,
+            answer: None,
         }
     }
 

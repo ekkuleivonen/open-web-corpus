@@ -7,8 +7,8 @@ use minicbor::Encoder;
 use owc_control::{
     COMMAND_CRAWL, COMMAND_STATUS, CaptureEvent, Client, ClientError, ControlError,
     ControlListener, CrawlArgs, ErrorCode, FrameError, MAX_FRAME_BYTES, MAX_SOCKET_PATH_BYTES,
-    PROTOCOL_VERSION, RESPONSE_ERROR, RESPONSE_STATUS, Request, Response, StatusInfo, read_frame,
-    socket_path, write_frame,
+    PROTOCOL_VERSION, QueryAnswer, RESPONSE_ANSWER, RESPONSE_ERROR, RESPONSE_STATUS, Request,
+    Response, StatusInfo, Value, read_frame, socket_path, write_frame,
 };
 use tokio::net::UnixStream;
 
@@ -21,7 +21,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x01, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x03, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -57,6 +57,36 @@ async fn wire_fixtures_decode_as_specified() {
             limit: Some(25),
         })
     );
+
+    let mut buffer = Vec::new();
+    let mut encoder = Encoder::new(&mut buffer);
+    encoder.map(3).unwrap();
+    encoder.u32(0).unwrap().u32(PROTOCOL_VERSION).unwrap();
+    encoder.u32(1).unwrap().u32(RESPONSE_ANSWER).unwrap();
+    encoder.u32(9).unwrap().map(2).unwrap();
+    encoder.u32(0).unwrap().array(5).unwrap();
+    for name in ["n", "x", "ok", "url", "gone"] {
+        encoder.str(name).unwrap();
+    }
+    encoder.u32(1).unwrap().array(1).unwrap().array(5).unwrap();
+    encoder.i64(-7).unwrap();
+    encoder.f64(0.5).unwrap();
+    encoder.bool(true).unwrap();
+    encoder.str("https://example.com/").unwrap();
+    encoder.null().unwrap();
+    let decoded: Response = minicbor::decode(&buffer).unwrap();
+    let answer = Response::answer(QueryAnswer {
+        columns: ["n", "x", "ok", "url", "gone"].map(str::to_owned).to_vec(),
+        rows: vec![vec![
+            Value::Integer(-7),
+            Value::Float(0.5),
+            Value::Boolean(true),
+            Value::Text("https://example.com/".to_owned()),
+            Value::Null,
+        ]],
+    });
+    assert_eq!(decoded, answer);
+    assert_eq!(minicbor::to_vec(&answer).unwrap(), buffer);
 }
 
 #[tokio::test]
@@ -182,6 +212,29 @@ async fn client_treats_premature_eof_before_crawl_done_as_error() {
             },
             |event| seen.push(event),
         )
+        .await;
+    server.await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(matches!(result, Err(ClientError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn client_treats_premature_eof_before_answer_done_as_error() {
+    let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+    let server = tokio::spawn(async move {
+        let _: Request = read_frame(&mut server_stream).await.unwrap().unwrap();
+        let part = QueryAnswer {
+            columns: vec!["n".to_owned()],
+            rows: vec![vec![Value::Integer(1)]],
+        };
+        write_frame(&mut server_stream, &Response::answer(part))
+            .await
+            .unwrap();
+    });
+
+    let mut seen = Vec::new();
+    let result = Client::from_stream(client_stream)
+        .sql("SELECT 1 AS n".to_owned(), |part| seen.push(part))
         .await;
     server.await.unwrap();
     assert_eq!(seen.len(), 1);
