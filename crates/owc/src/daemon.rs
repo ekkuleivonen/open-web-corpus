@@ -599,27 +599,40 @@ async fn send_answer(
             return;
         }
     };
-    let mut sent_any = false;
+    let mut framer = match Framer::new(answer.columns.clone()) {
+        Ok(framer) => framer,
+        Err(error) => {
+            write_bounded(writer, &refuse(error), limit).await;
+            return;
+        }
+    };
     while let Some(rows) = answer.next_rows().await {
-        let frames = match rows.and_then(|rows| answer_frames(&answer.columns, rows)) {
-            Ok(frames) => frames,
+        let rows = match rows {
+            Ok(rows) => rows,
             Err(error) => {
                 write_bounded(writer, &refuse(error), limit).await;
                 return;
             }
         };
-        for frame in frames {
-            if !write_bounded(writer, &frame, limit).await {
-                return;
+        for row in rows {
+            match framer.push(row.into_iter().map(value_of).collect()) {
+                Ok(None) => {}
+                Ok(Some(frame)) => {
+                    if !write_bounded(writer, &frame, limit).await {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    write_bounded(writer, &refuse(error), limit).await;
+                    return;
+                }
             }
-            sent_any = true;
         }
     }
-    if !sent_any {
-        let empty = answer_frame(&answer.columns, Vec::new());
-        if !write_bounded(writer, &empty, limit).await {
-            return;
-        }
+    if let Some(frame) = framer.finish()
+        && !write_bounded(writer, &frame, limit).await
+    {
+        return;
     }
     write_bounded(writer, &Response::answer_done(), limit).await;
 }
@@ -635,37 +648,69 @@ fn encoded_len(value: &impl minicbor::Encode<()>) -> usize {
     minicbor::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-const LONGEST_ARRAY_HEADER: usize = 9;
+fn array_header_len(items: usize) -> usize {
+    match items {
+        0..24 => 1,
+        24..256 => 2,
+        256..65_536 => 3,
+        _ if u32::try_from(items).is_ok() => 5,
+        _ => 9,
+    }
+}
 
-fn answer_frames(
-    columns: &[String],
-    rows: Vec<Vec<owc_query::Value>>,
-) -> Result<Vec<Response>, String> {
-    let room = MAX_FRAME_BYTES
-        .saturating_sub(encoded_len(&answer_frame(columns, Vec::new())))
-        .saturating_sub(LONGEST_ARRAY_HEADER);
-    let mut frames = Vec::new();
-    let mut batch = Vec::new();
-    let mut used = 0;
-    for row in rows {
-        let row: Vec<Value> = row.into_iter().map(value_of).collect();
-        let size = encoded_len(&row);
-        if size > room {
+struct Framer {
+    columns: Vec<String>,
+    without_rows: usize,
+    rows: Vec<Vec<Value>>,
+    rows_len: usize,
+    sent_any: bool,
+}
+
+impl Framer {
+    fn new(columns: Vec<String>) -> Result<Framer, String> {
+        let empty = encoded_len(&answer_frame(&columns, Vec::new()));
+        if empty > MAX_FRAME_BYTES {
             return Err(format!(
-                "one row needs {size} bytes, more than the {room} a peer sends at once; narrow the query"
+                "the column names need {empty} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
             ));
         }
-        if used + size > room {
-            frames.push(answer_frame(columns, std::mem::take(&mut batch)));
-            used = 0;
+        Ok(Framer {
+            columns,
+            without_rows: empty - array_header_len(0),
+            rows: Vec::new(),
+            rows_len: 0,
+            sent_any: false,
+        })
+    }
+
+    fn frame_len(&self, rows: usize, rows_len: usize) -> usize {
+        self.without_rows + array_header_len(rows) + rows_len
+    }
+
+    fn push(&mut self, row: Vec<Value>) -> Result<Option<Response>, String> {
+        let size = encoded_len(&row);
+        let alone = self.frame_len(1, size);
+        if alone > MAX_FRAME_BYTES {
+            return Err(format!(
+                "one row needs a frame of {alone} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
+            ));
         }
-        used += size;
-        batch.push(row);
+        let full = self.frame_len(self.rows.len() + 1, self.rows_len + size) > MAX_FRAME_BYTES;
+        let frame = full.then(|| self.flush());
+        self.rows_len += size;
+        self.rows.push(row);
+        Ok(frame)
     }
-    if !batch.is_empty() {
-        frames.push(answer_frame(columns, batch));
+
+    fn flush(&mut self) -> Response {
+        self.rows_len = 0;
+        self.sent_any = true;
+        answer_frame(&self.columns, std::mem::take(&mut self.rows))
     }
-    Ok(frames)
+
+    fn finish(mut self) -> Option<Response> {
+        (!self.rows.is_empty() || !self.sent_any).then(|| self.flush())
+    }
 }
 
 async fn handle_find_lines(
@@ -901,18 +946,23 @@ mod tests {
         assert_eq!(waiting.await.unwrap(), None);
     }
 
+    fn framed(columns: &[String], rows: Vec<Vec<Value>>) -> Result<Vec<Response>, String> {
+        let mut framer = Framer::new(columns.to_vec())?;
+        let mut frames = Vec::new();
+        for row in rows {
+            frames.extend(framer.push(row)?);
+        }
+        frames.extend(framer.finish());
+        Ok(frames)
+    }
+
     #[test]
     fn an_answer_is_split_into_frames_that_each_fit() {
         let columns = vec!["n".to_owned(), "text".to_owned()];
-        let rows: Vec<Vec<owc_query::Value>> = (0..400_000)
-            .map(|n| {
-                vec![
-                    owc_query::Value::Integer(n),
-                    owc_query::Value::Text(String::new()),
-                ]
-            })
+        let rows: Vec<Vec<Value>> = (0..400_000)
+            .map(|n| vec![Value::Integer(n), Value::Text(String::new())])
             .collect();
-        let frames = answer_frames(&columns, rows.clone()).unwrap();
+        let frames = framed(&columns, rows.clone()).unwrap();
         assert!(frames.len() > 1);
         let mut received = Vec::new();
         for frame in &frames {
@@ -921,14 +971,29 @@ mod tests {
             assert_eq!(answer.columns, columns);
             received.extend(answer.rows.clone());
         }
-        let sent: Vec<Vec<Value>> = rows
-            .into_iter()
-            .map(|row| row.into_iter().map(value_of).collect())
-            .collect();
-        assert_eq!(received, sent);
+        assert_eq!(received, rows);
 
-        let too_wide = vec![vec![owc_query::Value::Text("x".repeat(MAX_FRAME_BYTES))]];
-        assert!(answer_frames(&columns, too_wide).is_err());
+        let empty = framed(&columns, Vec::new()).unwrap();
+        assert_eq!(empty, vec![answer_frame(&columns, Vec::new())]);
+    }
+
+    #[test]
+    fn a_row_is_refused_only_when_its_frame_would_not_fit() {
+        let columns = vec!["x".to_owned()];
+        let text_len = |len: usize| {
+            encoded_len(&answer_frame(
+                &columns,
+                vec![vec![Value::Text("x".repeat(len))]],
+            ))
+        };
+        let fits = MAX_FRAME_BYTES - (text_len(70_000) - 70_000);
+        assert_eq!(text_len(fits), MAX_FRAME_BYTES);
+        let row = |len: usize| vec![vec![Value::Text("x".repeat(len))]];
+        assert_eq!(framed(&columns, row(fits)).unwrap().len(), 1);
+        assert!(framed(&columns, row(fits + 1)).is_err());
+
+        let wide = vec!["c".repeat(MAX_FRAME_BYTES)];
+        assert!(Framer::new(wide).is_err());
     }
 
     #[tokio::test]
