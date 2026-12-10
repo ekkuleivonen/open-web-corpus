@@ -18,18 +18,14 @@ fn documented_columns(schema: &str, table: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-#[test]
-fn every_table_has_the_columns_the_schema_documents() {
+#[tokio::test]
+async fn every_table_has_the_columns_the_schema_documents() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/schema.md");
     let schema = std::fs::read_to_string(path).unwrap();
-    for (table, columns) in owc_query::tables() {
-        let built: Vec<(String, String)> = columns
-            .into_iter()
-            .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
-            .collect();
+    for (table, columns) in owc_query::tables().await.unwrap() {
         assert_eq!(
-            built,
-            documented_columns(&schema, table),
+            columns,
+            documented_columns(&schema, &table),
             "`{table}` in code and in docs/schema.md differ"
         );
     }
