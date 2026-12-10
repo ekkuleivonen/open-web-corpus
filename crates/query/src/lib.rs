@@ -6,6 +6,7 @@ mod rows;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
 use datafusion::arrow::compute::cast;
@@ -18,12 +19,16 @@ use datafusion::catalog::TableProvider;
 use datafusion::catalog::empty::EmptyTable;
 use datafusion::catalog::streaming::StreamingTable;
 use datafusion::error::DataFusionError;
+use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
-use datafusion::prelude::{SQLOptions, SessionContext};
+use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
 use owc_store::{Part, RowsTable, documents_schema, rows_folder, sealed_records, sealed_segments};
+use sysinfo::System;
+use tokio::time::{Instant, timeout_at};
 
 use crate::captures::{CAPTURES, Capture};
 use crate::column::Column;
@@ -39,16 +44,70 @@ pub enum Value {
     Text(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryLimits {
+    pub memory: usize,
+    pub time: Duration,
+    pub output: usize,
+}
+
+impl QueryLimits {
+    pub fn of_this_machine() -> Result<QueryLimits, String> {
+        let mut system =
+            System::new().map_err(|error| format!("reading this machine's memory: {error}"))?;
+        system.refresh_memory();
+        Ok(QueryLimits {
+            memory: usize::try_from(system.total_memory() / 2).unwrap_or(usize::MAX),
+            time: Duration::from_secs(120),
+            output: 80 << 20,
+        })
+    }
+
+    pub fn output_exceeded(&self) -> String {
+        format!(
+            "the answer is more than {}, the most one query may send; narrow the query",
+            size(self.output)
+        )
+    }
+
+    fn time_exceeded(&self) -> String {
+        format!(
+            "the query took more than {} seconds, the most one query may take; narrow the query",
+            self.time.as_secs_f64()
+        )
+    }
+
+    fn said(&self, error: &DataFusionError) -> String {
+        match error.find_root() {
+            DataFusionError::ResourcesExhausted(_) => format!(
+                "the query needed more than {} of memory, the most one query may use; narrow the query",
+                size(self.memory)
+            ),
+            _ => error.to_string(),
+        }
+    }
+}
+
+fn size(bytes: usize) -> String {
+    format!("{} MiB", bytes >> 20)
+}
+
 pub struct Answer {
     pub columns: Vec<String>,
     batches: SendableRecordBatchStream,
+    limits: QueryLimits,
+    deadline: Instant,
 }
 
 impl Answer {
     pub async fn next_rows(&mut self) -> Option<Result<Vec<Vec<Value>>, String>> {
-        let batch = match self.batches.next().await? {
+        let next = match timeout_at(self.deadline, self.batches.next()).await {
+            Ok(next) => next?,
+            Err(_) => return Some(Err(self.limits.time_exceeded())),
+        };
+        let batch = match next {
             Ok(batch) => batch,
-            Err(error) => return Some(Err(error.to_string())),
+            Err(error) => return Some(Err(self.limits.said(&error))),
         };
         Some(rows_of(&batch).map_err(|error| error.to_string()))
     }
@@ -69,7 +128,7 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     for table in ROWS_TABLES {
         base.push((table.name(), Arc::new(EmptyTable::new(table.schema()))));
     }
-    let context = context_over(base).await?;
+    let context = context_over(SessionContext::new(), base).await?;
     let mut tables = Vec::new();
     for name in ["captures", "documents", "dom"]
         .into_iter()
@@ -182,7 +241,7 @@ fn captures_table(segments: Vec<(Part, PathBuf)>) -> Result<Arc<dyn TableProvide
     ))
 }
 
-async fn corpus(data: &Path) -> Result<SessionContext, String> {
+async fn corpus(data: &Path, memory: usize) -> Result<SessionContext, String> {
     let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
     let documents: Vec<(Part, PathBuf, PathBuf)> = segments
         .iter()
@@ -202,11 +261,24 @@ async fn corpus(data: &Path) -> Result<SessionContext, String> {
     for table in ROWS_TABLES {
         base.push((table.name(), rows_table(table, folders.clone())));
     }
-    context_over(base).await
+    let runtime = RuntimeEnvBuilder::new()
+        .with_memory_limit(memory, 1.0)
+        .with_disk_manager_builder(
+            DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled),
+        )
+        .build_arc()
+        .map_err(|error| error.to_string())?;
+    context_over(
+        SessionContext::new_with_config_rt(SessionConfig::new(), runtime),
+        base,
+    )
+    .await
 }
 
-async fn context_over(base: Vec<(&str, Arc<dyn TableProvider>)>) -> Result<SessionContext, String> {
-    let context = SessionContext::new();
+async fn context_over(
+    context: SessionContext,
+    base: Vec<(&str, Arc<dyn TableProvider>)>,
+) -> Result<SessionContext, String> {
     for (name, table) in base {
         context
             .register_table(name, table)
@@ -239,12 +311,24 @@ fn only_questions() -> SQLOptions {
         .with_allow_statements(false)
 }
 
-pub async fn ask(data: &Path, sql: &str) -> Result<Answer, String> {
-    let context = corpus(data).await?;
+pub async fn ask(data: &Path, sql: &str, limits: QueryLimits) -> Result<Answer, String> {
+    let deadline = Instant::now() + limits.time;
+    timeout_at(deadline, planned(data, sql, limits, deadline))
+        .await
+        .unwrap_or_else(|_| Err(limits.time_exceeded()))
+}
+
+async fn planned(
+    data: &Path,
+    sql: &str,
+    limits: QueryLimits,
+    deadline: Instant,
+) -> Result<Answer, String> {
+    let context = corpus(data, limits.memory).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| limits.said(&error))?;
     let columns = frame
         .schema()
         .fields()
@@ -254,8 +338,13 @@ pub async fn ask(data: &Path, sql: &str) -> Result<Answer, String> {
     let batches = frame
         .execute_stream()
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(Answer { columns, batches })
+        .map_err(|error| limits.said(&error))?;
+    Ok(Answer {
+        columns,
+        batches,
+        limits,
+        deadline,
+    })
 }
 
 fn rows_of(batch: &RecordBatch) -> Result<Vec<Vec<Value>>, ArrowError> {

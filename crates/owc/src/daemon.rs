@@ -26,6 +26,7 @@ use owc_net::{
     parse_peer_id,
 };
 use owc_parse::ParseProgram;
+use owc_query::QueryLimits;
 use owc_store::{RowsBuilder, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
@@ -707,8 +708,9 @@ async fn send_rows(
     sql: Option<String>,
 ) -> Result<(), Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
-    let mut answer = owc_query::ask(data, &sql).await?;
-    let mut framer = Framer::new(answer.columns.clone())?;
+    let limits = QueryLimits::of_this_machine()?;
+    let mut answer = owc_query::ask(data, &sql, limits).await?;
+    let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {
         for row in rows? {
             if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
@@ -763,10 +765,12 @@ struct Framer {
     rows: Vec<Vec<Value>>,
     rows_len: usize,
     sent_any: bool,
+    limits: QueryLimits,
+    answered: usize,
 }
 
 impl Framer {
-    fn new(columns: Vec<String>) -> Result<Framer, String> {
+    fn new(columns: Vec<String>, limits: QueryLimits) -> Result<Framer, String> {
         let empty = encoded_len(&answer_frame(&columns, Vec::new()));
         if empty > MAX_FRAME_BYTES {
             return Err(format!(
@@ -779,6 +783,8 @@ impl Framer {
             rows: Vec::new(),
             rows_len: 0,
             sent_any: false,
+            limits,
+            answered: 0,
         })
     }
 
@@ -788,6 +794,10 @@ impl Framer {
 
     fn push(&mut self, row: Vec<Value>) -> Result<Option<Response>, String> {
         let size = encoded_len(&row);
+        self.answered += size;
+        if self.answered > self.limits.output {
+            return Err(self.limits.output_exceeded());
+        }
         let alone = self.frame_len(1, size);
         if alone > MAX_FRAME_BYTES {
             return Err(format!(
@@ -1224,7 +1234,7 @@ mod tests {
     }
 
     fn framed(columns: &[String], rows: Vec<Vec<Value>>) -> Result<Vec<Response>, String> {
-        let mut framer = Framer::new(columns.to_vec())?;
+        let mut framer = Framer::new(columns.to_vec(), QueryLimits::of_this_machine().unwrap())?;
         let mut frames = Vec::new();
         for row in rows {
             frames.extend(framer.push(row)?);
@@ -1291,7 +1301,21 @@ mod tests {
         );
 
         let wide = vec!["c".repeat(MAX_FRAME_BYTES)];
-        assert!(Framer::new(wide).is_err());
+        assert!(Framer::new(wide, QueryLimits::of_this_machine().unwrap()).is_err());
+    }
+
+    #[test]
+    fn an_answer_stops_once_it_is_more_than_the_output_limit() {
+        let row = vec![Value::Text("x".repeat(1000))];
+        let limits = QueryLimits {
+            output: 3 * encoded_len(&row),
+            ..QueryLimits::of_this_machine().unwrap()
+        };
+        let mut framer = Framer::new(vec!["x".to_owned()], limits).unwrap();
+        for _ in 0..3 {
+            assert!(framer.push(row.clone()).is_ok());
+        }
+        assert_eq!(framer.push(row), Err(limits.output_exceeded()));
     }
 
     #[tokio::test]
