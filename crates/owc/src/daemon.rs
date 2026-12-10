@@ -12,8 +12,8 @@ use owc_control::{
     COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE,
     COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode,
     InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, NetworkRecordView,
-    NetworkSettingsInput, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value,
-    read_frame_with_limit, write_frame,
+    NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo,
+    Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -707,7 +707,7 @@ async fn send_rows(
     sql: Option<String>,
 ) -> Result<(), Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
-    let limits = QueryLimits::of_this_machine()?;
+    let limits = QueryLimits::offering(Offer::load(data)?.memory_bytes)?;
     let mut answer = owc_query::ask(data, &sql, limits).await?;
     let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {

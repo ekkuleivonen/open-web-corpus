@@ -12,7 +12,7 @@ A peer puts three limits on every query it answers:
 
 | Limit | Value |
 |---|---|
-| Memory | Half of the memory the peer offers. Until a member can state an offer, half of the machine's memory. |
+| Memory | Half of the memory the peer offers with `owc peer offer`, read again for every query. A peer whose offer states no memory gets half of the machine's. |
 | Time | 2 minutes, from when the query arrives to its last row |
 | Answer | 80 MiB of rows sent to the one who asked |
 

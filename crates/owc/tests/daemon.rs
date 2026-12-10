@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
 use owc_control::{
-    Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
+    Client, ClientError, CrawlArgs, ErrorCode, Offer, PROTOCOL_VERSION, Request, Response, Value,
     read_frame, socket_path, write_frame,
 };
 use owc_crawl::file::{CrawlFile, State};
@@ -671,6 +671,52 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
         .await
         .unwrap();
     assert_eq!(rows, 1000);
+
+    shutdown_tx.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_query_may_use_half_of_the_memory_the_peer_offers() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon = tokio::spawn(async move {
+        serve(data, fetcher, parse_program(), async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait_ready(dir.path()).await;
+    let sort = || async {
+        Client::connect(dir.path())
+            .await
+            .unwrap()
+            .sql(
+                "SELECT value FROM generate_series(1, 10000000) ORDER BY value DESC".to_owned(),
+                |_| {},
+            )
+            .await
+    };
+
+    Offer {
+        memory_bytes: Some(64_000_000),
+        ..Offer::default()
+    }
+    .save(dir.path())
+    .unwrap();
+    let refused = sort().await.unwrap_err().to_string();
+    assert!(refused.contains("more than 30 MiB of memory"), "{refused}");
+
+    Offer {
+        memory_bytes: Some(8_000_000_000),
+        ..Offer::default()
+    }
+    .save(dir.path())
+    .unwrap();
+    sort().await.unwrap();
 
     shutdown_tx.send(()).unwrap();
     daemon.await.unwrap().unwrap();

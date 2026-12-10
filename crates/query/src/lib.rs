@@ -53,11 +53,21 @@ pub struct QueryLimits {
 
 impl QueryLimits {
     pub fn of_this_machine() -> Result<QueryLimits, String> {
-        let mut system =
-            System::new().map_err(|error| format!("reading this machine's memory: {error}"))?;
-        system.refresh_memory();
+        QueryLimits::offering(None)
+    }
+
+    pub fn offering(memory: Option<u64>) -> Result<QueryLimits, String> {
+        let memory = match memory {
+            Some(memory) => memory,
+            None => {
+                let mut system = System::new()
+                    .map_err(|error| format!("reading this machine's memory: {error}"))?;
+                system.refresh_memory();
+                system.total_memory()
+            }
+        };
         Ok(QueryLimits {
-            memory: usize::try_from(system.total_memory() / 2).unwrap_or(usize::MAX),
+            memory: usize::try_from(memory / 2).unwrap_or(usize::MAX),
             time: Duration::from_secs(120),
             output: 80 << 20,
         })
