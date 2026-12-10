@@ -6,14 +6,9 @@ import type {
   NetworkEntry,
   NetworkRecord,
   OwnPeer,
-  QueryResult,
   Removal,
-  TableInfo,
 } from "../types";
 import recordText from "./network-record.toml?raw";
-import tables from "./tables.json";
-
-export const sampleTables: TableInfo[] = tables;
 
 export const sampleMembership: Membership = {
   memberId: "member-4be2…91c0",
@@ -25,18 +20,6 @@ export const sampleNetworks: NetworkEntry[] = [
   { name: "owc-main", selected: true, peer: "running" },
   { name: "my-lab", selected: false, peer: "stopped" },
 ];
-
-export const sampleQueryResult: QueryResult = {
-  columns: ["site", "host", "pages", "captures", "last_observed_at"],
-  rows: [
-    ["gov.uk", "www.gov.uk", 610033, 1244870, "2026-12-06 03:40"],
-    ["ycombinator.com", "news.ycombinator.com", 150000, 150088, "2026-12-01 22:31"],
-    ["python.org", "docs.python.org", 48210, 96432, "2026-12-04 09:12"],
-    ["stripe.com", "stripe.com", 21877, 21877, "2026-11-30 17:05"],
-    ["example.com", "shop.example.com", 812, 2552, "2026-11-03 19:40"],
-  ],
-  elapsedMs: 2100,
-};
 
 export const sampleCrawls: CrawlRequest[] = [
   {

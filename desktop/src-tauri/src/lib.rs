@@ -1,14 +1,18 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use owc_control::{
-    Client, ClientError, StatusInfo, check_legacy_layout, network_dir, resolve_data_dir,
+    Client, ClientError, StatusInfo, Value, check_legacy_layout, network_dir, resolve_data_dir,
     resolve_network,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
+use tokio::task::AbortHandle;
 use tokio::time::timeout;
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -42,6 +46,82 @@ impl From<StatusInfo> for PeerStatus {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Cell {
+    Null,
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    Text(String),
+}
+
+impl From<Value> for Cell {
+    fn from(value: Value) -> Cell {
+        match value {
+            Value::Null => Cell::Null,
+            Value::Integer(number) => Cell::Integer(number),
+            Value::Float(number) => Cell::Float(number),
+            Value::Boolean(truth) => Cell::Boolean(truth),
+            Value::Text(text) => Cell::Text(text),
+        }
+    }
+}
+
+#[derive(Serialize, Default)]
+struct Answer {
+    columns: Vec<String>,
+    rows: Vec<Vec<Cell>>,
+}
+
+#[derive(Default)]
+struct RunningQueries(Mutex<HashMap<u32, AbortHandle>>);
+
+fn selected_peer() -> Result<(String, PathBuf), String> {
+    let data = resolve_data_dir(None)?;
+    check_legacy_layout(&data)?;
+    let network = resolve_network(&data, None)?;
+    let peer_dir = network_dir(&data, &network);
+    Ok((network, peer_dir))
+}
+
+async fn answer(peer_dir: PathBuf, sql: String) -> Result<Answer, ClientError> {
+    let mut answer = Answer::default();
+    Client::connect(&peer_dir)
+        .await?
+        .sql(sql, |frame| {
+            answer.columns = frame.columns;
+            answer.rows.extend(
+                frame
+                    .rows
+                    .into_iter()
+                    .map(|row| row.into_iter().map(Cell::from).collect()),
+            );
+        })
+        .await?;
+    Ok(answer)
+}
+
+#[tauri::command]
+async fn sql(running: State<'_, RunningQueries>, id: u32, sql: String) -> Result<Answer, String> {
+    let (_, peer_dir) = selected_peer()?;
+    let task = tokio::spawn(answer(peer_dir, sql));
+    running.0.lock().unwrap().insert(id, task.abort_handle());
+    let outcome = task.await;
+    running.0.lock().unwrap().remove(&id);
+    match outcome {
+        Ok(answer) => answer.map_err(|error| error.to_string()),
+        Err(_) => Err("the query was cancelled".to_owned()),
+    }
+}
+
+#[tauri::command]
+fn cancel_sql(running: State<'_, RunningQueries>, id: u32) {
+    if let Some(task) = running.0.lock().unwrap().remove(&id) {
+        task.abort();
+    }
+}
+
 #[tauri::command]
 async fn export_csv(app: AppHandle, name: String, contents: String) -> Result<bool, String> {
     let (chosen, choice) = oneshot::channel();
@@ -67,10 +147,7 @@ async fn export_csv(app: AppHandle, name: String, contents: String) -> Result<bo
 
 #[tauri::command]
 async fn status() -> Result<NetworkStatus, String> {
-    let data = resolve_data_dir(None)?;
-    check_legacy_layout(&data)?;
-    let network = resolve_network(&data, None)?;
-    let peer_dir = network_dir(&data, &network);
+    let (network, peer_dir) = selected_peer()?;
     let reply = timeout(STATUS_TIMEOUT, async {
         Client::connect(&peer_dir).await?.status().await
     })
@@ -211,7 +288,10 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![status, export_csv])
+        .manage(RunningQueries::default())
+        .invoke_handler(tauri::generate_handler![
+            status, sql, cancel_sql, export_csv
+        ])
         .run(tauri::generate_context!())
         .expect("the desktop app failed to start");
 }
