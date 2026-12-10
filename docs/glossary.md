@@ -400,7 +400,7 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers, what each peer announced, the removals, and a short summary of every site.
+What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers, what each peer announced, and the removals.
 
 - **It is not** the corpus, and it is not copied to every peer. An ordinary peer fetches what it needs from it.
 - **Use instead of:** metadata, control plane, ledger, global state.
@@ -425,13 +425,6 @@ The two numbers that say which sites a peer fetches and keeps: how many other si
 
 - **It is not** a list of sites, and nobody else sets it. It does not stop a crawl either: a member's own peers always take the member's own crawl requests. It is not the minimum resources, which say what a peer must offer.
 - **Use instead of:** whitelist, allowlist, risk level, site filter.
-
-## Site summary
-
-The rows of `hosts` for one site, published by its bookkeepers to the reliable peers each time one of the site's segments is placed, rewritten or deleted. They add up each part's share of the site.
-
-- **It is not** a crawl's progress, which is in `crawl_requests`. It counts only what is placed, so it changes a segment at a time while a crawl runs.
-- **Use instead of:** site stats, site index, host metadata.
 
 ## Suffix
 
