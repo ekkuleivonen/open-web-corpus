@@ -567,10 +567,7 @@ async fn the_text_of_a_deep_page_comes_in_batches_of_bounded_size() {
                     bytes += row.len();
                 }
             }
-            assert!(
-                bytes <= (4 << 20) + 2 * text.len(),
-                "{question}: {bytes} bytes in one batch"
-            );
+            assert!(bytes <= 4 << 20, "{question}: {bytes} bytes in one batch");
             whole_text += bytes;
         }
         assert!(whole_text >= depth * text.len(), "{question}");

@@ -384,6 +384,7 @@ impl Reading<'_> {
                 }
                 let ids = column
                     .as_fixed_size_binary_opt()
+                    .filter(|ids| ids.value_length() == 32)
                     .ok_or_else(|| self.malformed())?;
                 Ok(Arc::new(ids.iter().map(|id| id.map(hex)).collect::<StringArray>()) as ArrayRef)
             })
@@ -451,13 +452,13 @@ impl Reading<'_> {
                 .filter(|page| page.capture_id == ids.value(row))
                 .and_then(|page| page.slice(starts.value(row), ends.value(row)))
                 .ok_or_else(|| self.malformed())?;
-            sliced.append_value(text);
-            kept.push(u32::try_from(row).map_err(|_| self.malformed())?);
-            if (sliced.values_slice().len() >= TEXT_BYTES || kept.len() >= self.batch_size)
-                && !self.send_sliced(batch, &mut kept, &mut sliced)?
-            {
+            let full = sliced.values_slice().len().saturating_add(text.len()) > TEXT_BYTES
+                || kept.len() >= self.batch_size;
+            if full && !self.send_sliced(batch, &mut kept, &mut sliced)? {
                 return Ok(false);
             }
+            sliced.append_value(text);
+            kept.push(u32::try_from(row).map_err(|_| self.malformed())?);
         }
         self.send_sliced(batch, &mut kept, &mut sliced)
     }
