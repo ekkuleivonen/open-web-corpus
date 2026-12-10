@@ -9,14 +9,14 @@ use owc_parse::{CsvRow, Format, characters, csv_rows, tsv_rows};
 use saved_responses::{Saved, saved_responses};
 
 const RECORDS_COUNTED_BY_HAND: [(&str, usize); 8] = [
-    ("r025", 504),
-    ("r041", 25),
-    ("r058", 948),
-    ("r089", 21566),
-    ("r101", 825),
-    ("r102", 250),
-    ("r167", 6),
-    ("r187", 1834),
+    ("batch-001/r025", 504),
+    ("batch-001/r041", 25),
+    ("batch-001/r058", 948),
+    ("batch-001/r089", 21566),
+    ("batch-001/r101", 825),
+    ("batch-001/r102", 250),
+    ("batch-001/r167", 6),
+    ("batch-001/r187", 1834),
 ];
 
 fn text_of(saved: &Saved) -> String {

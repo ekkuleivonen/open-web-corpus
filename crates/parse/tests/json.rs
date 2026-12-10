@@ -98,7 +98,7 @@ fn tokens_of_rows<'r>(rows: &'r [JsonRow], at: &mut usize, tokens: &mut Vec<Toke
 #[test]
 fn every_saved_json_document_rebuilds_from_its_rows_with_every_value_as_written() {
     let saved = saved_json();
-    assert_eq!(saved.len(), 22);
+    assert_eq!(saved.len(), 24);
     for (response, text) in saved {
         let Some(rows) = json_rows(&text, 0) else {
             panic!("{}: proven JSON has no rows", response.id);

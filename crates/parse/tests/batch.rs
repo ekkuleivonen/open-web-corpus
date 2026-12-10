@@ -6,7 +6,7 @@ use encoding_rs::Encoding;
 use owc_parse::{Format, characters};
 use saved_responses::{Saved, saved_responses};
 
-const CSV_SENT_AS_PLAIN_TEXT_FROM_A_CSV_ADDRESS: [&str; 2] = ["r101", "r102"];
+const CSV_SENT_AS_PLAIN_TEXT_FROM_A_CSV_ADDRESS: [&str; 2] = ["batch-001/r101", "batch-001/r102"];
 
 fn declared_is(saved: &Saved, types: &[&str]) -> bool {
     saved
@@ -45,7 +45,7 @@ fn expected_by_decision_29(saved: &Saved) -> Format {
 fn every_saved_text_response_gets_the_format_decision_29_gives_it() {
     let saved = saved_responses();
     let text: Vec<&Saved> = saved.iter().filter(|response| response.is_text()).collect();
-    assert_eq!(text.len(), 240);
+    assert_eq!(text.len(), 244);
     let wrong: Vec<String> = text
         .iter()
         .filter_map(|response| {
