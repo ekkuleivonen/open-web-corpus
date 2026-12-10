@@ -68,6 +68,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [48. What links holds](048-what-links-holds.md)
 - [49. JSON rows, from documents and from scripts in pages](049-json-rows.md)
 - [50. CSV and TSV are read strictly](050-csv-and-tsv.md)
+- [57. Rows are kept beside each segment](057-rows-beside-segments.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 

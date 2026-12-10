@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56, 57]
 ---
 
 # Storage
@@ -67,7 +67,7 @@ Accepted for now: a text document with one stray control byte is not kept, nor i
 
 Keeping a page's history together is what makes several things cheap: finding the latest version of a page, and comparing it with the one before.
 
-**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. Whether a peer finishes the parse within its time and memory can depend on the machine (decision 45); the rows of a finished parse cannot. So every holder builds the same rows for each capture. When the parser version changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
+**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. Whether a peer finishes the parse within its time and memory can depend on the machine (decision 45); the rows of a finished parse cannot. So every holder builds the same rows for each capture. Each holder keeps a segment's rows in a **rows folder** beside it: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. It is built when the segment is sealed or arrives, and again when the parser version changes, and it is never copied. `documents.text`, and `dom.text` for every node but the page's, are not kept: they are worked out from the document when a query reads them. *(Decided: see decisions 11 and 57.)*
 
 **How a document is read.** *(Decided: decisions 44 to 50.)*
 

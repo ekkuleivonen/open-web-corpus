@@ -289,7 +289,7 @@ One address on the web with at least one complete capture, whose latest complete
 
 ## Parser version
 
-One number for all the parsers, raised whenever any row of any document would come out different. It is kept once with each set of rows.
+One number for all the parsers, raised whenever any row of any document would come out different. It is in the name of each rows folder.
 
 - **It is not** the version of the program, or of the capture record.
 - **Use instead of:** schema version, recipe, contract version.
@@ -376,6 +376,13 @@ The short signed list of member ids that admins have removed from a network.
 
 - **It is not** the blacklist, which holds pages and hosts that admins removed.
 - **Use instead of:** ban list, kick list, revocation list.
+
+## Rows folder
+
+The folder beside a segment that holds the rows its holder built from it: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. Each holder builds its own.
+
+- **It is not** part of the segment. It is never copied or signed, and it can always be built again from the segment.
+- **Use instead of:** index, sidecar, derived file.
 
 ## Sealing peer
 
