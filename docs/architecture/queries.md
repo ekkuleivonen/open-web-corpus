@@ -34,7 +34,7 @@ A bot blocker's page is captured with the error `blocked`, so it is not complete
 
 **Coverage and verification are questions, not attachments.** "How much of this host do we have, and how fresh?" is a query on `hosts`, `pages` or `captures`. "Which peer fetched this page, and did another fetch the same?" is a query on `captures`, where each row names its peer. A member who does not ask gets rows and nothing more. *(Decided)*
 
-Queries have memory, time and output limits and can be cancelled. They can read these tables and nothing else: no files, no network, no extensions.
+A query may use half of the memory its peer offers, take 2 minutes, and send 80 MiB of answer, and it can be cancelled. One that reaches a limit stops and says which, and nothing spills to disk *(Decided: see decision 58)*. Queries can read these tables and nothing else: no files, no network, no extensions.
 
 ## How a query runs
 
@@ -56,7 +56,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 
 **Finding the holders.** Any one of a site's three bookkeepers answers, active or not, because all three keep the same list (decision 26). Your peer remembers the answer and goes straight to the holders next time, and asks a bookkeeper again only when a remembered holder does not answer. So a query needs a bookkeeper only the first time it touches a site. What must never be out of date is the list of a site's parts: a part your peer does not know of would be left out without a word. How that is ruled out is open. *(Decided: any of the three, and remembering. Open: the list of parts.)*
 
-**When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. *(Decided)*
+**When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. *(Decided. On one peer, the limit is the 80 MiB of answer of decision 58.)*
 
 **Exact answers only.** Counting distinct values is exact, by merging the values each holder sends. When there are too many distinct values for that, the query reaches its limit and says so. Approximate functions are not offered until a real need appears. *(Decided)*
 
