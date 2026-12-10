@@ -14,11 +14,15 @@ capture_id | url | host | site | path | query | requested_url | redirect_url | o
 "a864c4609d6798c3c8d220a8c852c927787b5bf0476453a64c9b862ee94e4edc" | "https://example.com/old" | "example.com" | "example.com" | "/old" | NULL | "https://example.com/old" | "https://example.com/" | "2026-05-28T20:26:42Z" | 301 | true | NULL | false | NULL | NULL | NULL | NULL | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "f74b64e81997e9d715fb8c52ff12e8df5881039edf4ac61a4f316de231c8ea50" | "https://example.com/outward" | "example.com" | "example.com" | "/outward" | NULL | "https://example.com/outward" | NULL | "2026-05-28T20:26:55Z" | 200 | true | NULL | true | "text/html" | "html" | 106 | "f6681322fb10213afb1a62ecadafa94fd029aecf3fc280fa64fc1ea0bea1a4a1" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | "https://example.com/outward" | "example.com" | "example.com" | "/outward" | NULL | "https://example.com/outward" | NULL | "2026-05-28T20:26:56Z" | 200 | true | NULL | true | "text/html" | "html" | 135 | "293965c5012756aa2403219aebd95b8824fd7d9aec1dfea07a51cae1cc93ff68" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+"2ff0e6944b61d8dea17b24c4357325bc72b45176e917f33ccfd358e06654393e" | "https://example.com/product" | "example.com" | "example.com" | "/product" | NULL | "https://example.com/product" | NULL | "2026-05-28T20:27:00Z" | 200 | true | NULL | true | "text/html" | "html" | 53 | "f8361f09e5d1594fe64d25a6b4dc919b279cc2bec52ed03fef429ba04d516447" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "71a42ca53bb646df2b14484c215248c4a30418babcc65b9197978efa89fba855" | "https://example.com/search?q=owc" | "example.com" | "example.com" | "/search" | "q=owc" | "https://EXAMPLE.com:443/search?q=owc" | NULL | "2026-05-28T20:26:41Z" | 200 | true | NULL | true | "text/html" | "html" | 17 | "479679d437a82c2d6674ffc144f5b9c95fbc6f1f60a6a5d9f42dcaf049d694f3" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "b8e6e5727712dd132616bdb119db78fc138c60e176a837ea3eb10b1d943bdac6" | "https://example.com/sitemap.xml" | "example.com" | "example.com" | "/sitemap.xml" | NULL | "https://example.com/sitemap.xml" | NULL | "2026-05-28T20:26:54Z" | 200 | true | NULL | true | "application/xml" | "xml" | 118 | "bc268d0a69f3f221ec229916f999594154c78718276a6f76f80b0f625e21617b" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+"4ad5bef4caa8a9bf023f139a8edea7f8728cd9a88ae4fdf3d4b0df441f19a6b2" | "https://example.com/table.csv" | "example.com" | "example.com" | "/table.csv" | NULL | "https://example.com/table.csv" | NULL | "2026-05-28T20:27:01Z" | 200 | true | NULL | true | "text/csv" | "csv" | 42 | "3ef5f459e1cc837b298e470ccb29f4d2b8cdee15c0e966931b1b2d392818760b" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+"ebc3e28a4ddc5e0d686ca4cf16b7f62ef7dfb82a4135142ad175d6c5584b4c30" | "https://example.com/table.tsv" | "example.com" | "example.com" | "/table.tsv" | NULL | "https://example.com/table.tsv" | NULL | "2026-05-28T20:27:02Z" | 200 | true | NULL | true | "text/tab-separated-values" | "tsv" | 8 | "e0bdc97625471fb3a79735be8d41bc00fb2494238f7ac6bf2042f341a8fb09c4" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | "https://example.com/twice" | "example.com" | "example.com" | "/twice" | NULL | "https://example.com/twice" | NULL | "2026-05-28T20:26:51Z" | 200 | true | NULL | true | "text/html" | "html" | 18 | "8dc95d5a987d9bac11f2862177a60d796ab9813cb9fba4a5a5124df59a156284" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | "https://example.com/twice" | "example.com" | "example.com" | "/twice" | NULL | "https://example.com/twice" | NULL | "2026-05-28T20:26:51Z" | 200 | true | NULL | true | "text/html" | "html" | 17 | "6c9d6cabe61d6f3a8352706402649e89f4c2e7bb3b6c23f2141995ab9e974b14" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "008c7d76bdf2f3087f5397c86074ba4499425a6900649584fa18255f4ee36e5e" | "https://example.org/data.json" | "example.org" | "example.org" | "/data.json" | NULL | "https://example.org/data.json" | NULL | "2026-05-28T20:26:45Z" | 200 | true | NULL | true | "application/json" | "json" | 7 | "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+"8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | "https://example.org/nested.json" | "example.org" | "example.org" | "/nested.json" | NULL | "https://example.org/nested.json" | NULL | "2026-05-28T20:26:59Z" | 200 | true | NULL | true | "application/json" | "json" | 39 | "18dbef84f43903da56a449f440d54467f7dc68dc9b2f9c4181b4560dac47296a" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "9a48972b35d082cac78a5be056467626877e927686d247a9e0ca8738d49d14ef" | "https://old.example.org/" | "old.example.org" | "example.org" | "/" | NULL | "https://old.example.org/" | "https://example.org/" | "2026-05-28T20:26:57Z" | 301 | true | NULL | false | NULL | NULL | NULL | NULL | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "f7b71086adbdb1b8b0f4a457d01ea929f09e32fd9bb8a12d304c18ffc1de1490" | "https://shop.example.com/cart" | "shop.example.com" | "example.com" | "/cart" | NULL | "https://shop.example.com/cart" | NULL | "2026-05-28T20:26:44Z" | NULL | false | "network_error" | false | NULL | NULL | NULL | NULL | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "bab2d5cb7826a8e9f8109f126be94323d647b861437f2eef90a109f0a3deab08" | "https://shop.example.com/pricing" | "shop.example.com" | "example.com" | "/pricing" | NULL | "https://shop.example.com/pricing" | NULL | "2026-05-28T20:26:43Z" | 503 | false | "http_error" | false | NULL | NULL | NULL | NULL | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
@@ -31,8 +35,8 @@ url | http_status | error
 > SELECT site, host, count(*) AS captures, sum(byte_length) AS bytes FROM captures GROUP BY site, host ORDER BY host
 site | host | captures | bytes
 "93.184.215.14" | "93.184.215.14" | 1 | 85
-"example.com" | "example.com" | 17 | 586
-"example.org" | "example.org" | 1 | 7
+"example.com" | "example.com" | 20 | 689
+"example.org" | "example.org" | 2 | 46
 "example.org" | "old.example.org" | 1 | NULL
 "example.com" | "shop.example.com" | 2 | NULL
 
@@ -52,10 +56,14 @@ url | host | site | capture_id | observed_at | last_attempt_at | last_attempt_ht
 "https://example.com/flaky" | "example.com" | "example.com" | "cbe8bf9d82781b1eca7c14f9ad31021af825ff110b4ec6fb4b353565b79611b2" | "2026-05-28T20:26:51Z" | "2026-05-28T20:26:52Z" | 503
 "https://example.com/links" | "example.com" | "example.com" | "4195d8f0e565ce3da577f147405d8cad6895bc89efdc95a0c33d621c4857e085" | "2026-05-28T20:26:53Z" | "2026-05-28T20:26:53Z" | 200
 "https://example.com/outward" | "example.com" | "example.com" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | "2026-05-28T20:26:56Z" | "2026-05-28T20:26:56Z" | 200
+"https://example.com/product" | "example.com" | "example.com" | "2ff0e6944b61d8dea17b24c4357325bc72b45176e917f33ccfd358e06654393e" | "2026-05-28T20:27:00Z" | "2026-05-28T20:27:00Z" | 200
 "https://example.com/search?q=owc" | "example.com" | "example.com" | "71a42ca53bb646df2b14484c215248c4a30418babcc65b9197978efa89fba855" | "2026-05-28T20:26:41Z" | "2026-05-28T20:26:41Z" | 200
 "https://example.com/sitemap.xml" | "example.com" | "example.com" | "b8e6e5727712dd132616bdb119db78fc138c60e176a837ea3eb10b1d943bdac6" | "2026-05-28T20:26:54Z" | "2026-05-28T20:26:54Z" | 200
+"https://example.com/table.csv" | "example.com" | "example.com" | "4ad5bef4caa8a9bf023f139a8edea7f8728cd9a88ae4fdf3d4b0df441f19a6b2" | "2026-05-28T20:27:01Z" | "2026-05-28T20:27:01Z" | 200
+"https://example.com/table.tsv" | "example.com" | "example.com" | "ebc3e28a4ddc5e0d686ca4cf16b7f62ef7dfb82a4135142ad175d6c5584b4c30" | "2026-05-28T20:27:02Z" | "2026-05-28T20:27:02Z" | 200
 "https://example.com/twice" | "example.com" | "example.com" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | "2026-05-28T20:26:51Z" | "2026-05-28T20:26:51Z" | 200
 "https://example.org/data.json" | "example.org" | "example.org" | "008c7d76bdf2f3087f5397c86074ba4499425a6900649584fa18255f4ee36e5e" | "2026-05-28T20:26:45Z" | "2026-05-28T20:26:45Z" | 200
+"https://example.org/nested.json" | "example.org" | "example.org" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | "2026-05-28T20:26:59Z" | "2026-05-28T20:26:59Z" | 200
 
 > SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, l.node_index
 url | capture_id | node_index | raw_href | anchor_text | target_url | target_host | fragment
@@ -73,11 +81,47 @@ url | capture_id | node_index | raw_href | anchor_text | target_url | target_hos
 "https://example.com/outward" | "6fb3248bd3e1085a228d48a374c864c841e17633b35bdb4995ba7fd25c5e7eb4" | 10 | "https://[2606:4700::1]/" | "ip" | "https://[2606:4700::1]/" | "[2606:4700::1]" | NULL
 "https://example.com/sitemap.xml" | "b8e6e5727712dd132616bdb119db78fc138c60e176a837ea3eb10b1d943bdac6" | 3 | " https://example.com/links " | NULL | "https://example.com/links" | "example.com" | NULL
 
+> SELECT c.url, j.* FROM json j JOIN captures c USING (capture_id) ORDER BY c.url, j.value_index
+url | capture_id | node_index | value_index | parent_index | path | array_indices | kind | raw | string_value
+"https://example.com/product" | "2ff0e6944b61d8dea17b24c4357325bc72b45176e917f33ccfd358e06654393e" | 3 | 0 | NULL | "[]" | "[]" | "object" | NULL | NULL
+"https://example.com/product" | "2ff0e6944b61d8dea17b24c4357325bc72b45176e917f33ccfd358e06654393e" | 3 | 1 | 0 | "[\"price\"]" | "[]" | "number" | "42" | NULL
+"https://example.org/data.json" | "008c7d76bdf2f3087f5397c86074ba4499425a6900649584fa18255f4ee36e5e" | NULL | 0 | NULL | "[]" | "[]" | "object" | NULL | NULL
+"https://example.org/data.json" | "008c7d76bdf2f3087f5397c86074ba4499425a6900649584fa18255f4ee36e5e" | NULL | 1 | 0 | "[\"a\"]" | "[]" | "number" | "1" | NULL
+"https://example.org/nested.json" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | NULL | 0 | NULL | "[]" | "[]" | "object" | NULL | NULL
+"https://example.org/nested.json" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | NULL | 1 | 0 | "[\"items\"]" | "[]" | "array" | NULL | NULL
+"https://example.org/nested.json" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | NULL | 2 | 1 | "[\"items\",null]" | "[0]" | "object" | NULL | NULL
+"https://example.org/nested.json" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | NULL | 3 | 2 | "[\"items\",null,\"name\"]" | "[0]" | "string" | "\"a\"" | "a"
+"https://example.org/nested.json" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | NULL | 4 | 2 | "[\"items\",null,\"val\"]" | "[0]" | "null" | "null" | NULL
+"https://example.org/nested.json" | "8824195bcb9526c6db90c0ed878e387440e8b21121b48f246486f38d2e3ab269" | NULL | 5 | 1 | "[\"items\",null]" | "[1]" | "string" | "\"b\"" | "b"
+
+> SELECT c.url, j.path, j.array_indices[1] AS first_index, j.raw, j.string_value FROM json j JOIN captures c USING (capture_id) WHERE cardinality(j.array_indices) > 0 ORDER BY c.url, j.value_index
+url | path | first_index | raw | string_value
+"https://example.org/nested.json" | "[\"items\",null]" | 0 | NULL | NULL
+"https://example.org/nested.json" | "[\"items\",null,\"name\"]" | 0 | "\"a\"" | "a"
+"https://example.org/nested.json" | "[\"items\",null,\"val\"]" | 0 | "null" | NULL
+"https://example.org/nested.json" | "[\"items\",null]" | 1 | "\"b\"" | "b"
+
+> SELECT c.url, v.* FROM csv v JOIN captures c USING (capture_id) ORDER BY c.url, v.row_index
+url | capture_id | row_index | cells | raw
+"https://example.com/table.csv" | "4ad5bef4caa8a9bf023f139a8edea7f8728cd9a88ae4fdf3d4b0df441f19a6b2" | 0 | "[\"name\",\"note\"]" | "name,note"
+"https://example.com/table.csv" | "4ad5bef4caa8a9bf023f139a8edea7f8728cd9a88ae4fdf3d4b0df441f19a6b2" | 1 | "[\"alice\",\"hello, world\"]" | "alice,\"hello, world\""
+"https://example.com/table.csv" | "4ad5bef4caa8a9bf023f139a8edea7f8728cd9a88ae4fdf3d4b0df441f19a6b2" | 2 | "[\"bob\",\"a: b\"]" | "bob,\"a: b\""
+"https://example.com/table.tsv" | "ebc3e28a4ddc5e0d686ca4cf16b7f62ef7dfb82a4135142ad175d6c5584b4c30" | 0 | "[\"k\",\"v\"]" | "k\tv"
+"https://example.com/table.tsv" | "ebc3e28a4ddc5e0d686ca4cf16b7f62ef7dfb82a4135142ad175d6c5584b4c30" | 1 | "[\"1\",\"2\"]" | "1\t2"
+
+> SELECT c.url, v.row_index, v.cells[1] AS first_cell, v.cells[2] AS second_cell FROM csv v JOIN captures c USING (capture_id) ORDER BY c.url, v.row_index
+url | row_index | first_cell | second_cell
+"https://example.com/table.csv" | 0 | "name" | "note"
+"https://example.com/table.csv" | 1 | "alice" | "hello, world"
+"https://example.com/table.csv" | 2 | "bob" | "a: b"
+"https://example.com/table.tsv" | 0 | "k" | "v"
+"https://example.com/table.tsv" | 1 | "1" | "2"
+
 > SELECT * FROM hosts ORDER BY host
 host | site | suffix | pages | captures | first_observed_at | last_observed_at | links_to
 "93.184.215.14" | "93.184.215.14" | NULL | 1 | 1 | "2026-05-28T20:26:58Z" | "2026-05-28T20:26:58Z" | "{\"example.com\":1}"
-"example.com" | "example.com" | "com" | 8 | 17 | "2026-05-28T20:26:40Z" | "2026-05-28T20:26:56Z" | "{\"2606:4700::1\":1,\"example.org\":2}"
-"example.org" | "example.org" | "org" | 1 | 1 | "2026-05-28T20:26:45Z" | "2026-05-28T20:26:45Z" | "{}"
+"example.com" | "example.com" | "com" | 11 | 20 | "2026-05-28T20:26:40Z" | "2026-05-28T20:27:02Z" | "{\"2606:4700::1\":1,\"example.org\":2}"
+"example.org" | "example.org" | "org" | 2 | 2 | "2026-05-28T20:26:45Z" | "2026-05-28T20:26:59Z" | "{}"
 "old.example.org" | "example.org" | "org" | 0 | 1 | "2026-05-28T20:26:57Z" | "2026-05-28T20:26:57Z" | "{}"
 "shop.example.com" | "example.com" | "com" | 0 | 2 | "2026-05-28T20:26:43Z" | "2026-05-28T20:26:44Z" | "{}"
 
@@ -95,4 +139,4 @@ entries | large
 
 > SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures
 mean | small | unsigned | huge
-52.15384615384615 | 503 | 1 | "18446744073709551615"
+48.23529411764706 | 503 | 1 | "18446744073709551615"

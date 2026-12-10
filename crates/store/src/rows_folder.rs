@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -7,15 +8,14 @@ use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use arrow_array::builder::{
-    FixedSizeBinaryBuilder, Int64Builder, ListBuilder, MapBuilder, StringBuilder,
-};
-use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch, StringArray};
+use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use owc_parse::{
     CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
 };
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ProjectionMask;
+use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use url::Url;
@@ -23,7 +23,7 @@ use url::Url;
 use crate::disk::sync_dir;
 use crate::part::Part;
 use crate::record::CaptureRecord;
-use crate::segment::{SegmentName, default_compression, read_segment};
+use crate::segment::{SegmentName, default_compression, hex, read_segment};
 use crate::store::{check_row, sealed_segments};
 
 const FORMATS: [Format; 5] = [
@@ -61,19 +61,39 @@ pub fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Optio
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Link {
-    pub capture_id: [u8; 32],
-    pub node_index: i64,
-    pub raw_href: String,
-    pub anchor_text: Option<String>,
-    pub target_url: String,
-    pub target_host: String,
-    pub fragment: Option<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowsTable {
+    Documents,
+    Dom,
+    Links,
+    Json,
+    Csv,
+}
+
+impl RowsTable {
+    pub fn name(self) -> &'static str {
+        match self {
+            RowsTable::Documents => "documents",
+            RowsTable::Dom => "dom",
+            RowsTable::Links => "links",
+            RowsTable::Json => "json",
+            RowsTable::Csv => "csv",
+        }
+    }
+
+    pub fn schema(self) -> SchemaRef {
+        match self {
+            RowsTable::Documents => Arc::clone(&DOCUMENTS),
+            RowsTable::Dom => Arc::clone(&DOM),
+            RowsTable::Links => Arc::clone(&LINKS),
+            RowsTable::Json => Arc::clone(&JSON),
+            RowsTable::Csv => Arc::clone(&CSV),
+        }
+    }
 }
 
 fn capture_id_field() -> Field {
-    Field::new("capture_id", DataType::FixedSizeBinary(32), false)
+    Field::new("capture_id", DataType::Utf8, false)
 }
 
 fn list_of(data_type: DataType) -> DataType {
@@ -157,11 +177,10 @@ fn index(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn ids(capture_id: [u8; 32], count: usize) -> ArrayRef {
-    let mut ids = FixedSizeBinaryBuilder::with_capacity(count, 32);
+fn ids(capture_id: &str, count: usize) -> ArrayRef {
+    let mut ids = StringBuilder::with_capacity(count, count * capture_id.len());
     for _ in 0..count {
-        ids.append_value(capture_id)
-            .expect("a capture id is 32 bytes");
+        ids.append_value(capture_id);
     }
     Arc::new(ids.finish())
 }
@@ -182,7 +201,7 @@ fn batch(schema: &SchemaRef, columns: Vec<ArrayRef>) -> io::Result<RecordBatch> 
     RecordBatch::try_new(schema.clone(), columns).map_err(io::Error::other)
 }
 
-fn dom_batch(capture_id: [u8; 32], dom: &Dom) -> io::Result<RecordBatch> {
+fn dom_batch(capture_id: &str, dom: &Dom) -> io::Result<RecordBatch> {
     let nodes = &dom.nodes;
     let mut attributes = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
     for node in nodes {
@@ -223,7 +242,7 @@ fn dom_batch(capture_id: [u8; 32], dom: &Dom) -> io::Result<RecordBatch> {
     )
 }
 
-fn links_batch(capture_id: [u8; 32], links: &[LinkRow]) -> io::Result<RecordBatch> {
+fn links_batch(capture_id: &str, links: &[LinkRow]) -> io::Result<RecordBatch> {
     batch(
         &LINKS,
         vec![
@@ -238,7 +257,7 @@ fn links_batch(capture_id: [u8; 32], links: &[LinkRow]) -> io::Result<RecordBatc
     )
 }
 
-fn json_batch(capture_id: [u8; 32], json: &[JsonRow]) -> io::Result<RecordBatch> {
+fn json_batch(capture_id: &str, json: &[JsonRow]) -> io::Result<RecordBatch> {
     let mut array_indices = ListBuilder::new(Int64Builder::new());
     for row in json {
         array_indices
@@ -262,7 +281,7 @@ fn json_batch(capture_id: [u8; 32], json: &[JsonRow]) -> io::Result<RecordBatch>
     )
 }
 
-fn csv_batch(capture_id: [u8; 32], csv: &[CsvRow]) -> io::Result<RecordBatch> {
+fn csv_batch(capture_id: &str, csv: &[CsvRow]) -> io::Result<RecordBatch> {
     let mut cells = ListBuilder::new(StringBuilder::new());
     for row in csv {
         for cell in &row.cells {
@@ -317,6 +336,7 @@ impl Tables {
     }
 
     fn add(&mut self, capture_id: [u8; 32], parsed: Result<Rows, ParseError>) -> io::Result<()> {
+        let id = hex(&capture_id);
         let (rows, parse_error) = match parsed {
             Ok(rows) => (rows, None),
             Err(error) => (Rows::default(), Some(error.as_str())),
@@ -325,15 +345,15 @@ impl Tables {
             &mut self.documents,
             batch(
                 &DOCUMENTS,
-                vec![ids(capture_id, 1), texts(std::iter::once(parse_error))],
+                vec![ids(&id, 1), texts(std::iter::once(parse_error))],
             ),
         )?;
         if let Some(dom) = &rows.dom {
-            write(&mut self.dom, dom_batch(capture_id, dom))?;
+            write(&mut self.dom, dom_batch(&id, dom))?;
         }
-        write(&mut self.links, links_batch(capture_id, &rows.links))?;
-        write(&mut self.json, json_batch(capture_id, &rows.json))?;
-        write(&mut self.csv, csv_batch(capture_id, &rows.csv))
+        write(&mut self.links, links_batch(&id, &rows.links))?;
+        write(&mut self.json, json_batch(&id, &rows.json))?;
+        write(&mut self.csv, csv_batch(&id, &rows.csv))
     }
 
     fn finish(self) -> io::Result<()> {
@@ -568,68 +588,174 @@ impl Drop for RowsBuilder {
     }
 }
 
-pub fn sealed_links(folder: &Path) -> io::Result<Vec<Link>> {
-    let path = folder.join("links.parquet");
-    std::panic::catch_unwind(|| read_links(&path))
-        .unwrap_or_else(|_| Err(damage(format!("{} is too damaged to read", path.display()))))
+pub struct RowsBatches {
+    path: PathBuf,
+    kind: BatchesKind,
 }
 
-fn read_links(path: &Path) -> io::Result<Vec<Link>> {
-    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)
-        .map_err(io::Error::other)?
-        .build()
-        .map_err(io::Error::other)?;
-    let malformed = || damage(format!("{} is malformed", path.display()));
-    let mut links = Vec::new();
-    for batch in reader {
-        let batch = batch.map_err(io::Error::other)?;
-        let column = |name: &str| batch.column_by_name(name).ok_or_else(malformed);
-        let text = |name: &str| {
-            column(name)?
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .cloned()
-                .ok_or_else(malformed)
-        };
-        let capture_id = column("capture_id")?
-            .as_any()
-            .downcast_ref::<FixedSizeBinaryArray>()
-            .cloned()
-            .ok_or_else(malformed)?;
-        let node_index = column("node_index")?
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .cloned()
-            .ok_or_else(malformed)?;
-        let raw_href = text("raw_href")?;
-        let anchor_text = text("anchor_text")?;
-        let target_url = text("target_url")?;
-        let target_host = text("target_host")?;
-        let fragment = text("fragment")?;
-        let maybe =
-            |array: &StringArray, at: usize| array.is_valid(at).then(|| array.value(at).to_owned());
-        let required =
-            |array: &dyn Array, at: usize| array.is_valid(at).then_some(()).ok_or_else(malformed);
-        for at in 0..batch.num_rows() {
-            for array in [
-                &capture_id as &dyn Array,
-                &node_index,
-                &raw_href,
-                &target_url,
-                &target_host,
-            ] {
-                required(array, at)?;
+enum BatchesKind {
+    EmptyColumns {
+        schema: SchemaRef,
+        remaining: usize,
+        batch_size: usize,
+    },
+    Parquet {
+        reader: ParquetRecordBatchReader,
+        schema: SchemaRef,
+        order: Option<Vec<usize>>,
+    },
+}
+
+impl Iterator for RowsBatches {
+    type Item = io::Result<RecordBatch>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.kind {
+            BatchesKind::EmptyColumns {
+                schema,
+                remaining,
+                batch_size,
+            } => {
+                if *remaining == 0 {
+                    return None;
+                }
+                let take = (*remaining).min(*batch_size);
+                *remaining -= take;
+                let options = RecordBatchOptions::new().with_row_count(Some(take));
+                Some(
+                    RecordBatch::try_new_with_options(Arc::clone(schema), Vec::new(), &options)
+                        .map_err(io::Error::other),
+                )
             }
-            links.push(Link {
-                capture_id: capture_id.value(at).try_into().map_err(|_| malformed())?,
-                node_index: node_index.value(at),
-                raw_href: raw_href.value(at).to_owned(),
-                anchor_text: maybe(&anchor_text, at),
-                target_url: target_url.value(at).to_owned(),
-                target_host: target_host.value(at).to_owned(),
-                fragment: maybe(&fragment, at),
-            });
+            BatchesKind::Parquet {
+                reader,
+                schema,
+                order,
+            } => {
+                let next = match catch_unwind(AssertUnwindSafe(|| reader.next())) {
+                    Ok(Some(Ok(batch))) => batch,
+                    Ok(Some(Err(error))) => return Some(Err(io::Error::other(error))),
+                    Ok(None) => return None,
+                    Err(_) => {
+                        return Some(Err(damage(format!(
+                            "{} is too damaged to read",
+                            self.path.display()
+                        ))));
+                    }
+                };
+                match order {
+                    None => Some(Ok(next)),
+                    Some(order) => {
+                        let columns = order
+                            .iter()
+                            .map(|&at| Arc::clone(next.column(at)))
+                            .collect();
+                        Some(
+                            RecordBatch::try_new(Arc::clone(schema), columns)
+                                .map_err(io::Error::other),
+                        )
+                    }
+                }
+            }
         }
     }
-    Ok(links)
+}
+
+fn schema_matches(actual: &Schema, expected: &Schema) -> bool {
+    actual.fields().len() == expected.fields().len()
+        && actual
+            .fields()
+            .iter()
+            .zip(expected.fields().iter())
+            .all(|(a, b)| {
+                a.name() == b.name()
+                    && a.data_type() == b.data_type()
+                    && a.is_nullable() == b.is_nullable()
+            })
+}
+
+pub fn read_rows_batches(
+    folder: &Path,
+    table: RowsTable,
+    projection: Option<&[usize]>,
+    batch_size: usize,
+) -> io::Result<RowsBatches> {
+    let path = folder.join(format!("{}.parquet", table.name()));
+    catch_unwind(AssertUnwindSafe(|| {
+        open_rows_batches(&path, table, projection, batch_size)
+    }))
+    .unwrap_or_else(|_| Err(damage(format!("{} is too damaged to read", path.display()))))
+}
+
+fn open_rows_batches(
+    path: &Path,
+    table: RowsTable,
+    projection: Option<&[usize]>,
+    batch_size: usize,
+) -> io::Result<RowsBatches> {
+    let batch_size = batch_size.max(1);
+    let expected = table.schema();
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(io::Error::other)?;
+    if !schema_matches(builder.schema(), &expected) {
+        return Err(damage(format!("{} is malformed", path.display())));
+    }
+    let Some(indices) = projection else {
+        let reader = builder
+            .with_batch_size(batch_size)
+            .build()
+            .map_err(io::Error::other)?;
+        return Ok(RowsBatches {
+            path: path.to_path_buf(),
+            kind: BatchesKind::Parquet {
+                reader,
+                schema: expected,
+                order: None,
+            },
+        });
+    };
+    let projected = Arc::new(expected.project(indices).map_err(io::Error::other)?);
+    if indices.is_empty() {
+        let rows = usize::try_from(builder.metadata().file_metadata().num_rows())
+            .map_err(|_| damage(format!("{} is malformed", path.display())))?;
+        return Ok(RowsBatches {
+            path: path.to_path_buf(),
+            kind: BatchesKind::EmptyColumns {
+                schema: projected,
+                remaining: rows,
+                batch_size,
+            },
+        });
+    }
+    let mut sorted = indices.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let order = if sorted == indices {
+        None
+    } else {
+        Some(
+            indices
+                .iter()
+                .map(|index| {
+                    sorted
+                        .binary_search(index)
+                        .expect("every projected index is in the deduplicated list")
+                })
+                .collect(),
+        )
+    };
+    let mask = ProjectionMask::roots(builder.parquet_schema(), sorted);
+    let reader = builder
+        .with_projection(mask)
+        .with_batch_size(batch_size)
+        .build()
+        .map_err(io::Error::other)?;
+    Ok(RowsBatches {
+        path: path.to_path_buf(),
+        kind: BatchesKind::Parquet {
+            reader,
+            schema: projected,
+            order,
+        },
+    })
 }

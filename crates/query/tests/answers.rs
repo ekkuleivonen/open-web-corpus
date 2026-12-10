@@ -19,6 +19,10 @@ const QUESTIONS: &[&str] = &[
     "SELECT NULL AS nothing, '' AS empty",
     "SELECT * FROM pages ORDER BY url",
     "SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, l.node_index",
+    "SELECT c.url, j.* FROM json j JOIN captures c USING (capture_id) ORDER BY c.url, j.value_index",
+    "SELECT c.url, j.path, j.array_indices[1] AS first_index, j.raw, j.string_value FROM json j JOIN captures c USING (capture_id) WHERE cardinality(j.array_indices) > 0 ORDER BY c.url, j.value_index",
+    "SELECT c.url, v.* FROM csv v JOIN captures c USING (capture_id) ORDER BY c.url, v.row_index",
+    "SELECT c.url, v.row_index, v.cells[1] AS first_cell, v.cells[2] AS second_cell FROM csv v JOIN captures c USING (capture_id) ORDER BY c.url, v.row_index",
     "SELECT * FROM hosts ORDER BY host",
     "SELECT host, links_to['example.org'] AS to_example_org, map_keys(links_to) AS sites FROM hosts ORDER BY host",
     "SELECT map_entries(links_to) AS entries, arrow_cast(map_keys(links_to), 'LargeList(Utf8)') AS large FROM hosts WHERE host = 'example.com'",
@@ -244,6 +248,42 @@ const FETCHES: &[Fetch] = &[
             "<a href=/again>again</a><a href=http://./>dot</a><a href=https://example.com/>out</a>",
         ),
     },
+    Fetch {
+        second: 19,
+        requested: None,
+        url: "https://example.org/nested.json",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("{\"items\":[{\"name\":\"a\",\"val\":null},\"b\"]}"),
+    },
+    Fetch {
+        second: 20,
+        requested: None,
+        url: "https://example.com/product",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<script type=\"application/json\">{\"price\":42}</script>"),
+    },
+    Fetch {
+        second: 21,
+        requested: None,
+        url: "https://example.com/table.csv",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("name,note\nalice,\"hello, world\"\nbob,\"a: b\"\n"),
+    },
+    Fetch {
+        second: 22,
+        requested: None,
+        url: "https://example.com/table.tsv",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("k\tv\n1\t2\n"),
+    },
 ];
 
 fn site_of(url: &str) -> &'static str {
@@ -271,6 +311,10 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
             ("application/json", "json")
         } else if fetch.url.ends_with(".xml") {
             ("application/xml", "xml")
+        } else if fetch.url.ends_with(".csv") {
+            ("text/csv", "csv")
+        } else if fetch.url.ends_with(".tsv") {
+            ("text/tab-separated-values", "tsv")
         } else {
             ("text/html", "html")
         };
@@ -368,6 +412,9 @@ async fn a_store_with_nothing_sealed_answers_with_no_rows() {
         "SELECT host, url FROM captures",
         "SELECT * FROM captures ORDER BY url",
         "SELECT * FROM hosts",
+        "SELECT * FROM links",
+        "SELECT * FROM json",
+        "SELECT * FROM csv",
     ] {
         let (_, rows) = whole(dir.path(), question).await.unwrap();
         assert!(rows.is_empty(), "{question}");
@@ -436,11 +483,10 @@ async fn a_segment_in_another_sites_part_is_refused() {
 }
 
 #[tokio::test]
-async fn a_segment_without_a_complete_rows_folder_is_not_in_links() {
+async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
-    let count =
-        "SELECT (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM captures) AS captures";
+    let count = "SELECT (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM json) AS json, (SELECT count(*) FROM csv) AS csv, (SELECT count(*) FROM captures) AS captures";
     let (_, before) = whole(dir.path(), count).await.unwrap();
     for site in fs::read_dir(dir.path().join("parts")).unwrap() {
         for prefix in fs::read_dir(site.unwrap().path()).unwrap() {
@@ -459,6 +505,72 @@ async fn a_segment_without_a_complete_rows_folder_is_not_in_links() {
     }
     let (_, after) = whole(dir.path(), count).await.unwrap();
     assert_ne!(before[0][0], Value::Integer(0));
+    assert_ne!(before[0][1], Value::Integer(0));
+    assert_ne!(before[0][2], Value::Integer(0));
     assert_eq!(after[0][0], Value::Integer(0));
-    assert_eq!(after[0][1], before[0][1]);
+    assert_eq!(after[0][1], Value::Integer(0));
+    assert_eq!(after[0][2], Value::Integer(0));
+    assert_eq!(after[0][3], before[0][3]);
+}
+
+#[tokio::test]
+async fn out_of_order_and_repeated_projections_keep_columns_in_requested_order() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_one_open_capture(dir.path());
+    let (_, natural) = whole(
+        dir.path(),
+        "SELECT node_index, target_host FROM links ORDER BY node_index, target_host",
+    )
+    .await
+    .unwrap();
+    let (_, reordered) = whole(
+        dir.path(),
+        "SELECT target_host, node_index, target_host AS again FROM links ORDER BY node_index, target_host",
+    )
+    .await
+    .unwrap();
+    let expected: Vec<Vec<Value>> = natural
+        .into_iter()
+        .map(|row| vec![row[1].clone(), row[0].clone(), row[1].clone()])
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(reordered, expected);
+}
+
+#[tokio::test]
+async fn rows_tables_stream_across_many_segments_and_honor_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let part = Part::whole_site("example.com");
+    for n in 0..6 {
+        let mut record = CaptureRecord::new(
+            &format!("https://example.com/{n}.csv"),
+            1_780_000_000_000_000_000 + n,
+            "crawl-1",
+        );
+        record.http_status = Some(200);
+        record.media_type = Some("text/csv".to_owned());
+        record.format = Some("csv".to_owned());
+        let body = format!("row{n},\"v, {n}\"\n");
+        store.record(&part, record, Some(body.as_bytes())).unwrap();
+        store.seal(&part).unwrap();
+    }
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    let (_, counted) = whole(dir.path(), "SELECT count(*) FROM csv").await.unwrap();
+    assert_eq!(counted, vec![vec![Value::Integer(6)]]);
+    let mut folders: Vec<PathBuf> = fs::read_dir(dir.path().join("parts/-example.com/-"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+    fs::write(folders[4].join("csv.parquet"), b"damaged").unwrap();
+    fs::write(folders[5].join("csv.parquet"), b"damaged").unwrap();
+    let (_, limited) = whole(dir.path(), "SELECT cells FROM csv LIMIT 1")
+        .await
+        .unwrap();
+    assert_eq!(limited.len(), 1);
+    assert!(whole(dir.path(), "SELECT cells FROM csv").await.is_err());
 }

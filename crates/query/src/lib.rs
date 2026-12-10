@@ -1,7 +1,7 @@
 mod captures;
 mod column;
 mod hosts;
-mod links;
+mod rows;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,11 +22,11 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionContext};
 use futures::StreamExt;
-use owc_store::{Part, rows_folder, sealed_links, sealed_records, sealed_segments};
+use owc_store::{Part, RowsTable, rows_folder, sealed_records, sealed_segments};
 
 use crate::captures::{CAPTURES, Capture};
 use crate::column::Column;
-use crate::links::LINKS;
+use crate::rows::rows_table;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -52,20 +52,22 @@ impl Answer {
     }
 }
 
+const ROWS_TABLES: [RowsTable; 3] = [RowsTable::Links, RowsTable::Json, RowsTable::Csv];
 const VIEWS: &[(&str, &str)] = &[
     ("pages", include_str!("pages.sql")),
     ("hosts", include_str!("hosts.sql")),
 ];
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-    let context = context_over(
-        Arc::new(EmptyTable::new(schema_of(CAPTURES))),
-        Arc::new(EmptyTable::new(schema_of(LINKS))),
-    )
-    .await?;
+    let mut base: Vec<(&str, Arc<dyn TableProvider>)> =
+        vec![("captures", Arc::new(EmptyTable::new(schema_of(CAPTURES))))];
+    for table in ROWS_TABLES {
+        base.push((table.name(), Arc::new(EmptyTable::new(table.schema()))));
+    }
+    let context = context_over(base).await?;
     let mut tables = Vec::new();
-    for name in ["captures", "links"]
-        .into_iter()
+    for name in std::iter::once("captures")
+        .chain(ROWS_TABLES.iter().map(|table| table.name()))
         .chain(VIEWS.iter().map(|(name, _)| *name))
     {
         let schema = context
@@ -87,10 +89,13 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
 
 fn type_name(data_type: &DataType) -> String {
     match data_type {
-        DataType::Utf8 => "text".to_owned(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => "text".to_owned(),
         DataType::Int64 => "integer".to_owned(),
         DataType::Boolean => "boolean".to_owned(),
         DataType::Timestamp(..) => "timestamp".to_owned(),
+        DataType::List(item) | DataType::LargeList(item) => {
+            format!("array of {}", type_name(item.data_type()))
+        }
         DataType::Map(entries, _) => match entries.data_type() {
             DataType::Struct(fields) if fields.len() == 2 => format!(
                 "map of {} to {}",
@@ -109,28 +114,24 @@ fn schema_of<Row>(columns: &[Column<Row>]) -> SchemaRef {
     ))
 }
 
-#[derive(Clone, Debug)]
-enum Source {
-    Captures(Part, PathBuf),
-    Links(PathBuf),
-}
-
 #[derive(Debug)]
-struct Partition {
-    source: Source,
+struct CapturesPartition {
+    part: Part,
+    path: PathBuf,
     schema: SchemaRef,
 }
 
-impl PartitionStream for Partition {
+impl PartitionStream for CapturesPartition {
     fn schema(&self) -> &SchemaRef {
         &self.schema
     }
 
     fn execute(&self, _context: Arc<TaskContext>) -> SendableRecordBatchStream {
-        let source = self.source.clone();
+        let part = self.part.clone();
+        let path = self.path.clone();
         let schema = Arc::clone(&self.schema);
         let batch = async move {
-            tokio::task::spawn_blocking(move || read(source, schema))
+            tokio::task::spawn_blocking(move || read_captures(part, path, schema))
                 .await
                 .map_err(|error| DataFusionError::External(Box::new(error)))?
         };
@@ -141,34 +142,31 @@ impl PartitionStream for Partition {
     }
 }
 
-fn read(source: Source, schema: SchemaRef) -> Result<RecordBatch, DataFusionError> {
-    let external = |error: std::io::Error| DataFusionError::External(Box::new(error));
-    let arrays = match source {
-        Source::Captures(part, path) => {
-            let rows: Vec<Capture> = sealed_records(&part, &path)
-                .map_err(external)?
-                .into_iter()
-                .map(|stored| Capture::new(part.clone(), stored))
-                .collect();
-            CAPTURES.iter().map(|column| column.array(&rows)).collect()
-        }
-        Source::Links(folder) => {
-            let rows = sealed_links(&folder).map_err(external)?;
-            LINKS.iter().map(|column| column.array(&rows)).collect()
-        }
-    };
+fn read_captures(
+    part: Part,
+    path: PathBuf,
+    schema: SchemaRef,
+) -> Result<RecordBatch, DataFusionError> {
+    let rows: Vec<Capture> = sealed_records(&part, &path)
+        .map_err(|error| DataFusionError::External(Box::new(error)))?
+        .into_iter()
+        .map(|stored| Capture::new(part.clone(), stored))
+        .collect();
+    let arrays = CAPTURES.iter().map(|column| column.array(&rows)).collect();
     Ok(RecordBatch::try_new(schema, arrays)?)
 }
 
-fn table(schema: SchemaRef, sources: Vec<Source>) -> Result<Arc<dyn TableProvider>, String> {
-    if sources.is_empty() {
+fn captures_table(segments: Vec<(Part, PathBuf)>) -> Result<Arc<dyn TableProvider>, String> {
+    let schema = schema_of(CAPTURES);
+    if segments.is_empty() {
         return Ok(Arc::new(EmptyTable::new(schema)));
     }
-    let partitions = sources
+    let partitions = segments
         .into_iter()
-        .map(|source| {
-            Arc::new(Partition {
-                source,
+        .map(|(part, path)| {
+            Arc::new(CapturesPartition {
+                part,
+                path,
                 schema: Arc::clone(&schema),
             }) as Arc<dyn PartitionStream>
         })
@@ -180,28 +178,21 @@ fn table(schema: SchemaRef, sources: Vec<Source>) -> Result<Arc<dyn TableProvide
 
 async fn corpus(data: &Path) -> Result<SessionContext, String> {
     let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
-    let links = segments
+    let folders: Vec<PathBuf> = segments
         .iter()
         .filter_map(|(_, path)| rows_folder(path))
-        .map(Source::Links)
         .collect();
-    let captures = segments
-        .into_iter()
-        .map(|(part, path)| Source::Captures(part, path))
-        .collect();
-    context_over(
-        table(schema_of(CAPTURES), captures)?,
-        table(schema_of(LINKS), links)?,
-    )
-    .await
+    let mut base: Vec<(&str, Arc<dyn TableProvider>)> =
+        vec![("captures", captures_table(segments)?)];
+    for table in ROWS_TABLES {
+        base.push((table.name(), rows_table(table, folders.clone())));
+    }
+    context_over(base).await
 }
 
-async fn context_over(
-    captures: Arc<dyn TableProvider>,
-    links: Arc<dyn TableProvider>,
-) -> Result<SessionContext, String> {
+async fn context_over(base: Vec<(&str, Arc<dyn TableProvider>)>) -> Result<SessionContext, String> {
     let context = SessionContext::new();
-    for (name, table) in [("captures", captures), ("links", links)] {
+    for (name, table) in base {
         context
             .register_table(name, table)
             .map_err(|error| error.to_string())?;
@@ -253,13 +244,21 @@ pub async fn ask(data: &Path, sql: &str) -> Result<Answer, String> {
 }
 
 fn rows_of(batch: &RecordBatch) -> Result<Vec<Vec<Value>>, ArrowError> {
-    let cells = batch
+    let mut columns: Vec<_> = batch
         .columns()
         .iter()
         .map(values_of)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(Vec::into_iter)
+        .collect();
     Ok((0..batch.num_rows())
-        .map(|index| cells.iter().map(|column| column[index].clone()).collect())
+        .map(|_| {
+            columns
+                .iter_mut()
+                .map(|column| column.next().expect("every column has num_rows values"))
+                .collect()
+        })
         .collect())
 }
 
