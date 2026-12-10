@@ -2,7 +2,7 @@
 
 Real responses from public web sites, kept so that a test server can replay them to the crawler: the same status, the same response headers and the same body bytes. They let us test how the crawler records a fetch, how it reads each format, and what it does when a site declares the wrong type or character set.
 
-Each batch is one archive. Nothing in it was edited, except for the header values listed under [Removed header values](#removed-header-values).
+Each batch is one archive, `batch-NNN.tar.gz`, and the tests and the test server read every one. Nothing in it was edited, except for the header values listed under [Removed header values](#removed-header-values).
 
 ## Unpacking a batch
 
@@ -14,7 +14,9 @@ This makes `/tmp/batch-001/`.
 
 ## The parsers' fingerprints
 
-`crates/parse/fingerprints.txt` keeps a fingerprint of the rows the parsers make from every text response in the batches. A new batch, or a response taken out, changes that file without changing any rows, so after either, run `make fingerprints` to write it again. The parser version is raised only when the rows of a response already there change.
+`crates/parse/fingerprints.txt` keeps a fingerprint of the rows the parsers make from every text response in the batches. Each line names a response by its batch and its id, such as `batch-001/r042`, because ids are unique only within a batch. A new batch, or a response taken out, changes that file without changing any rows, so after either, run `make fingerprints` to write it again.
+
+The fingerprints are taken under the limits a peer ships with ([decision 45](../docs/decisions/045-the-whole-text-is-always-there.md)). So if a change made a saved response cost more memory or time than those limits allow, its rows would become `parse_memory_exceeded` or `parse_timed_out`, and the test would fail. The largest documents, in [batch 002](#batch-002), are there to keep that check near the limits. The parser version is raised only when the rows of a response already there change.
 
 ## Layout of a batch
 
@@ -28,7 +30,7 @@ Two responses with identical bodies share one body file. A response with no body
 
 ## How the responses were fetched
 
-Each address was fetched once, with `curl`, from one machine, between 18:11 and 18:27 UTC on 6 December 2026. Redirects were not followed automatically: each redirect response is kept, and the address it pointed to was fetched as a separate response. The request headers sent are in each line of the manifest.
+Each address was fetched once, with `curl`, from one machine. Each batch below says when. Redirects were not followed automatically: each redirect response is kept, and the address it pointed to was fetched as a separate response. The request headers sent are in each line of the manifest.
 
 Bodies are stored **after** removing any `Content-Encoding` (gzip, br, zstd), because the crawler works on decoded bytes. The original `Content-Encoding` header is kept in `response_headers`, and `body_decoded` is `true` for these responses. Nothing else was changed: no re-encoding, no reformatting, no line-ending changes. A server replaying a decoded body must either drop the `Content-Encoding` and `Content-Length` headers or compress the body again.
 
@@ -91,7 +93,7 @@ The value of every `Set-Cookie` header, and of headers that carry the fetching m
 
 ## Batch 001
 
-248 responses from 169 hosts. 229 body files, 47 MB unpacked, under 10 MB packed. 163 bodies arrived compressed and are stored decoded. 13 bodies are 1 MB or more; the largest is 3.9 MB.
+Fetched between 18:11 and 18:27 UTC on 6 December 2026. 248 responses from 169 hosts. 229 body files, 47 MB unpacked, under 10 MB packed. 163 bodies arrived compressed and are stored decoded. 13 bodies are 1 MB or more; the largest is 3.9 MB.
 
 ### By actual format
 
@@ -156,4 +158,28 @@ The value of every `Set-Cookie` header, and of headers that carry the fetching m
 
 A response can have several tags, or none.
 
-The files were served publicly by the sites named in the manifest and belong to their publishers. The project's MIT licence covers the project's own work, not them.
+## Batch 002
+
+The largest real documents we found that fit the fetch limit, chosen to mark the edges of [decision 45](../docs/decisions/045-the-whole-text-is-always-there.md). Fetched between 06:45:44 and 06:45:45 UTC on 10 December 2026. Four responses from four hosts, 29 MiB unpacked, 6.4 MiB packed. Every body arrived compressed and is stored decoded.
+
+| Id | Address | What it marks | Licence |
+|---|---|---|---|
+| `r001` | `https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-10m.json` | The most rows from a small file: a world map as TopoJSON | Public domain, derived from [Natural Earth](https://www.naturalearthdata.com/) |
+| `r002` | `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson` | The most JSON text under the fetch limit: a coastline as GeoJSON, served as `text/plain` | Public domain, Natural Earth |
+| `r003` | `https://en.wikipedia.org/wiki/Encephalartos` | The deepest tree: nested family trees | CC BY-SA 4.0, the authors of the Wikipedia article |
+| `r004` | `https://html.spec.whatwg.org/` | A large page near the fetch limit: the HTML standard on one page | CC BY 4.0, WHATWG |
+
+What parsing each one costs, measured on 10 December 2026 with the parse process of a release build, on an AMD Ryzen 9 9900X. Peak memory is the smallest memory limit under which the parse still gives rows, to the nearest MiB. Time is one parse under the shipped limits, so it depends on the machine.
+
+| Id | Size | Rows | Deepest | Peak memory | Time |
+|---|---|---|---|---|---|
+| `r001` | 3.5 MiB | 1,463,840 `json` | | 372 MiB | 0.45 s |
+| `r002` | 9.6 MiB | 1,290,746 `json` | | 421 MiB | 0.43 s |
+| `r003` | 0.37 MiB | 7,438 `dom`, 715 `links`, 20 `json` | 244 levels | 5 MiB | 0.01 s |
+| `r004` | 15.3 MiB | 742,525 `dom`, 69,504 `links` | 29 levels | 522 MiB | 0.83 s |
+
+Under the shipped limits of 1 GiB and 30 seconds, the closest is `r004`, at about half the memory limit.
+
+## Who owns the responses
+
+The files were served publicly by the sites named in the manifest and belong to their publishers. The project's MIT licence covers the project's own work, not them. Batch 002 lists each response's licence above.
