@@ -16,6 +16,7 @@ minicbor = { version = "2", features = ["alloc"] }
 owc-control = { version = "0.1.0", path = "../control" }
 owc-crawl = { version = "0.1.0", path = "../crawl" }
 owc-fetcher = { version = "0.1.0", path = "../fetcher" }
+owc-membership = { version = "0.1.0", path = "../membership" }
 owc-net = { version = "0.1.0", path = "../net" }
 owc-parse = { version = "0.1.0", path = "../parse" }
 owc-query = { version = "0.1.0", path = "../query" }

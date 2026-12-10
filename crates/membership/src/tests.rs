@@ -1,0 +1,677 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+use std::thread;
+
+use minicbor::bytes::{ByteArray, ByteVec};
+
+use crate::keys::{MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey};
+use crate::state::{ChainApplyOutcome, NetworkState, RecordChange, validate_transition};
+use crate::storage::{
+    create_network, initialize_join, initialize_with_pass, load_membership, save_shared_state,
+};
+use crate::types::{
+    MAX_NOTE_CHARS, MemberRole, NetworkRecordPayload, NetworkSettings, PassError, PeerPass,
+    RECORD_LABEL, SignedAccessRequest, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
+    SignedRemovedMember, decode_strict, encode_cbor,
+};
+
+fn genesis_network() -> (MemberKey, PeerKey, NetworkState, PeerPass) {
+    let owner = MemberKey::generate().unwrap();
+    let peer = PeerKey::generate().unwrap();
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("lab"), &owner).unwrap();
+    let network_id = genesis.network_id();
+    let approval = SignedMemberApproval::sign(network_id, owner.public(), 100, &owner);
+    let pass = PeerPass::sign(&approval, peer.public(), &owner).unwrap();
+    let state = NetworkState::from_genesis(genesis, approval).unwrap();
+    (owner, peer, state, pass)
+}
+
+#[test]
+fn peer_and_member_keys_are_created_once_with_0600_even_under_concurrency() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let dir = Arc::clone(&dir);
+        handles.push(thread::spawn(move || {
+            let p = PeerKey::load_or_create(dir.path()).unwrap().public();
+            let m = MemberKey::load_or_create(dir.path()).unwrap().public();
+            (p, m)
+        }));
+    }
+    let results: Vec<([u8; 32], [u8; 32])> =
+        handles.into_iter().map(|h| h.join().unwrap()).collect();
+    for pair in &results {
+        assert_eq!(*pair, results[0]);
+    }
+    for name in [PEER_KEY_FILE, MEMBER_KEY_FILE] {
+        let mode = fs::metadata(dir.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn damaged_key_files_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(PEER_KEY_FILE), [7u8; 31]).unwrap();
+    fs::write(dir.path().join(MEMBER_KEY_FILE), [9u8; 33]).unwrap();
+    assert!(PeerKey::load_or_create(dir.path()).is_err());
+    assert!(MemberKey::load_or_create(dir.path()).is_err());
+}
+
+#[test]
+fn unknown_cbor_fields_survive_signature_verification_while_duplicate_keys_and_trailing_bytes_fail()
+{
+    let owner = MemberKey::generate().unwrap();
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("lab"), &owner).unwrap();
+    let mut extended_payload = genesis.envelope().payload.to_vec();
+    assert_eq!(extended_payload[0], 0xa6);
+    extended_payload[0] = 0xa7;
+    extended_payload.push(0x18);
+    extended_payload.push(99);
+    extended_payload.push(0x01);
+
+    let env = SignedEnvelope::sign(RECORD_LABEL, extended_payload.clone(), |msg| {
+        owner.sign(msg)
+    });
+    let parsed = SignedNetworkRecord::from_envelope(env).unwrap();
+    assert_eq!(parsed.version(), 1);
+    assert_eq!(parsed.payload().settings.name, "lab");
+
+    let mut with_trailing = encode_cbor(parsed.envelope());
+    with_trailing.push(0x00);
+    assert!(decode_strict::<SignedEnvelope>(&with_trailing, 4096).is_err());
+
+    let dup_map = [0xa2, 0x00, 0x01, 0x00, 0x02];
+    assert!(decode_strict::<NetworkRecordPayload>(&dup_map, 4096).is_err());
+
+    let non_canonical_dup_map = [0xa2, 0x00, 0x01, 0x18, 0x00, 0x02];
+    assert!(decode_strict::<NetworkRecordPayload>(&non_canonical_dup_map, 4096).is_err());
+}
+
+#[test]
+fn pass_verification_rejects_wrong_network_wrong_peer_forged_sig_and_unknown_admin() {
+    let (_owner_a, peer_a, state_a, pass_a) = genesis_network();
+    let (_owner_b, _peer_b, state_b, _pass_b) = genesis_network();
+    let other_peer = PeerKey::generate().unwrap();
+
+    assert_eq!(
+        state_a
+            .verify_peer_pass(&pass_a, &peer_a.public())
+            .unwrap()
+            .member_id,
+        _owner_a.public()
+    );
+    assert_eq!(
+        state_b.verify_peer_pass(&pass_a, &peer_a.public()),
+        Err(PassError::NetworkMismatch)
+    );
+    assert_eq!(
+        state_a.verify_peer_pass(&pass_a, &other_peer.public()),
+        Err(PassError::PeerMismatch)
+    );
+
+    let mut tampered = pass_a.clone();
+    tampered.peer_binding.signature[0] ^= 0xff;
+    assert_eq!(
+        state_a.verify_peer_pass(&tampered, &peer_a.public()),
+        Err(PassError::BadSignature)
+    );
+
+    let rogue_admin = MemberKey::generate().unwrap();
+    let outsider = MemberKey::generate().unwrap();
+    let rogue_approval =
+        SignedMemberApproval::sign(state_a.network_id(), outsider.public(), 200, &rogue_admin);
+    let rogue_pass = PeerPass::sign(&rogue_approval, other_peer.public(), &outsider).unwrap();
+    assert_eq!(
+        state_a.verify_peer_pass(&rogue_pass, &other_peer.public()),
+        Err(PassError::UnknownAdmin(rogue_admin.public()))
+    );
+}
+
+#[test]
+fn role_transition_matrix_enforces_every_authority_rule() {
+    let (owner1, _peer1, mut state, _pass1) = genesis_network();
+    let alice = MemberKey::generate().unwrap();
+    let bob = MemberKey::generate().unwrap();
+    let alice_peer = PeerKey::generate().unwrap();
+
+    assert!(
+        state
+            .build_next_record(RecordChange::AddAdmin(alice.public()), &owner1)
+            .is_err()
+    );
+
+    let alice_approval = state.approve_member(alice.public(), 200, &owner1).unwrap();
+    let _alice_pass = PeerPass::sign(&alice_approval, alice_peer.public(), &alice).unwrap();
+    state.approve_member(bob.public(), 201, &owner1).unwrap();
+
+    assert!(
+        state
+            .build_next_record(
+                RecordChange::Settings(NetworkSettings::default_for("hijack")),
+                &alice
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .build_next_record(RecordChange::StepDownOwner, &owner1)
+            .is_err()
+    );
+
+    let v2 = state
+        .build_next_record(RecordChange::AddAdmin(alice.public()), &owner1)
+        .unwrap();
+    assert_eq!(
+        state.apply_record_chain(&[v2]).unwrap(),
+        ChainApplyOutcome::Extended { new_version: 2 }
+    );
+
+    assert!(
+        state
+            .build_next_record(
+                RecordChange::Settings(NetworkSettings::default_for("admin-edit")),
+                &alice
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .build_next_record(RecordChange::RemoveAdmin(owner1.public()), &alice)
+            .is_err()
+    );
+
+    let v3 = state
+        .build_next_record(RecordChange::AddAdmin(bob.public()), &alice)
+        .unwrap();
+    state.apply_record_chain(&[v3]).unwrap();
+
+    let v4 = state
+        .build_next_record(RecordChange::AddOwner(alice.public()), &owner1)
+        .unwrap();
+    state.apply_record_chain(&[v4]).unwrap();
+
+    let v5 = state
+        .build_next_record(RecordChange::StepDownOwner, &owner1)
+        .unwrap();
+    state.apply_record_chain(&[v5]).unwrap();
+    assert_eq!(state.role_of(&owner1.public()), MemberRole::Admin);
+    assert_eq!(state.role_of(&alice.public()), MemberRole::Owner);
+
+    assert!(
+        state
+            .build_next_record(RecordChange::RemoveAdmin(alice.public()), &alice)
+            .is_err()
+    );
+
+    let v6 = state
+        .build_next_record(RecordChange::RemoveAdmin(bob.public()), &alice)
+        .unwrap();
+    state.apply_record_chain(&[v6]).unwrap();
+    assert!(
+        state
+            .latest_record()
+            .unwrap()
+            .is_admin_or_former(&bob.public())
+    );
+    assert!(!state.latest_record().unwrap().is_admin(&bob.public()));
+
+    let charlie = MemberKey::generate().unwrap();
+    let charlie_peer = PeerKey::generate().unwrap();
+    let charlie_approval =
+        SignedMemberApproval::sign(state.network_id(), charlie.public(), 300, &bob);
+    let charlie_pass = PeerPass::sign(&charlie_approval, charlie_peer.public(), &charlie).unwrap();
+    assert_eq!(
+        state
+            .verify_peer_pass(&charlie_pass, &charlie_peer.public())
+            .unwrap()
+            .member_id,
+        charlie.public()
+    );
+
+    let v7 = state
+        .build_next_record(RecordChange::AddAdmin(bob.public()), &alice)
+        .unwrap();
+    state.apply_record_chain(&[v7]).unwrap();
+    assert!(state.latest_record().unwrap().is_admin(&bob.public()));
+}
+
+#[test]
+fn mixed_settings_and_role_change_in_one_record_is_rejected() {
+    let (owner, _peer, mut state, _pass) = genesis_network();
+    let alice = MemberKey::generate().unwrap();
+    state.approve_member(alice.public(), 200, &owner).unwrap();
+    let prev = state.latest_record().unwrap().clone();
+    let mut admins = prev.payload().admins.clone();
+    admins.push(ByteArray::from(alice.public()));
+    admins.sort_by_key(|a| **a);
+    let payload = NetworkRecordPayload {
+        version: 2,
+        network_id: Some(ByteArray::from(state.network_id())),
+        prev_fingerprint: Some(ByteArray::from(prev.fingerprint())),
+        settings: NetworkSettings::default_for("smuggled"),
+        admins,
+        former_admins: prev.payload().former_admins.clone(),
+        owners: prev.payload().owners.clone(),
+        signed_by: ByteArray::from(owner.public()),
+    };
+    let forged = SignedNetworkRecord::sign_payload(payload, &owner).unwrap();
+    assert!(validate_transition(&prev, &forged).is_err());
+}
+
+#[test]
+fn removal_persists_after_removing_admin_is_demoted_and_reloaded_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = create_network(dir.path(), NetworkSettings::default_for("lab"), 100).unwrap();
+    let owner = loaded.member_key.clone();
+    let admin = MemberKey::generate().unwrap();
+    let bad = MemberKey::generate().unwrap();
+    let bad_peer = PeerKey::generate().unwrap();
+
+    loaded
+        .state
+        .approve_member(admin.public(), 101, &owner)
+        .unwrap();
+    let bad_approval = loaded
+        .state
+        .approve_member(bad.public(), 102, &owner)
+        .unwrap();
+    let bad_pass = PeerPass::sign(&bad_approval, bad_peer.public(), &bad).unwrap();
+
+    let v2 = loaded
+        .state
+        .build_next_record(RecordChange::AddAdmin(admin.public()), &owner)
+        .unwrap();
+    loaded.state.apply_record_chain(&[v2]).unwrap();
+
+    assert!(
+        loaded
+            .state
+            .remove_member(owner.public(), 103, &admin)
+            .is_err()
+    );
+    assert!(
+        loaded
+            .state
+            .remove_member(admin.public(), 103, &owner)
+            .is_err()
+    );
+
+    let removal = loaded
+        .state
+        .remove_member(bad.public(), 104, &admin)
+        .unwrap();
+    assert_eq!(removal.at_record_version(), 2);
+
+    let v3 = loaded
+        .state
+        .build_next_record(RecordChange::RemoveAdmin(admin.public()), &owner)
+        .unwrap();
+    loaded.state.apply_record_chain(&[v3]).unwrap();
+
+    assert!(loaded.state.is_removed(&bad.public()));
+    assert_eq!(
+        loaded.state.verify_peer_pass(&bad_pass, &bad_peer.public()),
+        Err(PassError::RemovedMember(bad.public()))
+    );
+    assert!(
+        loaded
+            .state
+            .build_next_record(RecordChange::AddAdmin(bad.public()), &owner)
+            .is_err()
+    );
+
+    save_shared_state(dir.path(), &loaded.state).unwrap();
+    let reloaded = load_membership(dir.path()).unwrap();
+    assert!(reloaded.state.is_removed(&bad.public()));
+    assert_eq!(
+        reloaded
+            .state
+            .verify_peer_pass(&bad_pass, &bad_peer.public()),
+        Err(PassError::RemovedMember(bad.public()))
+    );
+}
+
+#[test]
+fn competing_forks_converge_identically_including_same_signer_ties() {
+    let (owner1, _peer1, mut state_a, _pass1) = genesis_network();
+    let mut state_b = state_a.clone();
+
+    let fork_left_v2 = state_a
+        .build_next_record(
+            RecordChange::Settings(NetworkSettings::default_for("left")),
+            &owner1,
+        )
+        .unwrap();
+    let fork_right_v2 = state_b
+        .build_next_record(
+            RecordChange::Settings(NetworkSettings::default_for("right")),
+            &owner1,
+        )
+        .unwrap();
+
+    state_a
+        .apply_record_chain(std::slice::from_ref(&fork_left_v2))
+        .unwrap();
+    let fork_left_v3 = state_a
+        .build_next_record(
+            RecordChange::Settings(NetworkSettings::default_for("left-v3")),
+            &owner1,
+        )
+        .unwrap();
+    state_a
+        .apply_record_chain(std::slice::from_ref(&fork_left_v3))
+        .unwrap();
+
+    state_b
+        .apply_record_chain(std::slice::from_ref(&fork_right_v2))
+        .unwrap();
+
+    let chain_a = state_a.all_records();
+    let chain_b = state_b.all_records();
+    state_a.apply_record_chain(&chain_b).unwrap();
+    state_b.apply_record_chain(&chain_a).unwrap();
+
+    assert_eq!(state_a.all_records(), state_b.all_records());
+    let expected_v2 = if (fork_left_v2.signed_by(), fork_left_v2.fingerprint())
+        < (fork_right_v2.signed_by(), fork_right_v2.fingerprint())
+    {
+        fork_left_v2.fingerprint()
+    } else {
+        fork_right_v2.fingerprint()
+    };
+    assert_eq!(state_a.record(2).unwrap().fingerprint(), expected_v2);
+}
+
+#[test]
+fn ordinary_peer_anchored_only_by_network_id_verifies_fetched_chain_and_rejects_forged_genesis() {
+    let (owner, _owner_peer, mut state, _owner_pass) = genesis_network();
+    let alice = MemberKey::generate().unwrap();
+    let bob = MemberKey::generate().unwrap();
+    let bob_peer = PeerKey::generate().unwrap();
+
+    state.approve_member(alice.public(), 101, &owner).unwrap();
+    let v2 = state
+        .build_next_record(RecordChange::AddAdmin(alice.public()), &owner)
+        .unwrap();
+    state.apply_record_chain(&[v2]).unwrap();
+    let bob_approval = state.approve_member(bob.public(), 102, &alice).unwrap();
+    let bob_pass = PeerPass::sign(&bob_approval, bob_peer.public(), &bob).unwrap();
+
+    let mut laptop = NetworkState::from_anchor(state.network_id(), [owner.public()]);
+    assert_eq!(
+        laptop.verify_peer_pass(&bob_pass, &bob_peer.public()),
+        Err(PassError::UnknownAdmin(alice.public()))
+    );
+
+    let fake_owner = MemberKey::generate().unwrap();
+    let fake_v1 =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("fake"), &fake_owner)
+            .unwrap();
+    assert!(laptop.apply_record_chain(&[fake_v1]).is_err());
+
+    laptop.apply_record_chain(&state.all_records()).unwrap();
+    assert_eq!(
+        laptop
+            .verify_peer_pass(&bob_pass, &bob_peer.public())
+            .unwrap()
+            .member_id,
+        bob.public()
+    );
+}
+
+#[test]
+fn access_request_enforces_280_char_limit_and_persists_join_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_owner, _owner_peer, state, _pass) = genesis_network();
+    let member = MemberKey::generate().unwrap();
+
+    let too_long = "x".repeat(MAX_NOTE_CHARS + 1);
+    assert!(SignedAccessRequest::sign(state.network_id(), 100, Some(too_long), &member).is_err());
+
+    let ok_note = "a".repeat(MAX_NOTE_CHARS);
+    let loaded = initialize_join(
+        dir.path(),
+        state.network_id(),
+        vec!["/ip4/198.51.100.1/udp/4001/quic-v1".to_owned()],
+        Some(ok_note.clone()),
+        100,
+    )
+    .unwrap();
+    assert!(loaded.pass.is_none());
+    let reloaded = load_membership(dir.path()).unwrap();
+    let req = SignedAccessRequest::from_envelope(reloaded.trust.pending_request.unwrap()).unwrap();
+    assert_eq!(req.note(), Some(ok_note.as_str()));
+    assert_eq!(req.member_id(), reloaded.member_key.public());
+}
+
+#[test]
+fn initialize_with_pass_persists_only_pass_and_trust_without_shared_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, _owner_peer, mut state, _owner_pass) = genesis_network();
+    let peer = PeerKey::load_or_create(dir.path()).unwrap();
+    let member = MemberKey::generate().unwrap();
+    let approval = state.approve_member(member.public(), 105, &owner).unwrap();
+    let pass = PeerPass::sign(&approval, peer.public(), &member).unwrap();
+
+    let loaded = initialize_with_pass(
+        dir.path(),
+        state.network_id(),
+        vec![owner.public()],
+        vec!["/ip4/198.51.100.1/udp/4001/quic-v1".to_owned()],
+        member,
+        pass,
+    )
+    .unwrap();
+    assert!(loaded.pass.is_some());
+    assert!(!dir.path().join("shared").exists());
+    let reloaded = load_membership(dir.path()).unwrap();
+    assert_eq!(reloaded.state.latest_version(), 0);
+    assert!(reloaded.pass.is_some());
+}
+
+#[test]
+fn signed_envelope_rejects_tampered_valid_cbor_payload() {
+    let owner = MemberKey::generate().unwrap();
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("lab"), &owner).unwrap();
+    let mut tampered_payload = genesis.envelope().payload.to_vec();
+    let pos = tampered_payload
+        .windows(3)
+        .position(|window| window == b"lab")
+        .unwrap();
+    tampered_payload[pos] = b'x';
+    let tampered = SignedEnvelope {
+        payload: ByteVec::from(tampered_payload),
+        signature: genesis.envelope().signature,
+    };
+    let error = SignedNetworkRecord::from_envelope(tampered).unwrap_err();
+    assert!(
+        error.to_string().contains("signature"),
+        "expected signature error, got {error}"
+    );
+}
+
+#[test]
+fn historical_removal_cannot_remove_promoted_admin_or_owner() {
+    let (owner, _owner_peer, mut state, _owner_pass) = genesis_network();
+    let rogue_admin = MemberKey::generate().unwrap();
+    let promoted = MemberKey::generate().unwrap();
+    let promoted_peer = PeerKey::generate().unwrap();
+
+    state
+        .approve_member(rogue_admin.public(), 101, &owner)
+        .unwrap();
+    let promoted_approval = state
+        .approve_member(promoted.public(), 102, &owner)
+        .unwrap();
+    let promoted_pass =
+        PeerPass::sign(&promoted_approval, promoted_peer.public(), &promoted).unwrap();
+
+    let v2 = state
+        .build_next_record(RecordChange::AddAdmin(rogue_admin.public()), &owner)
+        .unwrap();
+    state.apply_record_chain(std::slice::from_ref(&v2)).unwrap();
+
+    let v3 = state
+        .build_next_record(RecordChange::AddAdmin(promoted.public()), &owner)
+        .unwrap();
+    state.apply_record_chain(std::slice::from_ref(&v3)).unwrap();
+
+    let v4 = state
+        .build_next_record(RecordChange::AddOwner(promoted.public()), &owner)
+        .unwrap();
+    state.apply_record_chain(std::slice::from_ref(&v4)).unwrap();
+
+    let backdated = SignedRemovedMember::sign(
+        state.network_id(),
+        promoted.public(),
+        &v2,
+        500,
+        &rogue_admin,
+    )
+    .unwrap();
+    assert!(state.add_removal(backdated).is_err());
+    assert!(!state.is_removed(&promoted.public()));
+    assert_eq!(state.role_of(&promoted.public()), MemberRole::Owner);
+    assert!(
+        state
+            .verify_peer_pass(&promoted_pass, &promoted_peer.public())
+            .is_ok()
+    );
+}
+
+#[test]
+fn signing_network_record_refuses_envelope_over_size_limit() {
+    let owner = MemberKey::generate().unwrap();
+    let mut settings = NetworkSettings::default_for("lab");
+    settings.rules = "r".repeat(16 * 1024);
+    let mut state = {
+        let genesis = SignedNetworkRecord::sign_genesis(settings, &owner).unwrap();
+        let approval = SignedMemberApproval::sign(genesis.network_id(), owner.public(), 1, &owner);
+        NetworkState::from_genesis(genesis, approval).unwrap()
+    };
+    let mut hit_size_limit = false;
+    for i in 0..2000u16 {
+        let mut id = [0u8; 32];
+        id[0..2].copy_from_slice(&i.to_be_bytes());
+        id[31] = 1;
+        state.approve_member(id, 10 + i as i64, &owner).unwrap();
+        match state.build_next_record(RecordChange::AddAdmin(id), &owner) {
+            Ok(rec) => {
+                state
+                    .apply_record_chain(std::slice::from_ref(&rec))
+                    .unwrap();
+                match state.build_next_record(RecordChange::RemoveAdmin(id), &owner) {
+                    Ok(demoted) => {
+                        state
+                            .apply_record_chain(std::slice::from_ref(&demoted))
+                            .unwrap();
+                    }
+                    Err(error) => {
+                        assert!(
+                            error.to_string().contains("exceeds"),
+                            "expected size-limit error, got: {error}"
+                        );
+                        hit_size_limit = true;
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                assert!(
+                    error.to_string().contains("exceeds"),
+                    "expected size-limit error, got: {error}"
+                );
+                hit_size_limit = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        hit_size_limit,
+        "expected record size limit to stop growth before exceeding 64 KiB"
+    );
+}
+
+#[test]
+fn owner_signed_fork_beats_non_owner_admin_even_with_larger_member_id() {
+    let mut k1 = MemberKey::generate().unwrap();
+    let mut k2 = MemberKey::generate().unwrap();
+    if k1.public() > k2.public() {
+        std::mem::swap(&mut k1, &mut k2);
+    }
+    let small_admin = k1;
+    let large_owner = k2;
+    let accomplice = MemberKey::generate().unwrap();
+
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("lab"), &large_owner)
+            .unwrap();
+    let owner_approval = SignedMemberApproval::sign(
+        genesis.network_id(),
+        large_owner.public(),
+        100,
+        &large_owner,
+    );
+    let mut base = NetworkState::from_genesis(genesis, owner_approval).unwrap();
+    base.approve_member(small_admin.public(), 101, &large_owner)
+        .unwrap();
+    base.approve_member(accomplice.public(), 102, &large_owner)
+        .unwrap();
+
+    let v2 = base
+        .build_next_record(RecordChange::AddAdmin(small_admin.public()), &large_owner)
+        .unwrap();
+    base.apply_record_chain(std::slice::from_ref(&v2)).unwrap();
+
+    let owner_demotes_admin = base
+        .build_next_record(
+            RecordChange::RemoveAdmin(small_admin.public()),
+            &large_owner,
+        )
+        .unwrap();
+    let admin_fork = base
+        .build_next_record(RecordChange::AddAdmin(accomplice.public()), &small_admin)
+        .unwrap();
+    assert!(small_admin.public() < large_owner.public());
+
+    let mut state_owner_first = base.clone();
+    state_owner_first
+        .apply_record_chain(std::slice::from_ref(&owner_demotes_admin))
+        .unwrap();
+    assert_eq!(
+        state_owner_first
+            .apply_record_chain(std::slice::from_ref(&admin_fork))
+            .unwrap(),
+        ChainApplyOutcome::Unchanged
+    );
+    assert_eq!(
+        state_owner_first.latest_record().unwrap().fingerprint(),
+        owner_demotes_admin.fingerprint()
+    );
+
+    let mut state_admin_first = base;
+    state_admin_first
+        .apply_record_chain(std::slice::from_ref(&admin_fork))
+        .unwrap();
+    assert!(matches!(
+        state_admin_first
+            .apply_record_chain(std::slice::from_ref(&owner_demotes_admin))
+            .unwrap(),
+        ChainApplyOutcome::Reorganized {
+            diverged_at: 3,
+            new_version: 3
+        }
+    ));
+    assert_eq!(
+        state_admin_first.latest_record().unwrap().fingerprint(),
+        owner_demotes_admin.fingerprint()
+    );
+}

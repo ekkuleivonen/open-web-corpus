@@ -1,20 +1,24 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
 use owc::format::{answer_table, crawl_summary, log_line, parse_crawl_request, start_command_hint};
 use owc_control::{
-    Client, ClientError, CrawlArgs, PeerReach, QueryAnswer, StatusInfo, check_legacy_layout,
-    list_networks, network_dir, prepare_run_dir, resolve_data_dir, resolve_network,
-    selected_network, set_selected_network,
+    Client, ClientError, CrawlArgs, NetworkRecordView, NetworkSettingsInput, PeerReach,
+    QueryAnswer, StatusInfo, check_legacy_layout, list_networks, network_dir, prepare_run_dir,
+    resolve_data_dir, resolve_network, selected_network, set_selected_network,
+    validate_network_name,
 };
 use owc_fetcher::Fetcher;
+use owc_membership::{
+    NetworkSettings, create_network, format_id, initialize_join, parse_id, validate_note,
+};
 use owc_net::Multiaddr;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
@@ -165,9 +169,15 @@ enum PeerCommand {
             .args(["address", "code"])
     ))]
     Join {
-        /// Address of another network to join, instead of the main network.
+        /// Address of a peer in the network to join.
         #[arg(long)]
         address: Option<String>,
+        /// Network id of the network to join (64 hex characters).
+        #[arg(long)]
+        network_id: Option<String>,
+        /// Optional note for the network's admins, up to 280 characters.
+        #[arg(long)]
+        note: Option<String>,
         /// One-time code from `owc peer add` to link another of your machines.
         #[arg(long)]
         code: Option<String>,
@@ -376,11 +386,34 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
         format!("peer {}", status.peer_id),
         "status running".to_owned(),
     ];
+    if let Some(network_id) = status.network_id.as_deref() {
+        lines.push(format!("network id {network_id}"));
+    }
+    if let Some(member_id) = status.member_id.as_deref() {
+        lines.push(format!("member {member_id}"));
+    }
+    if let Some(role) = status.role.as_deref() {
+        lines.push(format!("role {role}"));
+    }
+    if let Some(version) = status.network_record_version
+        && version > 0
+    {
+        lines.push(format!("network record version {version}"));
+    }
     if let Some(reach) = status.reach.as_deref() {
         lines.push(format!("reach {reach}"));
     }
     if let Some(peers) = status.connected_peers {
         lines.push(format!("peers {peers}"));
+    }
+    if let Some(peer_members) = status.peer_members.as_deref()
+        && !peer_members.is_empty()
+    {
+        let formatted: Vec<String> = peer_members
+            .iter()
+            .map(|(peer, member)| format!("{peer} (member {member})"))
+            .collect();
+        lines.push(format!("connected peers {}", formatted.join(", ")));
     }
     if let Some(open_lines) = status.open_lines.as_deref()
         && !open_lines.is_empty()
@@ -692,7 +725,48 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                     })?;
                 Ok(Some("peer stopped".to_owned()))
             }
-            PeerCommand::Join { .. } => not_built("owc peer join"),
+            PeerCommand::Join {
+                address,
+                network_id,
+                note,
+                code,
+                no_start,
+            } => {
+                if code.is_some() {
+                    return not_built("owc peer join --code");
+                }
+                let address = address.ok_or_else(|| {
+                    "provide --address <multiaddr> and --network-id <id> to join a network"
+                        .to_owned()
+                })?;
+                let _: Multiaddr = address
+                    .parse()
+                    .map_err(|error| format!("invalid --address {address}: {error}"))?;
+                let network_id_hex = network_id.ok_or_else(|| {
+                    "provide --network-id <id> to verify the network you are joining".to_owned()
+                })?;
+                let network_id = parse_id(&network_id_hex).map_err(|e| e.to_string())?;
+                let note = validate_note(note).map_err(|e| e.to_string())?;
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                let loaded =
+                    initialize_join(&peer_dir, network_id, vec![address], note, now_millis())?;
+                let mut lines = vec![
+                    "fetching pages uses this connection's network address; sites may rate-limit or challenge it".to_owned(),
+                    format!("network {network}"),
+                    format!("network id {}", format_id(&network_id)),
+                    format!("member {}", format_id(&loaded.member_key.public())),
+                    format!("peer {}", format_id(&loaded.peer_key.public())),
+                ];
+                if !no_start {
+                    let started = run_peer_start(&data, &network, &[], &[], false).await?;
+                    if let Some(msg) = started {
+                        lines.push(msg);
+                    }
+                }
+                lines.push("access request prepared; check approval with `owc status`".to_owned());
+                Ok(Some(lines.join("\n")))
+            }
             PeerCommand::Add => not_built("owc peer add"),
             PeerCommand::List => not_built("owc peer list"),
             PeerCommand::Offer { .. } => not_built("owc peer offer"),
@@ -704,20 +778,500 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 set_selected_network(&data, &name)?;
                 Ok(Some(format!("selected network: {name}")))
             }
-            NetworkCommand::Create { .. } => not_built("owc network create"),
-            NetworkCommand::Show => not_built("owc network show"),
-            NetworkCommand::Edit { .. } => not_built("owc network edit"),
+            NetworkCommand::Create { name, no_start } => {
+                validate_network_name(&name)?;
+                let peer_dir = network_dir(&data, &name);
+                let loaded =
+                    create_network(&peer_dir, NetworkSettings::default_for(&name), now_millis())?;
+                let mut lines = vec![
+                    format!("network {name}"),
+                    format!("network id {}", format_id(&loaded.state.network_id())),
+                    format!("member {}", format_id(&loaded.member_key.public())),
+                    format!("peer {}", format_id(&loaded.peer_key.public())),
+                ];
+                if !no_start {
+                    let started = run_peer_start(&data, &name, &[], &[], false).await?;
+                    if let Some(msg) = started {
+                        lines.push(msg);
+                    }
+                }
+                Ok(Some(lines.join("\n")))
+            }
+            NetworkCommand::Show => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                let record = Client::connect(&peer_dir)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?
+                    .network_show()
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                Ok(Some(format_network_record(&record)))
+            }
+            NetworkCommand::Edit { file, yes } => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                let current = Client::connect(&peer_dir)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?
+                    .network_show()
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                let text = match file {
+                    Some(path) => fs::read_to_string(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                    None => edit_settings_in_editor(&current)?,
+                };
+                let updated = parse_settings_overrides(&current, &text)?;
+                let diff_lines = settings_diff(&current, &updated);
+                if diff_lines.is_empty() {
+                    return Ok(Some("no changes".to_owned()));
+                }
+                if !yes {
+                    for line in &diff_lines {
+                        eprintln!("{line}");
+                    }
+                    eprint!(
+                        "publish network record version {}? [y/N] ",
+                        current.version + 1
+                    );
+                    let _ = io::stderr().flush();
+                    let mut answer = String::new();
+                    io::stdin()
+                        .read_line(&mut answer)
+                        .map_err(|error| format!("reading confirmation: {error}"))?;
+                    let normalized = answer.trim().to_ascii_lowercase();
+                    if normalized != "y" && normalized != "yes" {
+                        return Ok(Some("cancelled".to_owned()));
+                    }
+                }
+                let published = Client::connect(&peer_dir)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?
+                    .network_edit(updated)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                Ok(Some(format_network_record(&published)))
+            }
         },
-        Command::Member { command } => match command {
-            MemberCommand::Requests => not_built("owc member requests"),
-            MemberCommand::Approve { .. } => not_built("owc member approve"),
-            MemberCommand::Remove { .. } => not_built("owc member remove"),
-            MemberCommand::MakeAdmin { .. } => not_built("owc member make-admin"),
-            MemberCommand::RemoveAdmin { .. } => not_built("owc member remove-admin"),
-            MemberCommand::MakeOwner { .. } => not_built("owc member make-owner"),
-            MemberCommand::StepDown => not_built("owc member step-down"),
-        },
+        Command::Member { command } => {
+            let network = resolve_network(&data, network_flag.as_deref())?;
+            let peer_dir = network_dir(&data, &network);
+            let client = Client::connect(&peer_dir).await.map_err(|error| {
+                format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+            })?;
+            match command {
+                MemberCommand::Requests => {
+                    let requests = client.member_requests().await.map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                    if requests.is_empty() {
+                        return Ok(Some("no pending access requests".to_owned()));
+                    }
+                    let lines: Vec<String> = requests
+                        .into_iter()
+                        .map(|req| match req.note {
+                            Some(note) => format!("{}  {note}", req.member_id),
+                            None => req.member_id,
+                        })
+                        .collect();
+                    Ok(Some(lines.join("\n")))
+                }
+                MemberCommand::Approve { member } => {
+                    client
+                        .member_approve(member.clone())
+                        .await
+                        .map_err(|error| {
+                            format_client_error(
+                                error,
+                                data_flag.as_deref(),
+                                network_flag.as_deref(),
+                            )
+                        })?;
+                    Ok(Some(format!("approved member {member}")))
+                }
+                MemberCommand::Remove { member } => {
+                    client
+                        .member_remove(member.clone())
+                        .await
+                        .map_err(|error| {
+                            format_client_error(
+                                error,
+                                data_flag.as_deref(),
+                                network_flag.as_deref(),
+                            )
+                        })?;
+                    Ok(Some(format!("removed member {member}")))
+                }
+                MemberCommand::MakeAdmin { member } => {
+                    let record =
+                        client
+                            .member_make_admin(member.clone())
+                            .await
+                            .map_err(|error| {
+                                format_client_error(
+                                    error,
+                                    data_flag.as_deref(),
+                                    network_flag.as_deref(),
+                                )
+                            })?;
+                    Ok(Some(format!(
+                        "made {member} an admin (network record version {})",
+                        record.version
+                    )))
+                }
+                MemberCommand::RemoveAdmin { member } => {
+                    let record =
+                        client
+                            .member_remove_admin(member.clone())
+                            .await
+                            .map_err(|error| {
+                                format_client_error(
+                                    error,
+                                    data_flag.as_deref(),
+                                    network_flag.as_deref(),
+                                )
+                            })?;
+                    Ok(Some(format!(
+                        "removed admin role from {member} (network record version {})",
+                        record.version
+                    )))
+                }
+                MemberCommand::MakeOwner { member } => {
+                    let record =
+                        client
+                            .member_make_owner(member.clone())
+                            .await
+                            .map_err(|error| {
+                                format_client_error(
+                                    error,
+                                    data_flag.as_deref(),
+                                    network_flag.as_deref(),
+                                )
+                            })?;
+                    Ok(Some(format!(
+                        "made {member} an owner (network record version {})",
+                        record.version
+                    )))
+                }
+                MemberCommand::StepDown => {
+                    let record = client.member_step_down().await.map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                    Ok(Some(format!(
+                        "stepped down as owner (network record version {})",
+                        record.version
+                    )))
+                }
+            }
+        }
     }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn format_network_record(record: &NetworkRecordView) -> String {
+    let mut lines = vec![
+        format!("network_id = {}", record.network_id),
+        format!("version = {}", record.version),
+        format!("name = {}", record.name),
+        format!("rules = {}", record.rules),
+        format!("honour_robots_txt = {}", record.honour_robots_txt),
+        format!("browser_rendering = {}", record.browser_rendering),
+        format!(
+            "per_peer_requests_per_sec = {}",
+            record.per_peer_requests_per_sec
+        ),
+        format!(
+            "per_network_requests_per_sec = {}",
+            record.per_network_requests_per_sec
+        ),
+        format!("max_crawl_pages = {}", record.max_crawl_pages),
+        format!("max_document_bytes = {}", record.max_document_bytes),
+        format!("max_parse_memory_bytes = {}", record.max_parse_memory_bytes),
+        format!("max_parse_time_secs = {}", record.max_parse_time_secs),
+        format!("copies = {}", record.copies),
+        format!("owners = {}", record.owners.join(", ")),
+        format!("admins = {}", record.admins.join(", ")),
+    ];
+    if !record.former_admins.is_empty() {
+        lines.push(format!(
+            "former_admins = {}",
+            record.former_admins.join(", ")
+        ));
+    }
+    lines.push(format!("signed_by = {}", record.signed_by));
+    lines.join("\n")
+}
+
+fn escape_single_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_single_line(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    return Err(format!("unsupported escape sequence \\{other}"));
+                }
+                None => return Err("trailing backslash in value".to_owned()),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+fn settings_diff(current: &NetworkRecordView, updated: &NetworkSettingsInput) -> Vec<String> {
+    let mut changes = Vec::new();
+    if current.name != updated.name {
+        changes.push(format!("name: {} -> {}", current.name, updated.name));
+    }
+    if current.rules != updated.rules {
+        changes.push(format!(
+            "rules: {} -> {}",
+            escape_single_line(&current.rules),
+            escape_single_line(&updated.rules)
+        ));
+    }
+    if current.honour_robots_txt != updated.honour_robots_txt {
+        changes.push(format!(
+            "honour_robots_txt: {} -> {}",
+            current.honour_robots_txt, updated.honour_robots_txt
+        ));
+    }
+    if current.browser_rendering != updated.browser_rendering {
+        changes.push(format!(
+            "browser_rendering: {} -> {}",
+            current.browser_rendering, updated.browser_rendering
+        ));
+    }
+    if current.per_peer_requests_per_sec != updated.per_peer_requests_per_sec {
+        changes.push(format!(
+            "per_peer_requests_per_sec: {} -> {}",
+            current.per_peer_requests_per_sec, updated.per_peer_requests_per_sec
+        ));
+    }
+    if current.per_network_requests_per_sec != updated.per_network_requests_per_sec {
+        changes.push(format!(
+            "per_network_requests_per_sec: {} -> {}",
+            current.per_network_requests_per_sec, updated.per_network_requests_per_sec
+        ));
+    }
+    if current.max_crawl_pages != updated.max_crawl_pages {
+        changes.push(format!(
+            "max_crawl_pages: {} -> {}",
+            current.max_crawl_pages, updated.max_crawl_pages
+        ));
+    }
+    if current.max_document_bytes != updated.max_document_bytes {
+        changes.push(format!(
+            "max_document_bytes: {} -> {}",
+            current.max_document_bytes, updated.max_document_bytes
+        ));
+    }
+    if current.max_parse_memory_bytes != updated.max_parse_memory_bytes {
+        changes.push(format!(
+            "max_parse_memory_bytes: {} -> {}",
+            current.max_parse_memory_bytes, updated.max_parse_memory_bytes
+        ));
+    }
+    if current.max_parse_time_secs != updated.max_parse_time_secs {
+        changes.push(format!(
+            "max_parse_time_secs: {} -> {}",
+            current.max_parse_time_secs, updated.max_parse_time_secs
+        ));
+    }
+    if current.copies != updated.copies {
+        changes.push(format!("copies: {} -> {}", current.copies, updated.copies));
+    }
+    changes
+}
+
+fn format_editable_settings(record: &NetworkRecordView) -> String {
+    [
+        format!("name = {}", record.name),
+        format!("rules = {}", escape_single_line(&record.rules)),
+        format!("honour_robots_txt = {}", record.honour_robots_txt),
+        format!("browser_rendering = {}", record.browser_rendering),
+        format!(
+            "per_peer_requests_per_sec = {}",
+            record.per_peer_requests_per_sec
+        ),
+        format!(
+            "per_network_requests_per_sec = {}",
+            record.per_network_requests_per_sec
+        ),
+        format!("max_crawl_pages = {}", record.max_crawl_pages),
+        format!("max_document_bytes = {}", record.max_document_bytes),
+        format!("max_parse_memory_bytes = {}", record.max_parse_memory_bytes),
+        format!("max_parse_time_secs = {}", record.max_parse_time_secs),
+        format!("copies = {}", record.copies),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!("invalid boolean for {key}: {other}")),
+    }
+}
+
+fn parse_settings_overrides(
+    current: &NetworkRecordView,
+    text: &str,
+) -> Result<NetworkSettingsInput, String> {
+    let mut settings = NetworkSettingsInput {
+        name: current.name.clone(),
+        rules: current.rules.clone(),
+        honour_robots_txt: current.honour_robots_txt,
+        browser_rendering: current.browser_rendering,
+        per_peer_requests_per_sec: current.per_peer_requests_per_sec,
+        per_network_requests_per_sec: current.per_network_requests_per_sec,
+        max_crawl_pages: current.max_crawl_pages,
+        max_document_bytes: current.max_document_bytes,
+        max_parse_memory_bytes: current.max_parse_memory_bytes,
+        max_parse_time_secs: current.max_parse_time_secs,
+        copies: current.copies,
+    };
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!("line {}: expected `key = value`", idx + 1));
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "name" => settings.name = value.to_owned(),
+            "rules" => settings.rules = unescape_single_line(value)?,
+            "honour_robots_txt" => settings.honour_robots_txt = parse_bool(key, value)?,
+            "browser_rendering" => settings.browser_rendering = parse_bool(key, value)?,
+            "per_peer_requests_per_sec" => {
+                settings.per_peer_requests_per_sec =
+                    value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "per_network_requests_per_sec" => {
+                settings.per_network_requests_per_sec =
+                    value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "max_crawl_pages" => {
+                settings.max_crawl_pages =
+                    value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "max_document_bytes" => {
+                settings.max_document_bytes =
+                    value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "max_parse_memory_bytes" => {
+                settings.max_parse_memory_bytes =
+                    value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "max_parse_time_secs" => {
+                settings.max_parse_time_secs =
+                    value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "copies" => {
+                settings.copies = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            other => return Err(format!("unknown network setting {other:?}")),
+        }
+    }
+    Ok(settings)
+}
+
+fn edit_settings_in_editor(current: &NetworkRecordView) -> Result<String, String> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_owned());
+    let mut parts = editor.split_whitespace();
+    let program = parts
+        .next()
+        .ok_or_else(|| "EDITOR/VISUAL is empty".to_owned())?;
+    let args: Vec<&str> = parts.collect();
+    let base = std::env::temp_dir();
+    let mut path = None;
+    let mut file = None;
+    for attempt in 0..32u32 {
+        let candidate = base.join(format!(
+            "owc-network-edit-{}-{}-{attempt}.txt",
+            std::process::id(),
+            now_millis()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(opened) => {
+                path = Some(candidate);
+                file = Some(opened);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", candidate.display())),
+        }
+    }
+    let (Some(path), Some(mut file)) = (path, file) else {
+        return Err("could not create temporary editor file".to_owned());
+    };
+    if let Err(error) = file.write_all(format_editable_settings(current).as_bytes()) {
+        let _ = fs::remove_file(&path);
+        return Err(format!("{}: {error}", path.display()));
+    }
+    drop(file);
+    let status = ProcessCommand::new(program)
+        .args(&args)
+        .arg(&path)
+        .status()
+        .map_err(|error| {
+            let _ = fs::remove_file(&path);
+            format!("running {editor}: {error}")
+        })?;
+    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()));
+    let _ = fs::remove_file(&path);
+    if !status.success() {
+        return Err(format!("{editor} exited with {status}"));
+    }
+    text
 }
 
 fn main() -> ExitCode {
