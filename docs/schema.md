@@ -58,12 +58,12 @@ One row per host name in the corpus.
 |---|---|---|
 | `host` | text | The host name, such as `shop.example.com` |
 | `site` | text | The registered domain it belongs to, such as `example.com` |
-| `suffix` | text | The part anyone can register under, such as `com` or `co.uk` |
+| `suffix` | text | The part anyone can register under, such as `com` or `co.uk`. Empty for a host written as an IP address |
 | `pages` | integer | Its pages: the rows `pages` has for this host |
 | `captures` | integer | Every fetch of this host, failed ones included |
 | `first_observed_at` | timestamp | The earliest capture |
 | `last_observed_at` | timestamp | The newest capture |
-| `links_to` | map of text to integer | For each other site this host's pages link to, how many links |
+| `links_to` | map of text to integer | For each other site this host's pages link to, how many links. `{}`, not empty, when they link to no other site |
 
 `hosts` shows what is placed, like every other table, so while a crawl runs it changes a segment at a time ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). A crawl's progress, page by page, is in `crawl_requests`.
 

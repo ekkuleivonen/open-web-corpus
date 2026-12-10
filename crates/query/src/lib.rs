@@ -1,5 +1,6 @@
 mod captures;
 mod column;
+mod hosts;
 mod links;
 
 use std::path::{Path, PathBuf};
@@ -51,7 +52,10 @@ impl Answer {
     }
 }
 
-const VIEWS: &[(&str, &str)] = &[("pages", include_str!("pages.sql"))];
+const VIEWS: &[(&str, &str)] = &[
+    ("pages", include_str!("pages.sql")),
+    ("hosts", include_str!("hosts.sql")),
+];
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     let context = context_over(
@@ -87,6 +91,14 @@ fn type_name(data_type: &DataType) -> String {
         DataType::Int64 => "integer".to_owned(),
         DataType::Boolean => "boolean".to_owned(),
         DataType::Timestamp(..) => "timestamp".to_owned(),
+        DataType::Map(entries, _) => match entries.data_type() {
+            DataType::Struct(fields) if fields.len() == 2 => format!(
+                "map of {} to {}",
+                type_name(fields[0].data_type()),
+                type_name(fields[1].data_type())
+            ),
+            other => other.to_string(),
+        },
         other => other.to_string(),
     }
 }
@@ -194,6 +206,10 @@ async fn context_over(
             .register_table(name, table)
             .map_err(|error| error.to_string())?;
     }
+    let functions = hosts::functions();
+    for function in &functions {
+        context.register_udf(function.clone());
+    }
     for (name, sql) in VIEWS {
         let view = context
             .sql(sql)
@@ -203,6 +219,9 @@ async fn context_over(
         context
             .register_table(*name, view)
             .map_err(|error| error.to_string())?;
+    }
+    for function in &functions {
+        context.deregister_udf(function.name());
     }
     Ok(context)
 }
@@ -280,6 +299,14 @@ fn values_of(array: &ArrayRef) -> Result<Vec<Value>, ArrowError> {
         let numbers = wide.as_primitive::<Float64Type>();
         rows.map(|index| value(index, &|index| Value::Float(numbers.value(index))))
             .collect()
+    } else if data_type.is_nested() {
+        rows.map(|index| {
+            Ok(match json_of(array.as_ref(), index)? {
+                serde_json::Value::Null => Value::Null,
+                json => Value::Text(json.to_string()),
+            })
+        })
+        .collect::<Result<_, ArrowError>>()?
     } else {
         let formatter = ArrayFormatter::try_new(array.as_ref(), &FormatOptions::default())?;
         rows.map(|index| {
@@ -290,4 +317,70 @@ fn values_of(array: &ArrayRef) -> Result<Vec<Value>, ArrowError> {
         .collect()
     };
     Ok(values)
+}
+
+fn json_of(array: &dyn Array, index: usize) -> Result<serde_json::Value, ArrowError> {
+    use serde_json::Value as Json;
+    if array
+        .logical_nulls()
+        .is_some_and(|nulls| nulls.is_null(index))
+    {
+        return Ok(Json::Null);
+    }
+    let data_type = array.data_type();
+    Ok(match data_type {
+        DataType::Map(..) => {
+            let entries = array.as_map().value(index);
+            let keys =
+                ArrayFormatter::try_new(entries.column(0).as_ref(), &FormatOptions::default())?;
+            let mut object = serde_json::Map::new();
+            for entry in 0..entries.len() {
+                object.insert(
+                    keys.value(entry).to_string(),
+                    json_of(entries.column(1).as_ref(), entry)?,
+                );
+            }
+            Json::Object(object)
+        }
+        DataType::List(_) => json_of_items(array.as_list::<i32>().value(index).as_ref())?,
+        DataType::LargeList(_) => json_of_items(array.as_list::<i64>().value(index).as_ref())?,
+        DataType::FixedSizeList(..) => {
+            json_of_items(array.as_fixed_size_list().value(index).as_ref())?
+        }
+        DataType::Struct(fields) => {
+            let columns = array.as_struct();
+            let mut object = serde_json::Map::new();
+            for (field, column) in fields.iter().zip(columns.columns()) {
+                object.insert(field.name().clone(), json_of(column.as_ref(), index)?);
+            }
+            Json::Object(object)
+        }
+        DataType::Boolean => Json::Bool(array.as_boolean().value(index)),
+        DataType::UInt64 => Json::from(array.as_primitive::<UInt64Type>().value(index)),
+        _ if data_type.is_integer() => Json::from(
+            cast(&array.slice(index, 1), &DataType::Int64)?
+                .as_primitive::<Int64Type>()
+                .value(0),
+        ),
+        _ if data_type.is_floating() => {
+            let number = cast(&array.slice(index, 1), &DataType::Float64)?
+                .as_primitive::<Float64Type>()
+                .value(0);
+            serde_json::Number::from_f64(number)
+                .map_or_else(|| Json::String(number.to_string()), Json::Number)
+        }
+        _ => Json::String(
+            ArrayFormatter::try_new(array, &FormatOptions::default())?
+                .value(index)
+                .to_string(),
+        ),
+    })
+}
+
+fn json_of_items(items: &dyn Array) -> Result<serde_json::Value, ArrowError> {
+    Ok(serde_json::Value::Array(
+        (0..items.len())
+            .map(|item| json_of(items, item))
+            .collect::<Result<_, _>>()?,
+    ))
 }
