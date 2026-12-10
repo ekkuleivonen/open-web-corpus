@@ -93,7 +93,7 @@ host | to_example_org | sites
 entries | large
 "[{\"key\":\"2606:4700::1\",\"value\":1},{\"key\":\"example.org\",\"value\":2}]" | "[\"2606:4700::1\",\"example.org\"]"
 
-> SELECT c.url, d.* FROM dom d JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, d.node_index
+> SELECT c.url, d.* FROM dom d JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, d.capture_id, d.node_index
 url | capture_id | node_index | parent_index | subtree_end_index | sibling_index | depth | kind | name | namespace | value | attributes | text_direct | text | text_start | text_end
 "http://93.184.215.14/" | "ab722a659661dd0ca2a2c966a99750acba03410ebc9d83ce450606e0c00a7c9d" | 0 | NULL | 9 | 0 | 0 | "document" | NULL | NULL | NULL | NULL | "" | "again dot out" | 0 | 13
 "http://93.184.215.14/" | "ab722a659661dd0ca2a2c966a99750acba03410ebc9d83ce450606e0c00a7c9d" | 1 | 0 | 9 | 0 | 1 | "element" | "html" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "again dot out" | 0 | 13
@@ -172,16 +172,16 @@ url | capture_id | node_index | parent_index | subtree_end_index | sibling_index
 "https://example.com/sitemap.xml" | "b8e6e5727712dd132616bdb119db78fc138c60e176a837ea3eb10b1d943bdac6" | 3 | 2 | 4 | 0 | 3 | "element" | "loc" | "http://www.sitemaps.org/schemas/sitemap/0.9" | NULL | "{}" | " https://example.com/links " | " https://example.com/links " | 0 | 27
 "https://example.com/sitemap.xml" | "b8e6e5727712dd132616bdb119db78fc138c60e176a837ea3eb10b1d943bdac6" | 4 | 3 | 4 | 0 | 4 | "text" | NULL | NULL | " https://example.com/links " | NULL | NULL | " https://example.com/links " | 0 | 27
 "https://example.com/twice" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | 0 | NULL | 5 | 0 | 0 | "document" | NULL | NULL | NULL | NULL | "" | "second copy" | 0 | 11
-"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 0 | NULL | 5 | 0 | 0 | "document" | NULL | NULL | NULL | NULL | "" | "first copy" | 0 | 10
 "https://example.com/twice" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | 1 | 0 | 5 | 0 | 1 | "element" | "html" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "second copy" | 0 | 11
-"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 1 | 0 | 5 | 0 | 1 | "element" | "html" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "first copy" | 0 | 10
 "https://example.com/twice" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | 2 | 1 | 2 | 0 | 2 | "element" | "head" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "" | 0 | 0
-"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 2 | 1 | 2 | 0 | 2 | "element" | "head" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "" | 0 | 0
 "https://example.com/twice" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | 3 | 1 | 5 | 1 | 2 | "element" | "body" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "second copy" | 0 | 11
-"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 3 | 1 | 5 | 1 | 2 | "element" | "body" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "first copy" | 0 | 10
 "https://example.com/twice" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | 4 | 3 | 5 | 0 | 3 | "element" | "p" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "second copy" | "second copy" | 0 | 11
-"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 4 | 3 | 5 | 0 | 3 | "element" | "p" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "first copy" | "first copy" | 0 | 10
 "https://example.com/twice" | "0d73cd49325aed28fb25fcee92acdd87c922f2bf6136b2d5e845dd2b67f55e89" | 5 | 4 | 5 | 0 | 4 | "text" | NULL | NULL | "second copy" | NULL | NULL | "second copy" | 0 | 11
+"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 0 | NULL | 5 | 0 | 0 | "document" | NULL | NULL | NULL | NULL | "" | "first copy" | 0 | 10
+"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 1 | 0 | 5 | 0 | 1 | "element" | "html" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "first copy" | 0 | 10
+"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 2 | 1 | 2 | 0 | 2 | "element" | "head" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "" | 0 | 0
+"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 3 | 1 | 5 | 1 | 2 | "element" | "body" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "" | "first copy" | 0 | 10
+"https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 4 | 3 | 5 | 0 | 3 | "element" | "p" | "http://www.w3.org/1999/xhtml" | NULL | "{}" | "first copy" | "first copy" | 0 | 10
 "https://example.com/twice" | "19faff9f297b36df105bb361dc0a5f1481233e9d3b646029d79f8da19e6b0928" | 5 | 4 | 5 | 0 | 4 | "text" | NULL | NULL | "first copy" | NULL | NULL | "first copy" | 0 | 10
 
 > SELECT c.url, d.node_index, d.attributes['href'] AS href, d.text FROM dom d JOIN captures c USING (capture_id) WHERE d.name = 'a' ORDER BY c.url, c.observed_at, d.node_index

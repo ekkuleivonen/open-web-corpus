@@ -23,7 +23,7 @@ const QUESTIONS: &[&str] = &[
     "SELECT * FROM hosts ORDER BY host",
     "SELECT host, links_to['example.org'] AS to_example_org, map_keys(links_to) AS sites FROM hosts ORDER BY host",
     "SELECT map_entries(links_to) AS entries, arrow_cast(map_keys(links_to), 'LargeList(Utf8)') AS large FROM hosts WHERE host = 'example.com'",
-    "SELECT c.url, d.* FROM dom d JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, d.node_index",
+    "SELECT c.url, d.* FROM dom d JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, d.capture_id, d.node_index",
     "SELECT c.url, d.node_index, d.attributes['href'] AS href, d.text FROM dom d JOIN captures c USING (capture_id) WHERE d.name = 'a' ORDER BY c.url, c.observed_at, d.node_index",
     "SELECT c.url, l.target_url FROM dom body JOIN links l ON l.capture_id = body.capture_id AND l.node_index BETWEEN body.node_index AND body.subtree_end_index JOIN captures c ON c.capture_id = body.capture_id WHERE body.name = 'body' ORDER BY c.url, c.observed_at, l.node_index",
     "SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures",
