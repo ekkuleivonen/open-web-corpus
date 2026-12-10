@@ -554,20 +554,25 @@ async fn the_text_of_a_deep_page_comes_in_batches_of_bounded_size() {
     let page = format!("{}{text}{}", "<div>".repeat(depth), "</div>".repeat(depth));
     let dir = tempfile::tempdir().unwrap();
     store_with_pages(dir.path(), &[page]);
-    let mut answer = ask(dir.path(), "SELECT text FROM dom").await.unwrap();
-    let mut whole_text = 0;
-    while let Some(batch) = answer.next_rows().await {
-        let mut bytes = 0;
-        for row in batch.unwrap() {
-            if let [Value::Text(row)] = row.as_slice() {
-                bytes += row.len();
+    for question in [
+        "SELECT text FROM dom",
+        "SELECT text FROM dom WHERE name = 'div'",
+    ] {
+        let mut answer = ask(dir.path(), question).await.unwrap();
+        let mut whole_text = 0;
+        while let Some(batch) = answer.next_rows().await {
+            let mut bytes = 0;
+            for row in batch.unwrap() {
+                if let [Value::Text(row)] = row.as_slice() {
+                    bytes += row.len();
+                }
             }
+            assert!(
+                bytes <= (4 << 20) + 2 * text.len(),
+                "{question}: {bytes} bytes in one batch"
+            );
+            whole_text += bytes;
         }
-        assert!(
-            bytes <= (4 << 20) + 2 * text.len(),
-            "{bytes} bytes in one batch"
-        );
-        whole_text += bytes;
+        assert!(whole_text >= depth * text.len(), "{question}");
     }
-    assert!(whole_text >= depth * text.len());
 }

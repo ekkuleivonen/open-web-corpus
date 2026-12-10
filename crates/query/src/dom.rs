@@ -75,7 +75,7 @@ fn pushable(filter: &Expr) -> bool {
             .all(|column| column.name != "text")
 }
 
-fn unqualified(filter: &Expr) -> Option<Expr> {
+fn unqualified(filter: &Expr) -> Result<Expr> {
     filter
         .clone()
         .transform(|expr| {
@@ -86,7 +86,6 @@ fn unqualified(filter: &Expr) -> Option<Expr> {
                 other => Transformed::no(other),
             })
         })
-        .ok()
         .map(|transformed| transformed.data)
 }
 
@@ -108,7 +107,7 @@ impl TableProvider for DomTable {
             .iter()
             .map(|filter| {
                 if pushable(filter) {
-                    TableProviderFilterPushDown::Inexact
+                    TableProviderFilterPushDown::Exact
                 } else {
                     TableProviderFilterPushDown::Unsupported
                 }
@@ -146,9 +145,8 @@ impl TableProvider for DomTable {
         let known = DFSchema::try_from(Arc::clone(&read_schema))?;
         let predicates = filters
             .into_iter()
-            .filter_map(unqualified)
-            .filter_map(|filter| state.create_physical_expr(filter, &known).ok())
-            .collect();
+            .map(|filter| state.create_physical_expr(unqualified(filter)?, &known))
+            .collect::<Result<_>>()?;
         let positions = output
             .iter()
             .map(|wanted| {
@@ -348,9 +346,12 @@ impl Reading<'_> {
         let batches = sealed_dom(self.folder, &self.scan.stored, self.batch_size)
             .map_err(|error| DataFusionError::External(Box::new(error)))?;
         for stored in batches {
+            if self.sender.is_closed() {
+                break;
+            }
             let stored = stored.map_err(|error| DataFusionError::External(Box::new(error)))?;
             let batch = self.typed(&stored)?;
-            let keep = self.keep(&batch);
+            let keep = self.keep(&batch)?;
             let going = if self.scan.slices {
                 self.sliced(&batch, keep.as_deref())?
             } else {
@@ -394,24 +395,19 @@ impl Reading<'_> {
         )?)
     }
 
-    fn keep(&self, batch: &RecordBatch) -> Option<Vec<bool>> {
+    fn keep(&self, batch: &RecordBatch) -> Result<Option<Vec<bool>>> {
         let mut keep: Option<Vec<bool>> = None;
         for predicate in &self.scan.predicates {
-            let Ok(values) = predicate
-                .evaluate(batch)
-                .and_then(|values| values.into_array(batch.num_rows()))
-            else {
-                continue;
-            };
-            let Some(values) = values.as_boolean_opt() else {
-                continue;
-            };
+            let values = predicate.evaluate(batch)?.into_array(batch.num_rows())?;
+            let values = values.as_boolean_opt().ok_or_else(|| {
+                DataFusionError::Execution("a filter on dom is not true or false".to_owned())
+            })?;
             let kept = keep.get_or_insert_with(|| vec![true; batch.num_rows()]);
             for (row, kept) in kept.iter_mut().enumerate() {
                 *kept = *kept && values.is_valid(row) && values.value(row);
             }
         }
-        keep
+        Ok(keep)
     }
 
     fn sliced(&mut self, batch: &RecordBatch, keep: Option<&[bool]>) -> Result<bool> {
