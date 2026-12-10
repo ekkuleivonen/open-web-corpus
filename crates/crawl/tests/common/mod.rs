@@ -53,8 +53,7 @@ impl TestServer {
             limit,
         };
         let data = peer.data.path().to_owned();
-        crawl(&self.fetcher(), &mut peer.store, &data, &request, |_| {})
-        .await
+        crawl(&self.fetcher(), &mut peer.store, &data, &request, |_| {}).await
     }
 }
 

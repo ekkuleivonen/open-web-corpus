@@ -6,9 +6,7 @@ use std::sync::{Arc, LazyLock};
 use arrow_array::builder::{
     FixedSizeBinaryBuilder, Int64Builder, ListBuilder, MapBuilder, StringBuilder,
 };
-use arrow_array::{
-    Array, ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch, StringArray,
-};
+use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use owc_parse::{CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseProgram, Rows};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -44,7 +42,9 @@ pub fn first_header<'a>(record: &'a CaptureRecord, name: &[u8]) -> Option<&'a [u
 
 pub fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
     let named = record.format.as_deref()?;
-    let format = FORMATS.into_iter().find(|format| format.as_str() == named)?;
+    let format = FORMATS
+        .into_iter()
+        .find(|format| format.as_str() == named)?;
     Some(Readable {
         document: document?,
         format,
@@ -81,8 +81,8 @@ static DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
 
 fn attributes_type() -> DataType {
     let entries = Fields::from(vec![
-        Field::new("keys", DataType::Utf8, false),
-        Field::new("values", DataType::Utf8, true),
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, true),
     ]);
     DataType::Map(
         Arc::new(Field::new("entries", DataType::Struct(entries), false)),
@@ -355,7 +355,11 @@ pub fn rows_folder(segment: &Path) -> Option<PathBuf> {
     folder.is_dir().then_some(folder)
 }
 
-fn parsed(program: &ParseProgram, record: &CaptureRecord, document: &[u8]) -> Result<Rows, &'static str> {
+fn parsed(
+    program: &ParseProgram,
+    record: &CaptureRecord,
+    document: &[u8],
+) -> Result<Rows, &'static str> {
     let Some(readable) = readable(record, Some(document)) else {
         return Ok(Rows::default());
     };
@@ -388,7 +392,10 @@ pub fn build_rows_folder(segment: &Path, program: &ParseProgram) -> io::Result<(
     if SegmentName::of(&rows).as_ref() != Some(&name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{} does not hold the captures its name says", segment.display()),
+            format!(
+                "{} does not hold the captures its name says",
+                segment.display()
+            ),
         ));
     }
     for row in rows {
@@ -458,9 +465,8 @@ pub fn sealed_links(folder: &Path) -> io::Result<Vec<Link>> {
         let target_url = text("target_url")?;
         let target_host = text("target_host")?;
         let fragment = text("fragment")?;
-        let maybe = |array: &StringArray, at: usize| {
-            array.is_valid(at).then(|| array.value(at).to_owned())
-        };
+        let maybe =
+            |array: &StringArray, at: usize| array.is_valid(at).then(|| array.value(at).to_owned());
         for at in 0..batch.num_rows() {
             links.push(Link {
                 capture_id: capture_id.value(at).try_into().map_err(|_| malformed())?,

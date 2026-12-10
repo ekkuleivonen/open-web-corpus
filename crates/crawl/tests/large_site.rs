@@ -28,7 +28,12 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             longest_wait: Duration::from_secs(5),
         },
     );
-    let mut store = Store::open_with(data.path(), 4 * 1024 * 1024, parse_program(ParseLimits::default())).unwrap();
+    let mut store = Store::open_with(
+        data.path(),
+        4 * 1024 * 1024,
+        parse_program(ParseLimits::default()),
+    )
+    .unwrap();
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("*.big.test/*")).unwrap(),
         from: None,
@@ -39,15 +44,9 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
         limit: 60_000,
         ..request.clone()
     };
-    let stopped = crawl(
-        &fetcher,
-        &mut store,
-        data.path(),
-        &first_part,
-        |_| {},
-    )
-    .await
-    .unwrap();
+    let stopped = crawl(&fetcher, &mut store, data.path(), &first_part, |_| {})
+        .await
+        .unwrap();
     assert_eq!(stopped.ending, Ending::Capped);
     let one_more = CrawlRequest {
         limit: first_part.limit + 1,
@@ -56,15 +55,9 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     carry_on_with_limit(data.path(), one_more.limit);
     let before = memory("VmRSS");
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
-    let read_back = crawl(
-        &fetcher,
-        &mut store,
-        data.path(),
-        &one_more,
-        |_| {},
-    )
-    .await
-    .unwrap();
+    let read_back = crawl(&fetcher, &mut store, data.path(), &one_more, |_| {})
+        .await
+        .unwrap();
     let grew = memory("VmHWM").saturating_sub(before);
     assert!(read_back.carried_on);
     assert_eq!(read_back.captured, one_more.limit);
@@ -79,15 +72,9 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
         "carrying on grew memory by {grew} bytes, with {document_bytes} bytes of pages stored"
     );
     carry_on_with_limit(data.path(), CEILING);
-    let report = crawl(
-        &fetcher,
-        &mut store,
-        data.path(),
-        &request,
-        |_| {},
-    )
-    .await
-    .unwrap();
+    let report = crawl(&fetcher, &mut store, data.path(), &request, |_| {})
+        .await
+        .unwrap();
     let took = started.elapsed();
     assert!(report.carried_on);
     assert_eq!(report.ending, Ending::Finished);

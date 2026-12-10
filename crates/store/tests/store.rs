@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use owc_parse::{ParseLimits, ParseProgram};
-use owc_store::{CaptureRecord, Part, Store};
+use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
+use owc_store::{CaptureRecord, Part, Store, rows_folder, sealed_links};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
 fn program() -> ParseProgram {
@@ -139,8 +139,8 @@ fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
             &whole[..cut],
         )
         .unwrap();
-        let mut store =
-            Store::open(copy.path(), program()).unwrap_or_else(|error| panic!("cut at {cut}: {error}"));
+        let mut store = Store::open(copy.path(), program())
+            .unwrap_or_else(|error| panic!("cut at {cut}: {error}"));
         assert_eq!(urls(&store).len(), 2, "cut at {cut}");
         record_pages(&mut store, &[("/d", 1)]);
         assert_eq!(urls(&store)[2], "https://example.com/d", "cut at {cut}");
@@ -524,4 +524,42 @@ fn a_finished_file_whose_last_length_runs_past_its_end_is_damage() {
     fs::write(&open, &bytes).unwrap();
     assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
+}
+
+fn seal_a_linking_page(dir: &Path, store: &mut Store, path: &str) -> PathBuf {
+    let mut record = CaptureRecord::new(&format!("https://example.com{path}"), 1, "r1");
+    record.format = Some("html".to_owned());
+    let document = format!("<a href='{path}/next'>next</a>");
+    store
+        .record(&part(), record, Some(document.as_bytes()))
+        .unwrap();
+    part_dir(dir).join(store.seal(&part()).unwrap().unwrap())
+}
+
+#[test]
+fn a_rows_folder_of_an_older_version_or_left_half_built_is_built_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
+    let older = seal_a_linking_page(dir.path(), &mut store, "/older");
+    let half_built = seal_a_linking_page(dir.path(), &mut store, "/half");
+    let links = |segment: &Path| sealed_links(&rows_folder(segment).unwrap()).unwrap();
+    let built = (links(&older), links(&half_built));
+    assert_eq!(built.0[0].target_url, "https://example.com/older/next");
+    let current = rows_folder(&older).unwrap();
+    let old_name = current.file_name().unwrap().to_string_lossy().replacen(
+        &format!("rows-v{PARSER_VERSION}-"),
+        &format!("rows-v{}-", PARSER_VERSION - 1),
+        1,
+    );
+    fs::rename(&current, current.with_file_name(&old_name)).unwrap();
+    let current = rows_folder(&half_built).unwrap();
+    let unfinished = current.with_extension("tmp");
+    fs::rename(&current, &unfinished).unwrap();
+    fs::remove_file(unfinished.join("csv.parquet")).unwrap();
+    drop(store);
+    let store = Store::open(dir.path(), program()).unwrap();
+    assert_eq!(store.build_missing_rows().unwrap(), 2);
+    assert_eq!((links(&older), links(&half_built)), built);
+    assert_eq!(files(dir.path(), "rows-").len(), 2);
+    assert_eq!(store.build_missing_rows().unwrap(), 0);
 }

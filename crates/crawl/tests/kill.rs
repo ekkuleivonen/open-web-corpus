@@ -40,15 +40,9 @@ fn keep_crawling(data: &Path, port: u16) {
             from: None,
             limit: CEILING,
         };
-        crawl(
-            &fetcher,
-            &mut store,
-            data,
-            &request,
-                |_| {},
-        )
-        .await
-        .unwrap();
+        crawl(&fetcher, &mut store, data, &request, |_| {})
+            .await
+            .unwrap();
         println!("finished");
     });
 }

@@ -144,8 +144,7 @@ fn table(schema: SchemaRef, sources: Vec<Source>) -> Result<Arc<dyn TableProvide
 }
 
 async fn corpus(data: &Path) -> Result<SessionContext, String> {
-    let segments =
-        sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
+    let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
     let links = segments
         .iter()
         .filter_map(|(_, path)| rows_folder(path))
