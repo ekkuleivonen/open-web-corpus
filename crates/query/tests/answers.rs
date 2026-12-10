@@ -7,7 +7,7 @@ use owc_store::{CaptureRecord, Part, Store};
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
 
 const QUESTIONS: &[&str] = &[
-    "SELECT * FROM captures ORDER BY url",
+    "SELECT * FROM captures ORDER BY url, observed_at, capture_id",
     "SELECT url, http_status, error FROM captures WHERE host = 'shop.example.com' AND NOT is_complete ORDER BY url",
     "SELECT site, host, count(*) AS captures, sum(byte_length) AS bytes FROM captures GROUP BY site, host ORDER BY host",
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
@@ -16,6 +16,7 @@ const QUESTIONS: &[&str] = &[
 ];
 
 struct Fetch {
+    second: i64,
     url: &'static str,
     requested: Option<&'static str>,
     status: Option<u16>,
@@ -26,6 +27,7 @@ struct Fetch {
 
 const FETCHES: &[Fetch] = &[
     Fetch {
+        second: 0,
         requested: None,
         url: "https://example.com/",
         status: Some(200),
@@ -34,6 +36,7 @@ const FETCHES: &[Fetch] = &[
         document: Some("<h1>Example</h1>"),
     },
     Fetch {
+        second: 1,
         requested: Some("https://EXAMPLE.com:443/search?q=owc"),
         url: "https://example.com/search?q=owc",
         status: Some(200),
@@ -42,6 +45,7 @@ const FETCHES: &[Fetch] = &[
         document: Some("<p>no results</p>"),
     },
     Fetch {
+        second: 2,
         requested: None,
         url: "https://example.com/old",
         status: Some(301),
@@ -50,6 +54,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        second: 3,
         requested: None,
         url: "https://shop.example.com/pricing",
         status: Some(503),
@@ -58,6 +63,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        second: 4,
         requested: None,
         url: "https://shop.example.com/cart",
         status: None,
@@ -66,6 +72,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        second: 5,
         requested: None,
         url: "https://example.org/data.json",
         status: Some(200),
@@ -74,6 +81,7 @@ const FETCHES: &[Fetch] = &[
         document: Some("{\"a\":1}"),
     },
     Fetch {
+        second: 6,
         requested: None,
         url: "https://example.com/moved",
         status: Some(200),
@@ -82,6 +90,7 @@ const FETCHES: &[Fetch] = &[
         document: Some("<p>here for now</p>"),
     },
     Fetch {
+        second: 7,
         requested: None,
         url: "https://example.com/back",
         status: Some(301),
@@ -90,6 +99,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        second: 8,
         requested: None,
         url: "https://example.com/",
         status: Some(500),
@@ -98,6 +108,7 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        second: 9,
         requested: None,
         url: "https://example.com/moved",
         status: Some(301),
@@ -106,12 +117,58 @@ const FETCHES: &[Fetch] = &[
         document: None,
     },
     Fetch {
+        second: 10,
         requested: None,
         url: "https://example.com/back",
         status: Some(200),
         error: None,
         redirect: None,
         document: Some("<p>back again</p>"),
+    },
+    Fetch {
+        second: 11,
+        requested: None,
+        url: "https://example.com/twice",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<p>first copy</p>"),
+    },
+    Fetch {
+        second: 11,
+        requested: None,
+        url: "https://example.com/twice",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<p>second copy</p>"),
+    },
+    Fetch {
+        second: 11,
+        requested: None,
+        url: "https://example.com/flaky",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<p>flaky</p>"),
+    },
+    Fetch {
+        second: 12,
+        requested: None,
+        url: "https://example.com/flaky",
+        status: Some(500),
+        error: Some("http_error"),
+        redirect: None,
+        document: None,
+    },
+    Fetch {
+        second: 12,
+        requested: None,
+        url: "https://example.com/flaky",
+        status: Some(503),
+        error: Some("http_error"),
+        redirect: None,
+        document: None,
     },
 ];
 
@@ -123,8 +180,9 @@ fn site_of(url: &str) -> &'static str {
     }
 }
 
-fn record(store: &mut Store, at: i64, fetch: &Fetch) -> Part {
+fn record(store: &mut Store, fetch: &Fetch) -> Part {
     let part = Part::whole_site(site_of(fetch.url));
+    let at = 1_780_000_000_000_000_000 + fetch.second * 1_000_000_000;
     let mut record = CaptureRecord::new(fetch.url, at, "crawl-1");
     if let Some(requested) = fetch.requested {
         record.requested_url = requested.to_owned();
@@ -151,15 +209,15 @@ fn store_with_one_open_capture(dir: &Path) {
     fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
     let mut store = Store::open(dir).unwrap();
     let mut parts = Vec::new();
-    for (index, fetch) in FETCHES.iter().enumerate() {
-        let at = 1_780_000_000_000_000_000 + index as i64 * 1_000_000_000;
-        parts.push(record(&mut store, at, fetch));
+    for fetch in FETCHES {
+        parts.push(record(&mut store, fetch));
     }
     parts.dedup();
     for part in &parts {
         store.seal(part).unwrap();
     }
     let unsealed = Fetch {
+        second: 100,
         requested: None,
         url: "https://example.com/not-sealed-yet",
         status: Some(200),
@@ -167,7 +225,7 @@ fn store_with_one_open_capture(dir: &Path) {
         redirect: None,
         document: Some("<p>open</p>"),
     };
-    record(&mut store, 1_790_000_000_000_000_000, &unsealed);
+    record(&mut store, &unsealed);
 }
 
 fn rendered(question: &str, answer: &Answer) -> String {
