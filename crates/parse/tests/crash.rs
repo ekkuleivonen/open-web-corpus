@@ -10,10 +10,13 @@ fn main() {
     let document = b"<a href=/next>next</a>";
     let crashing = ParseProgram::new(std::env::current_exe().unwrap(), ParseLimits::default());
     assert_eq!(
-        crashing.parse(document, Format::Html, None, &page),
+        crashing.parse(document, Format::Html, None, &page).unwrap(),
         Err(ParseError::Crashed)
     );
     let parsing = ParseProgram::new(env!("CARGO_BIN_EXE_owc-parse"), ParseLimits::default());
-    let rows = parsing.parse(document, Format::Html, None, &page).unwrap();
+    let rows = parsing
+        .parse(document, Format::Html, None, &page)
+        .unwrap()
+        .unwrap();
     assert_eq!(rows.links.len(), 1);
 }

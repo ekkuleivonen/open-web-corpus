@@ -15,7 +15,7 @@ use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_net::{ConnectError, Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
 use owc_parse::ParseProgram;
-use owc_store::Store;
+use owc_store::{RowsBuilder, Store};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -115,11 +115,7 @@ where
         write_timeout,
         net,
     } = options;
-    let store =
-        Store::open(&data, program).map_err(|error| format!("{}: {error}", data.display()))?;
-    store
-        .build_missing_rows()
-        .map_err(|error| format!("{}: building rows: {error}", data.display()))?;
+    let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
     let net_handle = match net {
         Some(settings) => {
@@ -143,7 +139,11 @@ where
             return Err(format!("{}: {error}", data.display()));
         }
     };
-    let crawl_store = Arc::new(CrawlStore::new(store));
+    let rows_builder = RowsBuilder::start(data.clone(), program.clone(), |error| {
+        eprintln!("owc: building rows: {error}");
+    });
+    store.tell_when_sealed(rows_builder.waker());
+    let crawl_store = Arc::new(CrawlStore::new(store, program));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
@@ -252,8 +252,9 @@ where
         eprintln!("owc: {error}");
     }
 
-    let remove_result = listener.remove();
     drop(crawl_store);
+    let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
+    let remove_result = listener.remove();
 
     while let Ok(stream) = stop_rx.try_recv() {
         stop_waiters.push(stream);
@@ -805,9 +806,9 @@ mod tests {
             .prefix("owc")
             .tempdir_in("/tmp")
             .unwrap();
+        let store = Store::open(dir.path()).unwrap();
         let program = ParseProgram::new("owc", Default::default());
-        let store = Store::open(dir.path(), program).unwrap();
-        let crawl_store = Arc::new(CrawlStore::new(store));
+        let crawl_store = Arc::new(CrawlStore::new(store, program));
         let fetcher = Arc::new(Fetcher::with(
             NoLookup,
             RefuseAll,

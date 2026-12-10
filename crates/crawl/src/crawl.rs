@@ -252,6 +252,7 @@ fn rows_now(
             page,
         )
         .ok()
+        .and_then(Result::ok)
 }
 
 fn page_of(record: &CaptureRecord) -> io::Result<Url> {
@@ -300,8 +301,7 @@ pub struct CrawlStore {
 }
 
 impl CrawlStore {
-    pub fn new(store: Store) -> CrawlStore {
-        let program = store.program().clone();
+    pub fn new(store: Store, program: ParseProgram) -> CrawlStore {
         CrawlStore {
             inner: Mutex::new(SharedState {
                 store,
@@ -508,7 +508,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 tokio::select! {
                     biased;
                     _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
-                    parsed = parsed => parsed.ok().and_then(Result::ok),
+                    parsed = parsed => parsed.ok().and_then(Result::ok).and_then(Result::ok),
                 }
             }
             None => None,
@@ -549,15 +549,15 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
     store: &mut Store,
     data: &Path,
     request: &CrawlRequest,
+    program: &ParseProgram,
     log: impl FnMut(&Capture),
 ) -> io::Result<Report> {
-    let program = store.program().clone();
     let mut lock = ExclusiveLock {
         store,
         active: HashSet::new(),
         last_id: 0,
     };
-    match crawl_with(fetcher, &mut lock, data, request, &program, None, log).await? {
+    match crawl_with(fetcher, &mut lock, data, request, program, None, log).await? {
         CrawlOutcome::Finished(report) => Ok(report),
         CrawlOutcome::Cancelled => unreachable!(),
     }
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
         let data = tempfile::tempdir().unwrap();
-        let mut store = Store::open(data.path(), parse_program(ParseLimits::default())).unwrap();
+        let mut store = Store::open(data.path()).unwrap();
         let part = Part::whole_site("example.com");
         let mut page = CaptureRecord::new("http://example.com/a", 1, "c");
         page.format = Some(Format::Html.as_str().to_owned());

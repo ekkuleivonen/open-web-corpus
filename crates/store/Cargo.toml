@@ -24,6 +24,7 @@ sha2 = "0.11"
 url = "2.5.9"
 
 [dev-dependencies]
+arrow-cast = "60.2"
 tempfile = "3.27.0"
 
 [[test]]

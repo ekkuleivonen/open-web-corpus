@@ -1,6 +1,3 @@
-#[path = "../../parse_program.rs"]
-mod parse_program;
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -8,15 +5,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{CaptureRecord, Part, Store};
 
 const SEGMENT_BYTES: u64 = 64 * 1024;
 const KILLS: usize = 30;
-
-fn program() -> ParseProgram {
-    parse_program::parse_program(ParseLimits::default())
-}
 
 fn part() -> Part {
     Part::whole_site("crash.test")
@@ -27,7 +19,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn keep_recording(dir: &Path) -> ! {
-    let mut store = Store::open_with(dir, SEGMENT_BYTES, program()).expect("the store opens");
+    let mut store = Store::open_with(dir, SEGMENT_BYTES).expect("the store opens");
     let mut stdout = std::io::stdout().lock();
     let mut capture = 0u64;
     loop {
@@ -106,7 +98,7 @@ fn kill_at_random_moments(dir: &Path) {
                 acknowledged.push((sequence.parse().unwrap(), id.to_owned()));
             }
         }
-        let store = Store::open_with(dir, SEGMENT_BYTES, program())
+        let store = Store::open_with(dir, SEGMENT_BYTES)
             .unwrap_or_else(|error| panic!("kill {kill}: {error}"));
         let stored = if store.parts().contains(&part()) {
             store

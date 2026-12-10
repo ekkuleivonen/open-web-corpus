@@ -1,22 +1,30 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use arrow_array::builder::{
     FixedSizeBinaryBuilder, Int64Builder, ListBuilder, MapBuilder, StringBuilder,
 };
 use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
-use owc_parse::{CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseProgram, Rows};
+use owc_parse::{
+    CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
+};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use url::Url;
 
 use crate::disk::sync_dir;
+use crate::part::Part;
 use crate::record::CaptureRecord;
 use crate::segment::{SegmentName, default_compression, read_segment};
+use crate::store::{check_row, sealed_segments};
 
 const FORMATS: [Format; 5] = [
     Format::Html,
@@ -104,7 +112,7 @@ static DOM: LazyLock<SchemaRef> = LazyLock::new(|| {
         Field::new("value", DataType::Utf8, true),
         Field::new("attributes", attributes_type(), true),
         Field::new("text_direct", DataType::Utf8, true),
-        Field::new("text", DataType::Utf8, false),
+        Field::new("text", DataType::Utf8, true),
         Field::new("text_start", DataType::Int64, false),
         Field::new("text_end", DataType::Int64, false),
     ]))
@@ -204,7 +212,11 @@ fn dom_batch(capture_id: [u8; 32], dom: &Dom) -> io::Result<RecordBatch> {
             texts(nodes.iter().map(|node| node.value.as_deref())),
             Arc::new(attributes.finish()),
             texts(nodes.iter().map(|node| node.text_direct.as_deref())),
-            texts(nodes.iter().map(|node| Some(dom.text_of(node.node_index)))),
+            texts(
+                nodes
+                    .iter()
+                    .map(|node| (node.node_index == 0).then_some(dom.text.as_str())),
+            ),
             integers(nodes.iter().map(|node| node.text_start)),
             integers(nodes.iter().map(|node| node.text_end)),
         ],
@@ -304,10 +316,10 @@ impl Tables {
         })
     }
 
-    fn add(&mut self, capture_id: [u8; 32], parsed: Result<Rows, &str>) -> io::Result<()> {
+    fn add(&mut self, capture_id: [u8; 32], parsed: Result<Rows, ParseError>) -> io::Result<()> {
         let (rows, parse_error) = match parsed {
             Ok(rows) => (rows, None),
-            Err(error) => (Rows::default(), Some(error)),
+            Err(error) => (Rows::default(), Some(error.as_str())),
         };
         write(
             &mut self.documents,
@@ -332,13 +344,25 @@ impl Tables {
     }
 }
 
+const TABLES: [&str; 5] = ["documents", "dom", "links", "json", "csv"];
+
+const STOP_CHECK: Duration = Duration::from_millis(20);
+
 fn stem(segment: &SegmentName) -> String {
     let name = segment.file_name();
     name["segment-".len()..name.len() - ".parquet".len()].to_owned()
 }
 
-pub fn rows_folder_name(segment: &SegmentName) -> String {
+fn rows_folder_name(segment: &SegmentName) -> String {
     format!("rows-v{PARSER_VERSION}-{}", stem(segment))
+}
+
+fn damage(what: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
 }
 
 fn segment_name(segment: &Path) -> io::Result<SegmentName> {
@@ -346,37 +370,62 @@ fn segment_name(segment: &Path) -> io::Result<SegmentName> {
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(SegmentName::parse)
-        .ok_or_else(|| io::Error::other(format!("{} is not a segment", segment.display())))
+        .ok_or_else(|| damage(format!("{} is not a segment", segment.display())))
+}
+
+fn is_complete(folder: &Path) -> bool {
+    TABLES
+        .iter()
+        .all(|table| folder.join(format!("{table}.parquet")).is_file())
 }
 
 pub fn rows_folder(segment: &Path) -> Option<PathBuf> {
     let name = segment_name(segment).ok()?;
     let folder = segment.with_file_name(rows_folder_name(&name));
-    folder.is_dir().then_some(folder)
+    is_complete(&folder).then_some(folder)
 }
 
 fn parsed(
     program: &ParseProgram,
     record: &CaptureRecord,
     document: &[u8],
-) -> Result<Rows, &'static str> {
+    stop: &AtomicBool,
+) -> io::Result<Result<Rows, ParseError>> {
     let Some(readable) = readable(record, Some(document)) else {
-        return Ok(Rows::default());
+        return Ok(Ok(Rows::default()));
     };
-    let Ok(page) = Url::parse(&record.url) else {
-        return Ok(Rows::default());
-    };
-    program
-        .parse(
-            readable.document,
-            readable.format,
-            readable.content_type.as_deref(),
-            &page,
-        )
-        .map_err(|error| error.as_str())
+    let page =
+        Url::parse(&record.url).map_err(|_| damage(format!("{} is not an address", record.url)))?;
+    let (sender, ended) = mpsc::channel();
+    let _running = program.start(
+        readable.document,
+        readable.format,
+        readable.content_type.as_deref(),
+        &page,
+        move |parsed| {
+            let _ = sender.send(parsed);
+        },
+    );
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        match ended.recv_timeout(STOP_CHECK) {
+            Ok(parsed) => return parsed,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("the parse ended without an answer"));
+            }
+        }
+    }
 }
 
-pub fn build_rows_folder(segment: &Path, program: &ParseProgram) -> io::Result<()> {
+pub fn build_rows_folder(
+    part: &Part,
+    segment: &Path,
+    program: &ParseProgram,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     let name = segment_name(segment)?;
     let dir = segment
         .parent()
@@ -386,59 +435,135 @@ pub fn build_rows_folder(segment: &Path, program: &ParseProgram) -> io::Result<(
     if unfinished.exists() {
         fs::remove_dir_all(&unfinished)?;
     }
-    fs::create_dir(&unfinished)?;
-    let mut tables = Tables::start(&unfinished)?;
     let rows = read_segment(segment, true)?;
     if SegmentName::of(&rows).as_ref() != Some(&name) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "{} does not hold the captures its name says",
-                segment.display()
-            ),
-        ));
+        return Err(damage(format!(
+            "{} does not hold the captures its name says",
+            segment.display()
+        )));
     }
-    for row in rows {
+    fs::create_dir(&unfinished)?;
+    let mut tables = Tables::start(&unfinished)?;
+    for (row, sequence) in rows.into_iter().zip(name.first..) {
+        let record = check_row(&row, part, sequence, true).map_err(damage)?;
         let Some(document) = row.document else {
             continue;
         };
-        let record = CaptureRecord::decode(&row.record).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} holds a record that cannot be read", segment.display()),
-            )
-        })?;
-        tables.add(row.capture_id, parsed(program, &record, &document))?;
+        let parsed = parsed(program, &record, &document, stop)?;
+        tables.add(row.capture_id, parsed)?;
     }
     tables.finish()?;
     sync_dir(&unfinished)?;
-    fs::rename(&unfinished, dir.join(&folder_name))?;
-    sync_dir(dir)?;
-    let older = format!("-{}", stem(&name));
+    let folder = dir.join(&folder_name);
+    if folder.exists() {
+        fs::remove_dir_all(&folder)?;
+    }
+    fs::rename(&unfinished, &folder)?;
+    sync_dir(dir)
+}
+
+fn remove_other_versions(segment: &Path) -> io::Result<()> {
+    let name = segment_name(segment)?;
+    let current = rows_folder_name(&name);
+    let ending = format!("-{}", stem(&name));
+    let dir = segment
+        .parent()
+        .ok_or_else(|| io::Error::other("a segment is in a folder"))?;
+    let mut removed = false;
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         let Some(other) = path.file_name().and_then(|other| other.to_str()) else {
             continue;
         };
-        if other != folder_name && other.starts_with("rows-v") && other.ends_with(&older) {
+        if other != current && other.starts_with("rows-v") && other.ends_with(&ending) {
             fs::remove_dir_all(&path)?;
+            removed = true;
         }
     }
-    sync_dir(dir)
+    if removed {
+        sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+pub fn build_missing_rows(
+    dir: &Path,
+    program: &ParseProgram,
+    stop: &AtomicBool,
+) -> io::Result<u64> {
+    let mut built = 0;
+    for (part, segment) in sealed_segments(dir)? {
+        if rows_folder(&segment).is_none() {
+            build_rows_folder(&part, &segment, program, stop)?;
+            built += 1;
+        }
+        remove_other_versions(&segment)?;
+    }
+    Ok(built)
+}
+
+pub struct RowsBuilder {
+    stop: Arc<AtomicBool>,
+    wake: Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RowsBuilder {
+    pub fn start(
+        dir: PathBuf,
+        program: ParseProgram,
+        report: impl Fn(io::Error) + Send + 'static,
+    ) -> RowsBuilder {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (wake, woken) = mpsc::channel();
+        let stopping = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            loop {
+                if let Err(error) = build_missing_rows(&dir, &program, &stopping)
+                    && !stopping.load(Ordering::Relaxed)
+                {
+                    report(error);
+                }
+                if woken.recv().is_err() || stopping.load(Ordering::Relaxed) {
+                    return;
+                }
+                while woken.try_recv().is_ok() {}
+            }
+        });
+        RowsBuilder {
+            stop,
+            wake,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn waker(&self) -> Sender<()> {
+        self.wake.clone()
+    }
+}
+
+impl Drop for RowsBuilder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.wake.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 pub fn sealed_links(folder: &Path) -> io::Result<Vec<Link>> {
-    let file = File::open(folder.join("links.parquet"))?;
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file)
+    let path = folder.join("links.parquet");
+    std::panic::catch_unwind(|| read_links(&path))
+        .unwrap_or_else(|_| Err(damage(format!("{} is too damaged to read", path.display()))))
+}
+
+fn read_links(path: &Path) -> io::Result<Vec<Link>> {
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)
         .map_err(io::Error::other)?
         .build()
         .map_err(io::Error::other)?;
-    let malformed = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is malformed", folder.join("links.parquet").display()),
-        )
-    };
+    let malformed = || damage(format!("{} is malformed", path.display()));
     let mut links = Vec::new();
     for batch in reader {
         let batch = batch.map_err(io::Error::other)?;
@@ -467,7 +592,18 @@ pub fn sealed_links(folder: &Path) -> io::Result<Vec<Link>> {
         let fragment = text("fragment")?;
         let maybe =
             |array: &StringArray, at: usize| array.is_valid(at).then(|| array.value(at).to_owned());
+        let required =
+            |array: &dyn Array, at: usize| array.is_valid(at).then_some(()).ok_or_else(malformed);
         for at in 0..batch.num_rows() {
+            for array in [
+                &capture_id as &dyn Array,
+                &node_index,
+                &raw_href,
+                &target_url,
+                &target_host,
+            ] {
+                required(array, at)?;
+            }
             links.push(Link {
                 capture_id: capture_id.value(at).try_into().map_err(|_| malformed())?,
                 node_index: node_index.value(at),

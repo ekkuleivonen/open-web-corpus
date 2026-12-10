@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use owc_control::{
     ControlListener, MAIN_NETWORK, MAX_SOCKET_PATH_BYTES, RUN_DIR, network_dir, socket_path,
 };
-use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{CaptureRecord, Part, Store};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -88,11 +87,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
 }
 
 fn store_with_failed_fetches(peer_dir: &Path) {
-    let mut store = Store::open(
-        peer_dir,
-        ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default()),
-    )
-    .unwrap();
+    let mut store = Store::open(peer_dir).unwrap();
     let part = Part::whole_site("example.com");
     for (url, status, error) in [
         ("https://example.com/", Some(200), None),

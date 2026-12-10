@@ -3,10 +3,11 @@ mod parse_program;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use owc_parse::ParseLimits;
 use owc_query::{Answer, run};
-use owc_store::{CaptureRecord, Part, Store};
+use owc_store::{CaptureRecord, Part, Store, build_missing_rows};
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
 
@@ -236,7 +237,7 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
 
 fn store_with_one_open_capture(dir: &Path) {
     fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
-    let mut store = Store::open(dir, parse_program::parse_program(ParseLimits::default())).unwrap();
+    let mut store = Store::open(dir).unwrap();
     let mut parts = Vec::new();
     for fetch in FETCHES {
         parts.push(record(&mut store, fetch));
@@ -245,6 +246,8 @@ fn store_with_one_open_capture(dir: &Path) {
     for part in &parts {
         store.seal(part).unwrap();
     }
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
     let unsealed = Fetch {
         second: 100,
         requested: None,
@@ -358,7 +361,7 @@ async fn a_segment_in_another_sites_part_is_refused() {
 }
 
 #[tokio::test]
-async fn a_segment_without_its_rows_folder_is_not_in_links() {
+async fn a_segment_without_a_complete_rows_folder_is_not_in_links() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
     let count =
@@ -374,7 +377,7 @@ async fn a_segment_without_its_rows_folder_is_not_in_links() {
                     .to_string_lossy()
                     .starts_with("rows-")
                 {
-                    fs::remove_dir_all(path).unwrap();
+                    fs::remove_file(path.join("documents.parquet")).unwrap();
                 }
             }
         }

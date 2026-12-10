@@ -53,7 +53,16 @@ impl TestServer {
             limit,
         };
         let data = peer.data.path().to_owned();
-        crawl(&self.fetcher(), &mut peer.store, &data, &request, |_| {}).await
+        let program = parse_program(ParseLimits::default());
+        crawl(
+            &self.fetcher(),
+            &mut peer.store,
+            &data,
+            &request,
+            &program,
+            |_| {},
+        )
+        .await
     }
 }
 
@@ -65,7 +74,7 @@ pub struct Peer {
 impl Peer {
     pub fn new() -> Peer {
         let data = tempfile::tempdir().unwrap();
-        let store = Store::open(data.path(), parse_program(ParseLimits::default())).unwrap();
+        let store = Store::open(data.path()).unwrap();
         Peer { data, store }
     }
 
@@ -75,7 +84,7 @@ impl Peer {
 }
 
 pub fn stored(data: &Path, site: &str) -> Vec<Stored> {
-    let store = Store::open(data, parse_program(ParseLimits::default())).unwrap();
+    let store = Store::open(data).unwrap();
     store.captures(&Part::whole_site(site)).unwrap()
 }
 

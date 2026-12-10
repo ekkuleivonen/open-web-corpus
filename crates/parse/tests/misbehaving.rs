@@ -70,7 +70,9 @@ fn program(limits: ParseLimits) -> ParseProgram {
 
 fn parsed(limits: ParseLimits, document: &str) -> Result<Rows, ParseError> {
     let page = Url::parse("http://example.com/").unwrap();
-    program(limits).parse(document.as_bytes(), Format::Html, None, &page)
+    program(limits)
+        .parse(document.as_bytes(), Format::Html, None, &page)
+        .expect("the parse program runs")
 }
 
 fn both_outputs_are_read_at_once() {

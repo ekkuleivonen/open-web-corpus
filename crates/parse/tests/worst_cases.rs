@@ -50,7 +50,9 @@ fn the_worst_documents_we_could_build_end_as_rows_or_stopped_at_a_limit() {
         let document = build();
         assert!(document.len() <= LARGEST_DOCUMENT, "{name}");
         let started = Instant::now();
-        let parsed = program.parse(document.as_bytes(), format, None, &page);
+        let parsed = program
+            .parse(document.as_bytes(), format, None, &page)
+            .expect("the parse program runs");
         let ended = match &parsed {
             Ok(_) => "rows",
             Err(error) => error.as_str(),
