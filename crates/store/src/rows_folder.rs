@@ -15,7 +15,8 @@ use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use owc_parse::{
     CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
 };
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ProjectionMask;
+use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use url::Url;
@@ -632,4 +633,45 @@ fn read_links(path: &Path) -> io::Result<Vec<Link>> {
         }
     }
     Ok(links)
+}
+
+pub fn dom_columns() -> SchemaRef {
+    DOM.clone()
+}
+
+pub struct SealedDom {
+    path: PathBuf,
+    reader: ParquetRecordBatchReader,
+}
+
+pub fn sealed_dom(folder: &Path, columns: &[usize], batch_size: usize) -> io::Result<SealedDom> {
+    let path = folder.join("dom.parquet");
+    let open = || -> io::Result<ParquetRecordBatchReader> {
+        let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&path)?)
+            .map_err(io::Error::other)?;
+        let mask = ProjectionMask::roots(builder.parquet_schema(), columns.iter().copied());
+        builder
+            .with_projection(mask)
+            .with_batch_size(batch_size)
+            .build()
+            .map_err(io::Error::other)
+    };
+    let reader = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open))
+        .unwrap_or_else(|_| Err(damage(format!("{} is too damaged to read", path.display()))))?;
+    Ok(SealedDom { path, reader })
+}
+
+impl Iterator for SealedDom {
+    type Item = io::Result<RecordBatch>;
+
+    fn next(&mut self) -> Option<io::Result<RecordBatch>> {
+        let reader = &mut self.reader;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.next())) {
+            Ok(batch) => batch.map(|batch| batch.map_err(io::Error::other)),
+            Err(_) => Some(Err(damage(format!(
+                "{} is too damaged to read",
+                self.path.display()
+            )))),
+        }
+    }
 }
