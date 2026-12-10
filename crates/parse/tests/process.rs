@@ -60,21 +60,21 @@ fn parsed_in_its_own_time(limits: ParseLimits, slow: Vec<u8>, allowed: Duration)
     });
     for _ in 0..3 {
         let rows = program.parse(b"<a href=/next>next</a>", Format::Html, None, &page());
-        assert_eq!(rows.unwrap().links.len(), 1);
+        assert_eq!(rows.unwrap().unwrap().links.len(), 1);
     }
     assert!(matches!(
         slow_ended.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
     let (parsed, took) = slow_ended.recv().unwrap();
-    assert_eq!(parsed.err(), Some(ParseError::TimedOut));
+    assert_eq!(parsed.unwrap().err(), Some(ParseError::TimedOut));
     assert!(took >= limits.time && took < allowed, "{took:?}");
 }
 
 fn stopped_at_its_memory(limits: ParseLimits, hungry: Vec<u8>) {
     let program = program(limits);
     let region = Region::new(COUNTING);
-    let parsed = program.parse(&hungry, Format::Json, None, &page());
+    let parsed = program.parse(&hungry, Format::Json, None, &page()).unwrap();
     let allocated = region.change().bytes_allocated;
     assert_eq!(parsed.err(), Some(ParseError::MemoryExceeded));
     assert!(
@@ -112,6 +112,7 @@ fn json_nested_100000_deep_is_proven_json_and_its_parse_ends_with_a_reason() {
     };
     let parsed = program(limits)
         .parse(&document, Format::Json, None, &page())
+        .unwrap()
         .err();
     assert!(
         matches!(
@@ -143,7 +144,7 @@ fn every_kind_of_document_comes_back_with_the_rows_it_gives_in_this_process() {
     ] {
         let content_type = Some("text/html; charset=windows-1252");
         assert_eq!(
-            program.parse(document, format, content_type, &page()),
+            program.parse(document, format, content_type, &page()).unwrap(),
             owc_parse::parse(document, format, content_type, &page()),
             "{format:?}"
         );

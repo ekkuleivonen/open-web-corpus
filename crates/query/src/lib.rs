@@ -1,5 +1,6 @@
 mod captures;
 mod column;
+mod links;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,10 +21,11 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionContext};
 use futures::StreamExt;
-use owc_store::{Part, sealed_records, sealed_segments};
+use owc_store::{Part, rows_folder, sealed_links, sealed_records, sealed_segments};
 
 use crate::captures::{CAPTURES, Capture};
 use crate::column::Column;
+use crate::links::LINKS;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -52,9 +54,16 @@ impl Answer {
 const VIEWS: &[(&str, &str)] = &[("pages", include_str!("pages.sql"))];
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-    let context = context_over(Arc::new(EmptyTable::new(schema_of(CAPTURES)))).await?;
+    let context = context_over(
+        Arc::new(EmptyTable::new(schema_of(CAPTURES))),
+        Arc::new(EmptyTable::new(schema_of(LINKS))),
+    )
+    .await?;
     let mut tables = Vec::new();
-    for name in std::iter::once("captures").chain(VIEWS.iter().map(|(name, _)| *name)) {
+    for name in ["captures", "links"]
+        .into_iter()
+        .chain(VIEWS.iter().map(|(name, _)| *name))
+    {
         let schema = context
             .table(name)
             .await
@@ -88,24 +97,28 @@ fn schema_of<Row>(columns: &[Column<Row>]) -> SchemaRef {
     ))
 }
 
+#[derive(Clone, Debug)]
+enum Source {
+    Captures(Part, PathBuf),
+    Links(PathBuf),
+}
+
 #[derive(Debug)]
-struct Segment {
-    part: Part,
-    path: PathBuf,
+struct Partition {
+    source: Source,
     schema: SchemaRef,
 }
 
-impl PartitionStream for Segment {
+impl PartitionStream for Partition {
     fn schema(&self) -> &SchemaRef {
         &self.schema
     }
 
     fn execute(&self, _context: Arc<TaskContext>) -> SendableRecordBatchStream {
-        let part = self.part.clone();
-        let path = self.path.clone();
+        let source = self.source.clone();
         let schema = Arc::clone(&self.schema);
         let batch = async move {
-            tokio::task::spawn_blocking(move || captures_of(part, &path, schema))
+            tokio::task::spawn_blocking(move || read(source, schema))
                 .await
                 .map_err(|error| DataFusionError::External(Box::new(error)))?
         };
@@ -116,42 +129,71 @@ impl PartitionStream for Segment {
     }
 }
 
-fn captures_of(part: Part, path: &Path, schema: SchemaRef) -> Result<RecordBatch, DataFusionError> {
-    let rows: Vec<Capture> = sealed_records(&part, path)
-        .map_err(|error| DataFusionError::External(Box::new(error)))?
-        .into_iter()
-        .map(|stored| Capture::new(part.clone(), stored))
-        .collect();
-    let arrays = CAPTURES.iter().map(|column| column.array(&rows)).collect();
+fn read(source: Source, schema: SchemaRef) -> Result<RecordBatch, DataFusionError> {
+    let external = |error: std::io::Error| DataFusionError::External(Box::new(error));
+    let arrays = match source {
+        Source::Captures(part, path) => {
+            let rows: Vec<Capture> = sealed_records(&part, &path)
+                .map_err(external)?
+                .into_iter()
+                .map(|stored| Capture::new(part.clone(), stored))
+                .collect();
+            CAPTURES.iter().map(|column| column.array(&rows)).collect()
+        }
+        Source::Links(folder) => {
+            let rows = sealed_links(&folder).map_err(external)?;
+            LINKS.iter().map(|column| column.array(&rows)).collect()
+        }
+    };
     Ok(RecordBatch::try_new(schema, arrays)?)
 }
 
-async fn corpus(data: &Path) -> Result<SessionContext, String> {
-    let schema = schema_of(CAPTURES);
-    let segments: Vec<Arc<dyn PartitionStream>> = sealed_segments(data)
-        .map_err(|error| format!("reading the store: {error}"))?
+fn table(schema: SchemaRef, sources: Vec<Source>) -> Result<Arc<dyn TableProvider>, String> {
+    if sources.is_empty() {
+        return Ok(Arc::new(EmptyTable::new(schema)));
+    }
+    let partitions = sources
         .into_iter()
-        .map(|(part, path)| {
-            Arc::new(Segment {
-                part,
-                path,
+        .map(|source| {
+            Arc::new(Partition {
+                source,
                 schema: Arc::clone(&schema),
             }) as Arc<dyn PartitionStream>
         })
         .collect();
-    let captures: Arc<dyn TableProvider> = if segments.is_empty() {
-        Arc::new(EmptyTable::new(schema))
-    } else {
-        Arc::new(StreamingTable::try_new(schema, segments).map_err(|error| error.to_string())?)
-    };
-    context_over(captures).await
+    Ok(Arc::new(
+        StreamingTable::try_new(schema, partitions).map_err(|error| error.to_string())?,
+    ))
 }
 
-async fn context_over(captures: Arc<dyn TableProvider>) -> Result<SessionContext, String> {
+async fn corpus(data: &Path) -> Result<SessionContext, String> {
+    let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
+    let links = segments
+        .iter()
+        .filter_map(|(_, path)| rows_folder(path))
+        .map(Source::Links)
+        .collect();
+    let captures = segments
+        .into_iter()
+        .map(|(part, path)| Source::Captures(part, path))
+        .collect();
+    context_over(
+        table(schema_of(CAPTURES), captures)?,
+        table(schema_of(LINKS), links)?,
+    )
+    .await
+}
+
+async fn context_over(
+    captures: Arc<dyn TableProvider>,
+    links: Arc<dyn TableProvider>,
+) -> Result<SessionContext, String> {
     let context = SessionContext::new();
-    context
-        .register_table("captures", captures)
-        .map_err(|error| error.to_string())?;
+    for (name, table) in [("captures", captures), ("links", links)] {
+        context
+            .register_table(name, table)
+            .map_err(|error| error.to_string())?;
+    }
     for (name, sql) in VIEWS {
         let view = context
             .sql(sql)

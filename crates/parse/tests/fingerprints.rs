@@ -150,7 +150,10 @@ fn tables_of(saved: &Saved) -> Vec<(&'static str, String)> {
     let mut tables = vec![("documents", Some(document.finish()))];
     if format != Format::Unparsed {
         let page = Url::parse(&saved.url).unwrap();
-        match program().parse(&saved.body, format, content_type, &page) {
+        match program()
+            .parse(&saved.body, format, content_type, &page)
+            .expect("the parse program runs")
+        {
             Ok(rows) => {
                 tables.push(("dom", rows.dom.as_ref().and_then(of_dom)));
                 tables.push(("links", of_links(&rows.links)));

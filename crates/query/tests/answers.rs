@@ -1,8 +1,13 @@
+#[path = "../../parse_program.rs"]
+mod parse_program;
+
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
+use owc_parse::ParseLimits;
 use owc_query::{Value, ask};
-use owc_store::{CaptureRecord, Part, Store};
+use owc_store::{CaptureRecord, Part, Store, build_missing_rows};
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
 
@@ -13,6 +18,7 @@ const QUESTIONS: &[&str] = &[
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
     "SELECT NULL AS nothing, '' AS empty",
     "SELECT * FROM pages ORDER BY url",
+    "SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, l.node_index",
     "SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures",
 ];
 
@@ -171,6 +177,28 @@ const FETCHES: &[Fetch] = &[
         redirect: None,
         document: None,
     },
+    Fetch {
+        second: 13,
+        requested: None,
+        url: "https://example.com/links",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some(
+            "<a href='/about#team'>About\n  us</a><a href=https://Shop.Example.com/></a><a href=mailto:a@example.com>mail</a>",
+        ),
+    },
+    Fetch {
+        second: 14,
+        requested: None,
+        url: "https://example.com/sitemap.xml",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some(
+            "<urlset xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'><url><loc> https://example.com/links </loc></url></urlset>",
+        ),
+    },
 ];
 
 fn site_of(url: &str) -> &'static str {
@@ -194,6 +222,8 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
     if fetch.document.is_some() {
         let (media_type, format) = if fetch.url.ends_with(".json") {
             ("application/json", "json")
+        } else if fetch.url.ends_with(".xml") {
+            ("application/xml", "xml")
         } else {
             ("text/html", "html")
         };
@@ -217,6 +247,8 @@ fn store_with_one_open_capture(dir: &Path) {
     for part in &parts {
         store.seal(part).unwrap();
     }
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
     let unsealed = Fetch {
         second: 100,
         requested: None,
@@ -224,7 +256,7 @@ fn store_with_one_open_capture(dir: &Path) {
         status: Some(200),
         error: None,
         redirect: None,
-        document: Some("<p>open</p>"),
+        document: Some("<a href=/open>open</a>"),
     };
     record(&mut store, &unsealed);
 }
@@ -342,4 +374,32 @@ async fn a_segment_in_another_sites_part_is_refused() {
     .unwrap();
     let answer = whole(dir.path(), "SELECT url, site FROM captures").await;
     assert!(answer.is_err(), "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_segment_without_a_complete_rows_folder_is_not_in_links() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_one_open_capture(dir.path());
+    let count =
+        "SELECT (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM captures) AS captures";
+    let (_, before) = whole(dir.path(), count).await.unwrap();
+    for site in fs::read_dir(dir.path().join("parts")).unwrap() {
+        for prefix in fs::read_dir(site.unwrap().path()).unwrap() {
+            for entry in fs::read_dir(prefix.unwrap().path()).unwrap() {
+                let path = entry.unwrap().path();
+                if path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("rows-")
+                {
+                    fs::remove_file(path.join("documents.parquet")).unwrap();
+                }
+            }
+        }
+    }
+    let (_, after) = whole(dir.path(), count).await.unwrap();
+    assert_ne!(before[0][0], Value::Integer(0));
+    assert_eq!(after[0][0], Value::Integer(0));
+    assert_eq!(after[0][1], before[0][1]);
 }

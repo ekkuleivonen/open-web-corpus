@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
@@ -44,6 +45,7 @@ pub struct Store {
     lock: File,
     run: String,
     segment_bytes: u64,
+    sealed: Option<Sender<()>>,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
 }
@@ -82,7 +84,7 @@ fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, 
     Ok(record)
 }
 
-fn check_row(
+pub(crate) fn check_row(
     row: &Row,
     part: &Part,
     sequence: u64,
@@ -230,6 +232,7 @@ impl Store {
             lock,
             run: format!("{:x}p{}", started.as_nanos(), std::process::id()),
             segment_bytes,
+            sealed: None,
             parts: BTreeMap::new(),
             broken: false,
         };
@@ -246,6 +249,10 @@ impl Store {
 
     pub fn peer_secret(&self) -> [u8; 32] {
         self.key.secret()
+    }
+
+    pub fn tell_when_sealed(&mut self, sealed: Sender<()>) {
+        self.sealed = Some(sealed);
     }
 
     pub fn parts(&self) -> Vec<Part> {
@@ -265,7 +272,11 @@ impl Store {
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if path.extension().is_some_and(|extension| extension == "tmp") {
-                fs::remove_file(path)?;
+                if path.is_dir() {
+                    fs::remove_dir_all(path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
             }
         }
         let segments = segments_in(&dir)?;
@@ -521,6 +532,9 @@ impl Store {
         fs::remove_file(&path)?;
         sync_dir(&dir)?;
         state.open_bytes = 0;
+        if let Some(sealed) = &self.sealed {
+            let _ = sealed.send(());
+        }
         Ok(Some(name.file_name()))
     }
 

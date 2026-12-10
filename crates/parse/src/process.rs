@@ -100,12 +100,14 @@ impl ParseProgram {
         format: Format,
         content_type: Option<&str>,
         page: &Url,
-    ) -> Result<Rows, ParseError> {
+    ) -> io::Result<Result<Rows, ParseError>> {
         let (sender, receiver) = mpsc::channel();
         let _running = self.start(document, format, content_type, page, move |parsed| {
             let _ = sender.send(parsed);
         });
-        receiver.recv().unwrap_or(Err(ParseError::Crashed))
+        receiver
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other("the parse was stopped")))
     }
 
     pub fn start(
@@ -114,7 +116,7 @@ impl ParseProgram {
         format: Format,
         content_type: Option<&str>,
         page: &Url,
-        done: impl FnOnce(Result<Rows, ParseError>) + Send + 'static,
+        done: impl FnOnce(io::Result<Result<Rows, ParseError>>) + Send + 'static,
     ) -> Running {
         let request = minicbor::to_vec(Request {
             memory: self.limits.memory,
@@ -135,7 +137,7 @@ impl ParseProgram {
             let ended = supervise(&path, limits, request, sender, events);
             drop(finished_sender);
             if let Some(ended) = ended {
-                done(ended.and_then(rows));
+                done(ended.map(|exit| exit.and_then(rows)));
             }
         });
         running
@@ -148,15 +150,16 @@ fn supervise(
     request: Vec<u8>,
     sender: Sender<Event>,
     events: Receiver<Event>,
-) -> Option<Result<Exit, ParseError>> {
-    let Ok(mut child) = Command::new(path)
+) -> Option<io::Result<Result<Exit, ParseError>>> {
+    let mut child = match Command::new(path)
         .arg(PARSE_ARGUMENT)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-    else {
-        return Some(Err(ParseError::Crashed));
+    {
+        Ok(child) => child,
+        Err(error) => return Some(Err(error)),
     };
     let deadline = Instant::now() + limits.time;
     let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -178,16 +181,16 @@ fn supervise(
         if output.is_some() && errors.is_some() {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    return Some(Ok(Exit {
+                    return Some(Ok(Ok(Exit {
                         success: status.success(),
                         output: output.unwrap_or_default(),
                         errors: errors.unwrap_or_default(),
-                    }));
+                    })));
                 }
                 Ok(None) => {}
-                Err(_) => {
+                Err(error) => {
                     stop(&mut child);
-                    return Some(Err(ParseError::Crashed));
+                    return Some(Err(error));
                 }
             }
             wait = wait.min(EXIT_POLL);
@@ -196,11 +199,11 @@ fn supervise(
             Ok(Event::Output(Ok(Some(kept)))) => output = Some(kept),
             Ok(Event::Output(Ok(None))) => {
                 stop(&mut child);
-                return Some(Err(ParseError::MemoryExceeded));
+                return Some(Ok(Err(ParseError::MemoryExceeded)));
             }
-            Ok(Event::Output(Err(_))) => {
+            Ok(Event::Output(Err(error))) => {
                 stop(&mut child);
-                return Some(Err(ParseError::Crashed));
+                return Some(Err(error));
             }
             Ok(Event::Errors(kept)) => errors = Some(kept),
             Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => {
@@ -209,7 +212,7 @@ fn supervise(
             }
             Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
                 stop(&mut child);
-                return Some(Err(ParseError::TimedOut));
+                return Some(Ok(Err(ParseError::TimedOut)));
             }
             Err(RecvTimeoutError::Timeout) => {}
         }

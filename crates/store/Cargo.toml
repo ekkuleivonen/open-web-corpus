@@ -18,10 +18,13 @@ arrow-schema = "60.2"
 ed25519-dalek = "3"
 getrandom = "0.4.3"
 minicbor = { version = "2", features = ["alloc", "derive"] }
+owc-parse = { version = "0.1.0", path = "../parse" }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 sha2 = "0.11"
+url = "2.5.9"
 
 [dev-dependencies]
+arrow-cast = "60.2"
 tempfile = "3.27.0"
 
 [[test]]

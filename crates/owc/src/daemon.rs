@@ -15,7 +15,7 @@ use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_net::{ConnectError, Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
 use owc_parse::ParseProgram;
-use owc_store::Store;
+use owc_store::{RowsBuilder, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -116,7 +116,7 @@ where
         write_timeout,
         net,
     } = options;
-    let store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
     let net_handle = match net {
         Some(settings) => {
@@ -140,6 +140,10 @@ where
             return Err(format!("{}: {error}", data.display()));
         }
     };
+    let rows_builder = RowsBuilder::start(data.clone(), program.clone(), |error| {
+        eprintln!("owc: building rows: {error}");
+    });
+    store.tell_when_sealed(rows_builder.waker());
     let crawl_store = Arc::new(CrawlStore::new(store, program));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
@@ -249,6 +253,7 @@ where
         eprintln!("owc: {error}");
     }
 
+    let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
     drop(crawl_store);
 

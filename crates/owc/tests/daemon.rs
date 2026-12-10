@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
 use owc_control::{
-    Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, read_frame,
-    socket_path, write_frame,
+    Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
+    read_frame, socket_path, write_frame,
 };
 use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
@@ -671,4 +671,73 @@ fn peer_key_matches_between_store_and_net() {
     let store = Store::open(dir.path()).unwrap();
     let keypair = owc_net::keypair_from_secret(store.peer_secret()).unwrap();
     assert_eq!(owc_net::public_key_bytes(&keypair), Some(store.peer()));
+}
+
+async fn links_counted(data: &Path) -> i64 {
+    let mut rows = Vec::new();
+    Client::connect(data)
+        .await
+        .unwrap()
+        .sql("SELECT count(*) FROM links".to_owned(), |answer| {
+            rows.extend(answer.rows)
+        })
+        .await
+        .unwrap();
+    match rows[0][0] {
+        Value::Integer(count) => count,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+fn hanging_parse_program(dir: &Path) -> ParseProgram {
+    let path = dir.join("hanging-parser");
+    fs::write(&path, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    ParseProgram::new(
+        path,
+        ParseLimits {
+            time: Duration::from_secs(60),
+            ..ParseLimits::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_built() {
+    let dir = short_dir();
+    let programs = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let part = Part::whole_site("example.com");
+    let mut record = owc_store::CaptureRecord::new("https://example.com/", 1, "r1");
+    record.format = Some("html".to_owned());
+    store
+        .record(&part, record, Some(b"<a href=/next>next</a>"))
+        .unwrap();
+    store.seal(&part).unwrap();
+    drop(store);
+
+    for (program, links) in [
+        (hanging_parse_program(programs.path()), 0),
+        (parse_program(), 1),
+    ] {
+        let data = dir.path().to_path_buf();
+        let daemon = tokio::spawn(async move {
+            serve(data, Fetcher::new(), program, std::future::pending()).await
+        });
+        wait_ready(dir.path()).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while links_counted(dir.path()).await != links {
+            assert!(Instant::now() < deadline, "links never reached {links}");
+            sleep(Duration::from_millis(20)).await;
+        }
+        let stopping = Instant::now();
+        Client::connect(dir.path())
+            .await
+            .unwrap()
+            .stop()
+            .await
+            .unwrap();
+        daemon.await.unwrap().unwrap();
+        assert!(stopping.elapsed() < Duration::from_secs(5));
+    }
 }

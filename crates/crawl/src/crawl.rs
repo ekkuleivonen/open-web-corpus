@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
-use owc_store::{CaptureRecord, Part, Store, header};
+use owc_store::{CaptureRecord, Part, Readable, Store, first_header, header, readable};
 use tokio::sync::{oneshot, watch};
 use url::Url;
 
@@ -232,32 +232,9 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record
 }
 
-fn first_header<'a>(record: &'a CaptureRecord, name: &[u8]) -> Option<&'a [u8]> {
-    record
-        .response_headers
-        .iter()
-        .find(|(header, _)| header.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.as_slice())
-}
-
-struct Readable<'a> {
-    document: &'a [u8],
-    format: Format,
-    content_type: Option<String>,
-}
-
-fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
-    let format = match record.format.as_deref() {
-        Some(format) if format == Format::Html.as_str() => Format::Html,
-        Some(format) if format == Format::Xml.as_str() => Format::Xml,
-        _ => return None,
-    };
-    Some(Readable {
-        document: document?,
-        format,
-        content_type: first_header(record, b"content-type")
-            .map(|value| String::from_utf8_lossy(value).into_owned()),
-    })
+fn page_readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
+    readable(record, document)
+        .filter(|readable| matches!(readable.format, Format::Html | Format::Xml))
 }
 
 fn rows_now(
@@ -266,7 +243,7 @@ fn rows_now(
     document: Option<&[u8]>,
     page: &Url,
 ) -> Option<Rows> {
-    let readable = readable(record, document)?;
+    let readable = page_readable(record, document)?;
     program
         .parse(
             readable.document,
@@ -275,6 +252,7 @@ fn rows_now(
             page,
         )
         .ok()
+        .and_then(Result::ok)
 }
 
 fn page_of(record: &CaptureRecord) -> io::Result<Url> {
@@ -515,7 +493,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         log(&capture);
         let record = record_of(&capture, &item, &file.id);
         let page = page_of(&record)?;
-        let rows = match readable(&record, capture.document.as_deref()) {
+        let rows = match page_readable(&record, capture.document.as_deref()) {
             Some(readable) => {
                 let (sender, parsed) = oneshot::channel();
                 let _running = program.start(
@@ -530,7 +508,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 tokio::select! {
                     biased;
                     _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
-                    parsed = parsed => parsed.ok().and_then(Result::ok),
+                    parsed = parsed => parsed.ok().and_then(Result::ok).and_then(Result::ok),
                 }
             }
             None => None,
