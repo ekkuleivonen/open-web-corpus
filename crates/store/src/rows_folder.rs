@@ -426,6 +426,9 @@ pub fn build_rows_folder(
     program: &ParseProgram,
     stop: &AtomicBool,
 ) -> io::Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(stopped());
+    }
     let name = segment_name(segment)?;
     let dir = segment
         .parent()
@@ -497,9 +500,6 @@ pub fn build_missing_rows(
     let mut built = 0;
     let mut failed = None;
     for (part, segment) in sealed_segments(dir)? {
-        if stop.load(Ordering::Relaxed) {
-            return Err(stopped());
-        }
         let done = if rows_folder(&segment).is_none() {
             build_rows_folder(&part, &segment, program, stop).map(|()| built += 1)
         } else {
@@ -532,12 +532,15 @@ impl RowsBuilder {
         let stopping = Arc::clone(&stop);
         let thread = thread::spawn(move || {
             loop {
+                if stopping.load(Ordering::Relaxed) {
+                    return;
+                }
                 if let Err(error) = build_missing_rows(&dir, &program, &stopping)
                     && !stopping.load(Ordering::Relaxed)
                 {
                     report(error);
                 }
-                if woken.recv().is_err() || stopping.load(Ordering::Relaxed) {
+                if woken.recv().is_err() {
                     return;
                 }
                 while woken.try_recv().is_ok() {}
