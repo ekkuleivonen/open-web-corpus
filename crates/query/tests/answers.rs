@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use owc_parse::ParseLimits;
+use owc_parse::{Format, ParseLimits, parse};
 use owc_query::{Value, ask};
 use owc_store::{CaptureRecord, Part, Store, build_missing_rows};
+use url::Url;
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
 
@@ -28,6 +29,9 @@ const QUESTIONS: &[&str] = &[
     "SELECT * FROM hosts ORDER BY host",
     "SELECT host, links_to['example.org'] AS to_example_org, map_keys(links_to) AS sites FROM hosts ORDER BY host",
     "SELECT map_entries(links_to) AS entries, arrow_cast(map_keys(links_to), 'LargeList(Utf8)') AS large FROM hosts WHERE host = 'example.com'",
+    "SELECT c.url, d.* FROM dom d JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, d.capture_id, d.node_index",
+    "SELECT c.url, d.node_index, d.attributes['href'] AS href, d.text FROM dom d JOIN captures c USING (capture_id) WHERE d.name = 'a' ORDER BY c.url, c.observed_at, d.node_index",
+    "SELECT c.url, l.target_url FROM dom body JOIN links l ON l.capture_id = body.capture_id AND l.node_index BETWEEN body.node_index AND body.subtree_end_index JOIN captures c ON c.capture_id = body.capture_id WHERE body.name = 'body' ORDER BY c.url, c.observed_at, l.node_index",
     "SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures",
 ];
 
@@ -435,6 +439,7 @@ async fn a_store_with_nothing_sealed_answers_with_no_rows() {
         "SELECT * FROM captures ORDER BY url",
         "SELECT * FROM hosts",
         "SELECT * FROM documents",
+        "SELECT * FROM dom",
         "SELECT * FROM links",
         "SELECT * FROM json",
         "SELECT * FROM csv",
@@ -509,7 +514,7 @@ async fn a_segment_in_another_sites_part_is_refused() {
 async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
-    let count = "SELECT (SELECT count(*) FROM documents) AS documents, (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM json) AS json, (SELECT count(*) FROM csv) AS csv, (SELECT count(*) FROM captures) AS captures";
+    let count = "SELECT (SELECT count(*) FROM documents) AS documents, (SELECT count(*) FROM dom) AS dom, (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM json) AS json, (SELECT count(*) FROM csv) AS csv, (SELECT count(*) FROM captures) AS captures";
     let (_, before) = whole(dir.path(), count).await.unwrap();
     for site in fs::read_dir(dir.path().join("parts")).unwrap() {
         for prefix in fs::read_dir(site.unwrap().path()).unwrap() {
@@ -531,11 +536,13 @@ async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
     assert_ne!(before[0][1], Value::Integer(0));
     assert_ne!(before[0][2], Value::Integer(0));
     assert_ne!(before[0][3], Value::Integer(0));
+    assert_ne!(before[0][4], Value::Integer(0));
     assert_eq!(after[0][0], Value::Integer(0));
     assert_eq!(after[0][1], Value::Integer(0));
     assert_eq!(after[0][2], Value::Integer(0));
     assert_eq!(after[0][3], Value::Integer(0));
-    assert_eq!(after[0][4], before[0][4]);
+    assert_eq!(after[0][4], Value::Integer(0));
+    assert_eq!(after[0][5], before[0][5]);
 }
 
 #[tokio::test]
@@ -678,6 +685,84 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
     );
 }
 
+fn page_address(number: usize) -> String {
+    format!("https://example.com/{number}")
+}
+
+fn store_with_pages(dir: &Path, pages: &[String]) {
+    fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
+    let mut store = Store::open(dir).unwrap();
+    let part = Part::whole_site("example.com");
+    for (number, page) in pages.iter().enumerate() {
+        let second = i64::try_from(number).unwrap();
+        let at = 1_780_000_000_000_000_000 + second * 1_000_000_000;
+        let mut record = CaptureRecord::new(&page_address(number), at, "crawl-1");
+        record.http_status = Some(200);
+        record.media_type = Some("text/html".to_owned());
+        record.format = Some("html".to_owned());
+        store.record(&part, record, Some(page.as_bytes())).unwrap();
+    }
+    store.seal(&part).unwrap();
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
+}
+
+fn parsed_texts(number: usize, page: &str) -> Vec<(Option<String>, String)> {
+    let address = Url::parse(&page_address(number)).unwrap();
+    let dom = parse(page.as_bytes(), Format::Html, Some("text/html"), &address)
+        .unwrap()
+        .dom
+        .unwrap();
+    dom.nodes
+        .iter()
+        .map(|node| (node.name.clone(), dom.text_of(node.node_index).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn every_node_has_the_text_the_parser_gave_it() {
+    let blocks: String = (0..3000)
+        .map(|number| format!("<h2>Café 😀 {number}</h2><p>naïve<span></span>{number} ünï</p>"))
+        .collect();
+    let pages = vec![blocks, "<p>é</p><b></b>😀".to_owned()];
+    let dir = tempfile::tempdir().unwrap();
+    store_with_pages(dir.path(), &pages);
+    let mut every = Vec::new();
+    let mut headings = Vec::new();
+    for (number, page) in pages.iter().enumerate() {
+        for (node, (name, text)) in parsed_texts(number, page).into_iter().enumerate() {
+            let address = Value::Text(page_address(number));
+            let node = Value::Integer(i64::try_from(node).unwrap());
+            let text = Value::Text(text);
+            if name.as_deref() == Some("h2") {
+                headings.push(vec![address.clone(), node.clone(), text.clone()]);
+            }
+            every.push(vec![address, text.clone(), node, text]);
+        }
+    }
+    assert!(every.len() > 2 * 8192);
+    let (_, rows) = whole(
+        dir.path(),
+        "SELECT c.url, d.text, d.node_index, d.text AS again FROM dom d JOIN captures c USING (capture_id) ORDER BY c.url, d.node_index",
+    )
+    .await
+    .unwrap();
+    assert!(rows == every, "the text of some node differs");
+    let (_, rows) = whole(
+        dir.path(),
+        "SELECT c.url, d.node_index, d.text FROM dom d JOIN captures c USING (capture_id) WHERE d.name = 'h2' ORDER BY c.url, d.node_index",
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3000);
+    assert!(rows == headings, "the text of some heading differs");
+    let (_, rows) = whole(dir.path(), "SELECT count(*) FROM dom").await.unwrap();
+    assert_eq!(
+        rows,
+        [[Value::Integer(i64::try_from(every.len()).unwrap())]]
+    );
+}
+
 #[tokio::test]
 async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
     let dir = tempfile::tempdir().unwrap();
@@ -750,4 +835,31 @@ async fn documents_stops_before_reading_later_segments_under_limit() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn the_text_of_a_deep_page_comes_in_batches_of_bounded_size() {
+    let depth = 400;
+    let text = "é".repeat(40_000);
+    let page = format!("{}{text}{}", "<div>".repeat(depth), "</div>".repeat(depth));
+    let dir = tempfile::tempdir().unwrap();
+    store_with_pages(dir.path(), &[page]);
+    for question in [
+        "SELECT text FROM dom",
+        "SELECT text FROM dom WHERE name = 'div'",
+    ] {
+        let mut answer = ask(dir.path(), question).await.unwrap();
+        let mut whole_text = 0;
+        while let Some(batch) = answer.next_rows().await {
+            let mut bytes = 0;
+            for row in batch.unwrap() {
+                if let [Value::Text(row)] = row.as_slice() {
+                    bytes += row.len();
+                }
+            }
+            assert!(bytes <= 4 << 20, "{question}: {bytes} bytes in one batch");
+            whole_text += bytes;
+        }
+        assert!(whole_text >= depth * text.len(), "{question}");
+    }
 }
