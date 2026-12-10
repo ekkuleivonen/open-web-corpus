@@ -5,7 +5,7 @@
 Three words used throughout:
 
 - A **site** is a registered domain, such as `example.com`. Each host name under it, such as `shop.example.com`, is a **host**.
-- A **page** is one address on a host that has at least one complete capture.
+- A **page** is one address on a host that has at least one complete capture, whose latest complete capture is not a redirect.
 - A **capture** is one fetch of one page. A page has many captures over time.
 
 ## 1. Install and ask to join
@@ -82,7 +82,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 (5 rows, 2.1 s)
 ```
 
-*Guesses: one row per host, with the site it belongs to. "pages" counts addresses with at least one complete capture, and "captures" every fetch, failed ones included. `hosts` describes finished crawls: a crawl still running shows up in `crawl_requests`, not here.*
+*Guesses: one row per host, with the site it belongs to. "pages" counts the host's rows in `pages`, and "captures" every fetch, failed ones included. While a crawl runs, `hosts` changes a segment at a time, and the crawl's progress, page by page, is in `crawl_requests`.*
 
 ## 4. What tables are there?
 

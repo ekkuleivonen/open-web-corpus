@@ -46,7 +46,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 11 | Crawl request notes, bookkeepers, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
 | 13 | Parts and segments, placement, two holders before a capture is confirmed, copies in pieces, topping up and repair | [storage](storage.md) | Build | N1a |
-| 14 | Distributed queries: work at holders, merging at the asking peer; host summaries | [queries](queries.md) | Build on DataFusion | N1b |
+| 14 | Distributed queries: work at holders, merging at the asking peer; site summaries | [queries](queries.md) | Build on DataFusion | N1b |
 | 15 | Network tables: members, peers, crawl requests | [queries](queries.md) | Build | N1a |
 | 16 | Resource announcement and limits; how each peer can be reached; measuring time online, the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
 | 17 | Site minimums, with `hosts.links_to` to count the sites that link to a site; adding a member's second peer with a one-time code | [crawling](crawling.md) | Build | N2 |

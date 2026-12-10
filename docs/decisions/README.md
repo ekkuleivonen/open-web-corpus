@@ -75,6 +75,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [19. No judgment of use](019-no-judgment-of-use.md)
 - [27. Eight corpus tables](027-corpus-tables.md)
 - [45. The whole text of every kept capture is in documents](045-the-whole-text-is-always-there.md)
+- [56. `hosts` follows placed segments](056-hosts-follows-placed-segments.md)
 
 **[removal](../architecture/removal.md)**: how content is removed
 
