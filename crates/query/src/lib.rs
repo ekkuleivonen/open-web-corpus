@@ -22,11 +22,11 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionContext};
 use futures::StreamExt;
-use owc_store::{Part, RowsTable, rows_folder, sealed_records, sealed_segments};
+use owc_store::{Part, RowsTable, documents_schema, rows_folder, sealed_records, sealed_segments};
 
 use crate::captures::{CAPTURES, Capture};
 use crate::column::Column;
-use crate::rows::rows_table;
+use crate::rows::{documents_table, rows_table};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -59,14 +59,17 @@ const VIEWS: &[(&str, &str)] = &[
 ];
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-    let mut base: Vec<(&str, Arc<dyn TableProvider>)> =
-        vec![("captures", Arc::new(EmptyTable::new(schema_of(CAPTURES))))];
+    let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
+        ("captures", Arc::new(EmptyTable::new(schema_of(CAPTURES)))),
+        ("documents", Arc::new(EmptyTable::new(documents_schema()))),
+    ];
     for table in ROWS_TABLES {
         base.push((table.name(), Arc::new(EmptyTable::new(table.schema()))));
     }
     let context = context_over(base).await?;
     let mut tables = Vec::new();
-    for name in std::iter::once("captures")
+    for name in ["captures", "documents"]
+        .into_iter()
         .chain(ROWS_TABLES.iter().map(|table| table.name()))
         .chain(VIEWS.iter().map(|(name, _)| *name))
     {
@@ -178,12 +181,20 @@ fn captures_table(segments: Vec<(Part, PathBuf)>) -> Result<Arc<dyn TableProvide
 
 async fn corpus(data: &Path) -> Result<SessionContext, String> {
     let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
-    let folders: Vec<PathBuf> = segments
+    let documents: Vec<(Part, PathBuf, PathBuf)> = segments
         .iter()
-        .filter_map(|(_, path)| rows_folder(path))
+        .filter_map(|(part, path)| {
+            rows_folder(path).map(|folder| (part.clone(), path.clone(), folder))
+        })
         .collect();
-    let mut base: Vec<(&str, Arc<dyn TableProvider>)> =
-        vec![("captures", captures_table(segments)?)];
+    let folders: Vec<PathBuf> = documents
+        .iter()
+        .map(|(_, _, folder)| folder.clone())
+        .collect();
+    let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
+        ("captures", captures_table(segments)?),
+        ("documents", documents_table(documents)),
+    ];
     for table in ROWS_TABLES {
         base.push((table.name(), rows_table(table, folders.clone())));
     }
