@@ -1,5 +1,6 @@
 mod captures;
 mod column;
+mod dom;
 mod hosts;
 mod links;
 
@@ -26,6 +27,7 @@ use owc_store::{Part, rows_folder, sealed_links, sealed_records, sealed_segments
 
 use crate::captures::{CAPTURES, Capture};
 use crate::column::Column;
+use crate::dom::DomTable;
 use crate::links::LINKS;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,10 +63,11 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     let context = context_over(
         Arc::new(EmptyTable::new(schema_of(CAPTURES))),
         Arc::new(EmptyTable::new(schema_of(LINKS))),
+        Arc::new(EmptyTable::new(dom::schema())),
     )
     .await?;
     let mut tables = Vec::new();
-    for name in ["captures", "links"]
+    for name in ["captures", "links", "dom"]
         .into_iter()
         .chain(VIEWS.iter().map(|(name, _)| *name))
     {
@@ -180,11 +183,11 @@ fn table(schema: SchemaRef, sources: Vec<Source>) -> Result<Arc<dyn TableProvide
 
 async fn corpus(data: &Path) -> Result<SessionContext, String> {
     let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
-    let links = segments
+    let folders: Vec<PathBuf> = segments
         .iter()
         .filter_map(|(_, path)| rows_folder(path))
-        .map(Source::Links)
         .collect();
+    let links = folders.iter().cloned().map(Source::Links).collect();
     let captures = segments
         .into_iter()
         .map(|(part, path)| Source::Captures(part, path))
@@ -192,6 +195,7 @@ async fn corpus(data: &Path) -> Result<SessionContext, String> {
     context_over(
         table(schema_of(CAPTURES), captures)?,
         table(schema_of(LINKS), links)?,
+        Arc::new(DomTable::new(folders)),
     )
     .await
 }
@@ -199,9 +203,10 @@ async fn corpus(data: &Path) -> Result<SessionContext, String> {
 async fn context_over(
     captures: Arc<dyn TableProvider>,
     links: Arc<dyn TableProvider>,
+    dom: Arc<dyn TableProvider>,
 ) -> Result<SessionContext, String> {
     let context = SessionContext::new();
-    for (name, table) in [("captures", captures), ("links", links)] {
+    for (name, table) in [("captures", captures), ("links", links), ("dom", dom)] {
         context
             .register_table(name, table)
             .map_err(|error| error.to_string())?;
