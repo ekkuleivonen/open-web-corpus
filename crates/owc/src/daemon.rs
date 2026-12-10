@@ -445,7 +445,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
-            let answering = send_answer(&mut writer, &data, request.sql, write_timeout);
+            let answering = send_answer(&mut writer, &data, request.sql);
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_PUNCH => {
@@ -585,56 +585,34 @@ async fn send_answer(
     writer: &mut (impl AsyncWrite + Unpin),
     data: &std::path::Path,
     sql: Option<String>,
-    limit: Duration,
 ) {
-    let refuse = |message: String| Response::error(ErrorCode::InvalidRequest, message);
-    let Some(sql) = sql else {
-        write_bounded(writer, &refuse("missing sql".to_owned()), limit).await;
-        return;
+    let last = match send_rows(writer, data, sql).await {
+        Ok(()) => Response::answer_done(),
+        Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
+        Err(None) => return,
     };
-    let mut answer = match owc_query::ask(data, &sql).await {
-        Ok(answer) => answer,
-        Err(error) => {
-            write_bounded(writer, &refuse(error), limit).await;
-            return;
-        }
-    };
-    let mut framer = match Framer::new(answer.columns.clone()) {
-        Ok(framer) => framer,
-        Err(error) => {
-            write_bounded(writer, &refuse(error), limit).await;
-            return;
-        }
-    };
+    let _ = write_frame(writer, &last).await;
+}
+
+async fn send_rows(
+    writer: &mut (impl AsyncWrite + Unpin),
+    data: &std::path::Path,
+    sql: Option<String>,
+) -> Result<(), Option<String>> {
+    let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
+    let mut answer = owc_query::ask(data, &sql).await?;
+    let mut framer = Framer::new(answer.columns.clone())?;
     while let Some(rows) = answer.next_rows().await {
-        let rows = match rows {
-            Ok(rows) => rows,
-            Err(error) => {
-                write_bounded(writer, &refuse(error), limit).await;
-                return;
-            }
-        };
-        for row in rows {
-            match framer.push(row.into_iter().map(value_of).collect()) {
-                Ok(None) => {}
-                Ok(Some(frame)) => {
-                    if !write_bounded(writer, &frame, limit).await {
-                        return;
-                    }
-                }
-                Err(error) => {
-                    write_bounded(writer, &refuse(error), limit).await;
-                    return;
-                }
+        for row in rows? {
+            if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
+                write_frame(writer, &frame).await.map_err(|_| None)?;
             }
         }
     }
-    if let Some(frame) = framer.finish()
-        && !write_bounded(writer, &frame, limit).await
-    {
-        return;
+    if let Some(frame) = framer.finish() {
+        write_frame(writer, &frame).await.map_err(|_| None)?;
     }
-    write_bounded(writer, &Response::answer_done(), limit).await;
+    Ok(())
 }
 
 fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {
