@@ -34,7 +34,7 @@ fn keep_crawling(data: &Path, port: u16) {
                 longest_wait: Duration::from_secs(2),
             },
         );
-        let mut store = Store::open(data).unwrap();
+        let mut store = Store::open(data, parse_program(ParseLimits::default())).unwrap();
         let request = CrawlRequest {
             pattern: Pattern::parse(&format!("http://*.small.co.uk:{port}/*")).unwrap(),
             from: None,
@@ -45,8 +45,7 @@ fn keep_crawling(data: &Path, port: u16) {
             &mut store,
             data,
             &request,
-            &parse_program(ParseLimits::default()),
-            |_| {},
+                |_| {},
         )
         .await
         .unwrap();

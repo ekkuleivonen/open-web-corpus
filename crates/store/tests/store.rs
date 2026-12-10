@@ -1,3 +1,6 @@
+#[path = "../../parse_program.rs"]
+mod parse_program;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -5,8 +8,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
+use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{CaptureRecord, Part, Store};
 use parquet::file::reader::{FileReader, SerializedFileReader};
+
+fn program() -> ParseProgram {
+    parse_program::parse_program(ParseLimits::default())
+}
 
 fn part() -> Part {
     Part::whole_site("example.com")
@@ -65,8 +73,8 @@ fn urls(store: &Store) -> Vec<String> {
 #[test]
 fn a_second_store_on_the_same_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let _first = Store::open(dir.path()).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    let _first = Store::open(dir.path(), program()).unwrap();
+    assert!(Store::open(dir.path(), program()).is_err());
 }
 
 #[test]
@@ -82,7 +90,7 @@ fn a_closed_store_can_be_opened_again_while_other_programs_start() {
         })
     };
     let refused = (0..300)
-        .filter(|_| Store::open(dir.path()).is_err())
+        .filter(|_| Store::open(dir.path(), program()).is_err())
         .count();
     stop.store(true, Ordering::Relaxed);
     starting.join().unwrap();
@@ -92,7 +100,7 @@ fn a_closed_store_can_be_opened_again_while_other_programs_start() {
 #[test]
 fn a_part_seals_before_a_document_would_take_it_past_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open_with(dir.path(), 1000).unwrap();
+    let mut store = Store::open_with(dir.path(), 1000, program()).unwrap();
     record_pages(&mut store, &[("/a", 60), ("/b", 60), ("/c", 10)]);
     let segments = files(dir.path(), "segment-");
     assert_eq!(segments.len(), 1);
@@ -115,7 +123,7 @@ fn a_part_seals_before_a_document_would_take_it_past_the_limit() {
 #[test]
 fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 5), ("/b", 5)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let before_last = fs::metadata(&open).unwrap().len() as usize;
@@ -132,7 +140,7 @@ fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
         )
         .unwrap();
         let mut store =
-            Store::open(copy.path()).unwrap_or_else(|error| panic!("cut at {cut}: {error}"));
+            Store::open(copy.path(), program()).unwrap_or_else(|error| panic!("cut at {cut}: {error}"));
         assert_eq!(urls(&store).len(), 2, "cut at {cut}");
         record_pages(&mut store, &[("/d", 1)]);
         assert_eq!(urls(&store)[2], "https://example.com/d", "cut at {cut}");
@@ -142,14 +150,14 @@ fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
 #[test]
 fn a_stop_between_writing_a_segment_and_removing_its_open_file_keeps_each_capture_once() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2), ("/b", 2)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let left_behind = fs::read(&open).unwrap();
     store.seal(&part()).unwrap();
     drop(store);
     fs::write(&open, left_behind).unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/c", 2)]);
     assert_eq!(
         urls(&store),
@@ -174,7 +182,7 @@ fn a_stop_between_writing_a_segment_and_removing_its_open_file_keeps_each_captur
 #[test]
 fn a_segment_whose_name_does_not_match_its_captures_is_found() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     let name = store.seal(&part()).unwrap().unwrap();
     let renamed = format!("{}{}.parquet", &name[..50], "0".repeat(64));
@@ -189,7 +197,7 @@ fn a_segment_whose_name_does_not_match_its_captures_is_found() {
 #[test]
 fn a_damaged_segment_is_not_trusted_over_the_open_file_it_replaced() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 40), ("/b", 40)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let left_behind = fs::read(&open).unwrap();
@@ -198,14 +206,14 @@ fn a_damaged_segment_is_not_trusted_over_the_open_file_it_replaced() {
     let segment = files(dir.path(), "segment-").pop().unwrap();
     damage_documents(&segment);
     fs::write(&open, &left_behind).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), left_behind);
 }
 
 #[test]
 fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let last_starts = fs::metadata(&open).unwrap().len() as usize;
@@ -225,7 +233,7 @@ fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
             fs::remove_file(leftover.unwrap().path()).unwrap();
         }
         fs::write(&damaged_path, &damaged).unwrap();
-        match Store::open(copy.path()) {
+        match Store::open(copy.path(), program()) {
             Err(_) => {
                 refused += 1;
                 assert_eq!(
@@ -246,7 +254,7 @@ fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
 #[test]
 fn verify_finds_damaged_documents_in_a_segment() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 40), ("/b", 40)]);
     store.seal(&part()).unwrap();
     damage_documents(&files(dir.path(), "segment-").pop().unwrap());
@@ -256,7 +264,7 @@ fn verify_finds_damaged_documents_in_a_segment() {
 #[test]
 fn verify_finds_captures_missing_from_the_end() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     store.seal(&part()).unwrap();
     record_pages(&mut store, &[("/b", 2)]);
@@ -268,13 +276,13 @@ fn verify_finds_captures_missing_from_the_end() {
 #[test]
 fn two_different_captures_with_one_number_stop_the_store_from_opening() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     store.seal(&part()).unwrap();
     drop(store);
     let other = tempfile::tempdir().unwrap();
     fs::copy(dir.path().join("peer.key"), other.path().join("peer.key")).unwrap();
-    let mut rival = Store::open(other.path()).unwrap();
+    let mut rival = Store::open(other.path(), program()).unwrap();
     record_pages(&mut rival, &[("/x", 2)]);
     drop(rival);
     let rival_file = files(other.path(), "open-").pop().unwrap();
@@ -283,27 +291,27 @@ fn two_different_captures_with_one_number_stop_the_store_from_opening() {
         part_dir(dir.path()).join(rival_file.file_name().unwrap()),
     )
     .unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
 }
 
 #[test]
 fn a_stray_file_beside_the_parts_does_not_stop_the_store() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     drop(store);
     fs::write(dir.path().join("parts/.DS_Store"), b"x").unwrap();
     fs::write(dir.path().join("parts/-example.com/.DS_Store"), b"x").unwrap();
-    assert_eq!(urls(&Store::open(dir.path()).unwrap()).len(), 1);
+    assert_eq!(urls(&Store::open(dir.path(), program()).unwrap()).len(), 1);
 }
 
 #[test]
 fn a_damaged_first_capture_in_a_carried_batch_stops_the_store_from_opening() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/first", 3), ("/second", 3), ("/third", 3)]);
     drop(store);
-    drop(Store::open(dir.path()).unwrap());
+    drop(Store::open(dir.path(), program()).unwrap());
     let open = files(dir.path(), "open-").pop().unwrap();
     let mut bytes = fs::read(&open).unwrap();
     let at = bytes
@@ -312,14 +320,14 @@ fn a_damaged_first_capture_in_a_carried_batch_stops_the_store_from_opening() {
         .unwrap();
     bytes[at + 4] = b'F';
     fs::write(&open, &bytes).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }
 
 #[test]
 fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     store.seal(&part()).unwrap();
     record_pages(&mut store, &[("/b", 2)]);
@@ -327,7 +335,7 @@ fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
     record_pages(&mut store, &[("/c", 2)]);
     drop(store);
     fs::remove_file(files(dir.path(), "segment-").pop().unwrap()).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(files(dir.path(), "open-").len(), 1);
 }
 
@@ -335,7 +343,7 @@ fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
 fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     let read_only = fs::Permissions::from_mode(0o500);
     fs::set_permissions(part_dir(dir.path()), read_only).unwrap();
@@ -344,7 +352,7 @@ fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
     let record = CaptureRecord::new("https://example.com/b", 1, "r1");
     assert!(store.record(&part(), record, None).is_err());
     drop(store);
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/b", 2)]);
     assert_eq!(urls(&store).len(), 2);
 }
@@ -352,7 +360,7 @@ fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
 #[test]
 fn a_store_opens_at_a_bare_relative_path() {
     let name = format!("store-at-a-relative-path-{}", std::process::id());
-    let opened = Store::open(Path::new(&name)).map(|_| ());
+    let opened = Store::open(Path::new(&name), program()).map(|_| ());
     fs::remove_dir_all(&name).ok();
     opened.unwrap();
 }
@@ -368,7 +376,7 @@ fn body_length_field(bytes: &[u8], message_starts: usize) -> usize {
 #[test]
 fn a_length_stretched_over_the_next_capture_does_not_hide_it() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let second_starts = fs::metadata(&open).unwrap().len() as usize;
@@ -382,14 +390,14 @@ fn a_length_stretched_over_the_next_capture_does_not_hide_it() {
     let stretched = length + (bytes.len() - third_starts) as i64;
     bytes[field..field + 8].copy_from_slice(&stretched.to_le_bytes());
     fs::write(&open, &bytes).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }
 
 #[test]
 fn a_first_length_stretched_over_the_whole_file_does_not_hide_it() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     drop(store);
     let open = files(dir.path(), "open-").pop().unwrap();
@@ -397,17 +405,17 @@ fn a_first_length_stretched_over_the_whole_file_does_not_hide_it() {
     let stretched = (bytes.len() - 8) as u32;
     bytes[4..8].copy_from_slice(&stretched.to_le_bytes());
     fs::write(&open, &bytes).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }
 
 #[test]
 fn a_carried_batch_whose_length_now_runs_past_the_end_is_damage_not_a_cut() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
     drop(store);
-    drop(Store::open(dir.path()).unwrap());
+    drop(Store::open(dir.path(), program()).unwrap());
     let open = files(dir.path(), "open-").pop().unwrap();
     let mut bytes = fs::read(&open).unwrap();
     let schema_length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
@@ -415,7 +423,7 @@ fn a_carried_batch_whose_length_now_runs_past_the_end_is_damage_not_a_cut() {
     let past_the_end = (bytes.len() * 2) as u32;
     bytes[carried_starts + 4..carried_starts + 8].copy_from_slice(&past_the_end.to_le_bytes());
     fs::write(&open, &bytes).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }
 
@@ -424,7 +432,7 @@ const END_OF_STREAM: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
 #[test]
 fn a_finished_open_file_is_never_taken_for_a_cut_off_write() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/first", 3), ("/last", 3)]);
     drop(store);
     let open = files(dir.path(), "open-").pop().unwrap();
@@ -440,7 +448,7 @@ fn a_finished_open_file_is_never_taken_for_a_cut_off_write() {
     trailing.extend_from_slice(b"more");
     for bytes in [damaged_last, trailing] {
         fs::write(&open, &bytes).unwrap();
-        assert!(Store::open(dir.path()).is_err());
+        assert!(Store::open(dir.path(), program()).is_err());
         assert_eq!(fs::read(&open).unwrap(), bytes);
     }
 }
@@ -448,7 +456,7 @@ fn a_finished_open_file_is_never_taken_for_a_cut_off_write() {
 #[test]
 fn a_changed_sequence_number_never_makes_one_capture_two() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let left_behind = fs::read(&open).unwrap();
@@ -460,7 +468,7 @@ fn a_changed_sequence_number_never_makes_one_capture_two() {
         let mut changed = left_behind.clone();
         changed[at] = 3;
         fs::write(&open, &changed).unwrap();
-        if let Ok(store) = Store::open(dir.path()) {
+        if let Ok(store) = Store::open(dir.path(), program()) {
             let ids: Vec<[u8; 32]> = store
                 .records(&part())
                 .unwrap()
@@ -482,14 +490,14 @@ fn a_changed_sequence_number_never_makes_one_capture_two() {
 #[test]
 fn damage_to_any_byte_of_a_segment_is_reported_not_crashed_on() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     store.seal(&part()).unwrap();
     let recorded = urls(&store);
     drop(store);
     let segment = files(dir.path(), "segment-").pop().unwrap();
     let original = fs::read(&segment).unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), program()).unwrap();
     for at in 0..original.len() {
         let mut damaged = original.clone();
         damaged[at] ^= 0x41;
@@ -503,7 +511,7 @@ fn damage_to_any_byte_of_a_segment_is_reported_not_crashed_on() {
 #[test]
 fn a_finished_file_whose_last_length_runs_past_its_end_is_damage() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir.path(), program()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     let open = files(dir.path(), "open-").pop().unwrap();
     let last_starts = fs::metadata(&open).unwrap().len() as usize;
@@ -514,6 +522,6 @@ fn a_finished_file_whose_last_length_runs_past_its_end_is_damage() {
     let past_the_end = (bytes.len() * 2) as u32;
     bytes[last_starts + 4..last_starts + 8].copy_from_slice(&past_the_end.to_le_bytes());
     fs::write(&open, &bytes).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), program()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
 }

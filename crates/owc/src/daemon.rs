@@ -115,7 +115,11 @@ where
         write_timeout,
         net,
     } = options;
-    let store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    let store =
+        Store::open(&data, program).map_err(|error| format!("{}: {error}", data.display()))?;
+    store
+        .build_missing_rows()
+        .map_err(|error| format!("{}: building rows: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
     let net_handle = match net {
         Some(settings) => {
@@ -139,7 +143,7 @@ where
             return Err(format!("{}: {error}", data.display()));
         }
     };
-    let crawl_store = Arc::new(CrawlStore::new(store, program));
+    let crawl_store = Arc::new(CrawlStore::new(store));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
@@ -801,9 +805,9 @@ mod tests {
             .prefix("owc")
             .tempdir_in("/tmp")
             .unwrap();
-        let store = Store::open(dir.path()).unwrap();
         let program = ParseProgram::new("owc", Default::default());
-        let crawl_store = Arc::new(CrawlStore::new(store, program));
+        let store = Store::open(dir.path(), program).unwrap();
+        let crawl_store = Arc::new(CrawlStore::new(store));
         let fetcher = Arc::new(Fetcher::with(
             NoLookup,
             RefuseAll,

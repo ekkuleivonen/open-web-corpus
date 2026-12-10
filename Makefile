@@ -29,6 +29,7 @@ fingerprints:
 	OWC_WRITE_FINGERPRINTS=1 cargo test -p owc-parse --test fingerprints
 
 query-answers:
+	cargo build -p owc-parse
 	OWC_WRITE_ANSWERS=1 cargo test -p owc-query --test answers
 
 $(WORLD_COMMANDS):

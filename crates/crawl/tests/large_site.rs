@@ -28,7 +28,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             longest_wait: Duration::from_secs(5),
         },
     );
-    let mut store = Store::open_with(data.path(), 4 * 1024 * 1024).unwrap();
+    let mut store = Store::open_with(data.path(), 4 * 1024 * 1024, parse_program(ParseLimits::default())).unwrap();
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("*.big.test/*")).unwrap(),
         from: None,
@@ -44,7 +44,6 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
         &mut store,
         data.path(),
         &first_part,
-        &parse_program(ParseLimits::default()),
         |_| {},
     )
     .await
@@ -62,7 +61,6 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
         &mut store,
         data.path(),
         &one_more,
-        &parse_program(ParseLimits::default()),
         |_| {},
     )
     .await
@@ -86,7 +84,6 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
         &mut store,
         data.path(),
         &request,
-        &parse_program(ParseLimits::default()),
         |_| {},
     )
     .await

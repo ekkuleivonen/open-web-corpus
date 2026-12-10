@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
+use owc_parse::ParseProgram;
 
 use crate::disk::{make_dirs, sync_dir};
 use crate::key::{PeerKey, signature_holds};
@@ -12,6 +13,7 @@ use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::rows::Row;
+use crate::rows_folder::{build_rows_folder, rows_folder};
 use crate::segment::{
     SegmentName, default_compression, hex, read_segment, segments_in, write_segment,
 };
@@ -44,6 +46,7 @@ pub struct Store {
     lock: File,
     run: String,
     segment_bytes: u64,
+    program: ParseProgram,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
 }
@@ -203,11 +206,11 @@ pub fn sealed_records(part: &Part, segment: &Path) -> io::Result<Vec<Stored>> {
 }
 
 impl Store {
-    pub fn open(dir: &Path) -> io::Result<Store> {
-        Store::open_with(dir, SEGMENT_DOCUMENT_BYTES)
+    pub fn open(dir: &Path, program: ParseProgram) -> io::Result<Store> {
+        Store::open_with(dir, SEGMENT_DOCUMENT_BYTES, program)
     }
 
-    pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
+    pub fn open_with(dir: &Path, segment_bytes: u64, program: ParseProgram) -> io::Result<Store> {
         make_dirs(dir)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -230,6 +233,7 @@ impl Store {
             lock,
             run: format!("{:x}p{}", started.as_nanos(), std::process::id()),
             segment_bytes,
+            program,
             parts: BTreeMap::new(),
             broken: false,
         };
@@ -246,6 +250,10 @@ impl Store {
 
     pub fn peer_secret(&self) -> [u8; 32] {
         self.key.secret()
+    }
+
+    pub fn program(&self) -> &ParseProgram {
+        &self.program
     }
 
     pub fn parts(&self) -> Vec<Part> {
@@ -265,7 +273,11 @@ impl Store {
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if path.extension().is_some_and(|extension| extension == "tmp") {
-                fs::remove_file(path)?;
+                if path.is_dir() {
+                    fs::remove_dir_all(path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
             }
         }
         let segments = segments_in(&dir)?;
@@ -521,7 +533,19 @@ impl Store {
         fs::remove_file(&path)?;
         sync_dir(&dir)?;
         state.open_bytes = 0;
+        build_rows_folder(&dir.join(name.file_name()), &self.program)?;
         Ok(Some(name.file_name()))
+    }
+
+    pub fn build_missing_rows(&self) -> io::Result<u64> {
+        let mut built = 0;
+        for (_, segment) in sealed_segments(&self.dir)? {
+            if rows_folder(&segment).is_none() {
+                build_rows_folder(&segment, &self.program)?;
+                built += 1;
+            }
+        }
+        Ok(built)
     }
 
     fn each_stored(

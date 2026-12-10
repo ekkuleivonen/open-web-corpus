@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
-use owc_store::{CaptureRecord, Part, Store, header};
+use owc_store::{CaptureRecord, Part, Readable, Store, first_header, header, readable};
 use tokio::sync::{oneshot, watch};
 use url::Url;
 
@@ -232,32 +232,9 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record
 }
 
-fn first_header<'a>(record: &'a CaptureRecord, name: &[u8]) -> Option<&'a [u8]> {
-    record
-        .response_headers
-        .iter()
-        .find(|(header, _)| header.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.as_slice())
-}
-
-struct Readable<'a> {
-    document: &'a [u8],
-    format: Format,
-    content_type: Option<String>,
-}
-
-fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
-    let format = match record.format.as_deref() {
-        Some(format) if format == Format::Html.as_str() => Format::Html,
-        Some(format) if format == Format::Xml.as_str() => Format::Xml,
-        _ => return None,
-    };
-    Some(Readable {
-        document: document?,
-        format,
-        content_type: first_header(record, b"content-type")
-            .map(|value| String::from_utf8_lossy(value).into_owned()),
-    })
+fn page_readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
+    readable(record, document)
+        .filter(|readable| matches!(readable.format, Format::Html | Format::Xml))
 }
 
 fn rows_now(
@@ -266,7 +243,7 @@ fn rows_now(
     document: Option<&[u8]>,
     page: &Url,
 ) -> Option<Rows> {
-    let readable = readable(record, document)?;
+    let readable = page_readable(record, document)?;
     program
         .parse(
             readable.document,
@@ -323,7 +300,8 @@ pub struct CrawlStore {
 }
 
 impl CrawlStore {
-    pub fn new(store: Store, program: ParseProgram) -> CrawlStore {
+    pub fn new(store: Store) -> CrawlStore {
+        let program = store.program().clone();
         CrawlStore {
             inner: Mutex::new(SharedState {
                 store,
@@ -515,7 +493,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         log(&capture);
         let record = record_of(&capture, &item, &file.id);
         let page = page_of(&record)?;
-        let rows = match readable(&record, capture.document.as_deref()) {
+        let rows = match page_readable(&record, capture.document.as_deref()) {
             Some(readable) => {
                 let (sender, parsed) = oneshot::channel();
                 let _running = program.start(
@@ -571,15 +549,15 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
     store: &mut Store,
     data: &Path,
     request: &CrawlRequest,
-    program: &ParseProgram,
     log: impl FnMut(&Capture),
 ) -> io::Result<Report> {
+    let program = store.program().clone();
     let mut lock = ExclusiveLock {
         store,
         active: HashSet::new(),
         last_id: 0,
     };
-    match crawl_with(fetcher, &mut lock, data, request, program, None, log).await? {
+    match crawl_with(fetcher, &mut lock, data, request, &program, None, log).await? {
         CrawlOutcome::Finished(report) => Ok(report),
         CrawlOutcome::Cancelled => unreachable!(),
     }
@@ -646,7 +624,7 @@ mod tests {
     #[test]
     fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
         let data = tempfile::tempdir().unwrap();
-        let mut store = Store::open(data.path()).unwrap();
+        let mut store = Store::open(data.path(), parse_program(ParseLimits::default())).unwrap();
         let part = Part::whole_site("example.com");
         let mut page = CaptureRecord::new("http://example.com/a", 1, "c");
         page.format = Some(Format::Html.as_str().to_owned());

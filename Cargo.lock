@@ -3528,6 +3528,7 @@ version = "0.1.0"
 dependencies = [
  "datafusion",
  "futures",
+ "owc-parse",
  "owc-store",
  "tempfile",
  "tokio",
@@ -3545,9 +3546,11 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "minicbor",
+ "owc-parse",
  "parquet",
  "sha2",
  "tempfile",
+ "url",
 ]
 
 [[package]]

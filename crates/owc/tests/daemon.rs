@@ -161,7 +161,7 @@ async fn parallel_crawls_of_different_sites_run_at_once_and_status_stays_respons
         .unwrap();
     daemon.await.unwrap().unwrap();
 
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), parse_program()).unwrap();
     assert_eq!(
         store
             .captures(&Part::whole_site("small.co.uk"))
@@ -296,7 +296,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
         .unwrap();
     daemon.await.unwrap().unwrap();
 
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), parse_program()).unwrap();
     assert_eq!(
         store.captures(&Part::whole_site("big.test")).unwrap().len(),
         4
@@ -397,7 +397,7 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
         .unwrap();
     daemon2.await.unwrap().unwrap();
 
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), parse_program()).unwrap();
     let stored = store.captures(&Part::whole_site("big.test")).unwrap();
     let unique: BTreeSet<&str> = stored
         .iter()
@@ -623,7 +623,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
 #[test]
 fn peer_key_matches_between_store_and_net() {
     let dir = short_dir();
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), parse_program()).unwrap();
     let keypair = owc_net::keypair_from_secret(store.peer_secret()).unwrap();
     assert_eq!(owc_net::public_key_bytes(&keypair), Some(store.peer()));
 }

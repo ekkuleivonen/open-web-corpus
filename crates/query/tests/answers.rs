@@ -1,7 +1,11 @@
+#[path = "../../parse_program.rs"]
+mod parse_program;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use owc_query::{Answer, run};
+use owc_parse::ParseLimits;
 use owc_store::{CaptureRecord, Part, Store};
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
@@ -207,7 +211,7 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
 
 fn store_with_one_open_capture(dir: &Path) {
     fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
-    let mut store = Store::open(dir).unwrap();
+    let mut store = Store::open(dir, parse_program::parse_program(ParseLimits::default())).unwrap();
     let mut parts = Vec::new();
     for fetch in FETCHES {
         parts.push(record(&mut store, fetch));
