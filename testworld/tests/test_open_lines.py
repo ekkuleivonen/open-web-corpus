@@ -30,17 +30,30 @@ def wait_for_status(world, peer, predicate, label, timeout=25.0):
 def start_open_cluster(world, names):
     addrs = {name: f"/ip4/{world.peer_address(name)}/udp/4001/quic-v1" for name in names}
     ids = {}
-    for index, name in enumerate(names):
+    first = names[0]
+    network_id = world.create_network(first)
+    world.start_peer(
+        first,
+        "--listen", "/ip4/0.0.0.0/udp/4001/quic-v1",
+        "--seed", addrs[names[1 % len(names)]],
+        "--no-port-map",
+    )
+    for index, name in enumerate(names[1:], start=1):
         seed_peer = names[(index + 1) % len(names)]
-        world.start_peer(
+        world.join_and_approve(
+            first,
             name,
+            addrs[first],
+            network_id,
             "--listen", "/ip4/0.0.0.0/udp/4001/quic-v1",
+            "--seed", addrs[first],
             "--seed", addrs[seed_peer],
             "--no-port-map",
         )
     for name in names:
         status = wait_for_status(world, name, lambda s: s.get("reach") == "open", f"{name} open")
         ids[name] = status["peer"]
+    world.network_id = network_id
     return addrs, ids
 
 
@@ -52,8 +65,11 @@ class ClosedPeerKeepsAndReplacesOpenLines(WorldTest):
         addrs, ids = start_open_cluster(world, ["open-1", "open-2", "open-3"])
         id_to_name = {peer_id: name for name, peer_id in ids.items()}
 
-        world.start_peer(
+        world.join_and_approve(
+            "open-1",
             "laptop-1",
+            addrs["open-1"],
+            world.network_id,
             "--seed", addrs["open-1"],
             "--seed", addrs["open-2"],
             "--seed", addrs["open-3"],
@@ -111,7 +127,7 @@ class SmallMessageAndDirectCallbackSurviveHolderStop(WorldTest):
         world = self.world
         addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
 
-        world.start_peer("laptop-1", "--seed", addrs["open-1"], "--no-port-map")
+        world.join_and_approve("open-1", "laptop-1", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
         status = wait_for_status(
             world,
             "laptop-1",
@@ -146,7 +162,7 @@ class ClosedPeerRecoversAfterRouterAddressChange(WorldTest):
         world = self.world
         addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
 
-        world.start_peer("laptop-1", "--seed", addrs["open-1"], "--no-port-map")
+        world.join_and_approve("open-1", "laptop-1", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
         before = wait_for_status(
             world,
             "laptop-1",

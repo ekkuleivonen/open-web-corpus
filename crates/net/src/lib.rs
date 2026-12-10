@@ -1,10 +1,13 @@
+mod auth;
 mod identity;
 mod igd;
 mod line;
+mod membership;
 mod node;
 mod policy;
 mod probe;
 mod reach;
+mod state_proto;
 #[cfg(test)]
 mod tests;
 
@@ -13,5 +16,6 @@ pub use identity::{
 };
 pub use libp2p::Multiaddr;
 pub use line::{LineHolder, LineLookup, MAX_SMALL_MESSAGE_BYTES, SmallMessage};
+pub use membership::NetMembershipConfig;
 pub use node::{ConnectError, NetClient, NetConfig, NetHandle, NetStatus, PortMapState, start};
 pub use reach::{FamilyReachStatus, IpFamily, Reach};

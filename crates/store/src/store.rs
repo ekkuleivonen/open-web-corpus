@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use minicbor::bytes::ByteArray;
 
 use crate::disk::{make_dirs, sync_dir};
-use crate::key::{PeerKey, signature_holds};
 use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
@@ -16,6 +15,7 @@ use crate::rows::Row;
 use crate::segment::{
     SegmentName, default_compression, hex, read_segment, segments_in, write_segment,
 };
+use owc_membership::{PeerKey, signature_holds};
 
 pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 

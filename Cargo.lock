@@ -3433,6 +3433,7 @@ dependencies = [
  "owc-control",
  "owc-crawl",
  "owc-fetcher",
+ "owc-membership",
  "owc-net",
  "owc-parse",
  "owc-query",
@@ -3495,6 +3496,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-membership"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "minicbor",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "owc-net"
 version = "0.1.0"
 dependencies = [
@@ -3503,6 +3515,7 @@ dependencies = [
  "libp2p",
  "minicbor",
  "owc-address",
+ "owc-membership",
  "rand 0.10.4",
  "tokio",
 ]
@@ -3548,9 +3561,8 @@ dependencies = [
  "arrow-cast",
  "arrow-ipc",
  "arrow-schema",
- "ed25519-dalek",
- "getrandom 0.4.3",
  "minicbor",
+ "owc-membership",
  "owc-parse",
  "parquet",
  "sha2",

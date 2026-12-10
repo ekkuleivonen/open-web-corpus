@@ -289,18 +289,12 @@ async fn stubbed_commands_parse_and_conflicting_flags_fail_in_clap() {
     for args in [
         vec!["--data", data_arg, "stats", "--24h"],
         vec!["--data", data_arg, "remove", "--host", "example.com"],
-        vec!["--data", data_arg, "peer", "join"],
+        vec!["--data", data_arg, "peer", "join", "--code", "1234"],
         vec!["--data", data_arg, "peer", "add"],
         vec!["--data", data_arg, "peer", "list"],
         vec!["--data", data_arg, "peer", "offer", "--storage", "500GB"],
         vec!["--data", data_arg, "peer", "leave"],
         vec!["--data", data_arg, "peer", "stop", "--peer", "abcd"],
-        vec!["--data", data_arg, "network", "create", "lab"],
-        vec!["--data", data_arg, "network", "show"],
-        vec!["--data", data_arg, "network", "edit"],
-        vec!["--data", data_arg, "member", "requests"],
-        vec!["--data", data_arg, "member", "approve", "member-1"],
-        vec!["--data", data_arg, "member", "step-down"],
     ] {
         let output = run_cli(&args).await;
         assert!(!output.status.success(), "{args:?} should fail");
@@ -457,4 +451,293 @@ async fn cli_status_and_network_list_do_not_hang_on_unresponsive_socket() {
     assert!(String::from_utf8_lossy(&peer_start.stderr).contains("unresponsive"));
 
     holder.abort();
+}
+
+fn line_value<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .map(str::trim)
+}
+
+async fn wait_for_status_match<F>(data: &Path, network: &str, check: F) -> String
+where
+    F: Fn(&str) -> bool,
+{
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let data_arg = data.to_str().unwrap();
+    let mut last = String::new();
+    loop {
+        let output = run_cli(&["--data", data_arg, "-n", network, "status"]).await;
+        if output.status.success() {
+            last = String::from_utf8(output.stdout).unwrap();
+            if check(&last) {
+                return last;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for status match; last:\n{last}"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn cli_membership_commands_and_restart_persistence() {
+    let dir_a = short_dir();
+    let dir_b = short_dir();
+    let dir_c = short_dir();
+    let data_a = dir_a.path().to_str().unwrap();
+    let data_b = dir_b.path().to_str().unwrap();
+    let data_c = dir_c.path().to_str().unwrap();
+
+    let created = run_cli(&["--data", data_a, "network", "create", "lab", "--no-start"]).await;
+    assert!(created.status.success(), "{created:?}");
+    let created_text = String::from_utf8(created.stdout).unwrap();
+    let network_id = line_value(&created_text, "network id ").unwrap().to_owned();
+    let member_a = line_value(&created_text, "member ").unwrap().to_owned();
+
+    let mut peer_a = Command::new(owc_bin())
+        .args([
+            "--data",
+            data_a,
+            "-n",
+            "lab",
+            "peer",
+            "run",
+            "--listen",
+            "/ip4/127.0.0.1/udp/0/quic-v1",
+            "--no-port-map",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let status_a = wait_for_status_match(dir_a.path(), "lab", |text| {
+        line_value(text, "listen ").is_some()
+    })
+    .await;
+    assert!(status_a.contains("role owner"), "{status_a}");
+    assert!(status_a.contains(&format!("network id {network_id}")));
+    assert!(status_a.contains(&format!("member {member_a}")));
+
+    let shown_v1 = run_cli(&["--data", data_a, "-n", "lab", "network", "show"]).await;
+    assert!(shown_v1.status.success(), "{shown_v1:?}");
+    let shown_v1_text = String::from_utf8(shown_v1.stdout).unwrap();
+    assert!(shown_v1_text.contains("version = 1"), "{shown_v1_text}");
+    assert!(shown_v1_text.contains("name = lab"), "{shown_v1_text}");
+
+    let edit_file = dir_a.path().join("edit.txt");
+    fs::write(&edit_file, "name = lab-v2\ncopies = 2\n").unwrap();
+    let edited = run_cli(&[
+        "--data",
+        data_a,
+        "-n",
+        "lab",
+        "network",
+        "edit",
+        "--file",
+        edit_file.to_str().unwrap(),
+        "--yes",
+    ])
+    .await;
+    assert!(edited.status.success(), "{edited:?}");
+    let edited_text = String::from_utf8(edited.stdout).unwrap();
+    assert!(edited_text.contains("version = 2"), "{edited_text}");
+    assert!(edited_text.contains("name = lab-v2"), "{edited_text}");
+    assert!(edited_text.contains("copies = 2"), "{edited_text}");
+
+    let solo_step_down = run_cli(&["--data", data_a, "-n", "lab", "member", "step-down"]).await;
+    assert!(!solo_step_down.status.success());
+
+    let joined_b = run_cli(&[
+        "--data",
+        data_b,
+        "-n",
+        "lab",
+        "peer",
+        "join",
+        "--address",
+        "/ip4/30.77.0.11/udp/4001/quic-v1",
+        "--network-id",
+        &network_id,
+        "--note",
+        "hello from b",
+        "--no-start",
+    ])
+    .await;
+    assert!(joined_b.status.success(), "{joined_b:?}");
+    let joined_b_text = String::from_utf8(joined_b.stdout).unwrap();
+    assert!(joined_b_text.contains("fetching pages uses this connection's network address"));
+    let member_b = line_value(&joined_b_text, "member ").unwrap().to_owned();
+
+    let mut peer_b = Command::new(owc_bin())
+        .args([
+            "--data",
+            data_b,
+            "-n",
+            "lab",
+            "peer",
+            "run",
+            "--listen",
+            "/ip4/127.0.0.1/udp/0/quic-v1",
+            "--no-port-map",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let status_b = wait_for_status(dir_b.path(), Some("lab")).await;
+    assert!(status_b.contains("role pending"), "{status_b}");
+    assert!(
+        run_cli(&["--data", data_b, "-n", "lab", "peer", "stop"])
+            .await
+            .status
+            .success()
+    );
+    assert!(peer_b.wait().await.unwrap().success());
+
+    assert!(
+        run_cli(&[
+            "--data", data_a, "-n", "lab", "member", "approve", &member_b
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert!(
+        run_cli(&[
+            "--data",
+            data_a,
+            "-n",
+            "lab",
+            "member",
+            "make-admin",
+            &member_b
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert!(
+        run_cli(&[
+            "--data",
+            data_a,
+            "-n",
+            "lab",
+            "member",
+            "make-owner",
+            &member_b
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert!(
+        run_cli(&["--data", data_a, "-n", "lab", "member", "step-down"])
+            .await
+            .status
+            .success()
+    );
+
+    let joined_c = run_cli(&[
+        "--data",
+        data_c,
+        "-n",
+        "lab",
+        "peer",
+        "join",
+        "--address",
+        "/ip4/30.77.0.11/udp/4001/quic-v1",
+        "--network-id",
+        &network_id,
+        "--no-start",
+    ])
+    .await;
+    assert!(joined_c.status.success(), "{joined_c:?}");
+    let member_c = line_value(&String::from_utf8(joined_c.stdout).unwrap(), "member ")
+        .unwrap()
+        .to_owned();
+    assert!(
+        run_cli(&[
+            "--data", data_a, "-n", "lab", "member", "approve", &member_c
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert!(
+        run_cli(&["--data", data_a, "-n", "lab", "member", "remove", &member_c])
+            .await
+            .status
+            .success()
+    );
+    assert!(
+        !run_cli(&[
+            "--data",
+            data_a,
+            "-n",
+            "lab",
+            "member",
+            "make-admin",
+            &member_c
+        ])
+        .await
+        .status
+        .success()
+    );
+
+    assert!(
+        run_cli(&["--data", data_a, "-n", "lab", "peer", "stop"])
+            .await
+            .status
+            .success()
+    );
+    assert!(peer_a.wait().await.unwrap().success());
+
+    let mut restarted_a = Command::new(owc_bin())
+        .args([
+            "--data",
+            data_a,
+            "-n",
+            "lab",
+            "peer",
+            "run",
+            "--listen",
+            "/ip4/127.0.0.1/udp/0/quic-v1",
+            "--no-port-map",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let status_after = wait_for_status(dir_a.path(), Some("lab")).await;
+    assert!(status_after.contains("role admin"), "{status_after}");
+    let shown_after = run_cli(&["--data", data_a, "-n", "lab", "network", "show"]).await;
+    assert!(shown_after.status.success(), "{shown_after:?}");
+    let shown_after_text = String::from_utf8(shown_after.stdout).unwrap();
+    assert!(
+        shown_after_text.contains("version = 5"),
+        "{shown_after_text}"
+    );
+    assert!(
+        shown_after_text.contains("name = lab-v2"),
+        "{shown_after_text}"
+    );
+    assert!(
+        shown_after_text.contains(&format!("owners = {member_b}")),
+        "{shown_after_text}"
+    );
+
+    assert!(
+        run_cli(&["--data", data_a, "-n", "lab", "peer", "stop"])
+            .await
+            .status
+            .success()
+    );
+    assert!(restarted_a.wait().await.unwrap().success());
 }

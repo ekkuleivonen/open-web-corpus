@@ -2,18 +2,28 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owc_control::{
-    COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_PUNCH, COMMAND_SEND_DIRECT,
-    COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_TAKE_MESSAGES,
-    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage,
-    LineHolderInfo, MAX_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo,
-    Value, read_frame, write_frame,
+    AccessRequestInfo, COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_MEMBER_APPROVE,
+    COMMAND_MEMBER_MAKE_ADMIN, COMMAND_MEMBER_MAKE_OWNER, COMMAND_MEMBER_REMOVE,
+    COMMAND_MEMBER_REMOVE_ADMIN, COMMAND_MEMBER_REQUESTS, COMMAND_MEMBER_STEP_DOWN,
+    COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH, COMMAND_SEND_DIRECT,
+    COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE,
+    COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode,
+    InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, NetworkRecordView, NetworkSettingsInput,
+    PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value, read_frame, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
-use owc_net::{ConnectError, Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
+use owc_membership::{
+    NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange, SignedAccessRequest,
+    SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
+};
+use owc_net::{
+    ConnectError, Multiaddr, NetClient, NetConfig, NetMembershipConfig, format_peer_id,
+    parse_peer_id,
+};
 use owc_parse::ParseProgram;
 use owc_store::{RowsBuilder, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
@@ -119,16 +129,51 @@ where
     let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
     let net_handle = match net {
-        Some(settings) => {
-            let mut config = NetConfig::new(store.peer_secret());
+        Some(settings) if has_membership(&data) => {
+            let loaded = load_membership(&data)?;
+            let mut merged_seeds = settings.seeds;
+            for raw in &loaded.trust.seeds {
+                if let Ok(addr) = raw.parse::<Multiaddr>()
+                    && !merged_seeds.contains(&addr)
+                {
+                    merged_seeds.push(addr);
+                }
+            }
+            let pending_request = loaded
+                .trust
+                .pending_request
+                .as_ref()
+                .map(|env| SignedAccessRequest::from_envelope(env.clone()))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let fetch_full_state = loaded
+                .state
+                .latest_record()
+                .is_some_and(|record| record.is_admin(&loaded.member_key.public()));
+            let membership_config = NetMembershipConfig {
+                dir: Some(data.clone()),
+                member_key: loaded.member_key,
+                pass: loaded.pass,
+                pending_request,
+                seeds: loaded.trust.seeds,
+                state: loaded.state,
+                fetch_full_state,
+            };
+            let mut config = NetConfig::new(store.peer_secret(), membership_config);
             if !settings.listen.is_empty() {
                 config.listen = settings.listen;
             }
-            config.seeds = settings.seeds;
+            config.seeds = merged_seeds;
             config.enable_igd = settings.enable_igd;
             Some(owc_net::start(config).await?)
         }
-        None => None,
+        Some(settings) if !settings.listen.is_empty() || !settings.seeds.is_empty() => {
+            return Err(
+                "cannot use --listen or --seed before creating or joining a network (`owc network create` or `owc peer join`)"
+                    .to_owned(),
+            );
+        }
+        _ => None,
     };
     let net_client = net_handle.as_ref().map(|handle| handle.client());
     let listener = match ControlListener::bind(&data) {
@@ -429,8 +474,59 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                     .and_then(|status| status.port_map.status_tag()),
                 open_lines: status.as_ref().map(|status| status.open_lines.clone()),
                 held_lines: status.as_ref().map(|status| status.held_lines),
+                member_id: status.as_ref().map(|status| status.member_id.clone()),
+                network_id: status.as_ref().map(|status| status.network_id.clone()),
+                role: status.as_ref().map(|status| status.role.clone()),
+                network_record_version: status.as_ref().map(|status| status.network_record_version),
+                peer_members: status.as_ref().map(|status| status.peer_members.clone()),
             };
             let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
+        }
+        COMMAND_NETWORK_SHOW => {
+            let response = handle_network_show(net.as_ref()).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_NETWORK_EDIT => {
+            let response = handle_network_edit(net.as_ref(), request.settings).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_REQUESTS => {
+            let response = handle_member_requests(net.as_ref()).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_APPROVE => {
+            let response = handle_member_approve(net.as_ref(), request.member).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_REMOVE => {
+            let response = handle_member_remove(net.as_ref(), request.member).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_MAKE_ADMIN => {
+            let response =
+                handle_member_role_change(net.as_ref(), request.member, RecordChange::AddAdmin)
+                    .await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_REMOVE_ADMIN => {
+            let response =
+                handle_member_role_change(net.as_ref(), request.member, RecordChange::RemoveAdmin)
+                    .await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_MAKE_OWNER => {
+            let response =
+                handle_member_role_change(net.as_ref(), request.member, RecordChange::AddOwner)
+                    .await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_MEMBER_STEP_DOWN => {
+            let response = handle_member_step_down(net.as_ref()).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_SYNC_STATE => {
+            let response = handle_sync_state(net.as_ref()).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_FIND_LINES => {
             let response = handle_find_lines(net.as_ref(), request.line_query).await;
@@ -881,6 +977,183 @@ async fn handle_take_messages(net: Option<&NetClient>) -> Response {
                 })
                 .collect(),
         ),
+        Err(error) => Response::error(ErrorCode::Internal, error),
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn record_view(record: &SignedNetworkRecord) -> NetworkRecordView {
+    let payload = record.payload();
+    NetworkRecordView {
+        network_id: format_id(&record.network_id()),
+        version: record.version(),
+        name: payload.settings.name.clone(),
+        rules: payload.settings.rules.clone(),
+        honour_robots_txt: payload.settings.capabilities.honour_robots_txt,
+        browser_rendering: payload.settings.capabilities.browser_rendering,
+        per_peer_requests_per_sec: payload.settings.limits.per_peer_requests_per_sec,
+        per_network_requests_per_sec: payload.settings.limits.per_network_requests_per_sec,
+        max_crawl_pages: payload.settings.limits.max_crawl_pages,
+        max_document_bytes: payload.settings.limits.max_document_bytes,
+        max_parse_memory_bytes: payload.settings.limits.max_parse_memory_bytes,
+        max_parse_time_secs: payload.settings.limits.max_parse_time_secs,
+        copies: payload.settings.copies,
+        admins: payload.admins.iter().map(|id| format_id(id)).collect(),
+        former_admins: payload
+            .former_admins
+            .iter()
+            .map(|id| format_id(id))
+            .collect(),
+        owners: payload.owners.iter().map(|id| format_id(id)).collect(),
+        signed_by: format_id(&payload.signed_by),
+    }
+}
+
+async fn handle_network_show(net: Option<&NetClient>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let record = match net.network_record().await {
+        Ok(record) => record,
+        Err(_) => {
+            let _ = net.sync_state().await;
+            match net.network_record().await {
+                Ok(record) => record,
+                Err(error) => return Response::error(ErrorCode::Internal, error),
+            }
+        }
+    };
+    Response::network_record(record_view(&record))
+}
+
+async fn handle_network_edit(
+    net: Option<&NetClient>,
+    input: Option<NetworkSettingsInput>,
+) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let Some(input) = input else {
+        return Response::error(ErrorCode::InvalidRequest, "missing network settings");
+    };
+    let settings = NetworkSettings {
+        name: input.name,
+        rules: input.rules,
+        capabilities: NetworkCapabilities {
+            honour_robots_txt: input.honour_robots_txt,
+            browser_rendering: input.browser_rendering,
+        },
+        limits: NetworkLimits {
+            per_peer_requests_per_sec: input.per_peer_requests_per_sec,
+            per_network_requests_per_sec: input.per_network_requests_per_sec,
+            max_crawl_pages: input.max_crawl_pages,
+            max_document_bytes: input.max_document_bytes,
+            max_parse_memory_bytes: input.max_parse_memory_bytes,
+            max_parse_time_secs: input.max_parse_time_secs,
+        },
+        copies: input.copies,
+    };
+    match net.update_settings(settings).await {
+        Ok(record) => Response::network_record(record_view(&record)),
+        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
+    }
+}
+
+async fn handle_member_requests(net: Option<&NetClient>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    match net.access_requests().await {
+        Ok(requests) => Response::access_requests(
+            requests
+                .into_iter()
+                .map(|req| AccessRequestInfo {
+                    member_id: format_id(&req.member_id()),
+                    requested_at: req.requested_at(),
+                    note: req.note().map(ToOwned::to_owned),
+                })
+                .collect(),
+        ),
+        Err(error) => Response::error(ErrorCode::Internal, error),
+    }
+}
+
+async fn handle_member_approve(net: Option<&NetClient>, member: Option<String>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let Some(member_raw) = member else {
+        return Response::error(ErrorCode::InvalidRequest, "missing member id");
+    };
+    let member_id = match parse_id(&member_raw) {
+        Ok(id) => id,
+        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
+    };
+    match net.approve_member(member_id, now_millis()).await {
+        Ok(_) => Response::ok(),
+        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
+    }
+}
+
+async fn handle_member_remove(net: Option<&NetClient>, member: Option<String>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let Some(member_raw) = member else {
+        return Response::error(ErrorCode::InvalidRequest, "missing member id");
+    };
+    let member_id = match parse_id(&member_raw) {
+        Ok(id) => id,
+        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
+    };
+    match net.remove_member(member_id, now_millis()).await {
+        Ok(_) => Response::ok(),
+        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
+    }
+}
+
+async fn handle_member_role_change(
+    net: Option<&NetClient>,
+    member: Option<String>,
+    build: fn([u8; 32]) -> RecordChange,
+) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let Some(member_raw) = member else {
+        return Response::error(ErrorCode::InvalidRequest, "missing member id");
+    };
+    let member_id = match parse_id(&member_raw) {
+        Ok(id) => id,
+        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
+    };
+    match net.apply_record_change(build(member_id)).await {
+        Ok(record) => Response::network_record(record_view(&record)),
+        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
+    }
+}
+
+async fn handle_member_step_down(net: Option<&NetClient>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    match net.apply_record_change(RecordChange::StepDownOwner).await {
+        Ok(record) => Response::network_record(record_view(&record)),
+        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
+    }
+}
+
+async fn handle_sync_state(net: Option<&NetClient>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    match net.sync_state().await {
+        Ok(()) => Response::ok(),
         Err(error) => Response::error(ErrorCode::Internal, error),
     }
 }

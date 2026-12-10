@@ -6,9 +6,11 @@ use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
-    CaptureEvent, ControlError, CrawlArgs, CrawlReport, PROTOCOL_VERSION, QueryAnswer,
-    RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR,
-    RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, StatusInfo,
+    AccessRequestInfo, CaptureEvent, ControlError, CrawlArgs, CrawlReport, NetworkRecordView,
+    NetworkSettingsInput, PROTOCOL_VERSION, QueryAnswer, RESPONSE_ACCESS_REQUESTS, RESPONSE_ANSWER,
+    RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR,
+    RESPONSE_NETWORK_RECORD, RESPONSE_OK, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response,
+    StatusInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -108,6 +110,100 @@ impl Client {
                 "unexpected response kind {other} for stop"
             ))),
         }
+    }
+
+    async fn call_network_record(
+        mut self,
+        request: &Request,
+        label: &str,
+    ) -> Result<NetworkRecordView, ClientError> {
+        write_frame(&mut self.stream, request).await?;
+        let response = self.read_response().await?;
+        match response.kind {
+            RESPONSE_NETWORK_RECORD => response
+                .network_record
+                .ok_or_else(|| ClientError::Protocol("missing network record payload".to_owned())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for {label}"
+            ))),
+        }
+    }
+
+    async fn call_ok(mut self, request: &Request, label: &str) -> Result<(), ClientError> {
+        write_frame(&mut self.stream, request).await?;
+        let response = self.read_response().await?;
+        match response.kind {
+            RESPONSE_OK => Ok(()),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for {label}"
+            ))),
+        }
+    }
+
+    pub async fn network_show(self) -> Result<NetworkRecordView, ClientError> {
+        self.call_network_record(&Request::network_show(), "network show")
+            .await
+    }
+
+    pub async fn network_edit(
+        self,
+        settings: NetworkSettingsInput,
+    ) -> Result<NetworkRecordView, ClientError> {
+        self.call_network_record(&Request::network_edit(settings), "network edit")
+            .await
+    }
+
+    pub async fn member_requests(mut self) -> Result<Vec<AccessRequestInfo>, ClientError> {
+        write_frame(&mut self.stream, &Request::member_requests()).await?;
+        let response = self.read_response().await?;
+        match response.kind {
+            RESPONSE_ACCESS_REQUESTS => response
+                .access_requests
+                .ok_or_else(|| ClientError::Protocol("missing access requests payload".to_owned())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for member requests"
+            ))),
+        }
+    }
+
+    pub async fn member_approve(self, member: String) -> Result<(), ClientError> {
+        self.call_ok(&Request::member_approve(member), "member approve")
+            .await
+    }
+
+    pub async fn member_remove(self, member: String) -> Result<(), ClientError> {
+        self.call_ok(&Request::member_remove(member), "member remove")
+            .await
+    }
+
+    pub async fn member_make_admin(self, member: String) -> Result<NetworkRecordView, ClientError> {
+        self.call_network_record(&Request::member_make_admin(member), "member make-admin")
+            .await
+    }
+
+    pub async fn member_remove_admin(
+        self,
+        member: String,
+    ) -> Result<NetworkRecordView, ClientError> {
+        self.call_network_record(&Request::member_remove_admin(member), "member remove-admin")
+            .await
+    }
+
+    pub async fn member_make_owner(self, member: String) -> Result<NetworkRecordView, ClientError> {
+        self.call_network_record(&Request::member_make_owner(member), "member make-owner")
+            .await
+    }
+
+    pub async fn member_step_down(self) -> Result<NetworkRecordView, ClientError> {
+        self.call_network_record(&Request::member_step_down(), "member step-down")
+            .await
+    }
+
+    pub async fn sync_state(self) -> Result<(), ClientError> {
+        self.call_ok(&Request::sync_state(), "sync state").await
     }
 
     pub async fn sql(

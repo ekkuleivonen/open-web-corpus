@@ -115,6 +115,9 @@ What a test can use:
 |---|---|
 | `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed. The test fails if `owc` ends with an error |
 | `start_peer(peer, *extra_args)` | Starts `owc peer run` with extra flags on a peer (when `World(..., auto_start=False)`) and waits until `owc status` answers |
+| `create_network(peer, network="owc-main")` | Creates a new network on `peer` (`owc network create --no-start`) and returns its `network_id` |
+| `join_network(peer, seed_addr, network_id, note=None, network="owc-main")` | Runs `owc peer join --no-start` on `peer` and returns its `member_id` |
+| `join_and_approve(admin_peer, join_peer, seed_addr, network_id, *start_args, ...)` | Joins `join_peer`, approves it on `admin_peer`, starts `join_peer`, and waits until it holds its membership pass |
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
 | `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
 | `requests()` | The test server's request log, one entry per request |
@@ -143,6 +146,7 @@ Every test must be able to catch a mistake that no faster test catches. The test
 - **`test_open_lines.py`** exercises open lines with the shipped `owc` peer over its local control socket: keeping two open lines behind CGNAT, announcing them to other peers, and replacing a stopped open peer while the other line stays up; delivering a small message and establishing a direct call-back that survives stopping the open-line peer; and recovering an open line under the same peer id after the router's outside address changes.
 - **`test_reachability.py`** exercises two-observer NAT classification and silent router reboot recovery with the shipped `owc` peer: classifying and announcing `easy` behind a `closed` router and `hard` behind a `symmetric` router; withdrawing `open`, failing over a child peer, and falling back to `easy` with two open lines after `reboot_router(keep_upnp=False)`; and withdrawing stale `open`, holding temporary lines, remapping UPnP, recovering `open`, and unmapping cleanly on `owc peer stop` after `reboot_router(keep_upnp=True)`.
 - **`test_simultaneous_dial.py`** exercises simultaneous dial between two closed peers behind separate home routers: two easy routers punch through both firewalls and keep talking directly after the open-line peer stops, while an easy peer attempting a simultaneous dial against a peer behind a `symmetric` router receives a structured `direct_failed` error promptly.
+- **`test_membership.py`** exercises creating a network, joining with a note across a closed router, pending refusal before approval, admin approval and member id display, network record edits and on-demand show, foreign-network rejection, admin/owner role transitions and last-owner step-down refusal, and live member removal with eviction and self-removal.
 
 ## When a test fails
 
