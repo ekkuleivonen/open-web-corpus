@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56, 57]
 ---
 
 # Storage
@@ -67,7 +67,7 @@ Accepted for now: a text document with one stray control byte is not kept, nor i
 
 Keeping a page's history together is what makes several things cheap: finding the latest version of a page, and comparing it with the one before.
 
-**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. Whether a peer finishes the parse within its time and memory can depend on the machine (decision 45); the rows of a finished parse cannot. So every holder builds the same rows for each capture. When the parser version changes, new rows are written beside a segment, marked with the new version. *(Decided: parse during ingestion, copies carry text only. Proposed: the rest.)*
+**Rows.** The peer that fetches a page parses it there and then, to find its links. Rows are built by each holder from the text, with the same fixed parsers, so copies carry only the compressed text. That saves bandwidth, since rows are larger than the text. Rows depend only on a document and three things in its capture record: the format, the character set the server declared, and the address that links are read against. Whether a peer finishes the parse within its time and memory can depend on the machine (decision 45); the rows of a finished parse cannot. So every holder that finishes a parse builds the same rows for that capture. *(Decided: parse during ingestion, copies carry text only. See decision 11.)*
 
 **How a document is read.** *(Decided: decisions 44 to 50.)*
 
@@ -80,7 +80,7 @@ Keeping a page's history together is what makes several things cheap: finding th
 - **CSV and TSV are read strictly**, with no header, no types and no guessed delimiter (decision 50).
 - **One parser version** covers all of it, raised whenever any row would come out different (decision 46).
 
-Rows are built once and kept, as decision 11 says. Two columns are not kept a second time: `documents.text` is the kept document turned into characters when it is read, and a node's `text` in `dom` is a slice of the page's text. How rows are laid out in files comes with the SQL engine in S2, where storage per page is measured. `json` is the table to watch: it makes about one row for every 30 bytes of JSON. *(Proposed: the two columns made when read.)*
+**Rows folders.** Each holder keeps a segment's rows in a **rows folder** beside it: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. It is built when the segment is sealed or arrives, and again when the parser version changes, and it is never copied. `documents.text` is not kept a second time: it is the kept document turned into characters when a query reads it. Storage per page is measured in S2. `dom.text`, which repeats a page's text once for every element around it, and `json`, which makes about one row for every 30 bytes of JSON, are the columns to watch. *(Decided: see decision 57.)*
 
 **Open files first.** A capture is recorded once it is written to its part's open file and flushed to disk. The open file seals into a segment when the part's open documents would pass 64 MiB, or when a crawl ends. Queries read segments only, so a capture can be queried once its open file is sealed. If the program stops midway, the store carries the complete rows of the old open file into a new one when it opens again, so nothing recorded is lost. *(Decided: see decision 33.)*
 

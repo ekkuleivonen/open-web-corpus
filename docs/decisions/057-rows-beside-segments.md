@@ -1,0 +1,25 @@
+---
+id: 57
+title: "Rows are kept beside each segment"
+status: decided
+topics: [storage, queries]
+summary: "Each holder parses a segment's documents once and keeps the rows in a rows folder beside it, one Parquet file per table, named by the segment and the parser version. It is built when the segment is sealed or arrives, and again when the parser version changes. It is never copied."
+---
+
+# 57. Rows are kept beside each segment
+
+A segment holds capture records and documents, and nothing a parser made. The rows of `documents`, `dom`, `links`, `json` and `csv` are built by each holder from the documents it holds (decision 11), and kept in a **rows folder** beside the segment they came from.
+
+**Why.** Working the rows out when a query asks would parse every document the query touches, each in a process of its own under the limits of decision 45. A peer's share of the corpus can hold millions of captures and over a hundred gigabytes of text once it is decompressed, so a query over it would take hours. Parsing once, when the segment is there, makes a query read only the columns it names.
+
+**What is in it.** One Parquet file for each of the five tables, whatever the formats of the documents. A format decides only which tables a capture has rows in: an HTML page has rows in `documents`, `dom`, `links` and `json`, a JSON response in `documents` and `json`, a CSV in `documents` and `csv`. All five files are written, even when one has no rows, so a missing file always means damage. Rows are in the order of the captures in the segment, then in the order of the table's own index. The columns are those of the [schema](../schema.md), with a capture id kept as its 32 bytes, except for `documents.text`. That is not kept: it is the document turned into characters by decision 44, which is fast, and keeping it would keep every document twice.
+
+`dom.text` is kept for every node, although it repeats the text once for every element around it. Storage per page is measured in S2. Only if that shows `dom.text` to be too large is it kept for node 0 alone, with every other node's `text` cut from it by `text_start` and `text_end` (decision 47) when a query reads it.
+
+**Its name.** `rows-v<parser version>-` followed by the segment's name without `segment-` and `.parquet`. So the name says which segment it belongs to and which parser version made it.
+
+**When it is built.** When a segment is sealed, and when a segment arrives from another holder. When the peer starts, it builds the rows folder of every segment that has none for the current parser version, which covers a stop in the middle of a build and a new parser version. A folder is written under a temporary name and renamed when it is complete, as a segment is. A rows folder of an older parser version is deleted once the new one is complete. When a removal rewrites a segment, its rows folder is built again.
+
+**What a query sees.** A segment's captures are in `captures` and `pages` once it is sealed (decision 33). They are in the five tables built from documents once its rows folder for the current parser version is complete. So for a short time after a segment is sealed, or while a new parser version is being built, a capture can be in `captures` and not yet in `links`.
+
+**Not copied, not signed.** Copies carry only the segment (decision 11). Every holder that finishes a parse builds the same rows from the same segment (decision 46), so there is nothing to sign: the segment is the evidence. A holder whose parse is stopped where another's finishes has different rows for that capture, which decision 45 leaves open for the network stages.
