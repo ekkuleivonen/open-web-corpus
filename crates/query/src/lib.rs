@@ -19,6 +19,7 @@ use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionContext};
+use futures::StreamExt;
 use owc_store::{Part, sealed_records, sealed_segments};
 
 use crate::captures::{CAPTURES, Capture};
@@ -33,10 +34,19 @@ pub enum Value {
     Text(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<Value>>,
+    batches: SendableRecordBatchStream,
+}
+
+impl Answer {
+    pub async fn next_rows(&mut self) -> Option<Result<Vec<Vec<Value>>, String>> {
+        let batch = match self.batches.next().await? {
+            Ok(batch) => batch,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        Some(rows_of(&batch).map_err(|error| error.to_string()))
+    }
 }
 
 const VIEWS: &[(&str, &str)] = &[("pages", include_str!("pages.sql"))];
@@ -162,7 +172,7 @@ fn only_questions() -> SQLOptions {
         .with_allow_statements(false)
 }
 
-pub async fn run(data: &Path, sql: &str) -> Result<Answer, String> {
+pub async fn ask(data: &Path, sql: &str) -> Result<Answer, String> {
     let context = corpus(data).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
@@ -174,21 +184,22 @@ pub async fn run(data: &Path, sql: &str) -> Result<Answer, String> {
         .iter()
         .map(|field| field.name().clone())
         .collect();
-    let batches = frame.collect().await.map_err(|error| error.to_string())?;
-    let mut rows = Vec::new();
-    for batch in &batches {
-        let cells = batch
-            .columns()
-            .iter()
-            .map(values_of)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        rows.extend(
-            (0..batch.num_rows())
-                .map(|index| cells.iter().map(|column| column[index].clone()).collect()),
-        );
-    }
-    Ok(Answer { columns, rows })
+    let batches = frame
+        .execute_stream()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Answer { columns, batches })
+}
+
+fn rows_of(batch: &RecordBatch) -> Result<Vec<Vec<Value>>, ArrowError> {
+    let cells = batch
+        .columns()
+        .iter()
+        .map(values_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((0..batch.num_rows())
+        .map(|index| cells.iter().map(|column| column[index].clone()).collect())
+        .collect())
 }
 
 fn values_of(array: &ArrayRef) -> Result<Vec<Value>, ArrowError> {

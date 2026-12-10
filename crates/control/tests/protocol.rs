@@ -219,6 +219,29 @@ async fn client_treats_premature_eof_before_crawl_done_as_error() {
 }
 
 #[tokio::test]
+async fn client_treats_premature_eof_before_answer_done_as_error() {
+    let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+    let server = tokio::spawn(async move {
+        let _: Request = read_frame(&mut server_stream).await.unwrap().unwrap();
+        let part = QueryAnswer {
+            columns: vec!["n".to_owned()],
+            rows: vec![vec![Value::Integer(1)]],
+        };
+        write_frame(&mut server_stream, &Response::answer(part))
+            .await
+            .unwrap();
+    });
+
+    let mut seen = Vec::new();
+    let result = Client::from_stream(client_stream)
+        .sql("SELECT 1 AS n".to_owned(), |part| seen.push(part))
+        .await;
+    server.await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(matches!(result, Err(ClientError::Protocol(_))));
+}
+
+#[tokio::test]
 async fn socket_permissions_non_socket_refusal_and_path_length_limit() {
     let dir = short_dir();
     let listener = ControlListener::bind(dir.path()).unwrap();
