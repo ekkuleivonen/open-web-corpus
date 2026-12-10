@@ -195,7 +195,7 @@ pattern           requested_by       state    captured  pending
 (1 row, 0.3 s)
 ```
 
-*Guesses: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
+*Guesses: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line, each with its own `--limit` or `--from` if wanted. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
 
 ## 8. Why is it waiting?
 

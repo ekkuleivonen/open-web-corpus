@@ -1,5 +1,6 @@
 pub mod frame;
 pub mod networks;
+pub mod offer;
 pub mod protocol;
 
 #[cfg(unix)]
@@ -16,6 +17,7 @@ pub use networks::{
     data_dir, list_networks, network_dir, resolve_data_dir, resolve_network, selected_network,
     set_selected_network, validate_network_name,
 };
+pub use offer::{OFFER_FILE, Offer, parse_bandwidth, parse_size};
 pub use protocol::{
     AccessRequestInfo, COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_MEMBER_APPROVE,
     COMMAND_MEMBER_MAKE_ADMIN, COMMAND_MEMBER_MAKE_OWNER, COMMAND_MEMBER_REMOVE,

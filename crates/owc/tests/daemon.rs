@@ -63,7 +63,7 @@ async fn wait_ready(data: &Path) {
 }
 
 #[tokio::test]
-async fn parallel_crawls_of_different_sites_run_at_once_and_status_stays_responsive() {
+async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -77,44 +77,35 @@ async fn parallel_crawls_of_different_sites_run_at_once_and_status_stays_respons
     });
     wait_ready(dir.path()).await;
 
-    let first_data = dir.path().to_path_buf();
     let first_pattern = pattern_for(&server, "*.small.co.uk/*");
-    let first = tokio::spawn(async move {
-        let mut events = Vec::new();
-        let report = Client::connect(&first_data)
-            .await
-            .unwrap()
-            .crawl(
-                CrawlArgs {
-                    pattern: first_pattern,
-                    from: None,
-                    limit: Some(5),
-                },
-                |event| events.push(event),
-            )
-            .await
-            .unwrap();
-        (report, events)
-    });
-
-    let second_data = dir.path().to_path_buf();
     let second_pattern = pattern_for(&server, "big.test/*");
-    let second = tokio::spawn(async move {
+    let crawl_data = dir.path().to_path_buf();
+    let crawls = vec![
+        CrawlArgs {
+            pattern: first_pattern.clone(),
+            from: None,
+            limit: Some(5),
+        },
+        CrawlArgs {
+            pattern: second_pattern.clone(),
+            from: None,
+            limit: Some(5),
+        },
+    ];
+    let crawling = tokio::spawn(async move {
         let mut events = Vec::new();
-        let report = Client::connect(&second_data)
+        let mut reports = Vec::new();
+        Client::connect(&crawl_data)
             .await
             .unwrap()
-            .crawl(
-                CrawlArgs {
-                    pattern: second_pattern,
-                    from: None,
-                    limit: Some(5),
-                },
+            .crawls(
+                crawls,
                 |event| events.push(event),
+                |report| reports.push(report),
             )
             .await
             .unwrap();
-        (report, events)
+        (reports, events)
     });
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -137,13 +128,20 @@ async fn parallel_crawls_of_different_sites_run_at_once_and_status_stays_respons
         "status never saw both crawls active at once"
     );
 
-    let (first_report, first_events) = first.await.unwrap();
-    let (second_report, second_events) = second.await.unwrap();
-    assert_ne!(first_report.crawl, second_report.crawl);
-    assert_eq!(first_report.captured, 5);
-    assert_eq!(second_report.captured, 5);
-    assert_eq!(first_events.len(), 5);
-    assert_eq!(second_events.len(), 5);
+    let (mut reports, events) = crawling.await.unwrap();
+    reports.sort_by(|a, b| a.pattern.cmp(&b.pattern));
+    let mut patterns = vec![first_pattern, second_pattern];
+    patterns.sort();
+    assert_eq!(
+        reports
+            .iter()
+            .map(|report| report.pattern.clone())
+            .collect::<Vec<_>>(),
+        patterns
+    );
+    assert_ne!(reports[0].crawl, reports[1].crawl);
+    assert!(reports.iter().all(|report| report.captured == 5));
+    assert_eq!(events.len(), 10);
 
     let idle = Client::connect(dir.path())
         .await
@@ -428,7 +426,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         &Request {
             version: PROTOCOL_VERSION + 1,
             command: 1,
-            crawl: None,
+            crawls: None,
             line_query: None,
             message: None,
             sql: None,
@@ -450,7 +448,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         &Request {
             version: PROTOCOL_VERSION,
             command: 99,
-            crawl: None,
+            crawls: None,
             line_query: None,
             message: None,
             sql: None,
@@ -469,12 +467,20 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
     let invalid = Client::connect(dir.path())
         .await
         .unwrap()
-        .crawl(
-            CrawlArgs {
-                pattern: "ftp://example.com/*".to_owned(),
-                from: None,
-                limit: Some(1),
-            },
+        .crawls(
+            vec![
+                CrawlArgs {
+                    pattern: pattern_for(&server, "big.test/*"),
+                    from: None,
+                    limit: Some(1),
+                },
+                CrawlArgs {
+                    pattern: "ftp://example.com/*".to_owned(),
+                    from: None,
+                    limit: Some(1),
+                },
+            ],
+            |_| {},
             |_| {},
         )
         .await;
@@ -482,6 +488,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         invalid,
         Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::InvalidRequest
     ));
+    assert!(CrawlFile::all(dir.path()).unwrap().is_empty());
 
     let status = Client::connect(dir.path())
         .await

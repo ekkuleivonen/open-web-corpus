@@ -233,12 +233,27 @@ impl Client {
     }
 
     pub async fn crawl(
-        mut self,
+        self,
         args: CrawlArgs,
-        mut on_capture: impl FnMut(CaptureEvent),
+        on_capture: impl FnMut(CaptureEvent),
     ) -> Result<CrawlReport, ClientError> {
-        write_frame(&mut self.stream, &Request::crawl(args)).await?;
-        loop {
+        let mut reports = Vec::new();
+        self.crawls(vec![args], on_capture, |report| reports.push(report))
+            .await?;
+        reports
+            .pop()
+            .ok_or_else(|| ClientError::Protocol("missing report payload".to_owned()))
+    }
+
+    pub async fn crawls(
+        mut self,
+        args: Vec<CrawlArgs>,
+        mut on_capture: impl FnMut(CaptureEvent),
+        mut on_report: impl FnMut(CrawlReport),
+    ) -> Result<(), ClientError> {
+        let mut waiting = args.len();
+        write_frame(&mut self.stream, &Request::crawls(args)).await?;
+        while waiting > 0 {
             let response = self.read_response().await?;
             match response.kind {
                 RESPONSE_CAPTURE => {
@@ -248,9 +263,11 @@ impl Client {
                     on_capture(event);
                 }
                 RESPONSE_CRAWL_DONE => {
-                    return response
-                        .crawl_done
-                        .ok_or_else(|| ClientError::Protocol("missing report payload".to_owned()));
+                    let report = response.crawl_done.ok_or_else(|| {
+                        ClientError::Protocol("missing report payload".to_owned())
+                    })?;
+                    on_report(report);
+                    waiting -= 1;
                 }
                 RESPONSE_ERROR => return Err(remote_error(response)),
                 other => {
@@ -260,6 +277,7 @@ impl Client {
                 }
             }
         }
+        Ok(())
     }
 }
 
