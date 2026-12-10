@@ -9,22 +9,25 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder};
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use owc_parse::{
     CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
+    characters,
 };
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::file::properties::WriterProperties;
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::disk::sync_dir;
 use crate::part::Part;
 use crate::record::CaptureRecord;
+use crate::rows::row_at;
 use crate::segment::{SegmentName, default_compression, hex, read_segment};
-use crate::store::{check_row, sealed_segments};
+use crate::store::{check_row, check_row_ref, sealed_segments};
 
 const FORMATS: [Format; 5] = [
     Format::Html,
@@ -106,6 +109,18 @@ static DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
         Field::new("parse_error", DataType::Utf8, true),
     ]))
 });
+
+static FULL_DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
+    Arc::new(Schema::new(vec![
+        capture_id_field(),
+        Field::new("text", DataType::Utf8, false),
+        Field::new("parse_error", DataType::Utf8, true),
+    ]))
+});
+
+pub fn documents_schema() -> SchemaRef {
+    Arc::clone(&FULL_DOCUMENTS)
+}
 
 fn attributes_type() -> DataType {
     let entries = Fields::from(vec![
@@ -757,5 +772,288 @@ fn open_rows_batches(
             schema: projected,
             order,
         },
+    })
+}
+
+const SEGMENT_READ_BATCH: usize = 4;
+const MAX_DOCUMENT_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+pub struct DocumentBatches {
+    kind: DocumentBatchesKind,
+}
+
+enum DocumentBatchesKind {
+    MetadataOnly(RowsBatches),
+    WithText(Box<SegmentDocumentBatches>),
+}
+
+struct DocumentCursor {
+    batches: RowsBatches,
+    current: Option<(RecordBatch, usize)>,
+}
+
+impl DocumentCursor {
+    fn next_row(&mut self) -> io::Result<Option<(String, Option<String>)>> {
+        loop {
+            if let Some((batch, at)) = &mut self.current {
+                if *at < batch.num_rows() {
+                    let ids = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .ok_or_else(|| damage("documents.parquet is malformed".to_owned()))?;
+                    let errors = batch
+                        .column(1)
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .ok_or_else(|| damage("documents.parquet is malformed".to_owned()))?;
+                    if !ids.is_valid(*at) {
+                        return Err(damage("documents.parquet is malformed".to_owned()));
+                    }
+                    let id = ids.value(*at).to_owned();
+                    let error = errors.is_valid(*at).then(|| errors.value(*at).to_owned());
+                    *at += 1;
+                    return Ok(Some((id, error)));
+                }
+                self.current = None;
+            }
+            match self.batches.next() {
+                Some(Ok(batch)) => self.current = Some((batch, 0)),
+                Some(Err(error)) => return Err(error),
+                None => return Ok(None),
+            }
+        }
+    }
+}
+
+struct SegmentDocumentBatches {
+    part: Part,
+    segment_path: PathBuf,
+    name: SegmentName,
+    schema: SchemaRef,
+    projection: Vec<usize>,
+    batch_size: usize,
+    segment_reader: ParquetRecordBatchReader,
+    current_segment: Option<(RecordBatch, usize)>,
+    doc_rows: DocumentCursor,
+    next_sequence: u64,
+    last_sequence: Option<u64>,
+    hasher: Sha256,
+    done: bool,
+}
+
+fn document_format(name: Option<&str>) -> Format {
+    FORMATS
+        .into_iter()
+        .find(|format| Some(format.as_str()) == name)
+        .unwrap_or(Format::Unparsed)
+}
+
+impl SegmentDocumentBatches {
+    fn ensure_segment_row(&mut self) -> io::Result<bool> {
+        loop {
+            if let Some((batch, at)) = &self.current_segment {
+                if *at < batch.num_rows() {
+                    return Ok(true);
+                }
+                self.current_segment = None;
+            }
+            let next = match catch_unwind(AssertUnwindSafe(|| self.segment_reader.next())) {
+                Ok(Some(Ok(batch))) => batch,
+                Ok(Some(Err(error))) => return Err(io::Error::other(error)),
+                Ok(None) => return Ok(false),
+                Err(_) => {
+                    return Err(damage(format!(
+                        "{} is too damaged to read",
+                        self.segment_path.display()
+                    )));
+                }
+            };
+            self.current_segment = Some((next, 0));
+        }
+    }
+
+    fn finish_segment(&mut self) -> io::Result<()> {
+        let matched = self.last_sequence == Some(self.name.last)
+            && self.hasher.clone().finalize().as_slice() == self.name.id.as_slice();
+        if !matched {
+            return Err(damage(format!(
+                "{} does not hold the captures its name says",
+                self.segment_path.display()
+            )));
+        }
+        if self.doc_rows.next_row()?.is_some() {
+            return Err(damage(format!(
+                "documents.parquet has more rows than {}",
+                self.segment_path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn next_batch(&mut self) -> io::Result<Option<RecordBatch>> {
+        if self.done {
+            return Ok(None);
+        }
+        let need_id = self.projection.contains(&0);
+        let need_error = self.projection.contains(&2);
+        let mut ids = Vec::new();
+        let mut texts = Vec::new();
+        let mut errors = Vec::new();
+        let mut text_bytes = 0usize;
+        while texts.len() < self.batch_size && text_bytes < MAX_DOCUMENT_BATCH_BYTES {
+            if !self.ensure_segment_row()? {
+                self.done = true;
+                self.finish_segment()?;
+                break;
+            }
+            let (decoded, expected_id, sequence) = {
+                let (batch, at) = self
+                    .current_segment
+                    .as_mut()
+                    .expect("current segment batch present");
+                let index = *at;
+                *at += 1;
+                let row = row_at(batch, index).ok_or_else(|| {
+                    damage(format!("{} is malformed", self.segment_path.display()))
+                })?;
+                let record =
+                    check_row_ref(row, &self.part, self.next_sequence, true).map_err(damage)?;
+                self.last_sequence = Some(row.sequence);
+                self.next_sequence += 1;
+                self.hasher.update(row.capture_id);
+                let Some(document) = row.document else {
+                    continue;
+                };
+                let format = document_format(record.format.as_deref());
+                let content_type = first_header(&record, b"content-type")
+                    .map(|value| String::from_utf8_lossy(value).into_owned());
+                let decoded = characters(document, format, content_type.as_deref()).text;
+                (decoded, hex(row.capture_id), row.sequence)
+            };
+            let Some((doc_id, parse_error)) = self.doc_rows.next_row()? else {
+                return Err(damage(format!(
+                    "documents.parquet has fewer rows than {}",
+                    self.segment_path.display()
+                )));
+            };
+            if doc_id != expected_id {
+                return Err(damage(format!(
+                    "documents.parquet does not match {} at capture {}",
+                    self.segment_path.display(),
+                    sequence
+                )));
+            }
+            text_bytes += decoded.len();
+            if need_id {
+                ids.push(doc_id);
+            }
+            texts.push(decoded);
+            if need_error {
+                errors.push(parse_error);
+            }
+        }
+        if texts.is_empty() {
+            return Ok(None);
+        }
+        let id_array: Option<ArrayRef> = need_id.then(|| Arc::new(StringArray::from(ids)) as _);
+        let text_array: ArrayRef = Arc::new(StringArray::from(texts));
+        let error_array: Option<ArrayRef> =
+            need_error.then(|| Arc::new(StringArray::from(errors)) as _);
+        let columns = self
+            .projection
+            .iter()
+            .map(|&index| match index {
+                0 => Arc::clone(id_array.as_ref().expect("id column built")),
+                1 => Arc::clone(&text_array),
+                2 => Arc::clone(error_array.as_ref().expect("parse_error column built")),
+                _ => unreachable!("projected column index validated against documents schema"),
+            })
+            .collect();
+        RecordBatch::try_new(Arc::clone(&self.schema), columns)
+            .map(Some)
+            .map_err(io::Error::other)
+    }
+}
+
+impl Iterator for DocumentBatches {
+    type Item = io::Result<RecordBatch>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.kind {
+            DocumentBatchesKind::MetadataOnly(batches) => batches.next(),
+            DocumentBatchesKind::WithText(batches) => match batches.next_batch() {
+                Ok(Some(batch)) => Some(Ok(batch)),
+                Ok(None) => None,
+                Err(error) => {
+                    batches.done = true;
+                    Some(Err(error))
+                }
+            },
+        }
+    }
+}
+
+pub fn read_document_batches(
+    part: &Part,
+    segment: &Path,
+    folder: &Path,
+    projection: Option<&[usize]>,
+    batch_size: usize,
+) -> io::Result<DocumentBatches> {
+    let batch_size = batch_size.max(1);
+    let indices: Vec<usize> = match projection {
+        Some(indices) => indices.to_vec(),
+        None => vec![0, 1, 2],
+    };
+    let projected = Arc::new(FULL_DOCUMENTS.project(&indices).map_err(io::Error::other)?);
+    if !indices.contains(&1) {
+        let mapped: Vec<usize> = indices
+            .iter()
+            .map(|&index| match index {
+                0 => 0,
+                2 => 1,
+                _ => unreachable!("index 1 excluded and schema validated"),
+            })
+            .collect();
+        let batches = read_rows_batches(folder, RowsTable::Documents, Some(&mapped), batch_size)?;
+        return Ok(DocumentBatches {
+            kind: DocumentBatchesKind::MetadataOnly(batches),
+        });
+    }
+    let name = segment_name(segment)?;
+    let doc_batches = read_rows_batches(folder, RowsTable::Documents, None, batch_size)?;
+    let segment_reader = catch_unwind(AssertUnwindSafe(|| {
+        ParquetRecordBatchReaderBuilder::try_new(File::open(segment)?)
+            .map_err(io::Error::other)?
+            .with_batch_size(SEGMENT_READ_BATCH)
+            .build()
+            .map_err(io::Error::other)
+    }))
+    .unwrap_or_else(|_| {
+        Err(damage(format!(
+            "{} is too damaged to read",
+            segment.display()
+        )))
+    })?;
+    Ok(DocumentBatches {
+        kind: DocumentBatchesKind::WithText(Box::new(SegmentDocumentBatches {
+            part: part.clone(),
+            segment_path: segment.to_path_buf(),
+            name: name.clone(),
+            schema: projected,
+            projection: indices,
+            batch_size,
+            segment_reader,
+            current_segment: None,
+            doc_rows: DocumentCursor {
+                batches: doc_batches,
+                current: None,
+            },
+            next_sequence: name.first,
+            last_sequence: None,
+            hasher: Sha256::new(),
+            done: false,
+        })),
     })
 }

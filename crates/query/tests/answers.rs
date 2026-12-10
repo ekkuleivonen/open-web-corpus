@@ -19,6 +19,8 @@ const QUESTIONS: &[&str] = &[
     "SELECT NULL AS nothing, '' AS empty",
     "SELECT * FROM pages ORDER BY url",
     "SELECT c.url, l.* FROM links l JOIN captures c USING (capture_id) ORDER BY c.url, c.observed_at, l.node_index",
+    "SELECT c.url, d.* FROM documents d JOIN captures c USING (capture_id) WHERE c.url IN ('https://example.com/plain.txt', 'https://example.com/broken.xml', 'https://example.org/data.json') ORDER BY c.url",
+    "SELECT c.url, d.parse_error FROM documents d JOIN captures c USING (capture_id) WHERE d.parse_error IS NOT NULL ORDER BY c.url",
     "SELECT c.url, j.* FROM json j JOIN captures c USING (capture_id) ORDER BY c.url, j.value_index",
     "SELECT c.url, j.path, j.array_indices[1] AS first_index, j.raw, j.string_value FROM json j JOIN captures c USING (capture_id) WHERE cardinality(j.array_indices) > 0 ORDER BY c.url, j.value_index",
     "SELECT c.url, v.* FROM csv v JOIN captures c USING (capture_id) ORDER BY c.url, v.row_index",
@@ -284,6 +286,24 @@ const FETCHES: &[Fetch] = &[
         redirect: None,
         document: Some("k\tv\n1\t2\n"),
     },
+    Fetch {
+        second: 23,
+        requested: None,
+        url: "https://example.com/plain.txt",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("plain text"),
+    },
+    Fetch {
+        second: 24,
+        requested: None,
+        url: "https://example.com/broken.xml",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<a><b>"),
+    },
 ];
 
 fn site_of(url: &str) -> &'static str {
@@ -315,6 +335,8 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
             ("text/csv", "csv")
         } else if fetch.url.ends_with(".tsv") {
             ("text/tab-separated-values", "tsv")
+        } else if fetch.url.ends_with(".txt") {
+            ("text/plain", "unparsed")
         } else {
             ("text/html", "html")
         };
@@ -412,6 +434,7 @@ async fn a_store_with_nothing_sealed_answers_with_no_rows() {
         "SELECT host, url FROM captures",
         "SELECT * FROM captures ORDER BY url",
         "SELECT * FROM hosts",
+        "SELECT * FROM documents",
         "SELECT * FROM links",
         "SELECT * FROM json",
         "SELECT * FROM csv",
@@ -486,7 +509,7 @@ async fn a_segment_in_another_sites_part_is_refused() {
 async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
-    let count = "SELECT (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM json) AS json, (SELECT count(*) FROM csv) AS csv, (SELECT count(*) FROM captures) AS captures";
+    let count = "SELECT (SELECT count(*) FROM documents) AS documents, (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM json) AS json, (SELECT count(*) FROM csv) AS csv, (SELECT count(*) FROM captures) AS captures";
     let (_, before) = whole(dir.path(), count).await.unwrap();
     for site in fs::read_dir(dir.path().join("parts")).unwrap() {
         for prefix in fs::read_dir(site.unwrap().path()).unwrap() {
@@ -498,7 +521,7 @@ async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
                     .to_string_lossy()
                     .starts_with("rows-")
                 {
-                    fs::remove_file(path.join("documents.parquet")).unwrap();
+                    fs::remove_file(path.join("links.parquet")).unwrap();
                 }
             }
         }
@@ -507,10 +530,12 @@ async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
     assert_ne!(before[0][0], Value::Integer(0));
     assert_ne!(before[0][1], Value::Integer(0));
     assert_ne!(before[0][2], Value::Integer(0));
+    assert_ne!(before[0][3], Value::Integer(0));
     assert_eq!(after[0][0], Value::Integer(0));
     assert_eq!(after[0][1], Value::Integer(0));
     assert_eq!(after[0][2], Value::Integer(0));
-    assert_eq!(after[0][3], before[0][3]);
+    assert_eq!(after[0][3], Value::Integer(0));
+    assert_eq!(after[0][4], before[0][4]);
 }
 
 #[tokio::test]
@@ -573,4 +598,156 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
         .unwrap();
     assert_eq!(limited.len(), 1);
     assert!(whole(dir.path(), "SELECT cells FROM csv").await.is_err());
+}
+
+#[tokio::test]
+async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let part = Part::whole_site("example.com");
+    let mut plain = CaptureRecord::new(
+        "https://example.com/cafe.txt",
+        1_780_000_000_000_000_000,
+        "crawl-1",
+    );
+    plain.http_status = Some(200);
+    plain.media_type = Some("text/plain".to_owned());
+    plain.format = Some("unparsed".to_owned());
+    plain.response_headers = vec![owc_store::header(
+        b"Content-Type",
+        b"text/plain; charset=windows-1252",
+    )];
+    store.record(&part, plain, Some(b"caf\xE9")).unwrap();
+    let mut broken = CaptureRecord::new(
+        "https://example.com/bad.xml",
+        1_780_000_000_000_000_001,
+        "crawl-1",
+    );
+    broken.http_status = Some(200);
+    broken.media_type = Some("application/xml".to_owned());
+    broken.format = Some("xml".to_owned());
+    store.record(&part, broken, Some(b"<a><b>")).unwrap();
+    let segment_name = store.seal(&part).unwrap().unwrap();
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+
+    let (_, rows) = whole(
+        dir.path(),
+        "SELECT parse_error, text, text AS again FROM documents ORDER BY text",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                Value::Text("document_malformed".to_owned()),
+                Value::Text("<a><b>".to_owned()),
+                Value::Text("<a><b>".to_owned()),
+            ],
+            vec![
+                Value::Null,
+                Value::Text("café".to_owned()),
+                Value::Text("café".to_owned()),
+            ],
+        ]
+    );
+
+    let segment = dir.path().join("parts/-example.com/-").join(segment_name);
+    fs::write(&segment, b"damaged").unwrap();
+
+    let (_, counted) = whole(dir.path(), "SELECT count(*) FROM documents")
+        .await
+        .unwrap();
+    assert_eq!(counted, vec![vec![Value::Integer(2)]]);
+    let (_, errors) = whole(
+        dir.path(),
+        "SELECT parse_error FROM documents WHERE parse_error IS NOT NULL",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        errors,
+        vec![vec![Value::Text("document_malformed".to_owned())]]
+    );
+    assert!(
+        whole(dir.path(), "SELECT text FROM documents")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let part = Part::whole_site("example.com");
+    for (n, body) in [(1, b"first".as_slice()), (2, b"second".as_slice())] {
+        let mut record = CaptureRecord::new(
+            &format!("https://example.com/{n}.txt"),
+            1_780_000_000_000_000_000 + n,
+            "crawl-1",
+        );
+        record.http_status = Some(200);
+        record.media_type = Some("text/plain".to_owned());
+        record.format = Some("unparsed".to_owned());
+        store.record(&part, record, Some(body)).unwrap();
+        store.seal(&part).unwrap();
+    }
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    let mut folders: Vec<PathBuf> = fs::read_dir(dir.path().join("parts/-example.com/-"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+    fs::copy(
+        folders[1].join("documents.parquet"),
+        folders[0].join("documents.parquet"),
+    )
+    .unwrap();
+    assert!(
+        whole(dir.path(), "SELECT text FROM documents")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn documents_stops_before_reading_later_segments_under_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let part = Part::whole_site("example.com");
+    let mut segments = Vec::new();
+    for n in 0..6 {
+        let mut record = CaptureRecord::new(
+            &format!("https://example.com/{n}.txt"),
+            1_780_000_000_000_000_000 + n,
+            "crawl-1",
+        );
+        record.http_status = Some(200);
+        record.media_type = Some("text/plain".to_owned());
+        record.format = Some("unparsed".to_owned());
+        let body = format!("document {n}");
+        store.record(&part, record, Some(body.as_bytes())).unwrap();
+        let name = store.seal(&part).unwrap().unwrap();
+        segments.push(dir.path().join("parts/-example.com/-").join(name));
+    }
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    fs::write(&segments[4], b"damaged").unwrap();
+    fs::write(&segments[5], b"damaged").unwrap();
+    let (_, limited) = whole(dir.path(), "SELECT text FROM documents LIMIT 1")
+        .await
+        .unwrap();
+    assert_eq!(limited.len(), 1);
+    assert!(
+        whole(dir.path(), "SELECT text FROM documents")
+            .await
+            .is_err()
+    );
 }

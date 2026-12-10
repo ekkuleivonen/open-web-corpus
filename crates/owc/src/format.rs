@@ -154,10 +154,21 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
         }
     }
     let line = |cells: Vec<String>| {
+        let last = cells.len().saturating_sub(1);
         cells
             .iter()
             .zip(&widths)
-            .map(|(text, width)| format!("{text:<width$}"))
+            .enumerate()
+            .map(|(index, (text, &width))| {
+                if index == last {
+                    return text.clone();
+                }
+                let missing = width.saturating_sub(text.chars().count());
+                let mut padded = String::with_capacity(text.len() + missing);
+                padded.push_str(text);
+                padded.extend(std::iter::repeat_n(' ', missing));
+                padded
+            })
             .collect::<Vec<_>>()
             .join("  ")
             .trim_end()

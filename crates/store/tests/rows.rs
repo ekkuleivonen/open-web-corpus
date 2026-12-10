@@ -11,7 +11,7 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
     CaptureRecord, Part, RowsBuilder, RowsTable, Store, build_missing_rows, build_rows_folder,
-    read_rows_batches, rows_folder,
+    read_document_batches, read_rows_batches, rows_folder,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -330,4 +330,28 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
     assert_eq!(host0.value(0), "other.org");
     assert_eq!(index.value(0), 4);
     assert_eq!(host2.value(0), "other.org");
+}
+
+#[test]
+fn read_document_batches_splits_large_documents_by_byte_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let body = "a".repeat(2 * 1024 * 1024);
+    for n in 0..3 {
+        keep(&mut store, &format!("/{n}.txt"), "unparsed", Some(&body));
+    }
+    let segment = seal(dir.path(), &mut store);
+    assert_eq!(build(dir.path(), &program()).unwrap(), 1);
+    let folder = rows_folder(&segment).unwrap();
+    let batches: Vec<_> = read_document_batches(&part(), &segment, &folder, None, 256)
+        .unwrap()
+        .map(|batch| batch.unwrap())
+        .collect();
+    assert!(
+        batches.len() > 1,
+        "expected byte-bounded batches, got {}",
+        batches.len()
+    );
+    let rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
+    assert_eq!(rows, 3);
 }

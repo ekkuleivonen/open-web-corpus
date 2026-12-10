@@ -1,8 +1,10 @@
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::empty::EmptyTable;
 use datafusion::catalog::{Session, TableProvider};
@@ -17,11 +19,12 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
 };
-use owc_store::{RowsTable, read_rows_batches};
+use owc_store::{Part, RowsTable, documents_schema, read_document_batches, read_rows_batches};
 use tokio::sync::mpsc;
 
 const MAX_OPEN_SEGMENTS: usize = 4;
 const BATCH_SIZE: usize = 4096;
+const DOCUMENT_BATCH_SIZE: usize = 256;
 const CHANNEL_BATCHES: usize = 2;
 
 pub fn rows_table(table: RowsTable, folders: Vec<PathBuf>) -> Arc<dyn TableProvider> {
@@ -30,17 +33,61 @@ pub fn rows_table(table: RowsTable, folders: Vec<PathBuf>) -> Arc<dyn TableProvi
         return Arc::new(EmptyTable::new(schema));
     }
     Arc::new(RowsProvider {
-        table,
+        kind: TableKind::Rows(table),
         schema,
-        folders,
+        items: folders.into_iter().map(Item::Folder).collect(),
     })
+}
+
+pub fn documents_table(segments: Vec<(Part, PathBuf, PathBuf)>) -> Arc<dyn TableProvider> {
+    let schema = documents_schema();
+    if segments.is_empty() {
+        return Arc::new(EmptyTable::new(schema));
+    }
+    Arc::new(RowsProvider {
+        kind: TableKind::Documents,
+        schema,
+        items: segments
+            .into_iter()
+            .map(|(part, segment, folder)| Item::Document {
+                part,
+                segment,
+                folder,
+            })
+            .collect(),
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TableKind {
+    Rows(RowsTable),
+    Documents,
+}
+
+impl TableKind {
+    fn name(self) -> &'static str {
+        match self {
+            TableKind::Rows(table) => table.name(),
+            TableKind::Documents => "documents",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Item {
+    Folder(PathBuf),
+    Document {
+        part: Part,
+        segment: PathBuf,
+        folder: PathBuf,
+    },
 }
 
 #[derive(Debug)]
 struct RowsProvider {
-    table: RowsTable,
+    kind: TableKind,
     schema: SchemaRef,
-    folders: Vec<PathBuf>,
+    items: Vec<Item>,
 }
 
 #[async_trait]
@@ -64,10 +111,10 @@ impl TableProvider for RowsProvider {
             Some(indices) => Arc::new(self.schema.project(indices)?),
             None => Arc::clone(&self.schema),
         };
-        let count = self.folders.len().min(MAX_OPEN_SEGMENTS);
+        let count = self.items.len().min(MAX_OPEN_SEGMENTS);
         let mut partitions = vec![Vec::new(); count];
-        for (index, folder) in self.folders.iter().enumerate() {
-            partitions[index % count].push(folder.clone());
+        for (index, item) in self.items.iter().enumerate() {
+            partitions[index % count].push(item.clone());
         }
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(Arc::clone(&schema)),
@@ -76,7 +123,7 @@ impl TableProvider for RowsProvider {
             Boundedness::Bounded,
         ));
         Ok(Arc::new(RowsExec {
-            table: self.table,
+            kind: self.kind,
             schema,
             projection: projection.map(<[usize]>::to_vec),
             limit,
@@ -88,11 +135,11 @@ impl TableProvider for RowsProvider {
 
 #[derive(Debug)]
 struct RowsExec {
-    table: RowsTable,
+    kind: TableKind,
     schema: SchemaRef,
     projection: Option<Vec<usize>>,
     limit: Option<usize>,
-    partitions: Vec<Vec<PathBuf>>,
+    partitions: Vec<Vec<Item>>,
     properties: Arc<PlanProperties>,
 }
 
@@ -101,7 +148,7 @@ impl DisplayAs for RowsExec {
         write!(
             f,
             "RowsExec: table={}, partitions={}",
-            self.table.name(),
+            self.kind.name(),
             self.partitions.len()
         )
     }
@@ -144,30 +191,30 @@ impl ExecutionPlan for RowsExec {
         partition: usize,
         _context: Arc<TaskContext>,
     ) -> DataFusionResult<SendableRecordBatchStream> {
-        let Some(folders) = self.partitions.get(partition).cloned() else {
+        let Some(items) = self.partitions.get(partition).cloned() else {
             return Err(DataFusionError::Internal(format!(
                 "RowsExec partition {partition} out of range"
             )));
         };
-        let table = self.table;
+        let kind = self.kind;
         let projection = self.projection.clone();
         let limit = self.limit;
         let (sender, receiver) = mpsc::channel(CHANNEL_BATCHES);
         tokio::task::spawn_blocking(move || {
             let mut remaining = limit;
-            for folder in folders {
+            for item in items {
                 if remaining == Some(0) || sender.is_closed() {
                     return;
                 }
-                let mut batches =
-                    match read_rows_batches(&folder, table, projection.as_deref(), BATCH_SIZE) {
-                        Ok(batches) => batches,
-                        Err(error) => {
-                            let _ = sender
-                                .blocking_send(Err(DataFusionError::External(Box::new(error))));
-                            return;
-                        }
-                    };
+                let mut batches = match open_batches(kind, &item, projection.as_deref(), remaining)
+                {
+                    Ok(batches) => batches,
+                    Err(error) => {
+                        let _ =
+                            sender.blocking_send(Err(DataFusionError::External(Box::new(error))));
+                        return;
+                    }
+                };
                 loop {
                     if remaining == Some(0) || sender.is_closed() {
                         return;
@@ -205,5 +252,36 @@ impl ExecutionPlan for RowsExec {
             Arc::clone(&self.schema),
             stream,
         )))
+    }
+}
+
+fn open_batches(
+    kind: TableKind,
+    item: &Item,
+    projection: Option<&[usize]>,
+    limit: Option<usize>,
+) -> io::Result<Box<dyn Iterator<Item = io::Result<RecordBatch>>>> {
+    match (kind, item) {
+        (TableKind::Rows(table), Item::Folder(folder)) => {
+            let batch_size = limit.map_or(BATCH_SIZE, |left| left.min(BATCH_SIZE));
+            Ok(Box::new(read_rows_batches(
+                folder, table, projection, batch_size,
+            )?))
+        }
+        (
+            TableKind::Documents,
+            Item::Document {
+                part,
+                segment,
+                folder,
+            },
+        ) => {
+            let batch_size =
+                limit.map_or(DOCUMENT_BATCH_SIZE, |left| left.min(DOCUMENT_BATCH_SIZE));
+            Ok(Box::new(read_document_batches(
+                part, segment, folder, projection, batch_size,
+            )?))
+        }
+        _ => unreachable!("item kind always matches table kind"),
     }
 }
