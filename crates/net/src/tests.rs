@@ -16,6 +16,12 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use owc_membership::{
+    MemberKey, NetworkSettings, NetworkState, PeerKey, PeerPass, RecordChange, SignedAccessRequest,
+    SignedMemberApproval, SignedNetworkRecord,
+};
+
+use crate::auth::{PASS_PROTOCOL, PassCodec, PassResponse};
 use crate::identity::{
     format_peer_id, keypair_from_secret, parse_peer_id, public_key_bytes, wire_peer_id,
 };
@@ -24,12 +30,14 @@ use crate::line::{
     ERR_INVALID, ERR_OVERLOADED, ERR_UNAUTHORIZED, LINE_PROTOCOL, LineCodec, MAX_LINE_FRAME_BYTES,
     MAX_SMALL_MESSAGE_BYTES, RESP_ERROR, RESP_FORWARDED, WireRequest, WireResponse, read_cbor,
 };
+use crate::membership::NetMembershipConfig;
 use crate::node::{
     ConnectError, NetConfig, NetHandle, NetStatus, PortMapState, quic_multiaddr, start_with_policy,
 };
 use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
+use crate::state_proto::{STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, StateRequest};
 
 #[derive(Clone)]
 struct AllowIps(HashSet<IpAddr>);
@@ -46,8 +54,30 @@ impl DialPolicy for AllowIps {
     }
 }
 
+fn shared_test_membership(peer_secret: [u8; 32]) -> NetMembershipConfig {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let peer = PeerKey::from_secret(peer_secret);
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("test-net"), &owner)
+            .unwrap();
+    let network_id = genesis.network_id();
+    let approval = SignedMemberApproval::sign(network_id, owner.public(), 1, &owner);
+    let pass = PeerPass::sign(&approval, peer.public(), &owner).unwrap();
+    let state = NetworkState::from_genesis(genesis, approval).unwrap();
+    NetMembershipConfig {
+        dir: None,
+        member_key: owner,
+        pass: Some(pass),
+        pending_request: None,
+        seeds: Vec::new(),
+        state,
+        fetch_full_state: false,
+    }
+}
+
 fn test_config(byte: u8, listen: &str, seeds: Vec<Multiaddr>) -> NetConfig {
-    let mut config = NetConfig::new([byte; 32]);
+    let secret = [byte; 32];
+    let mut config = NetConfig::new(secret, shared_test_membership(secret));
     config.listen = vec![listen.parse().unwrap()];
     config.seeds = seeds;
     config.enable_igd = false;
@@ -61,6 +91,8 @@ fn test_config(byte: u8, listen: &str, seeds: Vec<Multiaddr>) -> NetConfig {
     config.handshake_timeout = Duration::from_millis(300);
     config.seed_retry_interval = Duration::from_millis(200);
     config.max_probes_per_caller = 64;
+    config.join_poll_interval = Duration::from_millis(150);
+    config.state_sync_interval = Duration::from_secs(30);
     config
 }
 
@@ -1810,11 +1842,33 @@ async fn start_closed_line_peer(
     handle
 }
 
+mod mock_behaviour {
+    #![allow(unreachable_code)]
+
+    use libp2p::request_response;
+
+    use crate::auth::PassCodec;
+    use crate::line::LineCodec;
+
+    #[derive(libp2p::swarm::NetworkBehaviour)]
+    pub(super) struct MockBehaviour {
+        pub(super) line: request_response::Behaviour<LineCodec>,
+        pub(super) pass: request_response::Behaviour<PassCodec>,
+    }
+}
+
+use mock_behaviour::{MockBehaviour, MockBehaviourEvent};
+
 async fn spawn_raw_line_responder(
     secret_byte: u8,
     reply: Option<WireResponse>,
 ) -> (Multiaddr, oneshot::Sender<()>) {
-    let keypair = keypair_from_secret([secret_byte; 32]).unwrap();
+    let secret = [secret_byte; 32];
+    let membership = shared_test_membership(secret);
+    let local_pass = membership.pass.unwrap();
+    let local_version = membership.state.latest_version();
+    let local_digest = membership.state.removed_list_digest();
+    let keypair = keypair_from_secret(secret).unwrap();
     let peer_id = keypair.public().to_peer_id();
     let transport = quic::tokio::Transport::new(quic::Config::new(&keypair))
         .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
@@ -1824,9 +1878,14 @@ async fn spawn_raw_line_responder(
         [(LINE_PROTOCOL, ProtocolSupport::Full)],
         request_response::Config::default(),
     );
+    let pass = request_response::Behaviour::with_codec(
+        PassCodec,
+        [(PASS_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default(),
+    );
     let mut swarm = Swarm::new(
         transport,
-        line,
+        MockBehaviour { line, pass },
         peer_id,
         libp2p::swarm::Config::with_tokio_executor(),
     );
@@ -1845,17 +1904,38 @@ async fn spawn_raw_line_responder(
             tokio::select! {
                 _ = &mut stop_rx => break,
                 event = swarm.select_next_some() => {
-                    if let SwarmEvent::Behaviour(request_response::Event::Message {
-                        message: Message::Request { channel, .. },
-                        ..
-                    }) = event
-                    {
-                        if let Some(response) = reply.take() {
-                            let _ = swarm.behaviour_mut().send_response(channel, response);
-                        } else {
-                            drop(swarm);
-                            break;
+                    match event {
+                        SwarmEvent::Behaviour(MockBehaviourEvent::Pass(
+                            request_response::Event::Message {
+                                message: Message::Request { channel, .. },
+                                ..
+                            },
+                        )) => {
+                            let _ = swarm.behaviour_mut().pass.send_response(
+                                channel,
+                                PassResponse::ok(
+                                    local_pass.clone(),
+                                    local_version,
+                                    None,
+                                    local_digest,
+                                    Vec::new(),
+                                ),
+                            );
                         }
+                        SwarmEvent::Behaviour(MockBehaviourEvent::Line(
+                            request_response::Event::Message {
+                                message: Message::Request { channel, .. },
+                                ..
+                            },
+                        )) => {
+                            if let Some(response) = reply.take() {
+                                let _ = swarm.behaviour_mut().line.send_response(channel, response);
+                            } else {
+                                drop(swarm);
+                                break;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1869,7 +1949,12 @@ async fn spawn_delayed_line_responder(
     reply: WireResponse,
     release: oneshot::Receiver<()>,
 ) -> (Multiaddr, oneshot::Receiver<()>, oneshot::Sender<()>) {
-    let keypair = keypair_from_secret([secret_byte; 32]).unwrap();
+    let secret = [secret_byte; 32];
+    let membership = shared_test_membership(secret);
+    let local_pass = membership.pass.unwrap();
+    let local_version = membership.state.latest_version();
+    let local_digest = membership.state.removed_list_digest();
+    let keypair = keypair_from_secret(secret).unwrap();
     let peer_id = keypair.public().to_peer_id();
     let transport = quic::tokio::Transport::new(quic::Config::new(&keypair))
         .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
@@ -1879,9 +1964,14 @@ async fn spawn_delayed_line_responder(
         [(LINE_PROTOCOL, ProtocolSupport::Full)],
         request_response::Config::default(),
     );
+    let pass = request_response::Behaviour::with_codec(
+        PassCodec,
+        [(PASS_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default(),
+    );
     let mut swarm = Swarm::new(
         transport,
-        line,
+        MockBehaviour { line, pass },
         peer_id,
         libp2p::swarm::Config::with_tokio_executor(),
     );
@@ -1911,19 +2001,40 @@ async fn spawn_delayed_line_responder(
                 }, if release.is_some() && held_channel.is_some() => {
                     release = None;
                     if let (Some(channel), Some(response)) = (held_channel.take(), reply.take()) {
-                        let _ = swarm.behaviour_mut().send_response(channel, response);
+                        let _ = swarm.behaviour_mut().line.send_response(channel, response);
                     }
                 }
                 event = swarm.select_next_some() => {
-                    if let SwarmEvent::Behaviour(request_response::Event::Message {
-                        message: Message::Request { channel, .. },
-                        ..
-                    }) = event
-                    {
-                        held_channel = Some(channel);
-                        if let Some(tx) = received_tx.take() {
-                            let _ = tx.send(());
+                    match event {
+                        SwarmEvent::Behaviour(MockBehaviourEvent::Pass(
+                            request_response::Event::Message {
+                                message: Message::Request { channel, .. },
+                                ..
+                            },
+                        )) => {
+                            let _ = swarm.behaviour_mut().pass.send_response(
+                                channel,
+                                PassResponse::ok(
+                                    local_pass.clone(),
+                                    local_version,
+                                    None,
+                                    local_digest,
+                                    Vec::new(),
+                                ),
+                            );
                         }
+                        SwarmEvent::Behaviour(MockBehaviourEvent::Line(
+                            request_response::Event::Message {
+                                message: Message::Request { channel, .. },
+                                ..
+                            },
+                        )) => {
+                            held_channel = Some(channel);
+                            if let Some(tx) = received_tx.take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -2345,4 +2456,880 @@ async fn punch_reports_direct_failed_sync_reject_invalid_ready_and_holder_loss()
     let _ = stop_drop.send(());
 
     caller.shutdown().await.unwrap();
+}
+
+fn test_owner_bundle(
+    owner_secret: u8,
+    peer_secret: u8,
+    name: &str,
+) -> (MemberKey, PeerKey, NetworkState, PeerPass) {
+    let owner = MemberKey::from_secret([owner_secret; 32]);
+    let peer = PeerKey::from_secret([peer_secret; 32]);
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for(name), &owner).unwrap();
+    let network_id = genesis.network_id();
+    let approval = SignedMemberApproval::sign(network_id, owner.public(), 100, &owner);
+    let pass = PeerPass::sign(&approval, peer.public(), &owner).unwrap();
+    let state = NetworkState::from_genesis(genesis, approval).unwrap();
+    (owner, peer, state, pass)
+}
+
+#[tokio::test]
+async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (owner_a, peer_a, state_a, pass_a) = test_owner_bundle(0x11, 0x21, "net-a");
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner_a.clone(),
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    cfg_a.auth_timeout = Duration::from_millis(500);
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let (owner_b, peer_b, state_b, pass_b) = test_owner_bundle(0x12, 0x22, "net-b");
+    let mut cfg_b = NetConfig::new(
+        peer_b.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner_b,
+            pass: Some(pass_b),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_b,
+            fetch_full_state: false,
+        },
+    );
+    cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_b.enable_igd = false;
+    let node_b = start_with_policy(cfg_b, policy.clone()).await.unwrap();
+    assert!(node_b.dial(addr_a.clone()).await.is_err());
+
+    let peer_c = PeerKey::from_secret([0x23; 32]);
+    let other_peer = PeerKey::from_secret([0x24; 32]);
+    let approval_c =
+        SignedMemberApproval::sign(state_a.network_id(), owner_a.public(), 101, &owner_a);
+    let wrong_peer_pass = PeerPass::sign(&approval_c, other_peer.public(), &owner_a).unwrap();
+    let mut cfg_c = NetConfig::new(
+        peer_c.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner_a,
+            pass: Some(wrong_peer_pass),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a,
+            fetch_full_state: false,
+        },
+    );
+    cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_c.enable_igd = false;
+    let node_c = start_with_policy(cfg_c, policy).await.unwrap();
+    assert!(node_c.dial(addr_a).await.is_err());
+
+    assert_eq!(node_a.status().connected_peers, 0);
+    let _ = node_c.shutdown().await;
+    let _ = node_b.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn unauthenticated_peer_cannot_use_line_or_state_protocols() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut cfg_a = test_config(0x31, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    cfg_a.auth_timeout = Duration::from_secs(2);
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+    let peer_a_id = keypair_from_secret([0x31; 32])
+        .unwrap()
+        .public()
+        .to_peer_id();
+
+    let mut cfg_b = test_config(0x32, "/ip4/127.0.0.1/udp/0/quic-v1", vec![addr_a]);
+    cfg_b.skip_auto_handshake = true;
+    cfg_b.auth_timeout = Duration::from_secs(5);
+    let node_b = start_with_policy(cfg_b, policy).await.unwrap();
+
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(node_a.status().connected_peers, 0);
+
+    let line_resp = node_b
+        .send_raw_line_unauth(peer_a_id, WireRequest::find_lines([0x31; 32]))
+        .await;
+    if let Ok(resp) = line_resp {
+        assert_eq!(resp.kind, RESP_ERROR);
+        assert_eq!(resp.error_code, Some(ERR_UNAUTHORIZED));
+    }
+
+    let state_resp = node_b
+        .send_raw_state_unauth(peer_a_id, StateRequest::summary())
+        .await;
+    if let Ok(resp) = state_resp {
+        assert_eq!(resp.kind, STATE_RESP_ERROR);
+        assert_eq!(resp.error_code, Some(STATE_ERR_UNAUTHORIZED));
+    }
+
+    assert_eq!(node_a.status().connected_peers, 0);
+    let _ = node_b.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_newer_admin_recovers_during_handshake_without_deadlock() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (owner, peer_a, mut state_v1, pass_a) = test_owner_bundle(0x41, 0x51, "chain-net");
+    let peer_b = PeerKey::from_secret([0x52; 32]);
+    let pass_b = PeerPass::sign(
+        state_v1.approval(&owner.public()).unwrap(),
+        peer_b.public(),
+        &owner,
+    )
+    .unwrap();
+
+    let mut cfg_b = NetConfig::new(
+        peer_b.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner.clone(),
+            pass: Some(pass_b),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_v1.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_b.enable_igd = false;
+    let node_b = start_with_policy(cfg_b, policy.clone()).await.unwrap();
+    let addr_b: Multiaddr = node_b.status().listen_addresses[0].parse().unwrap();
+
+    let alice = MemberKey::from_secret([0x42; 32]);
+    state_v1
+        .approve_member(alice.public(), 200, &owner)
+        .unwrap();
+    let v2 = state_v1
+        .build_next_record(RecordChange::AddAdmin(alice.public()), &owner)
+        .unwrap();
+    state_v1.apply_record_chain(&[v2]).unwrap();
+
+    let charlie = MemberKey::from_secret([0x43; 32]);
+    let peer_c = PeerKey::from_secret([0x53; 32]);
+    let charlie_approval = state_v1
+        .approve_member(charlie.public(), 201, &alice)
+        .unwrap();
+    let pass_c = PeerPass::sign(&charlie_approval, peer_c.public(), &charlie).unwrap();
+
+    let mut cfg_c = NetConfig::new(
+        peer_c.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: charlie.clone(),
+            pass: Some(pass_c),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_v1,
+            fetch_full_state: false,
+        },
+    );
+    cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_c.enable_igd = false;
+    let node_c = start_with_policy(cfg_c, policy).await.unwrap();
+
+    node_c.dial(addr_b).await.unwrap();
+    assert_eq!(node_b.status().connected_peers, 1);
+    assert_eq!(node_b.status().network_record_version, 2);
+    assert_eq!(
+        node_b.client().connected_peer_members().await.unwrap(),
+        vec![(peer_c.public(), charlie.public())]
+    );
+
+    let _ = (peer_a, pass_a);
+    let _ = node_c.shutdown().await;
+    let _ = node_b.shutdown().await;
+}
+
+#[tokio::test]
+async fn newcomer_joins_via_access_request_and_becomes_authenticated_after_approval() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (owner, peer_a, state_a, pass_a) = test_owner_bundle(0x61, 0x71, "join-net");
+    let network_id = state_a.network_id();
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner,
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a,
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let sam = MemberKey::from_secret([0x62; 32]);
+    let peer_sam = PeerKey::from_secret([0x72; 32]);
+    let req =
+        SignedAccessRequest::sign(network_id, 300, Some("Hi, I am Sam".to_owned()), &sam).unwrap();
+    let mut cfg_sam = NetConfig::new(
+        peer_sam.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: sam.clone(),
+            pass: None,
+            pending_request: Some(req),
+            seeds: vec![addr_a.to_string()],
+            state: NetworkState::from_anchor(network_id, []),
+            fetch_full_state: false,
+        },
+    );
+    cfg_sam.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_sam.seeds = vec![addr_a];
+    cfg_sam.enable_igd = false;
+    cfg_sam.join_poll_interval = Duration::from_millis(120);
+    let node_sam = start_with_policy(cfg_sam, policy).await.unwrap();
+
+    let mut received_note = None;
+    for _ in 0..30 {
+        let requests = node_a.client().access_requests().await.unwrap();
+        if let Some(found) = requests.iter().find(|r| r.member_id() == sam.public()) {
+            received_note = found.note().map(ToOwned::to_owned);
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(received_note.as_deref(), Some("Hi, I am Sam"));
+    assert_eq!(node_a.status().connected_peers, 0);
+    assert_eq!(node_sam.status().role, "pending");
+
+    node_a
+        .client()
+        .approve_member(sam.public(), 301)
+        .await
+        .unwrap();
+
+    for _ in 0..40 {
+        if node_sam.status().role == "member" && node_a.status().connected_peers == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(node_sam.status().role, "member");
+    assert_eq!(node_a.status().connected_peers, 1);
+    assert_eq!(
+        node_a.client().connected_peer_members().await.unwrap(),
+        vec![(peer_sam.public(), sam.public())]
+    );
+
+    let _ = node_sam.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_removal_evicts_connected_peer_and_marks_peer_removed() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (owner, peer_a, mut state_a, pass_a) = test_owner_bundle(0x81, 0x91, "evict-net");
+    let bob = MemberKey::from_secret([0x82; 32]);
+    let peer_bob = PeerKey::from_secret([0x92; 32]);
+    let bob_approval = state_a.approve_member(bob.public(), 400, &owner).unwrap();
+    let bob_pass = PeerPass::sign(&bob_approval, peer_bob.public(), &bob).unwrap();
+
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner.clone(),
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg_bob = NetConfig::new(
+        peer_bob.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: bob.clone(),
+            pass: Some(bob_pass),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
+            fetch_full_state: false,
+        },
+    );
+    cfg_bob.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_bob.enable_igd = false;
+    let node_bob = start_with_policy(cfg_bob, policy).await.unwrap();
+
+    node_bob.dial(addr_a.clone()).await.unwrap();
+    assert_eq!(node_a.status().connected_peers, 1);
+
+    node_a
+        .client()
+        .remove_member(bob.public(), 401)
+        .await
+        .unwrap();
+
+    for _ in 0..40 {
+        if node_a.status().connected_peers == 0 {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(node_a.status().connected_peers, 0);
+    assert!(node_bob.dial(addr_a.clone()).await.is_err());
+
+    for _ in 0..40 {
+        if node_bob.status().role == "removed" {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(node_bob.status().role, "removed");
+    assert!(node_bob.dial(addr_a).await.is_err());
+
+    let _ = node_bob.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (owner, peer_a, mut state_a, pass_a) = test_owner_bundle(0xa1, 0xb1, "fetch-net");
+    let v2 = state_a
+        .build_next_record(
+            RecordChange::Settings(NetworkSettings::default_for("fetch-net-v2")),
+            &owner,
+        )
+        .unwrap();
+    state_a.apply_record_chain(&[v2]).unwrap();
+    let charlie = MemberKey::from_secret([0xa2; 32]);
+    let peer_c = PeerKey::from_secret([0xb2; 32]);
+    let approval_c = state_a
+        .approve_member(charlie.public(), 500, &owner)
+        .unwrap();
+    let pass_c = PeerPass::sign(&approval_c, peer_c.public(), &charlie).unwrap();
+
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner.clone(),
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg_c = NetConfig::new(
+        peer_c.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: charlie.clone(),
+            pass: Some(pass_c),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
+            fetch_full_state: false,
+        },
+    );
+    cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_c.enable_igd = false;
+    let node_c = start_with_policy(cfg_c, policy).await.unwrap();
+    assert!(node_c.client().network_record().await.is_err());
+
+    node_c.dial(addr_a).await.unwrap();
+    node_c.client().sync_state().await.unwrap();
+
+    let record = node_c.client().network_record().await.unwrap();
+    assert_eq!(record.version(), 2);
+    assert_eq!(record.payload().settings.name, "fetch-net-v2");
+    let members = node_c.client().member_list().await.unwrap();
+    assert_eq!(
+        members.len(),
+        2,
+        "expected 2 members, got {}",
+        members.len()
+    );
+    assert!(members.iter().any(|m| m.member_id() == owner.public()));
+    assert!(members.iter().any(|m| m.member_id() == charlie.public()));
+
+    let _ = node_c.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let owner = MemberKey::generate().unwrap();
+    let member = MemberKey::generate().unwrap();
+    let newcomer = MemberKey::generate().unwrap();
+    let peer_a = PeerKey::generate().unwrap();
+    let peer_b = PeerKey::generate().unwrap();
+
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("secret-notes"), &owner)
+            .unwrap();
+    let network_id = genesis.network_id();
+    let owner_approval = SignedMemberApproval::sign(network_id, owner.public(), 100, &owner);
+    let pass_a = PeerPass::sign(&owner_approval, peer_a.public(), &owner).unwrap();
+    let mut state_a = NetworkState::from_genesis(genesis, owner_approval).unwrap();
+    let member_approval = state_a
+        .approve_member(member.public(), 101, &owner)
+        .unwrap();
+    let pass_b = PeerPass::sign(&member_approval, peer_b.public(), &member).unwrap();
+    let req = SignedAccessRequest::sign(
+        network_id,
+        102,
+        Some("private note only for admins".to_owned()),
+        &newcomer,
+    )
+    .unwrap();
+    state_a.add_access_request(req).unwrap();
+
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner,
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+    let peer_a_id = wire_peer_id(peer_a.public()).unwrap();
+
+    let mut cfg_b = NetConfig::new(
+        peer_b.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: member,
+            pass: Some(pass_b),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: NetworkState::from_anchor(
+                network_id,
+                [state_a.latest_record().unwrap().signed_by()],
+            ),
+            fetch_full_state: false,
+        },
+    );
+    cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_b.enable_igd = false;
+    let node_b = start_with_policy(cfg_b, policy).await.unwrap();
+
+    node_b.dial(addr_a).await.unwrap();
+    node_b.client().sync_state().await.unwrap();
+    assert!(node_b.client().access_requests().await.unwrap().is_empty());
+
+    let raw = node_b
+        .send_raw_state_unauth(peer_a_id, StateRequest::access_requests(None, 64))
+        .await
+        .unwrap();
+    assert_eq!(raw.kind, STATE_RESP_ERROR);
+    assert_eq!(raw.error_code, Some(STATE_ERR_UNAUTHORIZED));
+
+    let _ = node_b.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut k1 = MemberKey::generate().unwrap();
+    let mut k2 = MemberKey::generate().unwrap();
+    if k1.public() > k2.public() {
+        std::mem::swap(&mut k1, &mut k2);
+    }
+    let winner_owner = k1;
+    let loser_owner = k2;
+    let losing_admin = MemberKey::generate().unwrap();
+    let losing_member = MemberKey::generate().unwrap();
+
+    let peer_winner = PeerKey::generate().unwrap();
+    let peer_loser = PeerKey::generate().unwrap();
+    let peer_member = PeerKey::generate().unwrap();
+
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("fork-net"), &winner_owner)
+            .unwrap();
+    let network_id = genesis.network_id();
+    let winner_approval =
+        SignedMemberApproval::sign(network_id, winner_owner.public(), 100, &winner_owner);
+    let pass_winner =
+        PeerPass::sign(&winner_approval, peer_winner.public(), &winner_owner).unwrap();
+    let mut base = NetworkState::from_genesis(genesis, winner_approval).unwrap();
+    let loser_approval = base
+        .approve_member(loser_owner.public(), 101, &winner_owner)
+        .unwrap();
+    let pass_loser = PeerPass::sign(&loser_approval, peer_loser.public(), &loser_owner).unwrap();
+    base.approve_member(losing_admin.public(), 102, &winner_owner)
+        .unwrap();
+
+    let v2 = base
+        .build_next_record(RecordChange::AddAdmin(loser_owner.public()), &winner_owner)
+        .unwrap();
+    base.apply_record_chain(std::slice::from_ref(&v2)).unwrap();
+    let v3 = base
+        .build_next_record(RecordChange::AddOwner(loser_owner.public()), &winner_owner)
+        .unwrap();
+    base.apply_record_chain(std::slice::from_ref(&v3)).unwrap();
+
+    let mut state_winner = base.clone();
+    let mut win_settings = state_winner
+        .latest_record()
+        .unwrap()
+        .payload()
+        .settings
+        .clone();
+    win_settings.name = "winner-v4".to_owned();
+    let v4_win = state_winner
+        .build_next_record(RecordChange::Settings(win_settings), &winner_owner)
+        .unwrap();
+    state_winner
+        .apply_record_chain(std::slice::from_ref(&v4_win))
+        .unwrap();
+
+    let mut state_loser = base.clone();
+    let v4_lose = state_loser
+        .build_next_record(RecordChange::AddAdmin(losing_admin.public()), &loser_owner)
+        .unwrap();
+    state_loser
+        .apply_record_chain(std::slice::from_ref(&v4_lose))
+        .unwrap();
+    let losing_member_approval = state_loser
+        .approve_member(losing_member.public(), 105, &losing_admin)
+        .unwrap();
+    let pass_losing_member = PeerPass::sign(
+        &losing_member_approval,
+        peer_member.public(),
+        &losing_member,
+    )
+    .unwrap();
+
+    let mut cfg_loser = NetConfig::new(
+        peer_loser.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: loser_owner,
+            pass: Some(pass_loser),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_loser.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_loser.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_loser.enable_igd = false;
+    let node_loser = start_with_policy(cfg_loser, policy.clone()).await.unwrap();
+    let addr_loser: Multiaddr = node_loser.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg_member = NetConfig::new(
+        peer_member.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: losing_member.clone(),
+            pass: Some(pass_losing_member),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_loser,
+            fetch_full_state: false,
+        },
+    );
+    cfg_member.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_member.enable_igd = false;
+    let node_member = start_with_policy(cfg_member, policy.clone()).await.unwrap();
+    node_member.dial(addr_loser.clone()).await.unwrap();
+    assert_eq!(node_loser.status().connected_peers, 1);
+
+    let mut cfg_winner = NetConfig::new(
+        peer_winner.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: winner_owner,
+            pass: Some(pass_winner),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_winner,
+            fetch_full_state: true,
+        },
+    );
+    cfg_winner.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_winner.enable_igd = false;
+    let node_winner = start_with_policy(cfg_winner, policy).await.unwrap();
+
+    node_winner.dial(addr_loser).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rec = node_loser.client().network_record().await.unwrap();
+        let connected = node_loser.client().connected_peer_members().await.unwrap();
+        let losing_member_still_connected = connected
+            .iter()
+            .any(|(_, member_id)| *member_id == losing_member.public());
+        if rec.version() == 4
+            && rec.payload().settings.name == "winner-v4"
+            && !losing_member_still_connected
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "loser never converged to winner-v4 and evicted losing-branch member; rec={}, connected={}",
+            rec.payload().settings.name,
+            connected.len()
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    let _ = node_member.shutdown().await;
+    let _ = node_winner.shutdown().await;
+    let _ = node_loser.shutdown().await;
+}
+
+#[tokio::test]
+async fn newcomer_joins_network_past_64_versions_with_large_rules() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let owner = MemberKey::generate().unwrap();
+    let late_admin = MemberKey::generate().unwrap();
+    let newcomer = MemberKey::generate().unwrap();
+    let peer_a = PeerKey::generate().unwrap();
+    let peer_b = PeerKey::generate().unwrap();
+
+    let mut settings = NetworkSettings::default_for("deep-net");
+    settings.rules = "x".repeat(12 * 1024);
+    let genesis = SignedNetworkRecord::sign_genesis(settings.clone(), &owner).unwrap();
+    let network_id = genesis.network_id();
+    let owner_approval = SignedMemberApproval::sign(network_id, owner.public(), 100, &owner);
+    let pass_a = PeerPass::sign(&owner_approval, peer_a.public(), &owner).unwrap();
+    let mut state_a = NetworkState::from_genesis(genesis, owner_approval).unwrap();
+    state_a
+        .approve_member(late_admin.public(), 101, &owner)
+        .unwrap();
+
+    for i in 2..=67u64 {
+        settings.name = format!("deep-net-v{i}");
+        let rec = state_a
+            .build_next_record(RecordChange::Settings(settings.clone()), &owner)
+            .unwrap();
+        state_a
+            .apply_record_chain(std::slice::from_ref(&rec))
+            .unwrap();
+    }
+    let v68 = state_a
+        .build_next_record(RecordChange::AddAdmin(late_admin.public()), &owner)
+        .unwrap();
+    state_a
+        .apply_record_chain(std::slice::from_ref(&v68))
+        .unwrap();
+    state_a
+        .approve_member(newcomer.public(), 200, &late_admin)
+        .unwrap();
+
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner,
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a,
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let join_req = SignedAccessRequest::sign(network_id, 201, None, &newcomer).unwrap();
+    let mut cfg_b = NetConfig::new(
+        peer_b.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: newcomer,
+            pass: None,
+            pending_request: Some(join_req),
+            seeds: vec![addr_a.to_string()],
+            state: NetworkState::from_anchor(network_id, []),
+            fetch_full_state: false,
+        },
+    );
+    cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_b.seeds = vec![addr_a];
+    cfg_b.enable_igd = false;
+    let node_b = start_with_policy(cfg_b, policy).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = node_b.status();
+        if status.role == "member" && status.connected_peers == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "newcomer never finished multi-page join past v64: {status:?}"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        node_b.client().network_record().await.unwrap().version(),
+        68
+    );
+
+    let _ = node_b.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn join_check_without_signed_request_is_rejected_without_leaking_records() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let owner = MemberKey::generate().unwrap();
+    let peer_a = PeerKey::generate().unwrap();
+    let outsider = MemberKey::generate().unwrap();
+    let peer_outsider = PeerKey::generate().unwrap();
+
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("private-net"), &owner)
+            .unwrap();
+    let network_id = genesis.network_id();
+    let owner_approval = SignedMemberApproval::sign(network_id, owner.public(), 100, &owner);
+    let pass_a = PeerPass::sign(&owner_approval, peer_a.public(), &owner).unwrap();
+    let state_a = NetworkState::from_genesis(genesis, owner_approval).unwrap();
+
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner.clone(),
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a,
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg_outsider = NetConfig::new(
+        peer_outsider.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: outsider,
+            pass: None,
+            pending_request: None,
+            seeds: vec![addr_a.to_string()],
+            state: NetworkState::from_anchor(network_id, []),
+            fetch_full_state: false,
+        },
+    );
+    cfg_outsider.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_outsider.seeds = vec![addr_a];
+    cfg_outsider.enable_igd = false;
+    let node_outsider = start_with_policy(cfg_outsider, policy).await.unwrap();
+
+    sleep(Duration::from_millis(400)).await;
+    assert_eq!(node_outsider.status().connected_peers, 0);
+    assert!(node_outsider.client().network_record().await.is_err());
+
+    let _ = node_outsider.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_mutation_returns_error_when_disk_persist_fails() {
+    let blocked = std::env::temp_dir().join(format!(
+        "owc-net-persist-fail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&blocked, b"file").unwrap();
+
+    let owner = MemberKey::generate().unwrap();
+    let peer_a = PeerKey::generate().unwrap();
+    let candidate = MemberKey::generate().unwrap();
+    let genesis =
+        SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("disk-fail"), &owner)
+            .unwrap();
+    let network_id = genesis.network_id();
+    let owner_approval = SignedMemberApproval::sign(network_id, owner.public(), 100, &owner);
+    let pass_a = PeerPass::sign(&owner_approval, peer_a.public(), &owner).unwrap();
+    let state_a = NetworkState::from_genesis(genesis, owner_approval).unwrap();
+
+    let mut cfg = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: Some(blocked.clone()),
+            member_key: owner,
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a,
+            fetch_full_state: true,
+        },
+    );
+    cfg.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg.enable_igd = false;
+    let node = start_with_policy(cfg, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+
+    let err = node
+        .client()
+        .approve_member(candidate.public(), 200)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("saving membership state failed"),
+        "expected persistence failure, got: {err}"
+    );
+    assert!(
+        !node
+            .client()
+            .member_list()
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.member_id() == candidate.public())
+    );
+
+    let _ = node.shutdown().await;
+    let _ = std::fs::remove_file(&blocked);
 }

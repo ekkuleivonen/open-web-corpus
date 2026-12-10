@@ -39,17 +39,18 @@ class UpnpRouterOpensAndClosesPort(WorldTest):
 
     def test_peer_opens_port_verifies_open_accepts_inbound_and_unmaps_on_stop(self):
         world = self.world
+        network_id = world.create_network("open-1")
         world.start_peer("open-1", "--listen", "/ip4/0.0.0.0/udp/4001/quic-v1", "--no-port-map")
         seed = f"/ip4/{world.peer_address('open-1')}/udp/4001/quic-v1"
 
-        world.start_peer("laptop-1", "--seed", seed)
+        world.join_and_approve("open-1", "laptop-1", seed, network_id, "--seed", seed)
         status = wait_for_status_field(world, "laptop-1", "reach", "open", timeout=25.0)
         external = status["external"].split(", ")[0]
         self.assertTrue(external.startswith(f"/ip4/{world.router_outside}/udp/"), status)
         self.assertTrue(status.get("mapped", "").startswith("port "), status)
         self.assertTrue(world.router_mappings())
 
-        world.start_peer("open-2", "--seed", external, "--no-port-map")
+        world.join_and_approve("open-1", "open-2", external, network_id, "--seed", external, "--no-port-map")
         wait_for_status_field(world, "open-2", "peers", "1", timeout=15.0)
         wait_for_status_field(world, "laptop-1", "peers", "2", timeout=15.0)
 
@@ -62,10 +63,11 @@ class CgnatRouterIsRejectedEarly(WorldTest):
 
     def test_peer_behind_cgnat_skips_upnp_mapping_and_reports_closed(self):
         world = self.world
+        network_id = world.create_network("open-1")
         world.start_peer("open-1", "--listen", "/ip4/0.0.0.0/udp/4001/quic-v1", "--no-port-map")
         seed = f"/ip4/{world.peer_address('open-1')}/udp/4001/quic-v1"
 
-        world.start_peer("laptop-1", "--seed", seed)
+        world.join_and_approve("open-1", "laptop-1", seed, network_id, "--seed", seed)
         status = wait_for_status_field(world, "laptop-1", "reach", "closed", timeout=25.0)
         self.assertNotIn("external", status)
         self.assertTrue(status.get("router", "").startswith("carrier NAT (100.64."), status)
@@ -79,10 +81,11 @@ class UpnpBlockedCatchesFalseOpen(WorldTest):
 
     def test_peer_with_working_upnp_behind_blocked_inbound_reports_closed_and_unmaps(self):
         world = self.world
+        network_id = world.create_network("open-1")
         world.start_peer("open-1", "--listen", "/ip4/0.0.0.0/udp/4001/quic-v1", "--no-port-map")
         seed = f"/ip4/{world.peer_address('open-1')}/udp/4001/quic-v1"
 
-        world.start_peer("laptop-1", "--seed", seed)
+        world.join_and_approve("open-1", "laptop-1", seed, network_id, "--seed", seed)
         self.assertTrue(wait_for_mappings(world, non_empty=True, timeout=15.0))
         status = wait_for_status_field(world, "laptop-1", "reach", "closed", timeout=25.0)
         self.assertNotIn("external", status)
@@ -111,6 +114,7 @@ class RefusesPrivateUdpSeeds(WorldTest):
         self.assertGreaterEqual(len(baseline["laptop-1"]), 1, baseline)
         self.assertGreaterEqual(len(baseline[ROUTER]), 1, baseline)
 
+        world.create_network("laptop-1")
         world.start_peer(
             "laptop-1",
             "--seed", f"/ip4/127.0.0.1/udp/{CANARY_PORT}/quic-v1",

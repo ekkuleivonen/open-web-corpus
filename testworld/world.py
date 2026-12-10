@@ -458,6 +458,39 @@ class World:
         output = run("docker", "exec", self.container(ROUTER), "nft", "list", "chain", "inet", "filter", "prerouting_miniupnpd")
         return [line.strip() for line in output.splitlines() if "dnat" in line]
 
+    def create_network(self, peer, network="owc-main"):
+        output = self.owc(peer, "network", "create", network, "--no-start")
+        for line in output.splitlines():
+            if line.startswith("network id "):
+                return line[len("network id "):].strip()
+        raise AssertionError(f"missing network id in output:\n{output}")
+
+    def join_network(self, peer, seed_addr, network_id, note=None, network="owc-main"):
+        args = ["-n", network, "peer", "join", "--address", seed_addr, "--network-id", network_id, "--no-start"]
+        if note is not None:
+            args.extend(["--note", note])
+        output = self.owc(peer, *args)
+        member_id = None
+        for line in output.splitlines():
+            if line.startswith("member "):
+                member_id = line[len("member "):].strip()
+        if not member_id:
+            raise AssertionError(f"missing member id in output:\n{output}")
+        return member_id
+
+    def join_and_approve(self, admin_peer, join_peer, seed_addr, network_id, *start_args, note=None, network="owc-main", timeout=20.0):
+        member_id = self.join_network(join_peer, seed_addr, network_id, note=note, network=network)
+        self.owc(admin_peer, "-n", network, "member", "approve", member_id)
+        self.start_peer(join_peer, *start_args)
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            last = self.owc(join_peer, "-n", network, "status")
+            if "role member" in last or "role admin" in last or "role owner" in last:
+                return member_id
+            time.sleep(0.2)
+        raise AssertionError(f"{join_peer} never became approved member; last status:\n{last}")
+
     def control_call(self, peer, *args):
         if peer not in self.peers:
             raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")

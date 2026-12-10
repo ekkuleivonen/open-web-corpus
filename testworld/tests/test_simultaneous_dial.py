@@ -11,8 +11,8 @@ class EasyPeersConnectDirectlyThroughOpenLine(WorldTest):
         world = self.world
         addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
 
-        world.start_peer("laptop-1", "--seed", addrs["open-1"], "--no-port-map")
-        world.start_peer("laptop-2", "--seed", addrs["open-1"], "--no-port-map")
+        world.join_and_approve("open-1", "laptop-1", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
+        world.join_and_approve("open-1", "laptop-2", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
 
         status1 = wait_for_status(
             world,
@@ -64,8 +64,8 @@ class HardRouterPunchReportsDirectFailed(WorldTest):
         world = self.world
         addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
 
-        world.start_peer("laptop-1", "--seed", addrs["open-1"], "--no-port-map")
-        world.start_peer("laptop-2", "--seed", addrs["open-1"], "--no-port-map")
+        world.join_and_approve("open-1", "laptop-1", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
+        world.join_and_approve("open-1", "laptop-2", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
 
         wait_for_status(
             world,

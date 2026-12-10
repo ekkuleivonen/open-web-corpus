@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -16,6 +16,16 @@ pub const COMMAND_CALLBACK: u32 = 7;
 pub const COMMAND_TAKE_MESSAGES: u32 = 8;
 pub const COMMAND_PUNCH: u32 = 9;
 pub const COMMAND_SQL: u32 = 10;
+pub const COMMAND_NETWORK_SHOW: u32 = 11;
+pub const COMMAND_NETWORK_EDIT: u32 = 12;
+pub const COMMAND_MEMBER_REQUESTS: u32 = 13;
+pub const COMMAND_MEMBER_APPROVE: u32 = 14;
+pub const COMMAND_MEMBER_REMOVE: u32 = 15;
+pub const COMMAND_MEMBER_MAKE_ADMIN: u32 = 16;
+pub const COMMAND_MEMBER_REMOVE_ADMIN: u32 = 17;
+pub const COMMAND_MEMBER_MAKE_OWNER: u32 = 18;
+pub const COMMAND_MEMBER_STEP_DOWN: u32 = 19;
+pub const COMMAND_SYNC_STATE: u32 = 20;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -27,6 +37,8 @@ pub const RESPONSE_LINES: u32 = 7;
 pub const RESPONSE_MESSAGES: u32 = 8;
 pub const RESPONSE_ANSWER: u32 = 9;
 pub const RESPONSE_ANSWER_DONE: u32 = 10;
+pub const RESPONSE_NETWORK_RECORD: u32 = 11;
+pub const RESPONSE_ACCESS_REQUESTS: u32 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -176,6 +188,16 @@ pub struct StatusInfo {
     pub open_lines: Option<Vec<String>>,
     #[n(11)]
     pub held_lines: Option<u32>,
+    #[n(12)]
+    pub member_id: Option<String>,
+    #[n(13)]
+    pub network_id: Option<String>,
+    #[n(14)]
+    pub role: Option<String>,
+    #[n(15)]
+    pub network_record_version: Option<u64>,
+    #[n(16)]
+    pub peer_members: Option<Vec<(String, String)>>,
 }
 
 impl StatusInfo {
@@ -318,6 +340,83 @@ pub struct QueryAnswer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
+pub struct NetworkRecordView {
+    #[n(0)]
+    pub network_id: String,
+    #[n(1)]
+    pub version: u64,
+    #[n(2)]
+    pub name: String,
+    #[n(3)]
+    pub rules: String,
+    #[n(4)]
+    pub honour_robots_txt: bool,
+    #[n(5)]
+    pub browser_rendering: bool,
+    #[n(6)]
+    pub per_peer_requests_per_sec: u32,
+    #[n(7)]
+    pub per_network_requests_per_sec: u32,
+    #[n(8)]
+    pub max_crawl_pages: u64,
+    #[n(9)]
+    pub max_document_bytes: u64,
+    #[n(10)]
+    pub max_parse_memory_bytes: u64,
+    #[n(11)]
+    pub max_parse_time_secs: u64,
+    #[n(12)]
+    pub copies: u32,
+    #[n(13)]
+    pub admins: Vec<String>,
+    #[n(14)]
+    pub former_admins: Vec<String>,
+    #[n(15)]
+    pub owners: Vec<String>,
+    #[n(16)]
+    pub signed_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct NetworkSettingsInput {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub rules: String,
+    #[n(2)]
+    pub honour_robots_txt: bool,
+    #[n(3)]
+    pub browser_rendering: bool,
+    #[n(4)]
+    pub per_peer_requests_per_sec: u32,
+    #[n(5)]
+    pub per_network_requests_per_sec: u32,
+    #[n(6)]
+    pub max_crawl_pages: u64,
+    #[n(7)]
+    pub max_document_bytes: u64,
+    #[n(8)]
+    pub max_parse_memory_bytes: u64,
+    #[n(9)]
+    pub max_parse_time_secs: u64,
+    #[n(10)]
+    pub copies: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct AccessRequestInfo {
+    #[n(0)]
+    pub member_id: String,
+    #[n(1)]
+    pub requested_at: i64,
+    #[n(2)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 pub struct Request {
     #[n(0)]
     pub version: u32,
@@ -331,117 +430,130 @@ pub struct Request {
     pub message: Option<SendMessageArgs>,
     #[n(5)]
     pub sql: Option<String>,
+    #[n(6)]
+    pub member: Option<String>,
+    #[n(7)]
+    pub settings: Option<NetworkSettingsInput>,
 }
 
 impl Request {
-    pub fn status() -> Request {
+    fn base(command: u32) -> Request {
         Request {
             version: PROTOCOL_VERSION,
-            command: COMMAND_STATUS,
+            command,
             crawl: None,
             line_query: None,
             message: None,
             sql: None,
+            member: None,
+            settings: None,
         }
+    }
+
+    pub fn status() -> Request {
+        Request::base(COMMAND_STATUS)
     }
 
     pub fn crawl(args: CrawlArgs) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_CRAWL,
-            crawl: Some(args),
-            line_query: None,
-            message: None,
-            sql: None,
-        }
+        let mut req = Request::base(COMMAND_CRAWL);
+        req.crawl = Some(args);
+        req
     }
 
     pub fn stop() -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_STOP,
-            crawl: None,
-            line_query: None,
-            message: None,
-            sql: None,
-        }
+        Request::base(COMMAND_STOP)
     }
 
     pub fn find_lines(args: LineQueryArgs) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_FIND_LINES,
-            crawl: None,
-            line_query: Some(args),
-            message: None,
-            sql: None,
-        }
+        let mut req = Request::base(COMMAND_FIND_LINES);
+        req.line_query = Some(args);
+        req
     }
 
     pub fn send_message(args: SendMessageArgs) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_SEND_MESSAGE,
-            crawl: None,
-            line_query: None,
-            message: Some(args),
-            sql: None,
-        }
+        let mut req = Request::base(COMMAND_SEND_MESSAGE);
+        req.message = Some(args);
+        req
     }
 
     pub fn send_direct(args: SendMessageArgs) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_SEND_DIRECT,
-            crawl: None,
-            line_query: None,
-            message: Some(args),
-            sql: None,
-        }
+        let mut req = Request::base(COMMAND_SEND_DIRECT);
+        req.message = Some(args);
+        req
     }
 
     pub fn callback(args: LineQueryArgs) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_CALLBACK,
-            crawl: None,
-            line_query: Some(args),
-            message: None,
-            sql: None,
-        }
+        let mut req = Request::base(COMMAND_CALLBACK);
+        req.line_query = Some(args);
+        req
     }
 
     pub fn sql(sql: String) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_SQL,
-            crawl: None,
-            line_query: None,
-            message: None,
-            sql: Some(sql),
-        }
+        let mut req = Request::base(COMMAND_SQL);
+        req.sql = Some(sql);
+        req
     }
 
     pub fn punch(args: LineQueryArgs) -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_PUNCH,
-            crawl: None,
-            line_query: Some(args),
-            message: None,
-            sql: None,
-        }
+        let mut req = Request::base(COMMAND_PUNCH);
+        req.line_query = Some(args);
+        req
     }
 
     pub fn take_messages() -> Request {
-        Request {
-            version: PROTOCOL_VERSION,
-            command: COMMAND_TAKE_MESSAGES,
-            crawl: None,
-            line_query: None,
-            message: None,
-            sql: None,
-        }
+        Request::base(COMMAND_TAKE_MESSAGES)
+    }
+
+    pub fn network_show() -> Request {
+        Request::base(COMMAND_NETWORK_SHOW)
+    }
+
+    pub fn network_edit(settings: NetworkSettingsInput) -> Request {
+        let mut req = Request::base(COMMAND_NETWORK_EDIT);
+        req.settings = Some(settings);
+        req
+    }
+
+    pub fn member_requests() -> Request {
+        Request::base(COMMAND_MEMBER_REQUESTS)
+    }
+
+    pub fn member_approve(member: String) -> Request {
+        let mut req = Request::base(COMMAND_MEMBER_APPROVE);
+        req.member = Some(member);
+        req
+    }
+
+    pub fn member_remove(member: String) -> Request {
+        let mut req = Request::base(COMMAND_MEMBER_REMOVE);
+        req.member = Some(member);
+        req
+    }
+
+    pub fn member_make_admin(member: String) -> Request {
+        let mut req = Request::base(COMMAND_MEMBER_MAKE_ADMIN);
+        req.member = Some(member);
+        req
+    }
+
+    pub fn member_remove_admin(member: String) -> Request {
+        let mut req = Request::base(COMMAND_MEMBER_REMOVE_ADMIN);
+        req.member = Some(member);
+        req
+    }
+
+    pub fn member_make_owner(member: String) -> Request {
+        let mut req = Request::base(COMMAND_MEMBER_MAKE_OWNER);
+        req.member = Some(member);
+        req
+    }
+
+    pub fn member_step_down() -> Request {
+        Request::base(COMMAND_MEMBER_STEP_DOWN)
+    }
+
+    pub fn sync_state() -> Request {
+        Request::base(COMMAND_SYNC_STATE)
     }
 }
 
@@ -468,14 +580,18 @@ pub struct Response {
     pub reach: Option<String>,
     #[n(9)]
     pub answer: Option<QueryAnswer>,
+    #[n(10)]
+    pub network_record: Option<NetworkRecordView>,
+    #[n(11)]
+    pub access_requests: Option<Vec<AccessRequestInfo>>,
 }
 
 impl Response {
-    pub fn status(info: StatusInfo) -> Response {
+    fn base(kind: u32) -> Response {
         Response {
             version: PROTOCOL_VERSION,
-            kind: RESPONSE_STATUS,
-            status: Some(info),
+            kind,
+            status: None,
             capture: None,
             crawl_done: None,
             error: None,
@@ -483,142 +599,76 @@ impl Response {
             messages: None,
             reach: None,
             answer: None,
+            network_record: None,
+            access_requests: None,
         }
+    }
+
+    pub fn status(info: StatusInfo) -> Response {
+        let mut resp = Response::base(RESPONSE_STATUS);
+        resp.status = Some(info);
+        resp
     }
 
     pub fn capture(event: CaptureEvent) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_CAPTURE,
-            status: None,
-            capture: Some(event),
-            crawl_done: None,
-            error: None,
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        let mut resp = Response::base(RESPONSE_CAPTURE);
+        resp.capture = Some(event);
+        resp
     }
 
     pub fn crawl_done(report: CrawlReport) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_CRAWL_DONE,
-            status: None,
-            capture: None,
-            crawl_done: Some(report),
-            error: None,
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        let mut resp = Response::base(RESPONSE_CRAWL_DONE);
+        resp.crawl_done = Some(report);
+        resp
     }
 
     pub fn stopped() -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_STOPPED,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: None,
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        Response::base(RESPONSE_STOPPED)
     }
 
     pub fn ok() -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_OK,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: None,
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        Response::base(RESPONSE_OK)
     }
 
     pub fn lines(reach: String, holders: Vec<LineHolderInfo>) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_LINES,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: None,
-            lines: Some(holders),
-            messages: None,
-            reach: Some(reach),
-            answer: None,
-        }
+        let mut resp = Response::base(RESPONSE_LINES);
+        resp.lines = Some(holders);
+        resp.reach = Some(reach);
+        resp
     }
 
     pub fn messages(items: Vec<InboxMessage>) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_MESSAGES,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: None,
-            lines: None,
-            messages: Some(items),
-            reach: None,
-            answer: None,
-        }
+        let mut resp = Response::base(RESPONSE_MESSAGES);
+        resp.messages = Some(items);
+        resp
     }
 
     pub fn answer(answer: QueryAnswer) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_ANSWER,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: None,
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: Some(answer),
-        }
+        let mut resp = Response::base(RESPONSE_ANSWER);
+        resp.answer = Some(answer);
+        resp
     }
 
     pub fn answer_done() -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_ANSWER_DONE,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: None,
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        Response::base(RESPONSE_ANSWER_DONE)
+    }
+
+    pub fn network_record(record: NetworkRecordView) -> Response {
+        let mut resp = Response::base(RESPONSE_NETWORK_RECORD);
+        resp.network_record = Some(record);
+        resp
+    }
+
+    pub fn access_requests(requests: Vec<AccessRequestInfo>) -> Response {
+        let mut resp = Response::base(RESPONSE_ACCESS_REQUESTS);
+        resp.access_requests = Some(requests);
+        resp
     }
 
     pub fn error(code: ErrorCode, message: impl Into<String>) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_ERROR,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: Some(ControlError::new(code, message)),
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        let mut resp = Response::base(RESPONSE_ERROR);
+        resp.error = Some(ControlError::new(code, message));
+        resp
     }
 
     pub fn error_with_kind(
@@ -626,17 +676,8 @@ impl Response {
         kind: impl Into<String>,
         message: impl Into<String>,
     ) -> Response {
-        Response {
-            version: PROTOCOL_VERSION,
-            kind: RESPONSE_ERROR,
-            status: None,
-            capture: None,
-            crawl_done: None,
-            error: Some(ControlError::with_kind(code, kind, message)),
-            lines: None,
-            messages: None,
-            reach: None,
-            answer: None,
-        }
+        let mut resp = Response::base(RESPONSE_ERROR);
+        resp.error = Some(ControlError::with_kind(code, kind, message));
+        resp
     }
 }

@@ -1,5 +1,4 @@
 mod disk;
-pub mod key;
 mod open;
 pub mod part;
 pub mod record;

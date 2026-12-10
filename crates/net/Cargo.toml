@@ -16,5 +16,6 @@ igd-next = { version = "0.18.0", default-features = false, features = ["aio_toki
 libp2p = { version = "0.57.1", features = ["ed25519", "identify", "macros", "ping", "quic", "request-response", "tokio"] }
 minicbor = { version = "2", features = ["alloc", "derive"] }
 owc-address = { version = "0.1.0", path = "../address" }
+owc-membership = { version = "0.1.0", path = "../membership" }
 rand = "0.10"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }

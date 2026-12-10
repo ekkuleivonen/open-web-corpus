@@ -148,6 +148,13 @@ How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. 
 - **It is not** the media type. The two are recorded side by side, and differ when a server declares the wrong one.
 - **Use instead of:** detected type, sniffed type, actual type.
 
+## Former admin
+
+A member id that used to be on a network's admin list. Former admins stay in the network record so membership passes they signed while they were admins remain valid.
+
+- **It is not** a current admin: a former admin's peer cannot remove members, remove content, make new admins, or see access requests unless made an admin again, though passes signed with their key stay valid.
+- **Use instead of:** ex-admin, retired admin, past admin.
+
 ## Frontier
 
 For one site and one crawl, the pages found and not yet fetched: the bookkeepers' to-do list.
@@ -211,6 +218,13 @@ The secret a member keeps for one network. Each network a person joins gets its 
 - **It is not** shown to anyone. Others see only the member id. It cannot be replaced either: whoever holds it is that member, so keeping their machines safe is the member's own responsibility.
 - **Use instead of:** member secret, seed, recovery phrase, master key, password.
 
+## Member list
+
+The set of signed member approvals for a network: every member id an admin has approved, held in shared state and fetched when needed.
+
+- **It is not** the list of reliable peers or the removed list.
+- **Use instead of:** directory, roster, membership table.
+
 ## Membership pass
 
 What shows that an id belongs to a network. A member's is an admin's signature on their member id. A peer's is a signature on its peer id made with its member's key, together with that admin's signature on the member id. Anyone can check either knowing only the admins' ids.
@@ -231,6 +245,13 @@ The peers that share one corpus and all the work of keeping it, under the config
 
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.
+
+## Network id
+
+The fingerprint of version 1 of a network's signed network record. Every later version of the network record, every membership pass, every access request and every entry on the removed list names it, so nothing signed for one network can be replayed on another and any peer can verify a fetched record chain back to version 1.
+
+- **It is not** the network's name, which owners can edit, or the local folder name under `<data>/networks/`.
+- **Use instead of:** genesis hash, chain id, cluster id.
 
 ## Network record
 

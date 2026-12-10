@@ -10,7 +10,7 @@ A network is the peers that share one corpus. Whoever starts it is its first **o
 
 ## The network record
 
-A network has a signed, numbered **network record**. It holds the network's configuration. Its owners choose every setting in it, within the technical limits the program enforces, and the right values are found by running a network.
+A network has a signed, numbered **network record**. It holds the network's configuration. Its owners choose every setting in it, within the technical limits the program enforces, and the right values are found by running a network. The fingerprint of version 1 of the signed network record is the network's **network id**; every later version, membership pass, access request and entry on the removed list names it.
 
 - its name, and its **rules** in plain words, which the program does not read
 - its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser
@@ -30,12 +30,12 @@ What admins do. *(Decided: see decisions 17, 37 and 52.)*
 - **Approve.** A person joins by sending an access request from their first peer. It carries their member id and an optional short note, up to 280 characters, that only admins see: who they are, or why they want to join. Nothing else is in it: what their peers offer is whatever those peers announce once they are in. *(Decided: see [decision 55](../decisions/055-an-access-request-carries-a-note.md).)* Before it is sent, setup states the risks of fetching from this connection (decision 40). An admin approves it by signing the member id, and that signature puts the member on the member list. The newcomer learns of it from `owc status`. There is no email.
 - **An admin approves a person, once.** Every member is approved by an admin. No rule admits people in an admin's place. The request shows a member id beside a network address. How an admin knows whose member id it is happens outside the program.
 - **Passes.** The admin's signature on a member id is the member's **membership pass**. A peer's pass is a signature on its peer id made with its member's key, together with the admin's signature on that member id. A peer shows its pass when it connects to another peer, and anyone can check it knowing only the admins' ids. The ids of former admins stay in the network record, so the passes they signed stay valid after they leave.
-- **Remove a member.** An admin signs the removal of a member id, which goes on a short removed list that every peer holds. The member's crawl requests and queries stop, and all their peers are refused. What they asked for stays in the corpus, and the copies their peers held are made again from the other holders. An admin cannot remove a member who is an admin or an owner.
+- **Remove a member.** An admin signs the removal of a member id, naming the network record version it was made under, which goes on a short removed list that every peer holds. Because it names that version, it stays valid even if the admin who signed it later loses the admin role. The member's crawl requests and queries stop, and all their peers are refused. What they asked for stays in the corpus, and the copies their peers held are made again from the other holders. An admin cannot remove a member who is an admin or an owner.
 - **Clear out members who are gone.** Nothing removes a member whose peers have not been seen for a long time. An admin finds them with a query on `peers` and removes them by hand.
 - **Remove content.** Only admins can (see [removal](removal.md)).
 - **Make other members admins.** What a member has done is public under their member id: their crawl requests, what their peers offer and have done, and how long they have been a member. An admin reads that and decides. An admin signs with their member key, and is known by their member id.
 - Admins do all of this with the `owc member` and `owc remove` commands.
-- Each change to the network record is a new version of it, signed by whoever may make that change: an owner for the settings, and for the lists of admins and owners whoever the table below allows. Approving and removing members do not change it. A change names the version it builds on. If two changes are published to the same version, the one whose signer's member id sorts first stands, and the other is redone on top of it. *(Proposed)*
+- Each change to the network record is a new version of it, making one kind of change at a time and signed by whoever may make that change: an owner for the settings, and for the lists of admins and owners whoever the table below allows. Approving and removing members do not change it. A change names the version and fingerprint it builds on. If two valid chains diverge, compare at the first version where they differ: an owner at the parent version beats a non-owner admin, then the signer whose member id sorts first stands, breaking equal-signer ties by the smaller record fingerprint, and the other branch is redone on top of it. *(Proposed)*
 
 ## Owners
 
@@ -52,7 +52,7 @@ An owner is an admin who can do three things more. *(Decided: see decision 17.)*
 | Make an admin an owner | | | yes |
 
 - The lists of admins and owners are in the network record. Peers accept a change to either list only when it is signed by someone the table allows.
-- **Nobody can remove an owner. An owner can only step down.** So a network can have many owners, and can outlive its first, who makes others owners and steps down.
+- **Nobody can remove an owner. An owner can only step down, and at least one owner must remain.** The last owner cannot step down until they make another admin an owner. So a network can have many owners, can never lock itself with zero owners, and can outlive its first, who makes others owners and steps down.
 - An owner who steps down is still an admin. *(Proposed)*
 
 ## Weaknesses accepted on purpose
