@@ -19,7 +19,7 @@ pub use protocol::{
     CaptureEvent, ControlError, CrawlArgs, CrawlReport, ErrorCode, InboxMessage, LineHolderInfo,
     LineQueryArgs, PROTOCOL_VERSION, PeerReach, QueryAnswer, RESPONSE_ANSWER, RESPONSE_CAPTURE,
     RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_LINES, RESPONSE_MESSAGES, RESPONSE_OK,
-    RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, SendMessageArgs, StatusInfo,
+    RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, SendMessageArgs, StatusInfo, Value,
 };
 
 #[cfg(unix)]

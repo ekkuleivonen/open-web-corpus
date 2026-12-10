@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use owc_query::{Answer, run};
+use owc_query::{Answer, Value, run};
 use owc_store::{CaptureRecord, Part, Store};
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
@@ -13,6 +13,7 @@ const QUESTIONS: &[&str] = &[
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
     "SELECT NULL AS nothing, '' AS empty",
     "SELECT * FROM pages ORDER BY url",
+    "SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures",
 ];
 
 struct Fetch {
@@ -231,9 +232,15 @@ fn store_with_one_open_capture(dir: &Path) {
 fn rendered(question: &str, answer: &Answer) -> String {
     let mut text = format!("> {question}\n{}\n", answer.columns.join(" | "));
     for row in &answer.rows {
-        let cells: Vec<&str> = row
+        let cells: Vec<String> = row
             .iter()
-            .map(|cell| cell.as_deref().unwrap_or("NULL"))
+            .map(|cell| match cell {
+                Value::Null => "NULL".to_owned(),
+                Value::Integer(number) => number.to_string(),
+                Value::Float(number) => format!("{number:?}"),
+                Value::Boolean(truth) => truth.to_string(),
+                Value::Text(text) => format!("{text:?}"),
+            })
             .collect();
         text.push_str(&cells.join(" | "));
         text.push('\n');
