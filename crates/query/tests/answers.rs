@@ -12,6 +12,7 @@ const QUESTIONS: &[&str] = &[
     "SELECT site, host, count(*) AS captures, sum(byte_length) AS bytes FROM captures GROUP BY site, host ORDER BY host",
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
     "SELECT NULL AS nothing, '' AS empty",
+    "SELECT * FROM pages ORDER BY url",
 ];
 
 struct Fetch {
@@ -71,6 +72,46 @@ const FETCHES: &[Fetch] = &[
         error: None,
         redirect: None,
         document: Some("{\"a\":1}"),
+    },
+    Fetch {
+        requested: None,
+        url: "https://example.com/moved",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<p>here for now</p>"),
+    },
+    Fetch {
+        requested: None,
+        url: "https://example.com/back",
+        status: Some(301),
+        error: None,
+        redirect: Some("https://example.com/"),
+        document: None,
+    },
+    Fetch {
+        requested: None,
+        url: "https://example.com/",
+        status: Some(500),
+        error: Some("http_error"),
+        redirect: None,
+        document: None,
+    },
+    Fetch {
+        requested: None,
+        url: "https://example.com/moved",
+        status: Some(301),
+        error: None,
+        redirect: Some("https://example.com/"),
+        document: None,
+    },
+    Fetch {
+        requested: None,
+        url: "https://example.com/back",
+        status: Some(200),
+        error: None,
+        redirect: None,
+        document: Some("<p>back again</p>"),
     },
 ];
 

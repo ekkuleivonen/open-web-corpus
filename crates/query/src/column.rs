@@ -22,15 +22,6 @@ impl<Row> Column<Row> {
         }
     }
 
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            Column::Text(..) => "text",
-            Column::Integer(..) => "integer",
-            Column::Boolean(..) => "boolean",
-            Column::Timestamp(..) => "timestamp",
-        }
-    }
-
     pub fn field(&self) -> Field {
         let data_type = match self {
             Column::Text(..) => DataType::Utf8,
