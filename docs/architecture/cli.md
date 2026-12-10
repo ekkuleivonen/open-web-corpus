@@ -21,7 +21,7 @@ The [mock session](../mock-session.md) shows each command in use. In short: inst
 |---|---|
 | `owc status` | Shows the network, whether the member was approved, the member's peers, whether this peer is open, what it offers and is doing, and the member's own crawl requests with how many copies their sites have. It is also where the network says what it is short of. Before networking is built, it shows the network, this peer's id and how many crawls are running. |
 | `owc sql "…"` | Runs a read-only query (or `--file <path>`) and prints the rows, followed by a line with the row count and the time taken. |
-| `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of patterns. Before networking is built, it asks the running peer over its control socket to crawl the pattern locally and streams every HTTP request (decisions 36 and 51). |
+| `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of up to 10,000 patterns, one per line, each with its own `--limit` or `--from` if wanted. A file with a line it cannot read is refused whole, naming the line. Before networking is built, it asks the running peer over its control socket to crawl every pattern locally at once, streams every HTTP request, and prints a line for each pattern when its crawl ends (decisions 36 and 51). |
 | `owc stats` | Shows the numbers a network watches about its connections, such as `owc stats --24h` for the last day, and where the line for reliable peers falls. |
 
 ## Peers (`owc peer`)
@@ -36,7 +36,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 | `owc peer start` | Starts this machine's peer for the selected network in the background and waits until its control socket is ready. |
 | `owc peer run` | Runs this machine's peer for the selected network in the foreground, for service managers, containers and debugging, holding its store lock and listening on its control socket. |
 | `owc peer stop` | Stops a running peer cleanly: cancels active crawls so they can carry on later, removes the control socket, and releases the store lock. Keeps membership and data intact. |
-| `owc peer offer` | Changes what a peer offers, such as `--storage 500GB`, and its site minimums, with `--linking-sites <number>` and `--asking-members <number>`. |
+| `owc peer offer` | Changes what a peer offers, such as `--storage 500GB`, `--bandwidth 50GB/day`, `--cores 4` or `--memory 8GB`, and its site minimums, with `--linking-sites <number>` and `--asking-members <number>`. Sizes are in B, KB, MB, GB or TB, each a thousand of the one before. What is not given stays as it was, and with nothing given it shows the whole offer. Before networking is built, the offer is kept in the peer's folder and `owc status` shows it, and a query may use half of the memory offered (decision 58). |
 | `owc peer leave` | Leaves the network gracefully: tells the network, makes sure each part it holds has a copy on another willing peer, closes the router port if the program opened it, and stops. Where no other peer is willing to hold a part, it says so first, and that part leaves the network with the peer. The network's data stays behind in its own folder. |
 
 ## Networks (`owc network`)

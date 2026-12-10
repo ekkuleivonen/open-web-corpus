@@ -299,7 +299,16 @@ async fn stubbed_commands_parse_and_conflicting_flags_fail_in_clap() {
         vec!["--data", data_arg, "peer", "join", "--code", "1234"],
         vec!["--data", data_arg, "peer", "add"],
         vec!["--data", data_arg, "peer", "list"],
-        vec!["--data", data_arg, "peer", "offer", "--storage", "500GB"],
+        vec![
+            "--data",
+            data_arg,
+            "peer",
+            "offer",
+            "--peer",
+            "abcd",
+            "--storage",
+            "500GB",
+        ],
         vec!["--data", data_arg, "peer", "leave"],
         vec!["--data", data_arg, "peer", "stop", "--peer", "abcd"],
     ] {
@@ -324,6 +333,9 @@ async fn stubbed_commands_parse_and_conflicting_flags_fail_in_clap() {
             "--file",
             "p.txt",
         ],
+        vec![
+            "--data", data_arg, "crawl", "--file", "p.txt", "--limit", "5",
+        ],
         vec!["--data", data_arg, "remove"],
         vec!["--data", data_arg, "remove", "--page", "a", "--host", "b"],
         vec![
@@ -344,6 +356,38 @@ async fn stubbed_commands_parse_and_conflicting_flags_fail_in_clap() {
             "{invalid:?} should fail parsing"
         );
     }
+}
+
+async fn offer(data: &str, extra: &[&str]) -> std::process::Output {
+    let mut args = vec!["--data", data, "peer", "offer"];
+    args.extend_from_slice(extra);
+    run_cli(&args).await
+}
+
+#[tokio::test]
+async fn an_offer_keeps_what_was_stated_before_and_refuses_what_is_not_a_size() {
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    std::fs::create_dir_all(network_dir(dir.path(), MAIN_NETWORK)).unwrap();
+
+    assert!(offer(data_arg, &["--memory", "8GB"]).await.status.success());
+    assert!(
+        offer(
+            data_arg,
+            &["--bandwidth", "50GB/day", "--asking-members", "3"]
+        )
+        .await
+        .status
+        .success()
+    );
+    let refused = offer(data_arg, &["--storage", "500GiB"]).await;
+    assert!(!refused.status.success());
+
+    let shown = String::from_utf8(offer(data_arg, &[]).await.stdout).unwrap();
+    assert_eq!(
+        shown,
+        "storage: not stated\nbandwidth: 50 GB per day\ncores: not stated\nmemory: 8 GB\nlinking sites: 0\nasking members: 3\n"
+    );
 }
 
 #[tokio::test]
