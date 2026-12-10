@@ -253,9 +253,9 @@ where
         eprintln!("owc: {error}");
     }
 
-    drop(crawl_store);
     let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
+    drop(crawl_store);
 
     while let Ok(stream) = stop_rx.try_recv() {
         stop_waiters.push(stream);

@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
-    CaptureRecord, Part, RowsBuilder, Store, build_missing_rows, rows_folder, sealed_links,
+    CaptureRecord, Part, RowsBuilder, Store, build_missing_rows, build_rows_folder, rows_folder,
+    sealed_links,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -248,4 +249,31 @@ fn incomplete_and_half_built_folders_are_built_again_and_other_versions_removed(
         .collect();
     wanted.sort();
     assert_eq!(left, wanted);
+}
+
+#[test]
+fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
+    let damaged = seal(dir.path(), &mut store);
+    keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
+    let healthy = seal(dir.path(), &mut store);
+    fs::write(&damaged, b"not a segment").unwrap();
+    assert!(build(dir.path(), &program()).is_err());
+    assert_eq!(rows_folder(&damaged), None);
+    assert_eq!(
+        sealed_links(&rows_folder(&healthy).unwrap()).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_stop_is_heard_between_captures_that_need_no_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    keep(&mut store, "/plain", "unparsed", Some("plain"));
+    let segment = seal(dir.path(), &mut store);
+    assert!(build_rows_folder(&part(), &segment, &program(), &AtomicBool::new(true)).is_err());
+    assert_eq!(rows_folder(&segment), None);
 }

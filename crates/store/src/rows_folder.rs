@@ -445,6 +445,9 @@ pub fn build_rows_folder(
     fs::create_dir(&unfinished)?;
     let mut tables = Tables::start(&unfinished)?;
     for (row, sequence) in rows.into_iter().zip(name.first..) {
+        if stop.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
         let record = check_row(&row, part, sequence, true).map_err(damage)?;
         let Some(document) = row.document else {
             continue;
@@ -492,14 +495,24 @@ pub fn build_missing_rows(
     stop: &AtomicBool,
 ) -> io::Result<u64> {
     let mut built = 0;
+    let mut failed = None;
     for (part, segment) in sealed_segments(dir)? {
-        if rows_folder(&segment).is_none() {
-            build_rows_folder(&part, &segment, program, stop)?;
-            built += 1;
+        if stop.load(Ordering::Relaxed) {
+            return Err(stopped());
         }
-        remove_other_versions(&segment)?;
+        let done = if rows_folder(&segment).is_none() {
+            build_rows_folder(&part, &segment, program, stop).map(|()| built += 1)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = done.and_then(|()| remove_other_versions(&segment)) {
+            if stop.load(Ordering::Relaxed) {
+                return Err(error);
+            }
+            failed.get_or_insert(error);
+        }
     }
-    Ok(built)
+    failed.map_or(Ok(built), Err)
 }
 
 pub struct RowsBuilder {
