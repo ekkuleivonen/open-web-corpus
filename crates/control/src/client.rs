@@ -7,8 +7,8 @@ use tokio::net::UnixStream;
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
     CaptureEvent, ControlError, CrawlArgs, CrawlReport, PROTOCOL_VERSION, QueryAnswer,
-    RESPONSE_ANSWER, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS,
-    RESPONSE_STOPPED, Request, Response, StatusInfo,
+    RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR,
+    RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, StatusInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -110,17 +110,29 @@ impl Client {
         }
     }
 
-    pub async fn sql(mut self, sql: String) -> Result<QueryAnswer, ClientError> {
+    pub async fn sql(
+        mut self,
+        sql: String,
+        mut on_rows: impl FnMut(QueryAnswer),
+    ) -> Result<(), ClientError> {
         write_frame(&mut self.stream, &Request::sql(sql)).await?;
-        let response = self.read_response().await?;
-        match response.kind {
-            RESPONSE_ANSWER => response
-                .answer
-                .ok_or_else(|| ClientError::Protocol("missing answer payload".to_owned())),
-            RESPONSE_ERROR => Err(remote_error(response)),
-            other => Err(ClientError::Protocol(format!(
-                "unexpected response kind {other} for sql"
-            ))),
+        loop {
+            let response = self.read_response().await?;
+            match response.kind {
+                RESPONSE_ANSWER => {
+                    let answer = response.answer.ok_or_else(|| {
+                        ClientError::Protocol("missing answer payload".to_owned())
+                    })?;
+                    on_rows(answer);
+                }
+                RESPONSE_ANSWER_DONE => return Ok(()),
+                RESPONSE_ERROR => return Err(remote_error(response)),
+                other => {
+                    return Err(ClientError::Protocol(format!(
+                        "unexpected response kind {other} for sql"
+                    )));
+                }
+            }
         }
     }
 

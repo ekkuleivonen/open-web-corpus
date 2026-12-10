@@ -140,6 +140,20 @@ async fn cli_sql_answers_from_the_running_peers_store() {
     );
     assert!(lines[3].starts_with("(2 rows, "), "{table}");
 
+    let big = run_cli(&[
+        "--data",
+        data_arg,
+        "sql",
+        "WITH t(n) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)) SELECT repeat('x', 2000) AS x FROM t a, t b, t c",
+    ])
+    .await;
+    assert!(big.status.success(), "{:?}", big.stderr);
+    let table = String::from_utf8(big.stdout).unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 1002);
+    assert!(lines[1..1001].iter().all(|line| *line == "x".repeat(2000)));
+    assert!(lines[1001].starts_with("(1000 rows, "), "{}", lines[1001]);
+
     let too_big = run_cli(&["--data", data_arg, "sql", "SELECT repeat('x', 2000000)"]).await;
     assert!(!too_big.status.success());
     assert!(

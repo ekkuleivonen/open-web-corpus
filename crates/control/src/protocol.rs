@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -26,6 +26,7 @@ pub const RESPONSE_OK: u32 = 6;
 pub const RESPONSE_LINES: u32 = 7;
 pub const RESPONSE_MESSAGES: u32 = 8;
 pub const RESPONSE_ANSWER: u32 = 9;
+pub const RESPONSE_ANSWER_DONE: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -587,6 +588,21 @@ impl Response {
             messages: None,
             reach: None,
             answer: Some(answer),
+        }
+    }
+
+    pub fn answer_done() -> Response {
+        Response {
+            version: PROTOCOL_VERSION,
+            kind: RESPONSE_ANSWER_DONE,
+            status: None,
+            capture: None,
+            crawl_done: None,
+            error: None,
+            lines: None,
+            messages: None,
+            reach: None,
+            answer: None,
         }
     }
 

@@ -16,7 +16,7 @@ use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_net::{ConnectError, Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
 use owc_parse::ParseProgram;
 use owc_store::Store;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -344,9 +344,13 @@ async fn run_crawl_worker<L, C>(
     }
 }
 
-async fn write_bounded(stream: &mut UnixStream, response: &Response, limit: Duration) -> bool {
+async fn write_bounded(
+    writer: &mut (impl AsyncWrite + Unpin),
+    response: &Response,
+    limit: Duration,
+) -> bool {
     matches!(
-        timeout(limit, write_frame(stream, response)).await,
+        timeout(limit, write_frame(writer, response)).await,
         Ok(Ok(()))
     )
 }
@@ -440,11 +444,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_SQL => {
-            if let Some(response) =
-                unless_hung_up(&mut stream, handle_sql(&data, request.sql)).await
-            {
-                let _ = write_bounded(&mut stream, &response, write_timeout).await;
-            }
+            let (mut reader, mut writer) = stream.split();
+            let answering = send_answer(&mut writer, &data, request.sql);
+            let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_PUNCH => {
             let response = handle_punch(net.as_ref(), request.line_query).await;
@@ -558,7 +560,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
     }
 }
 
-async fn unless_hung_up<T>(stream: &mut UnixStream, work: impl Future<Output = T>) -> Option<T> {
+async fn unless_hung_up<T>(
+    stream: &mut (impl AsyncRead + Unpin),
+    work: impl Future<Output = T>,
+) -> Option<T> {
     let mut byte = [0u8; 1];
     tokio::select! {
         done = work => Some(done),
@@ -576,33 +581,114 @@ fn value_of(value: owc_query::Value) -> Value {
     }
 }
 
-async fn handle_sql(data: &std::path::Path, sql: Option<String>) -> Response {
-    let Some(sql) = sql else {
-        return Response::error(ErrorCode::InvalidRequest, "missing sql");
+async fn send_answer(
+    writer: &mut (impl AsyncWrite + Unpin),
+    data: &std::path::Path,
+    sql: Option<String>,
+) {
+    let last = match send_rows(writer, data, sql).await {
+        Ok(()) => Response::answer_done(),
+        Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
+        Err(None) => return,
     };
-    let answer = match owc_query::run(data, &sql).await {
-        Ok(answer) => answer,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error),
-    };
-    let rows = answer.rows.len();
-    let response = Response::answer(QueryAnswer {
-        columns: answer.columns,
-        rows: answer
-            .rows
-            .into_iter()
-            .map(|row| row.into_iter().map(value_of).collect())
-            .collect(),
-    });
-    let size = minicbor::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
-    if size > MAX_FRAME_BYTES {
-        return Response::error(
-            ErrorCode::InvalidRequest,
-            format!(
-                "the answer has {rows} rows and needs {size} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
-            ),
-        );
+    let _ = write_frame(writer, &last).await;
+}
+
+async fn send_rows(
+    writer: &mut (impl AsyncWrite + Unpin),
+    data: &std::path::Path,
+    sql: Option<String>,
+) -> Result<(), Option<String>> {
+    let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
+    let mut answer = owc_query::ask(data, &sql).await?;
+    let mut framer = Framer::new(answer.columns.clone())?;
+    while let Some(rows) = answer.next_rows().await {
+        for row in rows? {
+            if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
+                write_frame(writer, &frame).await.map_err(|_| None)?;
+            }
+        }
     }
-    response
+    if let Some(frame) = framer.finish() {
+        write_frame(writer, &frame).await.map_err(|_| None)?;
+    }
+    Ok(())
+}
+
+fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {
+    Response::answer(QueryAnswer {
+        columns: columns.to_vec(),
+        rows,
+    })
+}
+
+fn encoded_len(value: &impl minicbor::Encode<()>) -> usize {
+    minicbor::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+fn array_header_len(items: usize) -> usize {
+    match items {
+        0..24 => 1,
+        24..256 => 2,
+        256..65_536 => 3,
+        _ if u32::try_from(items).is_ok() => 5,
+        _ => 9,
+    }
+}
+
+struct Framer {
+    columns: Vec<String>,
+    without_rows: usize,
+    rows: Vec<Vec<Value>>,
+    rows_len: usize,
+    sent_any: bool,
+}
+
+impl Framer {
+    fn new(columns: Vec<String>) -> Result<Framer, String> {
+        let empty = encoded_len(&answer_frame(&columns, Vec::new()));
+        if empty > MAX_FRAME_BYTES {
+            return Err(format!(
+                "the column names need {empty} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
+            ));
+        }
+        Ok(Framer {
+            columns,
+            without_rows: empty - array_header_len(0),
+            rows: Vec::new(),
+            rows_len: 0,
+            sent_any: false,
+        })
+    }
+
+    fn frame_len(&self, rows: usize, rows_len: usize) -> usize {
+        self.without_rows + array_header_len(rows) + rows_len
+    }
+
+    fn push(&mut self, row: Vec<Value>) -> Result<Option<Response>, String> {
+        let size = encoded_len(&row);
+        let alone = self.frame_len(1, size);
+        if alone > MAX_FRAME_BYTES {
+            return Err(format!(
+                "one row needs a frame of {alone} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
+            ));
+        }
+        let full = self.frame_len(self.rows.len() + 1, self.rows_len + size) > MAX_FRAME_BYTES;
+        let frame = full.then(|| self.flush());
+        self.rows_len += size;
+        self.rows.push(row);
+        Ok(frame)
+    }
+
+    fn flush(&mut self) -> Response {
+        self.rows_len = 0;
+        self.sent_any = true;
+        answer_frame(&self.columns, std::mem::take(&mut self.rows))
+    }
+
+    fn finish(mut self) -> Option<Response> {
+        (!self.rows.is_empty() || !self.sent_any).then(|| self.flush())
+    }
 }
 
 async fn handle_find_lines(
@@ -836,6 +922,56 @@ mod tests {
             .expect("the query was still running after its client hung up")
             .unwrap_err();
         assert_eq!(waiting.await.unwrap(), None);
+    }
+
+    fn framed(columns: &[String], rows: Vec<Vec<Value>>) -> Result<Vec<Response>, String> {
+        let mut framer = Framer::new(columns.to_vec())?;
+        let mut frames = Vec::new();
+        for row in rows {
+            frames.extend(framer.push(row)?);
+        }
+        frames.extend(framer.finish());
+        Ok(frames)
+    }
+
+    #[test]
+    fn an_answer_is_split_into_frames_that_each_fit() {
+        let columns = vec!["n".to_owned(), "text".to_owned()];
+        let rows: Vec<Vec<Value>> = (0..400_000)
+            .map(|n| vec![Value::Integer(n), Value::Text(String::new())])
+            .collect();
+        let frames = framed(&columns, rows.clone()).unwrap();
+        assert!(frames.len() > 1);
+        let mut received = Vec::new();
+        for frame in &frames {
+            assert!(encoded_len(frame) <= MAX_FRAME_BYTES);
+            let answer = frame.answer.as_ref().unwrap();
+            assert_eq!(answer.columns, columns);
+            received.extend(answer.rows.clone());
+        }
+        assert_eq!(received, rows);
+
+        let empty = framed(&columns, Vec::new()).unwrap();
+        assert_eq!(empty, vec![answer_frame(&columns, Vec::new())]);
+    }
+
+    #[test]
+    fn a_row_is_refused_only_when_its_frame_would_not_fit() {
+        let columns = vec!["x".to_owned()];
+        let text_len = |len: usize| {
+            encoded_len(&answer_frame(
+                &columns,
+                vec![vec![Value::Text("x".repeat(len))]],
+            ))
+        };
+        let fits = MAX_FRAME_BYTES - (text_len(70_000) - 70_000);
+        assert_eq!(text_len(fits), MAX_FRAME_BYTES);
+        let row = |len: usize| vec![vec![Value::Text("x".repeat(len))]];
+        assert_eq!(framed(&columns, row(fits)).unwrap().len(), 1);
+        assert!(framed(&columns, row(fits + 1)).is_err());
+
+        let wide = vec!["c".repeat(MAX_FRAME_BYTES)];
+        assert!(Framer::new(wide).is_err());
     }
 
     #[tokio::test]

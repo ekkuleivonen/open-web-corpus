@@ -620,6 +620,51 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     daemon.await.unwrap().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(
+            data,
+            fetcher,
+            parse_program(),
+            DaemonOptions {
+                write_timeout: Duration::from_millis(50),
+                ..DaemonOptions::default()
+            },
+            async {
+                let _ = shutdown_rx.await;
+            },
+        )
+        .await
+    });
+    wait_ready(dir.path()).await;
+
+    let mut rows = 0;
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .sql(
+            "WITH t(n) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)) SELECT repeat('x', 2000) AS x FROM t a, t b, t c".to_owned(),
+            |part| {
+                if rows == 0 {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                rows += part.rows.len();
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows, 1000);
+
+    shutdown_tx.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
 #[test]
 fn peer_key_matches_between_store_and_net() {
     let dir = short_dir();

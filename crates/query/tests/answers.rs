@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use owc_query::{Answer, Value, run};
+use owc_query::{Value, ask};
 use owc_store::{CaptureRecord, Part, Store};
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
@@ -229,9 +229,18 @@ fn store_with_one_open_capture(dir: &Path) {
     record(&mut store, &unsealed);
 }
 
-fn rendered(question: &str, answer: &Answer) -> String {
-    let mut text = format!("> {question}\n{}\n", answer.columns.join(" | "));
-    for row in &answer.rows {
+async fn whole(data: &Path, question: &str) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
+    let mut answer = ask(data, question).await?;
+    let mut rows = Vec::new();
+    while let Some(batch) = answer.next_rows().await {
+        rows.extend(batch?);
+    }
+    Ok((answer.columns, rows))
+}
+
+fn rendered(question: &str, columns: &[String], rows: &[Vec<Value>]) -> String {
+    let mut text = format!("> {question}\n{}\n", columns.join(" | "));
+    for row in rows {
         let cells: Vec<String> = row
             .iter()
             .map(|cell| match cell {
@@ -258,8 +267,8 @@ async fn questions_over_a_small_store_give_the_kept_answers() {
     store_with_one_open_capture(dir.path());
     let mut all = Vec::new();
     for question in QUESTIONS {
-        let answer = run(dir.path(), question).await.unwrap();
-        all.push(rendered(question, &answer));
+        let (columns, rows) = whole(dir.path(), question).await.unwrap();
+        all.push(rendered(question, &columns, &rows));
     }
     let all = all.join("\n");
     if std::env::var_os(WRITE_AGAIN).is_some() {
@@ -280,8 +289,8 @@ async fn a_store_with_nothing_sealed_answers_with_no_rows() {
         "SELECT host, url FROM captures",
         "SELECT * FROM captures ORDER BY url",
     ] {
-        let answer = run(dir.path(), question).await.unwrap();
-        assert!(answer.rows.is_empty(), "{question}");
+        let (_, rows) = whole(dir.path(), question).await.unwrap();
+        assert!(rows.is_empty(), "{question}");
     }
 }
 
@@ -301,7 +310,7 @@ async fn only_questions_are_answered() {
         "SET datafusion.execution.batch_size = 1".to_owned(),
     ] {
         assert!(
-            run(dir.path(), &statement).await.is_err(),
+            whole(dir.path(), &statement).await.is_err(),
             "{statement} was not refused"
         );
     }
@@ -331,6 +340,6 @@ async fn a_segment_in_another_sites_part_is_refused() {
             .join(segment.file_name().unwrap()),
     )
     .unwrap();
-    let answer = run(dir.path(), "SELECT url, site FROM captures").await;
+    let answer = whole(dir.path(), "SELECT url, site FROM captures").await;
     assert!(answer.is_err(), "{answer:?}");
 }

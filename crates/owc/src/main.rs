@@ -10,9 +10,9 @@ use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
 use owc::format::{answer_table, crawl_summary, log_line, parse_crawl_request, start_command_hint};
 use owc_control::{
-    Client, ClientError, CrawlArgs, PeerReach, StatusInfo, check_legacy_layout, list_networks,
-    network_dir, prepare_run_dir, resolve_data_dir, resolve_network, selected_network,
-    set_selected_network,
+    Client, ClientError, CrawlArgs, PeerReach, QueryAnswer, StatusInfo, check_legacy_layout,
+    list_networks, network_dir, prepare_run_dir, resolve_data_dir, resolve_network,
+    selected_network, set_selected_network,
 };
 use owc_fetcher::Fetcher;
 use owc_net::Multiaddr;
@@ -584,12 +584,19 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             let network = resolve_network(&data, network_flag.as_deref())?;
             let peer_dir = network_dir(&data, &network);
             let started = Instant::now();
-            let answer = Client::connect(&peer_dir)
+            let mut answer = QueryAnswer {
+                columns: Vec::new(),
+                rows: Vec::new(),
+            };
+            Client::connect(&peer_dir)
                 .await
                 .map_err(|error| {
                     format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
                 })?
-                .sql(sql)
+                .sql(sql, |part| {
+                    answer.columns = part.columns;
+                    answer.rows.extend(part.rows);
+                })
                 .await
                 .map_err(|error| {
                     format_client_error(error, data_flag.as_deref(), network_flag.as_deref())

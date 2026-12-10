@@ -21,7 +21,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x02, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x03, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -212,6 +212,29 @@ async fn client_treats_premature_eof_before_crawl_done_as_error() {
             },
             |event| seen.push(event),
         )
+        .await;
+    server.await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(matches!(result, Err(ClientError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn client_treats_premature_eof_before_answer_done_as_error() {
+    let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+    let server = tokio::spawn(async move {
+        let _: Request = read_frame(&mut server_stream).await.unwrap().unwrap();
+        let part = QueryAnswer {
+            columns: vec!["n".to_owned()],
+            rows: vec![vec![Value::Integer(1)]],
+        };
+        write_frame(&mut server_stream, &Response::answer(part))
+            .await
+            .unwrap();
+    });
+
+    let mut seen = Vec::new();
+    let result = Client::from_stream(client_stream)
+        .sql("SELECT 1 AS n".to_owned(), |part| seen.push(part))
         .await;
     server.await.unwrap();
     assert_eq!(seen.len(), 1);
