@@ -9,8 +9,9 @@ const KEPT = new Set<unknown>([peerKeys.status[0], networkKeys.networks[0]]);
 export function NetworkScope() {
   const queryClient = useQueryClient();
   const selected = useSelectedNetwork();
-  const peerNetwork = useStatus().data?.network;
-  const scope = `${selected ?? ""}/${peerNetwork ?? ""}`;
+  const status = useStatus().data;
+  const peerNetwork = status?.network;
+  const scope = `${selected ?? ""}/${peerNetwork ?? ""}/${status?.peer ? "running" : "stopped"}`;
   const previous = useRef<string | null>(null);
 
   useEffect(() => {

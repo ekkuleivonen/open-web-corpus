@@ -16,18 +16,23 @@ type TableBrowserProps = {
 };
 
 export function TableBrowser({ onPreview, onInsert }: TableBrowserProps) {
-  const tables = useTables().data ?? [];
+  const { data: tables = [], error } = useTables();
   const [open, setOpen] = useState<string | null>(null);
   const grouped = GROUPS.map((group) => ({
     title: group.title,
     tables: group.tables.flatMap((name) => tables.filter((table) => table.name === name)),
-  }));
+  })).filter((group) => group.tables.length > 0);
   const known = new Set(GROUPS.flatMap((group) => group.tables));
   const others = tables.filter((table) => !known.has(table.name));
   if (others.length > 0) grouped.push({ title: "Other", tables: others });
 
   return (
     <div className="space-y-4 p-2">
+      {error && (
+        <p className="px-2 pt-1 text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+          {error instanceof Error ? error.message : String(error)}
+        </p>
+      )}
       {grouped.map((group) => (
         <section key={group.title}>
           <h2 className="px-2 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">{group.title}</h2>
@@ -83,14 +88,13 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
       </div>
       {expanded && (
         <div className="mb-2 ml-3.5 border-l pl-2.5">
-          <p className="py-1.5 text-[11px] leading-snug text-muted-foreground">{table.summary}</p>
-          <ul>
+          <ul className="py-1">
             {table.columns.map((column) => (
               <li key={column.name}>
                 <button
                   type="button"
                   onClick={() => onInsert(column.name)}
-                  title={`${column.meaning}. Click to insert at the cursor.`}
+                  title="Click to insert at the cursor"
                   className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-foreground/5"
                 >
                   <span className="truncate font-mono">{column.name}</span>

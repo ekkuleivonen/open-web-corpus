@@ -28,12 +28,10 @@ export type NetworkEntry = {
 export type Column = {
   name: string;
   type: string;
-  meaning: string;
 };
 
 export type TableInfo = {
   name: string;
-  summary: string;
   columns: Column[];
 };
 

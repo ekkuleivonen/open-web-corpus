@@ -16,7 +16,7 @@ The network switcher lists sample networks for now. Choosing one does not change
 
 Three screens are for every member:
 
-- **Query**, the first screen: a SQL editor that highlights SQL and completes table and column names, the rows a query returns with their count and time, and the tables grouped as corpus, parsed and network, each with its columns. Before the first query runs it offers a few starting queries. A running query can be cancelled. A result can be copied, or exported as a CSV file through a save dialog, and a selected row shows every value in full. A query that returns no rows says that zero rows describes the corpus, not the web, and offers to request a crawl.
+- **Query**, the first screen: a SQL editor that highlights SQL and completes table and column names, the rows a query returns with their count and time, and the tables the peer has, grouped as corpus, parsed and network, each with its columns and their types. The tables come from `SHOW TABLES` and `DESCRIBE`, asked of the peer like any query. Before the first query runs it offers a few starting queries. A running query can be cancelled: the app closes its connection to the peer, which stops the query. A result can be copied, or exported as a CSV file through a save dialog, and a selected row shows every value in full. A query that returns no rows says that zero rows describes the corpus, not the web, and offers to request a crawl.
 - **Crawls**: the member's crawl requests with their state and progress. A new crawl request opens in a sheet (⌘N), and a crawl leads to a query of its site.
 - **Peers**: this computer's peer with its real status: its peer id, whether it is an open peer, how many peers it is connected to, its running crawls and the addresses it listens on. Below it, the member's other peers. If no peer is running, it says to start one with `owc peer start`.
 
@@ -29,7 +29,7 @@ Admins and owners also see an **Admin** group of four screens:
 
 That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
 
-Only the peer's status is real. Every other screen shows sample data, marked "Sample data" in the status bar, until its control command exists. *(Proposed)*
+The peer's status and the Query screen are real. Every other screen shows sample data, marked "Sample data" in the status bar, until its control command exists. *(Proposed)*
 
 The screens are organised by feature in `desktop/src/features/`. Each feature has its screen and the hooks that load its data. Every call to the peer goes through `desktop/src/lib/control`, so a screen does not change when its sample data is replaced by a control command.
 
@@ -51,4 +51,4 @@ It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri li
 
 ## Later
 
-Each screen becomes real once its control command exists; the Query screen needs `owc sql` (issue #108). Also open: installers that bundle `owc`, starting a peer from the desktop app, controlling a peer on another machine, Windows (issue #84), a mobile app, a view of the network itself, and changing what a peer offers. They are discussed in [#80](https://github.com/ekkuleivonen/open-web-corpus/discussions/80). *(Open)*
+Each screen becomes real once its control command exists. Also open: installers that bundle `owc`, starting a peer from the desktop app, controlling a peer on another machine, Windows (issue #84), a mobile app, a view of the network itself, and changing what a peer offers. They are discussed in [#80](https://github.com/ekkuleivonen/open-web-corpus/discussions/80). *(Open)*
