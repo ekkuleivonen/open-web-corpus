@@ -9,13 +9,14 @@ use owc_control::{
     COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_TAKE_MESSAGES,
     CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage,
     LineHolderInfo, MAX_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo,
-    read_frame, write_frame,
+    Value, read_frame, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_net::{ConnectError, Multiaddr, NetClient, NetConfig, format_peer_id, parse_peer_id};
 use owc_parse::ParseProgram;
 use owc_store::Store;
+use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -439,8 +440,11 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_SQL => {
-            let response = handle_sql(&data, request.sql).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+            if let Some(response) =
+                unless_hung_up(&mut stream, handle_sql(&data, request.sql)).await
+            {
+                let _ = write_bounded(&mut stream, &response, write_timeout).await;
+            }
         }
         COMMAND_PUNCH => {
             let response = handle_punch(net.as_ref(), request.line_query).await;
@@ -554,6 +558,24 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
     }
 }
 
+async fn unless_hung_up<T>(stream: &mut UnixStream, work: impl Future<Output = T>) -> Option<T> {
+    let mut byte = [0u8; 1];
+    tokio::select! {
+        done = work => Some(done),
+        _ = stream.read(&mut byte) => None,
+    }
+}
+
+fn value_of(value: owc_query::Value) -> Value {
+    match value {
+        owc_query::Value::Null => Value::Null,
+        owc_query::Value::Integer(number) => Value::Integer(number),
+        owc_query::Value::Float(number) => Value::Float(number),
+        owc_query::Value::Boolean(truth) => Value::Boolean(truth),
+        owc_query::Value::Text(text) => Value::Text(text),
+    }
+}
+
 async fn handle_sql(data: &std::path::Path, sql: Option<String>) -> Response {
     let Some(sql) = sql else {
         return Response::error(ErrorCode::InvalidRequest, "missing sql");
@@ -565,7 +587,11 @@ async fn handle_sql(data: &std::path::Path, sql: Option<String>) -> Response {
     let rows = answer.rows.len();
     let response = Response::answer(QueryAnswer {
         columns: answer.columns,
-        rows: answer.rows,
+        rows: answer
+            .rows
+            .into_iter()
+            .map(|row| row.into_iter().map(value_of).collect())
+            .collect(),
     });
     let size = minicbor::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
     if size > MAX_FRAME_BYTES {
@@ -793,6 +819,23 @@ mod tests {
         fn allows(&self, _address: SocketAddr) -> bool {
             false
         }
+    }
+
+    #[tokio::test]
+    async fn a_query_is_dropped_when_its_client_hangs_up() {
+        let (mut peer_side, client_side) = UnixStream::pair().unwrap();
+        let (running, dropped) = oneshot::channel::<()>();
+        let query = async move {
+            let _running = running;
+            std::future::pending::<()>().await
+        };
+        let waiting = tokio::spawn(async move { unless_hung_up(&mut peer_side, query).await });
+        drop(client_side);
+        timeout(Duration::from_secs(5), dropped)
+            .await
+            .expect("the query was still running after its client hung up")
+            .unwrap_err();
+        assert_eq!(waiting.await.unwrap(), None);
     }
 
     #[tokio::test]

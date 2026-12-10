@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, QueryAnswer};
+use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, QueryAnswer, Value};
 use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use owc_fetcher::Capture;
 use url::Url;
@@ -136,7 +136,13 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
 }
 
 pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
-    let cell = |value: &Option<String>| value.clone().unwrap_or_else(|| "NULL".to_owned());
+    let cell = |value: &Value| match value {
+        Value::Null => "NULL".to_owned(),
+        Value::Integer(number) => number.to_string(),
+        Value::Float(number) => number.to_string(),
+        Value::Boolean(truth) => truth.to_string(),
+        Value::Text(text) => text.clone(),
+    };
     let mut widths: Vec<usize> = answer
         .columns
         .iter()
