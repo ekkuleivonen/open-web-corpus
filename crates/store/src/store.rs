@@ -11,7 +11,7 @@ use crate::disk::{make_dirs, sync_dir};
 use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
-use crate::rows::Row;
+use crate::rows::{Row, RowRef};
 use crate::segment::{
     SegmentName, default_compression, hex, read_segment, segments_in, write_segment,
 };
@@ -60,7 +60,7 @@ fn corrupt(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, String> {
+fn check_record_ref(row: RowRef<'_>, part: &Part, sequence: u64) -> Result<CaptureRecord, String> {
     let at = format!("{part} capture {}", row.sequence);
     if row.part != part.to_string() {
         return Err(format!("{at} names the part {}", row.part));
@@ -68,10 +68,10 @@ fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, 
     if row.sequence != sequence {
         return Err(format!("{at} stands where capture {sequence} belongs"));
     }
-    if sha256(&row.record) != row.capture_id {
+    if sha256(row.record) != *row.capture_id {
         return Err(format!("{at} does not match its capture id"));
     }
-    let record = CaptureRecord::decode(&row.record).ok_or(format!("{at} cannot be read"))?;
+    let record = CaptureRecord::decode(row.record).ok_or(format!("{at} cannot be read"))?;
     if record.encode() != row.record {
         return Err(format!("{at} is not in its one encoding"));
     }
@@ -84,21 +84,24 @@ fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, 
     Ok(record)
 }
 
-pub(crate) fn check_row(
-    row: &Row,
+fn check_record(row: &Row, part: &Part, sequence: u64) -> Result<CaptureRecord, String> {
+    check_record_ref(row.as_ref(), part, sequence)
+}
+
+pub(crate) fn check_row_ref(
+    row: RowRef<'_>,
     part: &Part,
     sequence: u64,
     with_document: bool,
 ) -> Result<CaptureRecord, String> {
     let at = format!("{part} capture {}", row.sequence);
-    let record = check_record(row, part, sequence)?;
-    if !signature_holds(&record.peer, &signed_message(&row.record), &row.signature) {
+    let record = check_record_ref(row, part, sequence)?;
+    if !signature_holds(&record.peer, &signed_message(row.record), row.signature) {
         return Err(format!("{at} has a signature that does not hold"));
     }
     if with_document {
         let held = row
             .document
-            .as_deref()
             .map(|document| ByteArray::from(sha256(document)));
         if held != record.fingerprint {
             return Err(format!(
@@ -107,6 +110,15 @@ pub(crate) fn check_row(
         }
     }
     Ok(record)
+}
+
+pub(crate) fn check_row(
+    row: &Row,
+    part: &Part,
+    sequence: u64,
+    with_document: bool,
+) -> Result<CaptureRecord, String> {
+    check_row_ref(row.as_ref(), part, sequence, with_document)
 }
 
 fn open_file_name(first: u64, run: &str, carries_through: u64) -> String {

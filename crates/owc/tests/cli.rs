@@ -154,7 +154,14 @@ async fn cli_sql_answers_from_the_running_peers_store() {
     assert!(lines[1..1001].iter().all(|line| *line == "x".repeat(2000)));
     assert!(lines[1001].starts_with("(1000 rows, "), "{}", lines[1001]);
 
-    let too_big = run_cli(&["--data", data_arg, "sql", "SELECT repeat('x', 2000000)"]).await;
+    let wide_row = run_cli(&["--data", data_arg, "sql", "SELECT repeat('x', 2000000)"]).await;
+    assert!(wide_row.status.success(), "{:?}", wide_row.stderr);
+    let table = String::from_utf8(wide_row.stdout).unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1].len(), 2_000_000);
+
+    let too_big = run_cli(&["--data", data_arg, "sql", "SELECT repeat('x', 85000000)"]).await;
     assert!(!too_big.status.success());
     assert!(
         String::from_utf8_lossy(&too_big.stderr).contains("narrow the query"),

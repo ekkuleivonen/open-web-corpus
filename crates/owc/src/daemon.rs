@@ -11,8 +11,9 @@ use owc_control::{
     COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH, COMMAND_SEND_DIRECT,
     COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE,
     COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode,
-    InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, NetworkRecordView, NetworkSettingsInput,
-    PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value, read_frame, write_frame,
+    InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, NetworkRecordView,
+    NetworkSettingsInput, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value,
+    read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -420,7 +421,12 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         stop_tx,
         crawl_req_tx,
     } = ctx;
-    let request: Request = match timeout(write_timeout, read_frame(&mut stream)).await {
+    let request: Request = match timeout(
+        write_timeout,
+        read_frame_with_limit(&mut stream, MAX_REQUEST_FRAME_BYTES),
+    )
+    .await
+    {
         Ok(Ok(Some(request))) => request,
         Ok(Ok(None)) | Err(_) => return,
         Ok(Err(error)) => {
@@ -723,8 +729,20 @@ fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {
     })
 }
 
+struct ByteCount(usize);
+
+impl minicbor::encode::Write for ByteCount {
+    type Error = std::convert::Infallible;
+
+    fn write_all(&mut self, buf: &[u8]) -> Result<(), Self::Error> {
+        self.0 += buf.len();
+        Ok(())
+    }
+}
+
 fn encoded_len(value: &impl minicbor::Encode<()>) -> usize {
-    minicbor::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+    let mut count = ByteCount(0);
+    minicbor::encode(value, &mut count).map_or(usize::MAX, |()| count.0)
 }
 
 fn array_header_len(items: usize) -> usize {
@@ -736,6 +754,8 @@ fn array_header_len(items: usize) -> usize {
         _ => 9,
     }
 }
+
+const TARGET_FRAME_BYTES: usize = 1024 * 1024;
 
 struct Framer {
     columns: Vec<String>,
@@ -774,7 +794,8 @@ impl Framer {
                 "one row needs a frame of {alone} bytes, more than the {MAX_FRAME_BYTES} a peer sends at once; narrow the query"
             ));
         }
-        let full = self.frame_len(self.rows.len() + 1, self.rows_len + size) > MAX_FRAME_BYTES;
+        let full = !self.rows.is_empty()
+            && self.frame_len(self.rows.len() + 1, self.rows_len + size) > TARGET_FRAME_BYTES;
         let frame = full.then(|| self.flush());
         self.rows_len += size;
         self.rows.push(row);
@@ -1222,7 +1243,7 @@ mod tests {
         assert!(frames.len() > 1);
         let mut received = Vec::new();
         for frame in &frames {
-            assert!(encoded_len(frame) <= MAX_FRAME_BYTES);
+            assert!(encoded_len(frame) <= TARGET_FRAME_BYTES);
             let answer = frame.answer.as_ref().unwrap();
             assert_eq!(answer.columns, columns);
             received.extend(answer.rows.clone());
@@ -1247,6 +1268,27 @@ mod tests {
         let row = |len: usize| vec![vec![Value::Text("x".repeat(len))]];
         assert_eq!(framed(&columns, row(fits)).unwrap().len(), 1);
         assert!(framed(&columns, row(fits + 1)).is_err());
+
+        let big = vec![
+            vec![Value::Text("a".to_owned())],
+            vec![Value::Text("x".repeat(TARGET_FRAME_BYTES + 1024))],
+            vec![Value::Text("b".to_owned())],
+        ];
+        let frames = framed(&columns, big.clone()).unwrap();
+        assert_eq!(frames.len(), 3);
+        let received: Vec<Vec<Value>> = frames
+            .into_iter()
+            .flat_map(|frame| frame.answer.unwrap().rows)
+            .collect();
+        assert_eq!(received, big);
+
+        let expanded_max = "€".repeat(24 * 1024 * 1024);
+        assert_eq!(
+            framed(&columns, vec![vec![Value::Text(expanded_max)]])
+                .unwrap()
+                .len(),
+            1
+        );
 
         let wide = vec!["c".repeat(MAX_FRAME_BYTES)];
         assert!(Framer::new(wide).is_err());

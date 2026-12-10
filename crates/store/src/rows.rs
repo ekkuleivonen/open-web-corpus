@@ -28,6 +28,29 @@ pub struct Row {
     pub document: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Copy)]
+pub struct RowRef<'a> {
+    pub part: &'a str,
+    pub sequence: u64,
+    pub capture_id: &'a [u8; 32],
+    pub record: &'a [u8],
+    pub signature: &'a [u8; 64],
+    pub document: Option<&'a [u8]>,
+}
+
+impl Row {
+    pub fn as_ref(&self) -> RowRef<'_> {
+        RowRef {
+            part: &self.part,
+            sequence: self.sequence,
+            capture_id: &self.capture_id,
+            record: &self.record,
+            signature: &self.signature,
+            document: self.document.as_deref(),
+        }
+    }
+}
+
 pub fn to_batch(rows: &[Row]) -> Result<RecordBatch, ArrowError> {
     let columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from_iter_values(
@@ -52,7 +75,7 @@ pub fn to_batch(rows: &[Row]) -> Result<RecordBatch, ArrowError> {
     RecordBatch::try_new(SCHEMA.clone(), columns)
 }
 
-pub fn from_batch(batch: &RecordBatch) -> Option<Vec<Row>> {
+pub fn row_at(batch: &RecordBatch, index: usize) -> Option<RowRef<'_>> {
     let column = |name: &str| batch.column_by_name(name);
     let part = column("part")?.as_any().downcast_ref::<StringArray>()?;
     let sequence = column("sequence")?.as_any().downcast_ref::<UInt64Array>()?;
@@ -65,17 +88,29 @@ pub fn from_batch(batch: &RecordBatch) -> Option<Vec<Row>> {
         .downcast_ref::<FixedSizeBinaryArray>()?;
     let document =
         column("document").and_then(|array| array.as_any().downcast_ref::<BinaryArray>());
+    Some(RowRef {
+        part: part.value(index),
+        sequence: sequence.value(index),
+        capture_id: capture_id.value(index).try_into().ok()?,
+        record: record.value(index),
+        signature: signature.value(index).try_into().ok()?,
+        document: document
+            .filter(|document| document.is_valid(index))
+            .map(|document| document.value(index)),
+    })
+}
+
+pub fn from_batch(batch: &RecordBatch) -> Option<Vec<Row>> {
     (0..batch.num_rows())
         .map(|index| {
+            let row = row_at(batch, index)?;
             Some(Row {
-                part: part.value(index).to_owned(),
-                sequence: sequence.value(index),
-                capture_id: capture_id.value(index).try_into().ok()?,
-                record: record.value(index).to_vec(),
-                signature: signature.value(index).try_into().ok()?,
-                document: document
-                    .filter(|document| document.is_valid(index))
-                    .map(|document| document.value(index).to_vec()),
+                part: row.part.to_owned(),
+                sequence: row.sequence,
+                capture_id: *row.capture_id,
+                record: row.record.to_vec(),
+                signature: *row.signature,
+                document: row.document.map(<[u8]>::to_vec),
             })
         })
         .collect()
