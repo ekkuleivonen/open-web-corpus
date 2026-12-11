@@ -5,7 +5,9 @@ use libp2p::StreamProtocol;
 use libp2p::request_response::Codec;
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
-use owc_membership::{SignedEnvelope, decode_strict, encode_cbor};
+use owc_membership::SignedEnvelope;
+
+use crate::frame::{read_framed, write_framed};
 
 pub(crate) const STATE_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/state/1.0.0");
 pub(crate) const STATE_VERSION: u32 = 1;
@@ -235,44 +237,6 @@ impl StateResponse {
 
 #[derive(Clone, Default)]
 pub(crate) struct StateCodec;
-
-async fn read_framed<T, Dec>(io: &mut T, max_bytes: usize) -> io::Result<Dec>
-where
-    T: AsyncRead + Unpin + Send,
-    Dec: for<'b> Decode<'b, ()>,
-{
-    let mut len_buf = [0u8; 4];
-    io.read_exact(&mut len_buf).await?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len == 0 || len > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("state frame length {len} exceeds {max_bytes}"),
-        ));
-    }
-    let mut buf = vec![0u8; len];
-    io.read_exact(&mut buf).await?;
-    decode_strict(&buf, max_bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
-}
-
-async fn write_framed<T, Enc>(io: &mut T, value: &Enc, max_bytes: usize) -> io::Result<()>
-where
-    T: AsyncWrite + Unpin + Send,
-    Enc: Encode<()>,
-{
-    let bytes = encode_cbor(value);
-    if bytes.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("state frame length {} exceeds {max_bytes}", bytes.len()),
-        ));
-    }
-    let len = (bytes.len() as u32).to_be_bytes();
-    io.write_all(&len).await?;
-    io.write_all(&bytes).await?;
-    io.flush().await
-}
 
 impl Codec for StateCodec {
     type Protocol = StreamProtocol;

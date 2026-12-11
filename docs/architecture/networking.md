@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 65, 66]
+decisions: [37, 38, 42, 64, 65, 66]
 ---
 
 # Networking
@@ -40,6 +40,15 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 - To ask it to call back. This always works when the asker is open. The open peer forwards only addresses that match the asker's own connection address (so an asker on both IPv4 and IPv6 gets called back on the family it used to reach the open peer), and the receiving peer still checks every address before dialing.
 - When neither side is open, to arrange a **simultaneous dial**: the open peer tells each peer the other's observed outside network address (requiring the same address family and one listening UDP socket per family on each peer), and both call at once so each router lets the other side in as its answer. Each peer validates the address and enforces rate limits before dialing, and a failed direct attempt returns a structured error so the caller can try another holder of the data.
 
+**Work between peers.** Crawl work passes between two peers as [work requests](../glossary.md#work-request), straight from one to the other like everything else, over a connection that is already there or that was made directly, by a call-back or by a simultaneous dial. Every work request names the work it is about. *(Decided: see decisions 38 and 65.)* The details: *(Proposed)*
+
+- One protocol carries them all, `/owc/work/1.0.0`. A work request and its answer each carry the ids of the work: its crawl request, its crawl and its lease, each only once it exists. Each also carries a kind, a small number, and a body that the network layer passes on without reading. What the kinds and bodies mean belongs to the crawling code that sends them. Each id is at most 64 bytes, and a body at most 1 MiB. A work request that breaks either is refused, and so is an answer, when the part of the program that gives it does.
+- Only a peer that showed a valid membership pass may send one. A peer without one, a removed member's peer, and a connection made only to check reach are refused. Nothing a work request says is read, kept or written in the diary before its sender is known to be such a peer. When a member is removed, the work requests of its peers that are still waiting are dropped at once.
+- The network layer hands each work request it takes to the part of the program that does crawl work, with the sender's peer id and member id, and sends back whatever answer comes. It never waits for that part: when nothing takes work requests, or too many are already waiting to be taken, it answers at once that the peer is busy. A work request that is dropped without an answer is also answered busy. That part is told when the asking peer is gone, so that it can drop the work request, and answering one that is gone costs nothing.
+- An answer may take up to a minute, so that a peer can ask and wait, as when it watches a board (decision 64). At most 8 work requests from one peer, and 256 in all, wait on a peer at once, and any more are answered busy. A peer has at most 8 work requests out to one peer, and 256 in all, and is told at once that it is busy when it asks for more. The asking peer gives its own time limit; when it is reached, or the asker stops waiting for any other reason, the work request ends there and then. A work request has 10 seconds to arrive in full, and a connection carries at most 16 at once, in both directions together.
+- **A connection stays open while work is under way.** A connection closes after a minute with nothing on it. A work request waiting for its answer is something on it, so a connection to a peer that is not open stays open while a work request waits on it, and for a minute after the last one. A peer that watches a board asks again as soon as it is answered, so its connection stays open for as long as it watches.
+- **Today no connection between two members' peers goes quiet.** Every 15 seconds a peer asks each peer it is connected to for a summary of the shared state, and that is something on the connection too. So a connection between two peers that both showed a valid membership pass stays open until one of them leaves or is removed, whether work is under way or not. Only a connection to a peer without a pass closes after a minute. *(Open: which peers a peer stays connected to, and for how long. It is settled together with how shared state is passed between peers.)*
+
 **When two peers cannot connect,** whoever wanted the data gets it from another holder. *(Decided)* For that to work, one copy of every part sits on an open peer, where one is willing to hold it. A reliable peer is not always open, so this is a rule of its own for where copies go (see [storage](storage.md)). *(Decided: see decision 42.)*
 
 **How a peer can be reached.** Each peer finds out its [reach](../glossary.md#reach) soon after it starts, re-checks it periodically, and announces it so the network knows which pairs are worth trying. *(Decided: finding it out and announcing it. Proposed: the kinds below, the two-observer and probe mechanics, and how they are announced.)*
@@ -66,7 +75,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 
 **Nothing should depend on machines the project runs.** A member who leaves a machine on at home, behind a router that opens a port, runs an open peer on a home connection. Enough of those can carry a network. A small network may have too few, so at first some open peers are the project's own. *(Proposed)*
 
-The transport uses libp2p over QUIC (with identify and ping) together with OWC's own router port-mapping, connection-aware reachability probe, and open-line protocols.
+The transport uses libp2p over QUIC (with identify and ping) together with OWC's own router port-mapping, connection-aware reachability probe, open-line and work protocols.
 
 ## What a network watches
 
@@ -89,3 +98,4 @@ Named, and not built against until they are seen. *(Decided)*
 |---|---|
 | A member can learn the network address behind any member id: from the announcement of a peer that is open, or by having their peer connect to one that is not. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
 | An open peer on a home connection has a public address that others depend on. Someone with a grudge can flood it, and take the household's connection down with it. | Say so before a peer becomes open, and let a member keep theirs closed. |
+| One member with many peers can take every place for waiting work on a peer: 32 peers with 8 work requests each fill the 256, and every other peer is answered busy. In a lab one member runs every peer, so a limit per member would get in the way there. | Count waiting work requests per member as well as per peer, and give each member an equal share of the 256. |

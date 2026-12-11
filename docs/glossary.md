@@ -529,3 +529,10 @@ A reliable peer doing a chore for one shift: asking every peer whether it is the
 
 - **It is not** someone who chooses. A fixed rule turns the notes into the list, and anyone can work it out again. It does not sign or vote on the list either. And it is not an admin's role: admins have no part in it.
 - **Use instead of:** recruiter, monitor, validator, witness, prober.
+
+## Work request
+
+What one peer asks another about crawl work, such as asking for a lease or watching a board. It names the work it is about: its crawl request, its crawl and its lease, each once it exists. It goes straight between the two peers, and gets one answer, which is not itself a work request.
+
+- **It is not** a crawl request, which is a member's signed note asking for a crawl, nor a note, which is signed and passed on to the peers that need it. It is not a query either.
+- **Use instead of:** RPC, job request.

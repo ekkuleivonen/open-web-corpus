@@ -29,6 +29,7 @@ use owc_membership::{
 };
 
 mod diary;
+mod work;
 
 use crate::auth::{
     MAX_HANDSHAKE_RECORDS, PASS_ERR_INVALID, PASS_ERR_NETWORK, PASS_ERR_OVERLOADED,
@@ -71,6 +72,12 @@ use crate::state_proto::{
     STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_SUMMARY, STATE_RESP_ERROR, STATE_RESP_ITEMS,
     STATE_VERSION, StateCodec, StateRequest, StateResponse,
 };
+#[cfg(test)]
+use crate::work::WorkRequestFrame;
+use crate::work::{
+    IncomingWork, MAX_CONCURRENT_WORK_STREAMS, WORK_PROTOCOL, WorkCodec, WorkError, WorkMessage,
+};
+use work::WorkReply;
 
 const IDENTIFY_PROTOCOL: &str = "/owc/1.0.0";
 const DEFAULT_IGD_SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -89,6 +96,7 @@ const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_WORK_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_TARGET_OPEN_LINES: usize = 2;
 const DEFAULT_LINE_RENEW_INTERVAL: Duration = Duration::from_secs(20);
 const DEFAULT_LINE_EXPIRY: Duration = Duration::from_secs(75);
@@ -217,6 +225,7 @@ pub struct NetConfig {
     pub seeds: Vec<Multiaddr>,
     pub enable_igd: bool,
     pub diary: Diary,
+    pub work_requests: Option<mpsc::Sender<IncomingWork>>,
     pub(crate) igd_search_timeout: Duration,
     pub(crate) igd_lease_seconds: u32,
     pub(crate) unmap_timeout: Duration,
@@ -233,6 +242,7 @@ pub struct NetConfig {
     pub(crate) seed_retry_interval: Duration,
     pub(crate) ping_interval: Duration,
     pub(crate) idle_connection_timeout: Duration,
+    pub(crate) work_request_timeout: Duration,
     pub(crate) target_open_lines: usize,
     pub(crate) line_renew_interval: Duration,
     pub(crate) line_expiry: Duration,
@@ -269,6 +279,7 @@ impl NetConfig {
             seeds: Vec::new(),
             enable_igd: true,
             diary: Diary::default(),
+            work_requests: None,
             igd_search_timeout: DEFAULT_IGD_SEARCH_TIMEOUT,
             igd_lease_seconds: DEFAULT_IGD_LEASE_SECONDS,
             unmap_timeout: DEFAULT_UNMAP_TIMEOUT,
@@ -285,6 +296,7 @@ impl NetConfig {
             seed_retry_interval: DEFAULT_SEED_RETRY_INTERVAL,
             ping_interval: DEFAULT_PING_INTERVAL,
             idle_connection_timeout: DEFAULT_IDLE_CONNECTION_TIMEOUT,
+            work_request_timeout: DEFAULT_WORK_REQUEST_TIMEOUT,
             target_open_lines: DEFAULT_TARGET_OPEN_LINES,
             line_renew_interval: DEFAULT_LINE_RENEW_INTERVAL,
             line_expiry: DEFAULT_LINE_EXPIRY,
@@ -386,6 +398,7 @@ mod behaviour {
     use crate::line::LineCodec;
     use crate::probe::ProbeBehaviour;
     use crate::state_proto::StateCodec;
+    use crate::work::WorkCodec;
 
     #[derive(libp2p::swarm::NetworkBehaviour)]
     pub(super) struct Behaviour {
@@ -395,6 +408,7 @@ mod behaviour {
         pub(super) line: request_response::Behaviour<LineCodec>,
         pub(super) pass: request_response::Behaviour<PassCodec>,
         pub(super) state: request_response::Behaviour<StateCodec>,
+        pub(super) work: request_response::Behaviour<WorkCodec>,
     }
 }
 
@@ -521,6 +535,19 @@ enum Command {
         peer: PeerId,
         request: StateRequest,
         reply: oneshot::Sender<Result<StateResponse, String>>,
+    },
+    AskWork {
+        target: [u8; 32],
+        message: WorkMessage,
+        asker_waits: oneshot::Receiver<()>,
+        reply: oneshot::Sender<Result<WorkMessage, WorkError>>,
+    },
+    #[cfg(test)]
+    SendRawWork {
+        peer: PeerId,
+        frame: WorkRequestFrame,
+        asker_waits: oneshot::Receiver<()>,
+        reply: oneshot::Sender<Result<WorkMessage, WorkError>>,
     },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
@@ -769,6 +796,53 @@ impl NetClient {
             .map_err(|_| "network task stopped before state sync finished".to_owned())?
     }
 
+    pub async fn ask_work(
+        &self,
+        target: [u8; 32],
+        message: WorkMessage,
+        limit: Duration,
+    ) -> Result<WorkMessage, WorkError> {
+        let started = Instant::now();
+        if let Some(problem) = message.problem() {
+            let result = Err(WorkError::Failed(problem));
+            self.diary
+                .write(diary::work_asked(&target, None, started.elapsed(), &result));
+            return result;
+        }
+        let named = message.without_body();
+        let asking = self.wait_for_work(|asker_waits, reply| Command::AskWork {
+            target,
+            message,
+            asker_waits,
+            reply,
+        });
+        let result = match timeout(limit, asking).await {
+            Ok(result) => result,
+            Err(_) => Err(WorkError::TimedOut),
+        };
+        self.diary.write(diary::work_asked(
+            &target,
+            Some(&named),
+            started.elapsed(),
+            &result,
+        ));
+        result
+    }
+
+    async fn wait_for_work(
+        &self,
+        command: impl FnOnce(oneshot::Receiver<()>, WorkReply) -> Command,
+    ) -> Result<WorkMessage, WorkError> {
+        let (_waiting, asker_waits) = oneshot::channel();
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(command(asker_waits, tx))
+            .map_err(|_| WorkError::Failed("network task is stopped".to_owned()))?;
+        rx.await.map_err(|_| {
+            WorkError::Failed("network task stopped before the work was answered".to_owned())
+        })?
+    }
+
     pub async fn connected_peer_members(&self) -> Result<Vec<([u8; 32], [u8; 32])>, String> {
         let (tx, rx) = oneshot::channel();
         self.commands
@@ -994,6 +1068,22 @@ impl NetHandle {
             .map_err(|_| "network task stopped before raw unauth state finished".to_owned())?
     }
 
+    #[cfg(test)]
+    pub(crate) async fn send_raw_work(
+        &self,
+        peer: PeerId,
+        frame: WorkRequestFrame,
+    ) -> Result<WorkMessage, WorkError> {
+        self.client
+            .wait_for_work(|asker_waits, reply| Command::SendRawWork {
+                peer,
+                frame,
+                asker_waits,
+                reply,
+            })
+            .await
+    }
+
     pub async fn shutdown(self) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         let result = if self
@@ -1060,6 +1150,13 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
             .with_request_timeout(STATE_REQUEST_TIMEOUT)
             .with_max_concurrent_streams(MAX_CONCURRENT_STATE_STREAMS),
     );
+    let work = request_response::Behaviour::with_codec(
+        WorkCodec::default(),
+        [(WORK_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default()
+            .with_request_timeout(config.work_request_timeout)
+            .with_max_concurrent_streams(MAX_CONCURRENT_WORK_STREAMS),
+    );
     let behaviour = Behaviour {
         identify,
         ping,
@@ -1067,6 +1164,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         line,
         pass,
         state: state_behaviour,
+        work,
     };
 
     let mut swarm = Swarm::new(
@@ -1383,6 +1481,7 @@ struct LoopState {
     #[cfg(test)]
     held_register_responses: Vec<(ResponseChannel<WireResponse>, WireResponse)>,
     membership: MembershipRuntime,
+    work: work::WorkDesk,
     family_reach: FamilyReachStatus,
     reach: Reach,
 }
@@ -2289,6 +2388,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
     let (persist_commit_tx, mut persist_commit_rx) =
         mpsc::unbounded_channel::<LocalMutationCommit>();
     let membership = MembershipRuntime::new(config.membership.clone());
+    let (work_desk, mut work_answers) = work::WorkDesk::new(config.work_requests.clone());
     let mut state = LoopState {
         local_owc_id,
         rng: rand::make_rng::<StdRng>(),
@@ -2350,6 +2450,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         #[cfg(test)]
         held_register_responses: Vec::new(),
         membership,
+        work: work_desk,
         family_reach: FamilyReachStatus {
             v4: Reach::Unknown,
             v6: Reach::Unknown,
@@ -2531,6 +2632,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
             }
             _ = state_sync_tick.tick(), if state.membership.pass.is_some() && !state.membership.self_removed && !state.peer_addrs.is_empty() => {
                 start_summary_sync_all(&mut swarm, &mut state);
+            }
+            Some(answer) = work_answers.recv() => {
+                work::answer(&mut swarm, &mut state, answer);
             }
             Some(commit) = persist_commit_rx.recv() => {
                 apply_local_mutation_commit(
@@ -3049,6 +3153,13 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         let id = swarm.behaviour_mut().state.send_request(&peer, request);
                         state.pending_raw_state_ops.insert(id, reply);
                     }
+                    Some(Command::AskWork { target, message, asker_waits, reply }) => {
+                        work::ask(&mut swarm, &mut state, target, message, asker_waits, reply);
+                    }
+                    #[cfg(test)]
+                    Some(Command::SendRawWork { peer, frame, asker_waits, reply }) => {
+                        work::send(&mut swarm, &mut state, peer, frame, asker_waits, reply);
+                    }
                     Some(Command::Shutdown { reply }) => {
                         shutdown_reply = Some(reply);
                         break;
@@ -3117,6 +3228,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         }
     }
     state.pending_forwards.clear();
+    state.work.stop();
     state.active_verifier_probes.clear();
     drop(swarm);
 
@@ -3528,6 +3640,9 @@ fn handle_swarm_event<P: DialPolicy>(
         }
         SwarmEvent::Behaviour(BehaviourEvent::State(event)) => {
             handle_state_event(swarm, state, config, igd, persist, status_tx, event);
+        }
+        SwarmEvent::Behaviour(BehaviourEvent::Work(event)) => {
+            work::on_event(swarm, state, config, event);
         }
         _ => {}
     }
@@ -5342,6 +5457,9 @@ fn revalidate_after_chain_change(
         }
         state.peer_addrs.clear();
         state.membership.authenticated_peers.clear();
+        state
+            .work
+            .forget(|_| true, "this peer's pass is no longer valid");
         state.emit_status(status_tx);
         return;
     }
@@ -5369,6 +5487,9 @@ fn fail_peer_auth(
 ) {
     state.membership.pending_auth.remove(&peer_id);
     state.membership.authenticated_peers.remove(&peer_id);
+    state
+        .work
+        .forget(|peer| *peer == peer_id, "peer is not authenticated");
     let conns: Vec<ConnectionId> = state
         .membership
         .unauth_peer_conns
@@ -5418,6 +5539,9 @@ fn evict_member(
         .collect();
     for (peer_id, owc_id) in evicted {
         state.membership.authenticated_peers.remove(&peer_id);
+        state
+            .work
+            .forget(|peer| *peer == peer_id, "the asking member was removed");
         state.membership.pending_auth.remove(&peer_id);
         state.membership.unauth_peer_conns.remove(&peer_id);
         state.membership.syncing_peers.remove(&peer_id);
@@ -5487,6 +5611,9 @@ fn handle_self_removed(
         let _ = swarm.disconnect_peer_id(peer);
     }
     state.membership.authenticated_peers.clear();
+    state
+        .work
+        .forget(|_| true, "this peer's member was removed");
     state.membership.unauth_peer_conns.clear();
     state.membership.pending_auth.clear();
     state.peer_addrs.clear();
