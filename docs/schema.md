@@ -117,7 +117,7 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
 | `text` | text | The whole document, turned into characters |
-| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. |
+| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. Only `document_malformed` is the same on every holder; the others can depend on the peer that parsed it ([decision 45](decisions/045-the-whole-text-is-always-there.md)) |
 
 The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
