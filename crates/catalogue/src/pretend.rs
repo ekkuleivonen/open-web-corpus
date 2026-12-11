@@ -11,8 +11,8 @@ use crate::disk::{Disk, PretendDisk};
 use crate::librarian::{Librarian, Shelf};
 use crate::rules::{Picker, pick};
 use crate::types::{
-    Answer, Ask, CrawlRequest, GiveBack, Input, LeaseGiven, LeaseId, Out, Outcome, Pace, PeerId,
-    Posting, Settings, Talk, Time, Watch, Why,
+    Answer, Ask, Change, CrawlRequest, Entry, GiveBack, Input, LeaseGiven, LeaseId, Out, Outcome,
+    Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why,
 };
 
 pub const MEMBER: PeerId = [3; 32];
@@ -688,6 +688,11 @@ impl World {
 
     pub fn run_to(&mut self, time: Time) {
         while self.now < time && self.step() {}
+    }
+
+    pub fn run_to_active(&mut self) -> Time {
+        while self.active().is_none() && self.now < self.setup.deadline && self.step() {}
+        self.now
     }
 
     fn cut(&self, from: Who, to: Who) -> bool {
@@ -1606,7 +1611,13 @@ impl World {
         let mut report = self.report.clone();
         report.steps = self.steps;
         report.finished = self.finished_at.is_some();
-        report.took = self.finished_at.unwrap_or(self.now);
+        let asked = self
+            .requests
+            .iter()
+            .map(|request| request.requested_at)
+            .min()
+            .unwrap_or(0);
+        report.took = self.finished_at.unwrap_or(self.now).saturating_sub(asked);
         report.talks = self.talks();
         report.expected = self
             .sites
@@ -1765,6 +1776,55 @@ impl World {
             self.fault(until, Fault::RevivePeer(index));
         }
     }
+}
+
+pub fn whole_copy_bytes(pages: u64) -> usize {
+    let mut catalogue = Catalogue::new(Pace::per_second(5), owc_crawl::CEILING);
+    let site = "site.test".to_owned();
+    let crawl = "measured".to_owned();
+    let changes = [
+        Change::CrawlStarted {
+            request: CrawlRequest {
+                id: crawl.clone(),
+                pattern: "site.test/*".to_owned(),
+                from: None,
+                limit: None,
+                member: MEMBER.into(),
+                requested_at: 0,
+            },
+        },
+        Change::LeaseHanded {
+            site: site.clone(),
+            crawl,
+            peer: peer_id(0).into(),
+            items: vec![0],
+            pace: Pace::per_second(1),
+            lasts: 60_000,
+            ask: 1,
+        },
+        Change::LeaseReturned {
+            site,
+            lease: 2,
+            outcomes: vec![Outcome::Fetched {
+                flagged: false,
+                capture: Some([1; 32].into()),
+                links: (1..pages)
+                    .map(|page| {
+                        format!(
+                            "https://site.test/section-{}/an-article-with-a-title-{page}",
+                            page % 100
+                        )
+                    })
+                    .collect(),
+                jumps: Vec::new(),
+            }],
+        },
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let at = index as u64 + 1;
+        assert!(catalogue.apply(at, &Entry { at, change }));
+    }
+    catalogue.to_bytes().len()
 }
 
 fn holds(catalogue: &Catalogue, answer: &Answer) -> bool {

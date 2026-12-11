@@ -1,8 +1,8 @@
 use std::env;
 use std::process::ExitCode;
 
-use owc_catalogue::Pace;
 use owc_catalogue::pretend::{Setup, World};
+use owc_catalogue::{Pace, Settings};
 
 fn seed_of(args: &[String]) -> Result<u64, String> {
     match args.iter().position(|arg| arg == "--seed") {
@@ -24,7 +24,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    println!("seed {seed}: each site 5 requests a second, each peer 1 a second, three librarians");
+    println!(
+        "seed {seed}: each site 5 requests a second, each peer 1 a second, three librarians; each crawl is asked for once the shelf has an active librarian, and timed from then"
+    );
     println!(
         "{:>5} {:>6} {:>5} | {:>9} {:>7} {:>7} {:>8} {:>10} | {:>9} {:>11}",
         "sites",
@@ -48,7 +50,8 @@ fn main() -> ExitCode {
                 setup.deadline = 3_600_000 * 24 * 30;
                 setup.max_steps = 500_000_000;
                 let mut world = World::new(setup);
-                world.request_every_site(0);
+                let voted_in = world.run_to_active();
+                world.request_every_site(voted_in);
                 let report = world.run();
                 let idle = world.idle_talks(600_000);
                 let most = report.most_pace.values().max().copied().unwrap_or(0);
@@ -82,9 +85,10 @@ fn main() -> ExitCode {
     let mut setup = Setup::new(seed, 1_000, 10);
     setup.settings.site_pace = Pace::per_second(5);
     let mut world = World::new(setup);
-    world.request_every_site(0);
+    let voted_in = world.run_to_active();
+    world.request_every_site(voted_in);
     world.fault(
-        60_000,
+        voted_in + 60_000,
         owc_catalogue::pretend::Fault::SetRate("site.test".to_owned(), Pace::per_second(1)),
     );
     let report = world.run();
@@ -96,6 +100,15 @@ fn main() -> ExitCode {
     if !report.finished || !report.problems().is_empty() {
         println!("problem: {:?}", report.problems());
         sound = false;
+    }
+    for pages in [100_000, 1_000_000] {
+        let bytes = owc_catalogue::pretend::whole_copy_bytes(pages);
+        println!(
+            "a whole copy of a shelf with one running crawl of {pages} pages, addresses of about 60 bytes: {:.1} MiB, {} bytes a page; one message carries at most {} MiB",
+            bytes as f64 / f64::from(1 << 20),
+            bytes as u64 / pages,
+            Settings::default().most_talk >> 20
+        );
     }
     if sound {
         ExitCode::SUCCESS
