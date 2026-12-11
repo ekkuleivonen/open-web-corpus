@@ -92,19 +92,10 @@ pub fn lease_terms(
     if pages == 0 || pace == 0 {
         return None;
     }
-    let fit = pages_at(pace, settings);
-    Some(if fit > 0 {
-        Terms {
-            pace: Pace(pace),
-            pages: pages.min(fit),
-            lasts: settings.lease_length,
-        }
-    } else {
-        Terms {
-            pace: Pace(pace),
-            pages: 1,
-            lasts: settings.lease_length + Pace(pace).gap(),
-        }
+    Some(Terms {
+        pace: Pace(pace),
+        pages: pages.min(pages_at(pace, settings).max(1)),
+        lasts: settings.lease_length.saturating_add(Pace(pace).gap()),
     })
 }
 
@@ -197,8 +188,16 @@ mod tests {
         assert_eq!(terms(5_000, 100, 1), Some((1_000, 20)));
         assert_eq!(terms(250, 100, 1), Some((250, 15)));
         assert_eq!(terms(10, 100, 1), Some((10, 1)));
-        let slow = lease_terms(10, Pace::per_second(9), 5, 1, &settings).unwrap();
-        assert_eq!(slow.lasts, settings.lease_length + Pace(10).gap());
+        for (free, pages, lasts) in [
+            (5_000, 20, 61_000),
+            (17, 1, 60_000 + 58_824),
+            (16, 1, 60_000 + 62_500),
+            (10, 1, 160_000),
+            (1, 1, 1_060_000),
+        ] {
+            let terms = lease_terms(free, Pace::per_second(9), 100, 1, &settings).unwrap();
+            assert_eq!((terms.pages, terms.lasts), (pages, lasts), "{free}");
+        }
         assert_eq!(terms(0, 100, 1), None);
         assert_eq!(terms(5_000, 6, 4), Some((1_000, 2)));
         assert_eq!(

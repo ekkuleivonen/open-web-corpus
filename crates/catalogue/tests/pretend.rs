@@ -455,3 +455,24 @@ fn a_peer_makes_its_last_request_a_gap_before_its_lease_ends() {
     );
     assert_eq!(report.ran_out, 0);
 }
+
+#[test]
+fn a_lease_at_a_pace_near_one_address_in_its_length_is_fetched() {
+    for (lease_length, peer_pace) in [
+        (60_000, 16),
+        (60_000, 17),
+        (50_000, 19),
+        (50_000, 20),
+        (50_000, 21),
+    ] {
+        let mut setup = Setup::new(4, 4, 2);
+        setup.settings.lease_length = lease_length;
+        setup.settings.peer_pace = Pace(peer_pace);
+        setup.delay = (300, 400);
+        setup.deadline = 3_600_000;
+        let (world, report) = crawl(setup, |_| {});
+        let what = format!("a lease of {lease_length} ms at {}", Pace(peer_pace));
+        assert_sound(&world, &report, &what);
+        assert_eq!(report.ran_out, 0, "{what}");
+    }
+}

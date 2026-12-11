@@ -771,7 +771,7 @@ fn a_lease_runs_out_by_the_length_it_was_handed_with() {
     hand.ask_as(old, FIRST, 1, None);
     hand.deliver();
     let given = hand.leases_to(old, Some(FIRST)).remove(0);
-    assert_eq!(given.lasts, 60_000);
+    assert_eq!(given.lasts, 61_000);
     hand.cut = Some(old);
     let rest = others(&hand, old);
     let new = elect_among(&mut hand, &rest);
@@ -1033,7 +1033,7 @@ fn a_lease_whose_running_out_is_proposed_is_not_sent_again() {
         let (kind, message) = kind(&mail.bytes);
         mail.to == active && kind == MessageType::MsgAppendResponse && message.index >= ending
     };
-    hand.tick(active, 2_200);
+    hand.tick(active, 3_300);
     hand.deliver_where(hold);
     assert_eq!(hand.librarians[active].last_index(), ending);
     hand.ask_as(active, FIRST, 2, None);
