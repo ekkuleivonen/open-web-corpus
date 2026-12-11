@@ -5399,6 +5399,61 @@ async fn a_let_go_from_a_peer_that_is_not_a_neighbour_sends_out_no_new_status() 
 }
 
 #[tokio::test]
+async fn a_failed_call_counts_against_the_announcement_it_looked_up_not_a_newer_one_that_came_in_between()
+ {
+    let folder = tempfile::tempdir().unwrap();
+    let target = [0xCD; 32];
+    let addr = unused_quic_addr();
+    let (peer, observer) = start_open_with(
+        0xCE,
+        vec![open_at(target, 1, vec![addr.clone()])],
+        AllowIps::of(&["127.0.0.1"]),
+        folder.path(),
+        |config| config.neighbours = 0,
+    )
+    .await;
+    let id = PeerKey::from_secret(target).public();
+    let looked = peer.client().look_up(id).await.unwrap();
+    assert_eq!(looked.number, Some(1));
+    let answer = observer
+        .send_raw_state(
+            wire_id_for_byte(0xCE),
+            push_of(vec![open_at(target, 2, vec![addr])]),
+        )
+        .await
+        .unwrap();
+    assert_ne!(answer.kind, STATE_RESP_ERROR, "{answer:?}");
+    let started = Instant::now();
+    while number_held(&peer, 0xCD).await != Some(2) {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        peer.client()
+            .call_open(id, looked.open_at, looked.number)
+            .await
+            .is_err()
+    );
+    let started = Instant::now();
+    while diary_count(folder.path(), "connect_failed", &id) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(peer.client().reach_peer(id).await.is_err());
+    let started = Instant::now();
+    while diary_count(folder.path(), "connect_failed", &id) < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the second call was never made"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    for handle in [peer, observer] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_peer_that_accepted_a_neighbour_that_no_longer_counts_it_lets_it_go_once_it_hears_nothing()
  {
     let compare = Duration::from_millis(200);

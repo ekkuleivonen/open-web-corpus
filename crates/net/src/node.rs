@@ -585,6 +585,7 @@ enum Command {
     DialPeer {
         target: [u8; 32],
         addrs: Vec<Multiaddr>,
+        number: Option<u64>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     MayCall {
@@ -925,7 +926,7 @@ impl NetClient {
         Ok(self.look_up(target).await?.number)
     }
 
-    async fn look_up(&self, target: [u8; 32]) -> Result<LookedUp, String> {
+    pub(crate) async fn look_up(&self, target: [u8; 32]) -> Result<LookedUp, String> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::LookUp { target, reply: tx })
@@ -948,6 +949,33 @@ impl NetClient {
         result
     }
 
+    pub(crate) async fn call_open(
+        &self,
+        target: [u8; 32],
+        addrs: Vec<Multiaddr>,
+        number: Option<u64>,
+    ) -> Result<(), ConnectError> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::DialPeer {
+                target,
+                addrs,
+                number,
+                reply: tx,
+            })
+            .map_err(|_| ConnectError::HolderUnavailable("network task is stopped".to_owned()))?;
+        match timeout(REACH_DIAL_TIMEOUT, rx).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(problem))) => Err(ConnectError::DirectFailed(problem)),
+            Ok(Err(_)) => Err(ConnectError::HolderUnavailable(
+                "network task stopped before the peer was reached".to_owned(),
+            )),
+            Err(_) => Err(ConnectError::DirectFailed(
+                "the peer did not answer in time".to_owned(),
+            )),
+        }
+    }
+
     async fn reach_by_announcement(&self, target: [u8; 32]) -> Result<(), ConnectError> {
         let looked = self
             .look_up(target)
@@ -960,32 +988,12 @@ impl NetClient {
             ConnectError::NotHeld("this peer holds no announcement of that peer".to_owned())
         })?;
         if how.reach == "open" {
-            let addrs = looked.open_at;
-            if addrs.is_empty() {
+            if looked.open_at.is_empty() {
                 return Err(ConnectError::NotHeld(
                     "the announcement names no address this peer may call".to_owned(),
                 ));
             }
-            let (tx, rx) = oneshot::channel();
-            self.commands
-                .send(Command::DialPeer {
-                    target,
-                    addrs,
-                    reply: tx,
-                })
-                .map_err(|_| {
-                    ConnectError::HolderUnavailable("network task is stopped".to_owned())
-                })?;
-            return match timeout(REACH_DIAL_TIMEOUT, rx).await {
-                Ok(Ok(Ok(()))) => Ok(()),
-                Ok(Ok(Err(problem))) => Err(ConnectError::DirectFailed(problem)),
-                Ok(Err(_)) => Err(ConnectError::HolderUnavailable(
-                    "network task stopped before the peer was reached".to_owned(),
-                )),
-                Err(_) => Err(ConnectError::DirectFailed(
-                    "the peer did not answer in time".to_owned(),
-                )),
-            };
+            return self.call_open(target, looked.open_at, looked.number).await;
         }
         let mut last = if how.holders.is_empty() {
             ConnectError::NotHeld("the announcement names no open peer".to_owned())
@@ -1037,13 +1045,13 @@ impl NetClient {
     }
 }
 
-struct LookedUp {
+pub(crate) struct LookedUp {
     connected: bool,
     open_here: bool,
     how: Option<HowToReach>,
-    open_at: Vec<Multiaddr>,
+    pub(crate) open_at: Vec<Multiaddr>,
     via: Vec<Multiaddr>,
-    number: Option<u64>,
+    pub(crate) number: Option<u64>,
 }
 
 pub struct NetHandle {
@@ -3479,7 +3487,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             number,
                         });
                     }
-                    Some(Command::DialPeer { target, addrs, reply }) => {
+                    Some(Command::DialPeer { target, addrs, number, reply }) => {
                         match wire_peer_id(target) {
                             Ok(peer) if state.membership.authenticated_peers.contains_key(&peer) => {
                                 let _ = reply.send(Ok(()));
@@ -3498,7 +3506,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                                         .build();
                                     match swarm.dial(opts) {
                                         Ok(()) => {
-                                            neighbours::calling(&mut state, peer);
+                                            state.neighbours.calling(peer, number);
                                             state.peer_dials.entry(peer).or_default().push(reply);
                                         }
                                         Err(libp2p::swarm::DialError::DialPeerConditionFalse(_)) => {
