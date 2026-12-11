@@ -91,7 +91,7 @@ fn the_flags_of_every_saved_response_are_as_kept() {
             .iter()
             .any(|(id, was)| now.get(id).is_some_and(|is| is != was));
         assert!(
-            !judged_again || FLAGGER_VERSION > kept_version,
+            FLAGGER_VERSION >= kept_version && (!judged_again || FLAGGER_VERSION > kept_version),
             "These flags changed, and the flagger version is still {kept_version}. Raise \
              FLAGGER_VERSION in crates/flagger/src/lib.rs first, then run make flags again.\n{}",
             changed.join("\n")

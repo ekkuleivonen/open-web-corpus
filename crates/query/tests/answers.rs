@@ -14,7 +14,7 @@ const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
 
 const QUESTIONS: &[&str] = &[
     "SELECT * FROM captures ORDER BY url, observed_at, capture_id",
-    "SELECT url, http_status, flags FROM captures WHERE flagged ORDER BY url, observed_at",
+    "SELECT url, http_status, flags FROM captures WHERE flagged ORDER BY url, observed_at, capture_id",
     "SELECT site, host, count(*) AS captures, sum(byte_length) AS bytes FROM captures GROUP BY site, host ORDER BY host",
     "SELECT url, path, query FROM captures WHERE query IS NOT NULL",
     "SELECT NULL AS nothing, '' AS empty",

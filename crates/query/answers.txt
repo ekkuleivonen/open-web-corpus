@@ -31,11 +31,11 @@ capture_id | url | host | site | path | query | requested_url | redirect_url | o
 "bab2d5cb7826a8e9f8109f126be94323d647b861437f2eef90a109f0a3deab08" | "https://shop.example.com/pricing" | "shop.example.com" | "example.com" | "/pricing" | NULL | "https://shop.example.com/pricing" | NULL | "2026-05-28T20:26:43Z" | 503 | true | "[\"http_error\"]" | false | NULL | NULL | NULL | NULL | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "a7ff36877aeda4ff384eeac0eaf8f0f0533f9cf76a09123c2e2275db9748849f" | "https://shop.example.com/pricing" | "shop.example.com" | "example.com" | "/pricing" | NULL | "https://shop.example.com/pricing" | NULL | "2026-05-28T20:27:06Z" | 403 | true | "[\"http_error\",\"blocked\"]" | true | "text/html" | "html" | 31 | "3fec3a2a8d3699f1f7d3d3373d54396f937c201c8f982dec0fe9089e7ba5953e" | "crawl-1" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 
-> SELECT url, http_status, flags FROM captures WHERE flagged ORDER BY url, observed_at
+> SELECT url, http_status, flags FROM captures WHERE flagged ORDER BY url, observed_at, capture_id
 url | http_status | flags
 "https://example.com/" | 500 | "[\"http_error\"]"
-"https://example.com/flaky" | 500 | "[\"http_error\"]"
 "https://example.com/flaky" | 503 | "[\"http_error\"]"
+"https://example.com/flaky" | 500 | "[\"http_error\"]"
 "https://example.com/product" | 202 | "[\"blocked\"]"
 "https://shop.example.com/cart" | NULL | "[\"network_error\"]"
 "https://shop.example.com/pricing" | 503 | "[\"http_error\"]"

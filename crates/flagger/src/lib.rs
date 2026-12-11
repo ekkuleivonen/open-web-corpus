@@ -88,3 +88,37 @@ pub fn flags(record: &CaptureRecord) -> Vec<String> {
         )
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use owc_store::header;
+
+    fn answered(status: Option<u16>, headers: &[(&str, &str)]) -> CaptureRecord {
+        let mut record = CaptureRecord::new("https://example.com/", 0, "crawl");
+        record.http_status = status;
+        record.response_headers = headers
+            .iter()
+            .map(|(name, value)| header(name.as_bytes(), value.as_bytes()))
+            .collect();
+        record
+    }
+
+    #[test]
+    fn two_rules_with_the_same_flag_give_it_once() {
+        let record = answered(
+            Some(403),
+            &[
+                ("cf-mitigated", "challenge"),
+                ("x-amzn-waf-action", "challenge"),
+            ],
+        );
+        assert_eq!(flagger_flags(&record), [Flag::Blocked]);
+    }
+
+    #[test]
+    fn a_rule_on_a_status_never_holds_without_one() {
+        let record = answered(None, &[("x-datadome", "protected")]);
+        assert!(flagger_flags(&record).is_empty());
+    }
+}
