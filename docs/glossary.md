@@ -359,14 +359,14 @@ One number for all the parsers, raised whenever any row of any document would co
 
 ## Part
 
-A share of one site, by address. Every capture of a page goes to the same part, so a page's history stays together.
+A contiguous stretch of one site's addresses, in sorted order of reversed ASCII host labels, path, query, scheme and port. Every site starts as one part and splits past 1 GiB of compressed segments when each side keeps at least a quarter of its bytes. Every capture of a page goes to the same part, so a page's history stays together, and a site's parts form an unbroken chain from start to end.
 
 - **It is not** a segment. A part is made of many segments. It is not a component of the program either, which the parts list numbers.
 - **Use instead of:** shard, partition, bucket.
 
 ## Pattern
 
-An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. It decides both what a crawl captures and which links it follows.
+An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. A pattern beginning with `*.` must name a site, never a bare suffix (such as `*.co.uk/*` or `*.localhost/*`) or an IP address. It decides both what a crawl captures and which links it follows.
 
 - **It is not** a regular expression, and there is no separate way to name a host, a path or a single page.
 - **Use instead of:** filter, glob, scope, seed list.
@@ -477,7 +477,7 @@ The one holder of a part that numbers incoming captures and passes each on to th
 
 ## Segment
 
-A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. A holder that was away, or joins a part later, copies the segments it lacks; the others seal the same segments themselves. Each holder builds the rows from the text itself. Once sealed it never changes, except when a removal takes something out of it.
+A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. A holder that was away, or joins a part later, copies the segments it lacks; the others seal the same segments themselves. Each holder builds the rows from the text itself. Once sealed it never changes, except when a removal takes something out of it, or when its part splits and its segments are rewritten into the two new parts.
 
 - **It is not** a part. A part is a series of segments.
 - **Use instead of:** chunk, block, file, batch.
