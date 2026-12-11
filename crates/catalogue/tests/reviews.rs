@@ -1,8 +1,8 @@
 use owc_catalogue::disk::PretendDisk;
 use owc_catalogue::pretend::librarian_id;
 use owc_catalogue::{
-    Answer, Ask, CrawlRequest, Input, Librarian, Out, Pace, PeerId, Settings, Shelf, Talk, Time,
-    Why,
+    Answer, Ask, CrawlRequest, Input, Librarian, Mark, Out, Pace, PeerId, Settings, Shelf, Talk,
+    Time, Why,
 };
 use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
@@ -36,8 +36,12 @@ fn kind(bytes: &[u8]) -> (MessageType, Message) {
 
 impl Hand {
     fn new(settings: Settings) -> Hand {
-        let line: Vec<PeerId> = (0..3).map(librarian_id).collect();
-        let librarians = (0..3)
+        Hand::with(3, settings)
+    }
+
+    fn with(count: usize, settings: Settings) -> Hand {
+        let line: Vec<PeerId> = (0..count).map(librarian_id).collect();
+        let librarians = (0..count)
             .map(|index| {
                 Librarian::start(
                     line[index],
@@ -53,7 +57,7 @@ impl Hand {
             .collect();
         Hand {
             librarians,
-            now: vec![0; 3],
+            now: vec![0; count],
             mail: Vec::new(),
             answers: Vec::new(),
             cut: None,
@@ -64,9 +68,9 @@ impl Hand {
         for out in outs {
             match out {
                 Out::Talk { to, bytes } => {
-                    let to = (0..3)
+                    let to = (0..self.librarians.len())
                         .find(|index| librarian_id(*index) == to)
-                        .expect("one of three");
+                        .expect("one of the shelf's librarians");
                     self.mail.push(Mail { from, to, bytes });
                 }
                 Out::Answer { answer, .. } => self.answers.push((from, answer)),
@@ -116,14 +120,14 @@ impl Hand {
     }
 
     fn tick_all(&mut self, by: Time) {
-        for index in 0..3 {
+        for index in 0..self.librarians.len() {
             self.tick(index, by);
         }
         self.deliver();
     }
 
     fn active(&self) -> Option<usize> {
-        (0..3)
+        (0..self.librarians.len())
             .filter(|index| Some(*index) != self.cut)
             .find(|index| self.librarians[*index].is_active())
     }
@@ -228,14 +232,17 @@ fn a_whole_copy_that_arrives_late_does_not_undo_what_was_committed() {
     hand.tick(active, 100);
     hand.deliver();
     let applied = hand.librarians[starved].applied();
-    let held = hand.librarians[starved].catalogue().clone();
+    let held = hand.librarians[starved]
+        .catalogue()
+        .expect("running")
+        .clone();
     assert!(held.crawl_of_request("later-2").is_some());
     let outs =
         hand.librarians[starved].talk(hand.now[starved], librarian_id(late.from), &late.bytes);
     hand.post(starved, outs);
     hand.deliver();
     assert!(hand.librarians[starved].applied() >= applied);
-    assert_eq!(*hand.librarians[starved].catalogue(), held);
+    assert_eq!(hand.librarians[starved].catalogue(), Some(&held));
 }
 
 #[test]
@@ -245,7 +252,10 @@ fn a_librarian_that_voted_for_a_new_active_one_never_lets_the_old_one_act() {
     hand.request(old, "crawl");
     hand.deliver();
     hand.ask(old, 1, None);
-    let held = hand.deliver_where(|mail| mail.from == old);
+    let held = hand.deliver_where(|mail| {
+        let (kind, message) = kind(&mail.bytes);
+        mail.from == old && kind == MessageType::MsgAppend && !message.entries.is_empty()
+    });
     assert!(!held.is_empty());
     assert_eq!(
         hand.leases_from(old),
@@ -304,55 +314,226 @@ fn a_message_from_anyone_but_the_three_changes_nothing() {
     assert!(hand.librarians[standby].last_index() > before);
 }
 
+fn pass(hand: &mut Hand, length: Time) {
+    for _ in 0..length / 100 {
+        hand.tick_all(100);
+    }
+}
+
+fn mark(bytes: &[u8]) -> Mark {
+    minicbor::decode::<Talk>(bytes).expect("a talk").mark
+}
+
 #[test]
-fn a_standby_calls_a_vote_on_a_stuck_active_one_only_with_a_peers_word_and_another_that_agrees() {
+fn a_standby_asks_about_a_stuck_active_one_only_with_a_peers_word() {
     let stuck_wait = 20_000;
-    let settings = Settings {
+    let mut hand = Hand::new(Settings {
         stuck_wait,
         ..Settings::default()
-    };
-    let mut hand = Hand::new(settings);
+    });
     let stuck = hand.elect();
-    let (caller, other) = ((stuck + 1) % 3, (stuck + 2) % 3);
+    let caller = (stuck + 1) % 3;
     hand.request(stuck, "crawl");
     hand.deliver();
-    let pass = |hand: &mut Hand, length: Time| {
-        for _ in 0..length / 100 {
-            hand.tick_all(100);
-        }
-    };
     pass(&mut hand, stuck_wait + 5_000);
-    assert_eq!(
-        hand.librarians[caller].counts().stuck_questions,
-        0,
-        "no peer said so"
-    );
-    hand.cut = Some(other);
-    pass(&mut hand, 12_000);
-    hand.cut = None;
-    pass(&mut hand, 1_000);
+    assert_eq!(hand.librarians[caller].counts().stuck_questions, 0);
+    assert!(hand.librarians[stuck].is_active());
     hand.ask(caller, 1, Some(librarian_id(stuck)));
     pass(&mut hand, 1_000);
-    assert_eq!(hand.librarians[caller].counts().stuck_questions, 1);
-    assert_eq!(hand.librarians[caller].counts().stuck_calls, 0);
-    assert!(
-        hand.librarians[other]
-            .counts()
-            .refused
-            .contains_key("not stuck")
-    );
-    assert!(
-        hand.librarians[stuck]
-            .counts()
-            .refused
-            .contains_key("not stuck")
-    );
-    assert!(hand.librarians[stuck].is_active());
-    pass(&mut hand, stuck_wait);
-    hand.ask(caller, 2, Some(librarian_id(stuck)));
-    pass(&mut hand, 1_000);
-    assert_eq!(hand.librarians[caller].counts().stuck_questions, 2);
     assert_eq!(hand.librarians[caller].counts().stuck_calls, 1);
     assert!(hand.librarians[caller].is_active());
-    assert!(!hand.librarians[stuck].is_active());
+}
+
+#[test]
+fn a_stuck_active_one_is_replaced_by_two_librarians_or_by_three_with_one_away() {
+    let stuck_wait = 20_000;
+    let ask_again = 5_000;
+    for (count, away) in [(2, false), (3, true)] {
+        let mut hand = Hand::with(
+            count,
+            Settings {
+                stuck_wait,
+                stuck_ask_again: ask_again,
+                ..Settings::default()
+            },
+        );
+        let stuck = hand.elect();
+        let caller = (stuck + 1) % count;
+        if away {
+            hand.cut = Some((stuck + 2) % count);
+        }
+        hand.request(stuck, "crawl");
+        hand.deliver();
+        pass(&mut hand, stuck_wait + 1_000);
+        hand.ask(caller, 1, Some(librarian_id(stuck)));
+        hand.tick(caller, 100);
+        let lost = hand.deliver_where(|mail| mail.from == caller);
+        assert!(
+            lost.iter()
+                .any(|mail| matches!(mark(&mail.bytes), Mark::AskStuck { .. }))
+        );
+        pass(&mut hand, ask_again + 1_000);
+        let what = format!("{count} librarians");
+        assert_eq!(
+            hand.librarians[caller].counts().stuck_questions,
+            2,
+            "{what}"
+        );
+        assert_eq!(hand.librarians[caller].counts().stuck_calls, 1, "{what}");
+        assert!(hand.librarians[caller].is_active(), "{what}");
+        assert!(!hand.librarians[stuck].is_active(), "{what}");
+    }
+}
+
+#[test]
+fn pages_that_wait_are_judged_from_when_they_started_to_wait() {
+    let stuck_wait = 20_000;
+    let mut hand = Hand::new(Settings {
+        stuck_wait,
+        ..Settings::default()
+    });
+    let active = hand.elect();
+    let caller = (active + 1) % 3;
+    pass(&mut hand, stuck_wait + 10_000);
+    hand.request(active, "new");
+    hand.deliver();
+    pass(&mut hand, 1_000);
+    hand.ask(caller, 1, Some(librarian_id(active)));
+    pass(&mut hand, 1_000);
+    assert_eq!(hand.librarians[caller].counts().stuck_questions, 0);
+    assert!(hand.librarians[active].is_active());
+}
+
+#[test]
+fn an_agreement_that_arrives_after_a_lease_went_out_calls_no_vote() {
+    let stuck_wait = 20_000;
+    let mut hand = Hand::new(Settings {
+        stuck_wait,
+        ..Settings::default()
+    });
+    let active = hand.elect();
+    let caller = (active + 1) % 3;
+    hand.request(active, "crawl");
+    hand.deliver();
+    pass(&mut hand, stuck_wait + 5_000);
+    hand.ask(caller, 1, Some(librarian_id(active)));
+    hand.tick(caller, 100);
+    let agreements =
+        hand.deliver_where(|mail| matches!(mark(&mail.bytes), Mark::AgreeStuck { .. }));
+    assert_eq!(agreements.len(), 2, "both others agree, the active one too");
+    hand.ask(active, 2, None);
+    hand.deliver();
+    assert_eq!(hand.leases_from(active), 1);
+    hand.tick_all(1_000);
+    let term = hand.librarians[active].term();
+    for mail in agreements {
+        let outs =
+            hand.librarians[caller].talk(hand.now[caller], librarian_id(mail.from), &mail.bytes);
+        hand.post(caller, outs);
+    }
+    hand.deliver();
+    pass(&mut hand, 2_000);
+    assert_eq!(hand.librarians[caller].counts().stuck_calls, 0);
+    assert!(hand.librarians[active].is_active());
+    assert_eq!(hand.librarians[active].term(), term);
+}
+
+#[test]
+fn a_vote_that_ignores_a_working_active_one_is_refused_unless_marked_and_agreed() {
+    let mut hand = Hand::new(Settings::default());
+    let active = hand.elect();
+    let (standby, third) = ((active + 1) % 3, (active + 2) % 3);
+    hand.request(active, "crawl");
+    hand.deliver();
+    pass(&mut hand, 2_000);
+    let term = hand.librarians[active].term();
+    let last_lease = hand.librarians[standby]
+        .catalogue()
+        .expect("running")
+        .last_lease;
+    for mark in [Mark::No, Mark::CallStuck { last_lease }] {
+        for to in [active, third] {
+            let mut vote = Message::default();
+            vote.set_msg_type(MessageType::MsgRequestVote);
+            vote.from = standby as u64 + 1;
+            vote.to = to as u64 + 1;
+            vote.term = term + 1;
+            vote.index = hand.librarians[standby].last_index();
+            vote.log_term = term;
+            vote.context = raft::CAMPAIGN_TRANSFER.to_vec();
+            let talk = Talk {
+                from: librarian_id(standby).into(),
+                to: librarian_id(to).into(),
+                mark,
+                message: vote.encode_to_vec().into(),
+            };
+            let bytes = minicbor::to_vec(&talk).expect("encodes");
+            let outs = hand.librarians[to].talk(hand.now[to], librarian_id(standby), &bytes);
+            hand.post(to, outs);
+        }
+    }
+    hand.deliver();
+    pass(&mut hand, 1_000);
+    assert!(hand.librarians[active].is_active());
+    assert_eq!(hand.librarians[active].term(), term);
+    for index in [active, third] {
+        assert_eq!(
+            hand.librarians[index].counts().refused.get("TakeOver"),
+            Some(&2)
+        );
+    }
+}
+
+#[test]
+fn two_standbys_that_call_at_once_end_in_an_ordinary_vote_and_lose_nothing() {
+    let stuck_wait = 20_000;
+    let mut hand = Hand::new(Settings {
+        stuck_wait,
+        ..Settings::default()
+    });
+    let stuck = hand.elect();
+    let (first, second) = ((stuck + 1) % 3, (stuck + 2) % 3);
+    hand.request(stuck, "crawl");
+    hand.deliver();
+    pass(&mut hand, stuck_wait + 1_000);
+    hand.ask(first, 1, Some(librarian_id(stuck)));
+    hand.ask(second, 2, Some(librarian_id(stuck)));
+    hand.tick(first, 100);
+    hand.tick(second, 100);
+    let agreements =
+        hand.deliver_where(|mail| matches!(mark(&mail.bytes), Mark::AgreeStuck { .. }));
+    let mut called = Vec::new();
+    for mail in agreements {
+        if called.contains(&mail.to) {
+            continue;
+        }
+        called.push(mail.to);
+        let outs =
+            hand.librarians[mail.to].talk(hand.now[mail.to], librarian_id(mail.from), &mail.bytes);
+        hand.post(mail.to, outs);
+    }
+    let calls =
+        hand.librarians[first].counts().stuck_calls + hand.librarians[second].counts().stuck_calls;
+    assert_eq!(calls, 2, "both called before either heard of the other");
+    let mut active = None;
+    for _ in 0..300 {
+        hand.tick_all(100);
+        active = hand.active();
+        if active.is_some() {
+            break;
+        }
+    }
+    let active = active.expect("an ordinary vote puts one in");
+    pass(&mut hand, 2_000);
+    let held = hand.librarians[active]
+        .catalogue()
+        .expect("running")
+        .clone();
+    assert!(held.crawl_of_request("crawl").is_some());
+    for (index, librarian) in hand.librarians.iter().enumerate() {
+        assert_eq!(librarian.catalogue(), Some(&held), "{index}");
+    }
+    hand.ask(active, 3, None);
+    hand.deliver();
+    assert_eq!(hand.leases_from(active), 1);
 }

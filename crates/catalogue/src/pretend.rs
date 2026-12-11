@@ -5,7 +5,7 @@ use minicbor::bytes::ByteVec;
 use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
 
-use crate::catalogue::{Catalogue, How, ItemState};
+use crate::catalogue::{Catalogue, How};
 use crate::dice::Dice;
 use crate::disk::{Disk, PretendDisk};
 use crate::librarian::{Librarian, Shelf};
@@ -16,6 +16,7 @@ use crate::types::{
 };
 
 pub const MEMBER: PeerId = [3; 32];
+pub const CLOCK_SLACK: u64 = 10;
 const STRANGER: PeerId = [9; 32];
 
 pub struct PretendSite {
@@ -114,11 +115,11 @@ pub struct Setup {
     pub drop_per_mille: u64,
     pub twice_per_mille: u64,
     pub broken_per_mille: u64,
-    pub clock_spread_per_mille: u64,
+    pub librarian_speeds: (u64, u64),
+    pub peer_speeds: (u64, u64),
     pub crash_keeps_some: bool,
     pub tick: Time,
     pub answer_wait: Time,
-    pub stop_early: Time,
     pub deadline: Time,
     pub max_steps: u64,
 }
@@ -152,11 +153,11 @@ impl Setup {
             drop_per_mille: 0,
             twice_per_mille: 0,
             broken_per_mille: 0,
-            clock_spread_per_mille: 0,
+            librarian_speeds: (1000, 1000),
+            peer_speeds: (1000, 1000),
             crash_keeps_some: true,
             tick: 100,
             answer_wait: 8_000,
-            stop_early: 2_000,
             deadline: 3_600_000 * 4,
             max_steps: 20_000_000,
         }
@@ -166,7 +167,8 @@ impl Setup {
         self.drop_per_mille = 30;
         self.twice_per_mille = 30;
         self.broken_per_mille = 20;
-        self.clock_spread_per_mille = 5;
+        self.librarian_speeds = (1000 - CLOCK_SLACK, 1000 + CLOCK_SLACK);
+        self.peer_speeds = (1000 - CLOCK_SLACK, 1000 + CLOCK_SLACK);
         self.delay = (5, 300);
         self
     }
@@ -185,7 +187,7 @@ pub enum Fault {
     KillLibrarian(usize),
     CrashLibrarian(usize),
     ReviveLibrarian(usize),
-    FailFlush(usize),
+    FailSave(usize, u64),
     BreakDisk(usize),
     Cut(Vec<u8>),
     Heal,
@@ -197,6 +199,7 @@ pub enum Fault {
     FreezePeer(usize, Time),
     SetRate(String, Pace),
     Stick(usize),
+    Unstick(usize),
     StepBack(usize),
 }
 
@@ -312,7 +315,6 @@ struct PretendPeer {
 struct Running {
     peer: usize,
     site: String,
-    pace: u64,
     addresses: BTreeSet<String>,
     until: Time,
 }
@@ -332,7 +334,6 @@ pub struct Report {
     pub lost_acted: u64,
     pub most_pace: BTreeMap<String, u64>,
     pub over_rate: u64,
-    pub over_lowered_rate: u64,
     pub leased_twice: u64,
     pub unanswered_leases: u64,
     pub two_acting: u64,
@@ -347,6 +348,9 @@ pub struct Report {
     pub stuck_questions: u64,
     pub disk_failures: u64,
     pub old_pace_lasted: Time,
+    pub copies_differ: u64,
+    pub copies_behind: u64,
+    pub whole_copies_too_large: u64,
 }
 
 impl Report {
@@ -405,6 +409,17 @@ impl Report {
             !self.stopped.is_empty(),
             format!("librarians stopped: {:?}", self.stopped),
         );
+        check(
+            self.copies_differ > 0,
+            format!(
+                "{} librarians whose catalogue differs at the same entry",
+                self.copies_differ
+            ),
+        );
+        check(
+            self.copies_behind > 0,
+            "the librarians never came to hold the same entries".to_owned(),
+        );
         problems
     }
 
@@ -423,7 +438,11 @@ pub struct World {
     librarians: Vec<PretendLibrarian>,
     peers: Vec<PretendPeer>,
     sites: BTreeMap<String, PretendSite>,
-    rates: BTreeMap<String, Vec<(Time, u64)>>,
+    rate_sets: BTreeMap<String, BTreeMap<u64, u64>>,
+    last_fetch: BTreeMap<LeaseId, Time>,
+    gaps: BTreeMap<String, Vec<(Time, Time, LeaseId)>>,
+    returns: BTreeMap<LeaseId, Vec<(String, String, bool, bool)>>,
+    troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
     sides: Option<Vec<u8>>,
     blocked: BTreeSet<(Who, Who)>,
@@ -470,12 +489,9 @@ impl World {
                 )
             })
             .collect();
-        let clock = |dice: &mut Dice| Clock {
+        let clock = |dice: &mut Dice, (low, high): (u64, u64)| Clock {
             offset: dice.below(1_000_000_000),
-            speed: dice.between(
-                1000 - setup.clock_spread_per_mille,
-                1000 + setup.clock_spread_per_mille,
-            ),
+            speed: dice.between(low, high),
         };
         let line: Vec<PeerId> = (0..setup.librarians).map(librarian_id).collect();
         let mut librarians = Vec::new();
@@ -483,7 +499,7 @@ impl World {
             librarians.push(PretendLibrarian {
                 running: None,
                 disk: Some(PretendDisk::new()),
-                clock: clock(&mut dice),
+                clock: clock(&mut dice, setup.librarian_speeds),
                 stuck: false,
                 starts: 0,
             });
@@ -497,7 +513,7 @@ impl World {
                 id: peer_id(index),
                 member,
                 alive: true,
-                clock: clock(&mut dice),
+                clock: clock(&mut dice, setup.peer_speeds),
                 frozen_until: 0,
                 guess: index % setup.librarians.max(1),
                 state: PeerState::Idle,
@@ -509,16 +525,6 @@ impl World {
                 none_from: None,
             });
         }
-        let rates = setup
-            .sites
-            .iter()
-            .map(|(name, _)| {
-                (
-                    name.clone(),
-                    vec![(0, setup.settings.site_pace.thousandths())],
-                )
-            })
-            .collect();
         let mut world = World {
             dice,
             now: 0,
@@ -528,7 +534,11 @@ impl World {
             librarians,
             peers,
             sites,
-            rates,
+            rate_sets: BTreeMap::new(),
+            last_fetch: BTreeMap::new(),
+            gaps: BTreeMap::new(),
+            returns: BTreeMap::new(),
+            troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
             sides: None,
             blocked: BTreeSet::new(),
@@ -586,14 +596,8 @@ impl World {
         match started {
             Ok(librarian) => place.running = Some(librarian),
             Err(stopped) => {
-                if stopped.0 == "the disk failed" {
-                    self.report.disk_failures += 1;
-                } else {
-                    self.report
-                        .stopped
-                        .push(format!("librarian {index}: {}", stopped.0));
-                }
-                kept.crash(0);
+                self.note_stop(index, &stopped.0);
+                kept.crash(false);
                 self.librarians[index].disk = Some(kept);
                 self.fault(self.now + 5_000, Fault::ReviveLibrarian(index));
             }
@@ -655,8 +659,19 @@ impl World {
     pub fn best(&self) -> Option<&Catalogue> {
         (0..self.librarians.len())
             .filter_map(|index| self.librarian(index))
+            .filter(|librarian| librarian.catalogue().is_some())
             .max_by_key(|librarian| (librarian.is_active(), librarian.applied()))
-            .map(Librarian::catalogue)
+            .and_then(Librarian::catalogue)
+    }
+
+    fn note_stop(&mut self, index: usize, why: &str) {
+        if why == crate::raft::DISK_FAILED || why == "the disk broke" {
+            self.report.disk_failures += 1;
+        } else {
+            self.report
+                .stopped
+                .push(format!("librarian {index}: {why}"));
+        }
     }
 
     pub fn holds_lease(&self, peer: usize) -> bool {
@@ -878,10 +893,10 @@ impl World {
                             .unwrap_or(now);
                         self.report.old_pace_lasted =
                             self.report.old_pace_lasted.max(old_pace_until - now);
-                        self.rates
+                        self.rate_sets
                             .entry(site.clone())
                             .or_default()
-                            .push((now, pace.thousandths()));
+                            .insert(done.index, pace.thousandths());
                     }
                     self.committed
                         .insert(done.index, (done.term, done.entry.clone()));
@@ -915,27 +930,21 @@ impl World {
                         self.report.unbacked += 1;
                     }
                 }
-                Out::Answer { answer, .. } => match answer {
-                    Answer::Lease(given) => {
-                        self.told.insert(given.lease);
-                    }
-                    Answer::Refused { work, .. } => {
-                        if let Some(lease) = work.lease {
-                            self.told.insert(lease);
-                        }
-                    }
-                    _ => {}
-                },
+                Out::Answer {
+                    answer: Answer::Lease(given),
+                    ..
+                } => {
+                    self.told.insert(given.lease);
+                }
+                Out::Answer { .. } => {}
             }
         }
-        if let Some(stopped) = librarian.stopped() {
-            if stopped.0 == "the disk failed" {
-                self.report.disk_failures += 1;
-            } else {
-                self.report
-                    .stopped
-                    .push(format!("librarian {from}: {}", stopped.0));
-            }
+        self.report.whole_copies_too_large = self
+            .report
+            .whole_copies_too_large
+            .max(librarian.counts().whole_copies_too_large);
+        if let Some(stopped) = librarian.stopped().cloned() {
+            self.note_stop(from, &stopped.0);
             self.kill_librarian(from);
             self.fault(self.now + 5_000, Fault::ReviveLibrarian(from));
         }
@@ -949,7 +958,7 @@ impl World {
             && self.requests.iter().all(|request| {
                 active
                     .catalogue()
-                    .crawl_of_request(&request.id)
+                    .and_then(|catalogue| catalogue.crawl_of_request(&request.id))
                     .is_some_and(|(_, crawl)| !crawl.is_running())
             })
             && active.applied() == active.last_index()
@@ -1066,7 +1075,7 @@ impl World {
             .filter(|(site, pace)| {
                 librarian
                     .catalogue()
-                    .site(site)
+                    .and_then(|catalogue| catalogue.site(site))
                     .is_none_or(|known| known.rate != **pace)
             })
             .map(|(site, pace)| (site.clone(), *pace))
@@ -1093,13 +1102,8 @@ impl World {
             self.lost_with_librarian.insert(lease);
         }
         let mut disk = librarian.into_disk();
-        let unflushed = disk.unflushed() as u64;
-        let kept = if self.setup.crash_keeps_some {
-            self.dice.below(unflushed + 1) as usize
-        } else {
-            0
-        };
-        disk.crash(kept);
+        let keep = self.setup.crash_keeps_some && self.dice.chance(500);
+        disk.crash(keep);
         self.librarians[index].disk = Some(disk);
     }
 
@@ -1113,14 +1117,14 @@ impl World {
                     self.start_librarian(index);
                 }
             }
-            Fault::FailFlush(index) => {
+            Fault::FailSave(index, after) => {
                 if let Some(librarian) = self.librarians[index].running.as_mut() {
-                    librarian.disk_mut().fail_next_flush();
+                    librarian.disk_mut().fail_after(after);
                 }
             }
             Fault::BreakDisk(index) => {
                 if let Some(librarian) = self.librarians[index].running.as_mut() {
-                    librarian.disk_mut().break_next_flush();
+                    librarian.disk_mut().break_next_save();
                 }
             }
             Fault::Cut(sides) => self.sides = Some(sides),
@@ -1136,6 +1140,7 @@ impl World {
                 self.cut_peers_from = librarians.into_iter().collect()
             }
             Fault::KillPeer(index) => {
+                self.troubled.insert(index);
                 let peer = &mut self.peers[index];
                 peer.alive = false;
                 peer.alarm += 1;
@@ -1149,11 +1154,15 @@ impl World {
                     self.wake_peer(index, self.now);
                 }
             }
-            Fault::FreezePeer(index, until) => self.peers[index].frozen_until = until,
+            Fault::FreezePeer(index, until) => {
+                self.troubled.insert(index);
+                self.peers[index].frozen_until = until;
+            }
             Fault::SetRate(site, pace) => {
                 self.wanted_rates.insert(site, pace);
             }
             Fault::Stick(index) => self.librarians[index].stuck = true,
+            Fault::Unstick(index) => self.librarians[index].stuck = false,
             Fault::StepBack(index) => {
                 let now = self.librarians[index].clock.local(self.now);
                 if let Some(librarian) = self.librarians[index].running.as_mut() {
@@ -1262,9 +1271,16 @@ impl World {
                         path_of(&fetch.address),
                     );
                     let gap = lease.pace.gap();
+                    let (id, site) = (lease.lease, lease.site.clone());
                     done.push(outcome);
                     self.report.fetches += 1;
                     *self.fetch_log.entry(key).or_default() += 1;
+                    if let Some(before) = self.last_fetch.insert(id, self.now) {
+                        self.gaps
+                            .entry(site)
+                            .or_default()
+                            .push((before, self.now, id));
+                    }
                     self.wake_peer_after(index, gap);
                 } else {
                     let mut outcomes = std::mem::take(done);
@@ -1276,6 +1292,20 @@ impl World {
                         outcomes,
                     };
                     let id = lease.lease;
+                    let record = lease
+                        .fetches
+                        .iter()
+                        .zip(&back.outcomes)
+                        .map(|(fetch, outcome)| {
+                            (
+                                lease.crawl.clone(),
+                                path_of(&fetch.address),
+                                fetch.keep,
+                                matches!(outcome, Outcome::Fetched { .. }),
+                            )
+                        })
+                        .collect();
+                    self.returns.entry(id).or_insert(record);
                     self.stop_running(id);
                     self.peers[index].state = PeerState::Returning { back: back.clone() };
                     self.peer_send(index, Input::GiveBack(back));
@@ -1294,7 +1324,7 @@ impl World {
         let Some((asked, asked_real)) = self.peers[index].asks.get(&given.ask).copied() else {
             return;
         };
-        let stop = (asked + given.lasts).saturating_sub(self.setup.stop_early);
+        let stop = asked + given.lasts;
         let local = self.peers[index].clock.local(self.now);
         let until = self.now
             + self.peers[index]
@@ -1321,14 +1351,12 @@ impl World {
                 Running {
                     peer: index,
                     site: given.site.clone(),
-                    pace: given.pace.thousandths(),
                     addresses,
                     until,
                 },
                 asked_real,
             ),
         );
-        self.check_pace(&given.site);
         let peer = &mut self.peers[index];
         peer.working.insert(given.site.clone());
         peer.state = PeerState::Fetching {
@@ -1337,39 +1365,6 @@ impl World {
             stop,
         };
         self.wake_peer(index, self.now);
-    }
-
-    fn check_pace(&mut self, site: &str) {
-        let running: Vec<(u64, Time)> = self
-            .running
-            .values()
-            .filter(|(running, _)| running.site == site)
-            .map(|(running, at)| (running.pace, *at))
-            .collect();
-        let out: u64 = running.iter().map(|(pace, _)| pace).sum();
-        let oldest = running.iter().map(|(_, at)| *at).min().unwrap_or(self.now);
-        let history = &self.rates[site];
-        let rate_now = history.last().map_or(0, |(_, rate)| *rate);
-        let since_oldest = history
-            .iter()
-            .enumerate()
-            .filter(|(position, (at, _))| {
-                *at >= oldest
-                    || history
-                        .get(position + 1)
-                        .is_none_or(|(next, _)| *next > oldest)
-            })
-            .map(|(_, (_, rate))| *rate)
-            .max()
-            .unwrap_or(rate_now);
-        let most = self.report.most_pace.entry(site.to_owned()).or_default();
-        *most = (*most).max(out);
-        if out > since_oldest {
-            self.report.over_rate += 1;
-        }
-        if out > rate_now {
-            self.report.over_lowered_rate += 1;
-        }
     }
 
     fn peer_answer(&mut self, index: usize, from: usize, answer: Answer) {
@@ -1388,6 +1383,10 @@ impl World {
                 self.receive_lease(index, given)
             }
             (PeerState::Watching | PeerState::Asking { .. }, Answer::Refused { why, work }) => {
+                let why = match why {
+                    Why::Stopped => Why::NotActive { active: None },
+                    why => why,
+                };
                 match why {
                     Why::NotActive { active } => {
                         match active
@@ -1430,6 +1429,10 @@ impl World {
                 if work.lease == Some(back.lease) =>
             {
                 let back = back.clone();
+                let why = match why {
+                    Why::Stopped => Why::NotActive { active: None },
+                    why => why,
+                };
                 match why {
                     Why::NotActive { active } => {
                         match active
@@ -1501,7 +1504,86 @@ impl World {
     pub fn run(&mut self) -> Report {
         let cap = self.setup.max_steps;
         self.run_until(cap);
+        if self.finished_at.is_some() {
+            self.settle_copies();
+        }
         self.report()
+    }
+
+    fn settle_copies(&mut self) {
+        let until = self.now + 300_000;
+        loop {
+            let running: Vec<&Librarian<PretendDisk>> = self
+                .librarians
+                .iter()
+                .filter_map(|place| place.running.as_ref())
+                .collect();
+            let index = running.first().map(|librarian| librarian.applied());
+            let level = running.iter().all(|librarian| {
+                Some(librarian.applied()) == index && librarian.last_index() == librarian.applied()
+            });
+            if level {
+                let first = running[0].catalogue();
+                self.report.copies_differ += running[1..]
+                    .iter()
+                    .filter(|librarian| librarian.catalogue() != first)
+                    .count() as u64;
+                return;
+            }
+            if self.now >= until || !self.step() {
+                self.report.copies_behind += 1;
+                return;
+            }
+        }
+    }
+
+    fn rate_of(&self, site: &str, lease: LeaseId) -> u64 {
+        self.rate_sets
+            .get(site)
+            .and_then(|sets| sets.range(..lease).next_back())
+            .map_or(self.setup.settings.site_pace.thousandths(), |(_, pace)| {
+                *pace
+            })
+    }
+
+    fn check_rates(&self, report: &mut Report) {
+        for (site, gaps) in &self.gaps {
+            let mut gaps = gaps.clone();
+            gaps.sort_unstable();
+            let mut open: BinaryHeap<Reverse<(Time, u128, LeaseId)>> = BinaryHeap::new();
+            let mut leases: BTreeMap<LeaseId, u64> = BTreeMap::new();
+            let mut sum: u128 = 0;
+            let mut most: u128 = 0;
+            for (start, end, lease) in gaps {
+                if end <= start {
+                    continue;
+                }
+                while let Some(Reverse((closes, value, closing))) = open.peek().copied()
+                    && closes <= start
+                {
+                    open.pop();
+                    sum -= value;
+                    if let Some(count) = leases.get_mut(&closing) {
+                        *count -= 1;
+                        if *count == 0 {
+                            leases.remove(&closing);
+                        }
+                    }
+                }
+                let value = 1_000_000_000_u128 / u128::from(end - start);
+                open.push(Reverse((end, value, lease)));
+                sum += value;
+                *leases.entry(lease).or_default() += 1;
+                most = most.max(sum);
+                let newest = *leases.keys().next_back().expect("one was just added");
+                let allowed =
+                    u128::from(self.rate_of(site, newest)) * u128::from(1000 + CLOCK_SLACK);
+                if sum > allowed {
+                    report.over_rate += 1;
+                }
+            }
+            report.most_pace.insert(site.clone(), (most / 1000) as u64);
+        }
     }
 
     pub fn idle_talks(&mut self, length: Time) -> u64 {
@@ -1549,16 +1631,10 @@ impl World {
         let Some(catalogue) = self.best() else {
             return report;
         };
+        self.check_rates(&mut report);
         let mut captures: BTreeMap<(String, String), u64> = BTreeMap::new();
         for (name, site) in &catalogue.sites {
             let pages = report.pages.entry(name.clone()).or_default();
-            for crawl in &site.crawls {
-                for item in &crawl.items {
-                    if item.keep && item.state == ItemState::Done {
-                        pages.insert(path_of(&item.address));
-                    }
-                }
-            }
             for (id, lease) in site.out.iter().chain(&site.ended) {
                 report.leases += 1;
                 if matches!(
@@ -1567,18 +1643,26 @@ impl World {
                 ) {
                     report.ran_out += 1;
                 }
-                if !self.told.contains(id) && !self.lost_with_librarian.contains(id) {
+                let troubled = matches!(self.who_is(&lease.peer), Who::Peer(peer) if self.troubled.contains(&peer));
+                if !self.told.contains(id) && !self.lost_with_librarian.contains(id) && !troubled {
                     report.unanswered_leases += 1;
                 }
-                if lease.ended.map(|end| end.how) == Some(How::Returned)
-                    && let Some(crawl) = site.crawl(&lease.crawl)
-                {
-                    for index in &lease.captured {
-                        let item = &crawl.items[*index as usize];
-                        *captures
-                            .entry((crawl.id.clone(), path_of(&item.address)))
-                            .or_default() += 1;
+                if lease.ended.map(|end| end.how) != Some(How::Returned) {
+                    continue;
+                }
+                let Some(record) = self.returns.get(id) else {
+                    continue;
+                };
+                let mut captured = 0;
+                for (crawl, path, keep, fetched) in record {
+                    if *keep && *fetched {
+                        captured += 1;
+                        pages.insert(path.clone());
+                        *captures.entry((crawl.clone(), path.clone())).or_default() += 1;
                     }
+                }
+                if captured != lease.captured {
+                    report.lost_acted += 1;
                 }
             }
         }
@@ -1600,21 +1684,22 @@ impl World {
             let at = self.dice.below(until);
             let length = self.dice.between(1_000, 30_000);
             let back = (at + length).min(until);
-            match self.dice.below(9) {
+            let librarian = self.dice.below(librarians.max(1) as u64) as usize;
+            let peer = self.dice.below(peers.max(1) as u64) as usize;
+            match self.dice.below(12) {
                 0 if librarians > 0 => {
-                    let index = self.dice.below(librarians as u64) as usize;
                     let kill = if self.dice.chance(500) {
-                        Fault::KillLibrarian(index)
+                        Fault::KillLibrarian(librarian)
                     } else {
-                        Fault::CrashLibrarian(index)
+                        Fault::CrashLibrarian(librarian)
                     };
                     self.fault(at, kill);
-                    self.fault(back, Fault::ReviveLibrarian(index));
+                    self.fault(back, Fault::ReviveLibrarian(librarian));
                 }
                 1 if librarians > 0 => {
-                    let index = self.dice.below(librarians as u64) as usize;
-                    self.fault(at, Fault::FailFlush(index));
-                    self.fault(back, Fault::ReviveLibrarian(index));
+                    let after = self.dice.below(3);
+                    self.fault(at, Fault::FailSave(librarian, after));
+                    self.fault(back, Fault::ReviveLibrarian(librarian));
                 }
                 2 if librarians > 1 => {
                     let sides = (0..librarians).map(|_| self.dice.below(3) as u8).collect();
@@ -1622,9 +1707,11 @@ impl World {
                     self.fault(back, Fault::Heal);
                 }
                 3 if librarians > 1 => {
-                    let from = self.dice.below(librarians as u64) as usize;
                     let to = self.dice.below(librarians as u64) as usize;
-                    self.fault(at, Fault::Block(Who::Librarian(from), Who::Librarian(to)));
+                    self.fault(
+                        at,
+                        Fault::Block(Who::Librarian(librarian), Who::Librarian(to)),
+                    );
                     self.fault(back, Fault::Unblock);
                 }
                 4 if librarians > 0 => {
@@ -1633,28 +1720,43 @@ impl World {
                     self.fault(back, Fault::Heal);
                 }
                 5 if peers > 0 => {
-                    let index = self.dice.below(peers as u64) as usize;
-                    self.fault(at, Fault::KillPeer(index));
-                    self.fault(back, Fault::RevivePeer(index));
+                    self.fault(at, Fault::KillPeer(peer));
+                    self.fault(back, Fault::RevivePeer(peer));
                 }
                 6 if peers > 0 => {
-                    let index = self.dice.below(peers as u64) as usize;
                     let until_then = at + self.dice.between(30_000, 90_000);
-                    self.fault(at, Fault::FreezePeer(index, until_then));
+                    self.fault(at, Fault::FreezePeer(peer, until_then));
                 }
                 7 if !names.is_empty() => {
                     let site = names[self.dice.below(names.len() as u64) as usize].clone();
                     let pace = Pace(self.dice.between(500, 5_000));
                     self.fault(at, Fault::SetRate(site, pace));
                 }
+                8 if librarians > 0 => {
+                    self.fault(at, Fault::Stick(librarian));
+                    self.fault(back, Fault::Unstick(librarian));
+                }
+                9 if librarians > 0 => {
+                    self.fault(at, Fault::BreakDisk(librarian));
+                    self.fault(back, Fault::ReviveLibrarian(librarian));
+                }
+                10 if librarians > 0 && peers > 0 => {
+                    let one_way = if self.dice.chance(500) {
+                        (Who::Peer(peer), Who::Librarian(librarian))
+                    } else {
+                        (Who::Librarian(librarian), Who::Peer(peer))
+                    };
+                    self.fault(at, Fault::Block(one_way.0, one_way.1));
+                    self.fault(back, Fault::Unblock);
+                }
                 _ if librarians > 1 => {
-                    let index = self.dice.below(librarians as u64) as usize;
-                    self.fault(at, Fault::StepBack(index));
+                    self.fault(at, Fault::StepBack(librarian));
                 }
                 _ => {}
             }
         }
         for index in 0..librarians {
+            self.fault(until, Fault::Unstick(index));
             self.fault(until, Fault::ReviveLibrarian(index));
         }
         self.fault(until, Fault::Heal);

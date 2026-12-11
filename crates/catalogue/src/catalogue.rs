@@ -7,8 +7,8 @@ use owc_parse::normal_form;
 use url::Url;
 
 use crate::types::{
-    Change, CrawlRequest, Entry, LeaseId, MOST_LEASE_PAGES, MOST_PACE, MemberId, Outcome, Pace,
-    PeerId, Time,
+    Change, CrawlRequest, Entry, LEASES_KEPT, LeaseId, MOST_LASTS, MOST_LEASE_PAGES, MOST_PACE,
+    MemberId, Outcome, Pace, PeerId, Time, text_is_sound,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -36,7 +36,7 @@ pub struct Item {
     #[n(0)]
     pub address: String,
     #[n(1)]
-    pub linked: String,
+    pub linked: Option<String>,
     #[n(2)]
     pub follows: Option<ByteArray<32>>,
     #[n(3)]
@@ -47,6 +47,20 @@ pub struct Item {
     pub state: ItemState,
     #[cbor(skip)]
     generation: u32,
+}
+
+impl Item {
+    pub fn linked(&self) -> &str {
+        self.linked.as_deref().unwrap_or(&self.address)
+    }
+
+    fn is_sound(&self) -> bool {
+        text_is_sound(&self.address)
+            && self
+                .linked
+                .as_deref()
+                .is_none_or(|linked| text_is_sound(linked) && linked != self.address)
+    }
 }
 
 impl PartialEq for Item {
@@ -79,8 +93,30 @@ pub enum Ending {
     Capped,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-struct StoredCrawl {
+#[derive(Encode)]
+struct CrawlOut<'a> {
+    #[n(0)]
+    requests: &'a [CrawlRequest],
+    #[n(1)]
+    limit: u64,
+    #[n(2)]
+    items: &'a [Item],
+    #[n(3)]
+    waiting: Vec<u32>,
+    #[n(4)]
+    left_out: bool,
+    #[n(5)]
+    started_at: Time,
+    #[n(6)]
+    ended: Option<(Ending, Time)>,
+    #[n(7)]
+    admitted: u64,
+    #[n(8)]
+    captured: u64,
+}
+
+#[derive(Decode)]
+struct CrawlIn {
     #[n(0)]
     requests: Vec<CrawlRequest>,
     #[n(1)]
@@ -95,6 +131,10 @@ struct StoredCrawl {
     started_at: Time,
     #[n(6)]
     ended: Option<(Ending, Time)>,
+    #[n(7)]
+    admitted: u64,
+    #[n(8)]
+    captured: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +158,17 @@ pub struct Crawl {
 
 impl PartialEq for Crawl {
     fn eq(&self, other: &Crawl) -> bool {
-        self.stored() == other.stored()
+        self.requests == other.requests
+            && self.limit == other.limit
+            && self.items == other.items
+            && self.waiting_items().eq(other.waiting_items())
+            && self.left_out == other.left_out
+            && self.started_at == other.started_at
+            && self.ended == other.ended
+            && self.admitted == other.admitted
+            && self.captured == other.captured
+            && self.leased == other.leased
+            && self.seen == other.seen
     }
 }
 
@@ -168,6 +218,10 @@ pub fn start_of(request: &CrawlRequest) -> Start {
     }
 }
 
+fn written(address: &Url, linked: String) -> Option<String> {
+    (linked != address.as_str()).then_some(linked)
+}
+
 impl Crawl {
     fn new(request: CrawlRequest, limit: u64, at: Time) -> Option<Crawl> {
         let Start::Good(pattern, start) = start_of(&request) else {
@@ -202,24 +256,17 @@ impl Crawl {
         normal_form(&self.start)
     }
 
-    fn stored(&self) -> StoredCrawl {
-        StoredCrawl {
-            requests: self.requests.clone(),
-            limit: self.limit,
-            items: self.items.clone(),
-            waiting: self.waiting_items().collect(),
-            left_out: self.left_out,
-            started_at: self.started_at,
-            ended: self.ended,
-        }
-    }
-
-    fn from_stored(stored: StoredCrawl) -> Option<Crawl> {
+    fn from_stored(stored: CrawlIn) -> Option<Crawl> {
         let first = stored.requests.first()?;
         let Start::Good(pattern, start) = start_of(first) else {
             return None;
         };
-        if stored.items.len() > u32::MAX as usize {
+        let requests_sound = stored.requests.iter().all(CrawlRequest::is_sound);
+        if !requests_sound
+            || stored.limit == 0
+            || stored.items.len() > u32::MAX as usize
+            || !stored.items.iter().all(Item::is_sound)
+        {
             return None;
         }
         let mut listed = BTreeSet::new();
@@ -238,19 +285,35 @@ impl Crawl {
             return None;
         }
         let count = |wanted: fn(&Item) -> bool| stored.items.iter().filter(|i| wanted(i)).count();
-        let seen = stored
+        let leased = count(|item| matches!(item.state, ItemState::Leased(_))) as u64;
+        if stored.ended.is_some() {
+            if !stored.items.is_empty() {
+                return None;
+            }
+        } else if stored.admitted != count(|item| item.keep) as u64
+            || stored.captured != count(|item| item.keep && item.state == ItemState::Done) as u64
+        {
+            return None;
+        }
+        if stored.admitted > stored.limit || stored.captured > stored.admitted {
+            return None;
+        }
+        let seen: HashSet<String> = stored
             .items
             .iter()
             .filter(|item| item.keep)
             .map(|item| item.address.clone())
             .collect();
+        if stored.ended.is_none() && seen.len() as u64 != stored.admitted {
+            return None;
+        }
         Some(Crawl {
             id: first.id.clone(),
             pattern,
             start,
-            admitted: count(|item| item.keep) as u64,
-            captured: count(|item| item.keep && item.state == ItemState::Done) as u64,
-            leased: count(|item| matches!(item.state, ItemState::Leased(_))) as u64,
+            admitted: stored.admitted,
+            captured: stored.captured,
+            leased,
             to_do: stored.waiting.iter().map(|index| (*index, 0)).collect(),
             waiting: stored.waiting.len() as u64,
             requests: stored.requests,
@@ -334,8 +397,8 @@ impl Crawl {
         }
         let index = self.items.len() as u32;
         self.items.push(Item {
+            linked: written(&address, linked),
             address: address.to_string(),
-            linked,
             follows,
             keep,
             role,
@@ -428,15 +491,20 @@ impl Crawl {
         true
     }
 
-    fn end_if_empty(&mut self, at: Time) {
-        if self.ended.is_none() && self.waiting == 0 && self.leased == 0 {
-            let ending = if self.left_out {
-                Ending::Capped
-            } else {
-                Ending::Finished
-            };
-            self.ended = Some((ending, at));
+    fn end_if_empty(&mut self, at: Time) -> bool {
+        if self.ended.is_some() || self.waiting > 0 || self.leased > 0 {
+            return false;
         }
+        let ending = if self.left_out {
+            Ending::Capped
+        } else {
+            Ending::Finished
+        };
+        self.ended = Some((ending, at));
+        self.items = Vec::new();
+        self.to_do = VecDeque::new();
+        self.seen = HashSet::new();
+        true
     }
 }
 
@@ -446,13 +514,24 @@ impl<C> Encode<C> for Crawl {
         e: &mut Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        self.stored().encode(e, ctx)
+        CrawlOut {
+            requests: &self.requests,
+            limit: self.limit,
+            items: &self.items,
+            waiting: self.waiting_items().collect(),
+            left_out: self.left_out,
+            started_at: self.started_at,
+            ended: self.ended,
+            admitted: self.admitted,
+            captured: self.captured,
+        }
+        .encode(e, ctx)
     }
 }
 
 impl<'b, C> Decode<'b, C> for Crawl {
     fn decode(d: &mut Decoder<'b>, ctx: &mut C) -> Result<Crawl, minicbor::decode::Error> {
-        let stored = StoredCrawl::decode(d, ctx)?;
+        let stored = CrawlIn::decode(d, ctx)?;
         Crawl::from_stored(stored)
             .ok_or_else(|| minicbor::decode::Error::message("a crawl that does not hold together"))
     }
@@ -503,16 +582,30 @@ pub struct Lease {
     #[n(6)]
     pub ended: Option<LeaseEnd>,
     #[n(7)]
-    pub captured: Vec<u32>,
+    pub captured: u64,
     #[n(8)]
     pub new_links: u64,
     #[n(9)]
     pub ask: u64,
+    #[n(10)]
+    pub pages: u64,
 }
 
 impl Lease {
     pub fn due_at(&self) -> Time {
         self.handed_at.saturating_add(self.lasts)
+    }
+
+    fn is_sound(&self) -> bool {
+        let unique: BTreeSet<&u32> = self.items.iter().collect();
+        self.items.len() <= MOST_LEASE_PAGES
+            && unique.len() == self.items.len()
+            && self.pages as usize <= MOST_LEASE_PAGES
+            && self.pages > 0
+            && self.captured <= self.pages
+            && self.lasts > 0
+            && self.lasts <= MOST_LASTS
+            && text_is_sound(&self.crawl)
     }
 }
 
@@ -525,8 +618,20 @@ struct Handed<'a> {
     ask: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-struct StoredSite {
+#[derive(Encode)]
+struct SiteOut<'a> {
+    #[n(0)]
+    rate: Pace,
+    #[n(1)]
+    crawls: &'a [Crawl],
+    #[n(2)]
+    out: &'a BTreeMap<LeaseId, Lease>,
+    #[n(3)]
+    ended: &'a BTreeMap<LeaseId, Lease>,
+}
+
+#[derive(Decode)]
+struct SiteIn {
     #[n(0)]
     rate: Pace,
     #[n(1)]
@@ -548,6 +653,22 @@ pub struct Site {
     out_pace: u64,
 }
 
+impl<C> Encode<C> for Site {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        SiteOut {
+            rate: self.rate,
+            crawls: &self.crawls,
+            out: &self.out,
+            ended: &self.ended,
+        }
+        .encode(e, ctx)
+    }
+}
+
 impl Site {
     fn new(rate: Pace) -> Site {
         Site {
@@ -561,16 +682,7 @@ impl Site {
         }
     }
 
-    fn stored(&self) -> StoredSite {
-        StoredSite {
-            rate: self.rate,
-            crawls: self.crawls.clone(),
-            out: self.out.clone(),
-            ended: self.ended.clone(),
-        }
-    }
-
-    fn from_stored(stored: StoredSite) -> Option<Site> {
+    fn from_stored(stored: SiteIn) -> Option<Site> {
         if !stored.rate.is_sound() {
             return None;
         }
@@ -582,11 +694,10 @@ impl Site {
         let mut leased_items: BTreeMap<(String, u32), LeaseId> = BTreeMap::new();
         for (id, lease) in &stored.out {
             let crawl = stored.crawls.iter().find(|c| c.id == lease.crawl)?;
-            let unique: BTreeSet<&u32> = lease.items.iter().collect();
             if lease.ended.is_some()
+                || !lease.is_sound()
                 || lease.items.is_empty()
-                || lease.items.len() > MOST_LEASE_PAGES
-                || unique.len() != lease.items.len()
+                || lease.items.len() as u64 != lease.pages
                 || !lease.pace.is_sound()
                 || site.holders.insert(*lease.peer, *id).is_some()
             {
@@ -603,13 +714,20 @@ impl Site {
         }
         for (id, lease) in &stored.ended {
             let crawl = stored.crawls.iter().find(|c| c.id == lease.crawl)?;
+            let items_known = if crawl.is_running() {
+                lease.items.len() as u64 == lease.pages
+                    && lease
+                        .items
+                        .iter()
+                        .all(|index| (*index as usize) < crawl.items.len())
+            } else {
+                lease.items.is_empty()
+            };
             if lease.ended.is_none()
                 || stored.out.contains_key(id)
+                || !lease.is_sound()
+                || !items_known
                 || lease.pace.thousandths() > MOST_PACE
-                || lease
-                    .captured
-                    .iter()
-                    .any(|index| *index as usize >= crawl.items.len())
             {
                 return None;
             }
@@ -618,11 +736,10 @@ impl Site {
             let leased = crawl
                 .items
                 .iter()
-                .enumerate()
-                .filter(|(_, item)| matches!(item.state, ItemState::Leased(_)))
+                .filter(|item| matches!(item.state, ItemState::Leased(_)))
                 .count();
             let held = leased_items.keys().filter(|(c, _)| *c == crawl.id).count();
-            if leased != held || (crawl.ended.is_some() && crawl.pending() > 0) {
+            if leased != held {
                 return None;
             }
             site.members.extend(crawl.members());
@@ -728,18 +845,32 @@ impl Site {
                 handed_at: at,
                 lasts,
                 ended: None,
-                captured: Vec::new(),
+                captured: 0,
                 new_links: 0,
                 ask,
+                pages: items.len() as u64,
             },
         );
         true
     }
 
-    fn ran_out(&mut self, id: LeaseId, how: How, at: Time) -> bool {
-        let Some(lease) = self.end_lease(id, how, at) else {
+    fn end_crawl_if_empty(&mut self, crawl: &str, at: Time) -> bool {
+        let Some(running) = self.crawl_mut(crawl) else {
             return false;
         };
+        if !running.end_if_empty(at) {
+            return false;
+        }
+        for lease in self.ended.values_mut() {
+            if lease.crawl == crawl {
+                lease.items = Vec::new();
+            }
+        }
+        true
+    }
+
+    fn ran_out(&mut self, id: LeaseId, how: How, at: Time) -> Option<String> {
+        let lease = self.end_lease(id, how, at)?;
         let (crawl, items) = (lease.crawl.clone(), lease.items.clone());
         if let Some(running) = self.crawl_mut(&crawl) {
             for index in items.iter().rev() {
@@ -747,24 +878,19 @@ impl Site {
                     running.put_on_list(*index, true);
                 }
             }
-            running.end_if_empty(at);
         }
-        true
+        Some(crawl)
     }
 
-    fn returned(&mut self, id: LeaseId, outcomes: &[Outcome], at: Time) -> bool {
-        let Some(lease) = self.out.get(&id) else {
-            return false;
-        };
+    fn returned(&mut self, id: LeaseId, outcomes: &[Outcome], at: Time) -> Option<String> {
+        let lease = self.out.get(&id)?;
         if lease.items.len() != outcomes.len() {
-            return false;
+            return None;
         }
         let (crawl, items) = (lease.crawl.clone(), lease.items.clone());
-        let Some(running) = self.crawl_mut(&crawl) else {
-            return false;
-        };
+        let running = self.crawl_mut(&crawl)?;
         let admitted_before = running.admitted;
-        let mut captured = Vec::new();
+        let mut captured = 0;
         let mut back = Vec::new();
         for (index, outcome) in items.iter().zip(outcomes) {
             if !running.take_back(*index, id) {
@@ -782,7 +908,7 @@ impl Site {
                     let (keep, role) = (item.keep, item.role);
                     if keep {
                         running.captured += 1;
-                        captured.push(*index);
+                        captured += 1;
                     }
                     let follows = if keep { *capture } else { None };
                     for link in links {
@@ -801,23 +927,40 @@ impl Site {
             running.put_on_list(*index, true);
         }
         let new_links = running.admitted - admitted_before;
-        running.end_if_empty(at);
         if let Some(ended) = self.end_lease(id, How::Returned, at) {
             ended.captured = captured;
             ended.new_links = new_links;
         }
-        true
+        Some(crawl)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-struct StoredCatalogue {
+#[derive(Encode)]
+struct CatalogueOut<'a> {
     #[n(0)]
     rate: Pace,
     #[n(1)]
     ceiling: u64,
     #[n(2)]
-    sites: BTreeMap<String, StoredSite>,
+    sites: &'a BTreeMap<String, Site>,
+    #[n(3)]
+    last_lease: LeaseId,
+    #[n(4)]
+    latest: Time,
+}
+
+#[derive(Decode)]
+struct CatalogueIn {
+    #[n(0)]
+    rate: Pace,
+    #[n(1)]
+    ceiling: u64,
+    #[n(2)]
+    sites: BTreeMap<String, SiteIn>,
+    #[n(3)]
+    last_lease: LeaseId,
+    #[n(4)]
+    latest: Time,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -825,7 +968,11 @@ pub struct Catalogue {
     pub rate: Pace,
     pub ceiling: u64,
     pub sites: BTreeMap<String, Site>,
+    pub last_lease: LeaseId,
+    pub latest: Time,
     requests: BTreeMap<String, (String, String)>,
+    waiting_sites: BTreeSet<String>,
+    forget_at: BTreeSet<(Time, String, String)>,
 }
 
 impl Catalogue {
@@ -834,7 +981,11 @@ impl Catalogue {
             rate,
             ceiling,
             sites: BTreeMap::new(),
+            last_lease: 0,
+            latest: 0,
             requests: BTreeMap::new(),
+            waiting_sites: BTreeSet::new(),
+            forget_at: BTreeSet::new(),
         }
     }
 
@@ -856,58 +1007,58 @@ impl Catalogue {
     }
 
     pub fn has_waiting(&self) -> bool {
-        self.sites.values().any(|site| site.waiting() > 0)
+        !self.waiting_sites.is_empty()
     }
 
-    pub fn apply(&mut self, id: LeaseId, entry: &Entry) -> bool {
+    fn start_crawl(&mut self, request: &CrawlRequest, at: Time) -> Option<String> {
+        if self.requests.contains_key(&request.id) {
+            return None;
+        }
+        let limit = request.limit.unwrap_or(self.ceiling).min(self.ceiling);
+        if limit == 0 {
+            return None;
+        }
+        let crawl = Crawl::new(request.clone(), limit, at)?;
+        let name = crawl.site()?;
+        let rate = self.rate;
+        let site = self
+            .sites
+            .entry(name.clone())
+            .or_insert_with(|| Site::new(rate));
+        if site.crawl(&crawl.id).is_some() {
+            return None;
+        }
+        site.members.insert(*request.member);
+        self.requests
+            .insert(request.id.clone(), (name.clone(), crawl.id.clone()));
+        site.crawls.push(crawl);
+        Some(name)
+    }
+
+    fn join(&mut self, crawl: &str, request: &CrawlRequest, at: Time) -> Option<String> {
+        if self.requests.contains_key(&request.id) {
+            return None;
+        }
+        let (name, _) = self.requests.get(crawl).cloned()?;
+        let site = self.sites.get_mut(&name)?;
+        let Some(joined) = site.crawl_mut(crawl).filter(|c| c.is_running()) else {
+            return self.start_crawl(request, at);
+        };
+        joined.requests.push(request.clone());
+        site.members.insert(*request.member);
+        self.requests
+            .insert(request.id.clone(), (name.clone(), crawl.to_owned()));
+        Some(name)
+    }
+
+    fn change(&mut self, id: LeaseId, entry: &Entry) -> Option<(String, Option<String>)> {
         let at = entry.at;
         match &entry.change {
             Change::CrawlStarted { request } => {
-                if self.requests.contains_key(&request.id) {
-                    return false;
-                }
-                let limit = request.limit.unwrap_or(self.ceiling).min(self.ceiling);
-                if limit == 0 {
-                    return false;
-                }
-                let Some(crawl) = Crawl::new(request.clone(), limit, at) else {
-                    return false;
-                };
-                let Some(name) = crawl.site() else {
-                    return false;
-                };
-                let rate = self.rate;
-                let site = self
-                    .sites
-                    .entry(name.clone())
-                    .or_insert_with(|| Site::new(rate));
-                if site.crawl(&crawl.id).is_some() {
-                    return false;
-                }
-                site.members.insert(*request.member);
-                self.requests
-                    .insert(request.id.clone(), (name, crawl.id.clone()));
-                site.crawls.push(crawl);
-                true
+                self.start_crawl(request, at).map(|site| (site, None))
             }
             Change::RequestJoined { crawl, request } => {
-                if self.requests.contains_key(&request.id) {
-                    return false;
-                }
-                let Some((name, _)) = self.requests.get(crawl).cloned() else {
-                    return false;
-                };
-                let Some(site) = self.sites.get_mut(&name) else {
-                    return false;
-                };
-                let Some(joined) = site.crawl_mut(crawl).filter(|c| c.is_running()) else {
-                    return false;
-                };
-                joined.requests.push(request.clone());
-                site.members.insert(*request.member);
-                self.requests
-                    .insert(request.id.clone(), (name, crawl.clone()));
-                true
+                self.join(crawl, request, at).map(|site| (site, None))
             }
             Change::LeaseHanded {
                 site,
@@ -917,7 +1068,8 @@ impl Catalogue {
                 pace,
                 lasts,
                 ask,
-            } => self.sites.get_mut(site).is_some_and(|known| {
+            } => {
+                let known = self.sites.get_mut(site)?;
                 let given = Handed {
                     crawl,
                     peer: **peer,
@@ -926,26 +1078,29 @@ impl Catalogue {
                     lasts: *lasts,
                     ask: *ask,
                 };
-                known.hand(id, given, at)
-            }),
+                if !known.hand(id, given, at) {
+                    return None;
+                }
+                self.last_lease = self.last_lease.max(id);
+                Some((site.clone(), None))
+            }
             Change::LeaseReturned {
                 site,
                 lease,
                 outcomes,
-            } => self
-                .sites
-                .get_mut(site)
-                .is_some_and(|known| known.returned(*lease, outcomes, at)),
-            Change::LeaseRanOut { site, lease } => self
-                .sites
-                .get_mut(site)
-                .is_some_and(|known| known.ran_out(*lease, How::RanOut, at)),
+            } => {
+                let crawl = self.sites.get_mut(site)?.returned(*lease, outcomes, at)?;
+                Some((site.clone(), Some(crawl)))
+            }
+            Change::LeaseRanOut { site, lease } => {
+                let crawl = self.sites.get_mut(site)?.ran_out(*lease, How::RanOut, at)?;
+                Some((site.clone(), Some(crawl)))
+            }
             Change::LeaseRefusedLate { site, lease } => {
-                let Some(known) = self.sites.get_mut(site) else {
-                    return false;
-                };
+                let known = self.sites.get_mut(site)?;
                 if known.out.contains_key(lease) {
-                    return known.ran_out(*lease, How::RefusedLate, at);
+                    let crawl = known.ran_out(*lease, How::RefusedLate, at)?;
+                    return Some((site.clone(), Some(crawl)));
                 }
                 match known.ended.get_mut(lease) {
                     Some(ended) if ended.ended.is_some_and(|end| end.how == How::RanOut) => {
@@ -953,9 +1108,9 @@ impl Catalogue {
                             how: How::RefusedLate,
                             at,
                         });
-                        true
+                        Some((site.clone(), None))
                     }
-                    _ => false,
+                    _ => None,
                 }
             }
             Change::RateSet { site, pace } => {
@@ -964,7 +1119,44 @@ impl Catalogue {
                     .entry(site.clone())
                     .or_insert_with(|| Site::new(rate))
                     .rate = *pace;
-                true
+                Some((site.clone(), None))
+            }
+        }
+    }
+
+    pub fn apply(&mut self, id: LeaseId, entry: &Entry) -> bool {
+        let changed = self.change(id, entry);
+        if let Some((name, crawl)) = &changed {
+            self.latest = self.latest.max(entry.at);
+            if let Some(crawl) = crawl
+                && let Some(site) = self.sites.get_mut(name)
+                && site.end_crawl_if_empty(crawl, entry.at)
+                && site.ended.values().any(|lease| lease.crawl == *crawl)
+            {
+                let until = entry.at.saturating_add(LEASES_KEPT);
+                self.forget_at.insert((until, name.clone(), crawl.clone()));
+            }
+            self.note_waiting(name);
+        }
+        self.forget_old();
+        changed.is_some()
+    }
+
+    fn note_waiting(&mut self, name: &str) {
+        if self.sites.get(name).is_some_and(|site| site.waiting() > 0) {
+            self.waiting_sites.insert(name.to_owned());
+        } else {
+            self.waiting_sites.remove(name);
+        }
+    }
+
+    fn forget_old(&mut self) {
+        while let Some(first) = self.forget_at.first()
+            && first.0 <= self.latest
+        {
+            let (_, name, crawl) = self.forget_at.pop_first().expect("checked above");
+            if let Some(site) = self.sites.get_mut(&name) {
+                site.ended.retain(|_, lease| lease.crawl != crawl);
             }
         }
     }
@@ -976,14 +1168,12 @@ impl<C> Encode<C> for Catalogue {
         e: &mut Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        StoredCatalogue {
+        CatalogueOut {
             rate: self.rate,
             ceiling: self.ceiling,
-            sites: self
-                .sites
-                .iter()
-                .map(|(name, site)| (name.clone(), site.stored()))
-                .collect(),
+            sites: &self.sites,
+            last_lease: self.last_lease,
+            latest: self.latest,
         }
         .encode(e, ctx)
     }
@@ -991,16 +1181,25 @@ impl<C> Encode<C> for Catalogue {
 
 impl<'b, C> Decode<'b, C> for Catalogue {
     fn decode(d: &mut Decoder<'b>, ctx: &mut C) -> Result<Catalogue, minicbor::decode::Error> {
-        let stored = StoredCatalogue::decode(d, ctx)?;
+        let stored = CatalogueIn::decode(d, ctx)?;
         let refuse = || minicbor::decode::Error::message("a catalogue that does not hold together");
-        if !stored.rate.is_sound() {
+        if !stored.rate.is_sound() || stored.ceiling == 0 {
             return Err(refuse());
         }
         let mut catalogue = Catalogue::new(stored.rate, stored.ceiling);
+        catalogue.last_lease = stored.last_lease;
+        catalogue.latest = stored.latest;
         for (name, stored_site) in stored.sites {
+            if !text_is_sound(&name) {
+                return Err(refuse());
+            }
             let site = Site::from_stored(stored_site).ok_or_else(refuse)?;
+            let highest = site.out.keys().chain(site.ended.keys()).max();
+            if highest.is_some_and(|id| *id > catalogue.last_lease) {
+                return Err(refuse());
+            }
             for crawl in &site.crawls {
-                if crawl.site().as_deref() != Some(name.as_str()) {
+                if crawl.site().as_deref() != Some(name.as_str()) || crawl.limit > stored.ceiling {
                     return Err(refuse());
                 }
                 for request in &crawl.requests {
@@ -1011,6 +1210,20 @@ impl<'b, C> Decode<'b, C> for Catalogue {
                         return Err(refuse());
                     }
                 }
+                if let Some((_, ended_at)) = crawl.ended
+                    && site.ended.values().any(|lease| lease.crawl == crawl.id)
+                {
+                    let until = ended_at.saturating_add(LEASES_KEPT);
+                    if until <= catalogue.latest {
+                        return Err(refuse());
+                    }
+                    catalogue
+                        .forget_at
+                        .insert((until, name.clone(), crawl.id.clone()));
+                }
+            }
+            if site.waiting() > 0 {
+                catalogue.waiting_sites.insert(name.clone());
             }
             catalogue.sites.insert(name, site);
         }
@@ -1136,9 +1349,9 @@ mod tests {
                 "http://example.com/"
             ]
         );
+        assert_eq!(log.crawl().items[4].follows, Some([9; 32].into()));
         let third = log.fetch_all(|_| links(&[], &[]));
         assert_eq!(third, ["https://example.com/b"]);
-        assert_eq!(log.crawl().items[4].follows, Some([9; 32].into()));
         assert_eq!(log.crawl().ended, Some((Ending::Finished, log.index)));
     }
 

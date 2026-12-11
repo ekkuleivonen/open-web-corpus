@@ -94,7 +94,7 @@ fn a_restart_that_lost_what_was_not_flushed_loses_nothing() {
         let Some(active) = world.active() else {
             return false;
         };
-        world.fault(world.now, Fault::FailFlush(active));
+        world.fault(world.now, Fault::FailSave(active, 0));
         world.fault(world.now + 2_000, Fault::ReviveLibrarian(active));
         true
     });
@@ -289,8 +289,8 @@ fn clocks_that_run_at_different_speeds_never_let_two_peers_hold_one_address() {
     let lossy = [((1, 5), 0), ((1, 300), 30)];
     for (seed, (delay, drop)) in (0..30).flat_map(|seed| lossy.map(|net| (seed, net))) {
         let mut setup = Setup::new(seed, 120, 6);
-        setup.clock_spread_per_mille = 5;
-        setup.stop_early = 0;
+        setup.librarian_speeds = (995, 1005);
+        setup.peer_speeds = (995, 1005);
         setup.delay = delay;
         setup.drop_per_mille = drop;
         let (world, report) = crawl(setup, |world| {
@@ -314,10 +314,8 @@ fn a_panic_stops_one_librarian_and_the_others_carry_on() {
     world.fault(world.now, Fault::BreakDisk(broken));
     world.fault(world.now + 30_000, Fault::ReviveLibrarian(broken));
     let report = world.run();
-    assert!(report.finished);
-    assert_eq!(report.stopped.len(), 1, "{:?}", report.stopped);
-    assert!(report.stopped[0].contains("the disk broke"));
-    assert_eq!(report.all_pages(), world.site("site.test").all_pages());
+    assert_sound(&world, &report, "a disk that broke");
+    assert_eq!(report.disk_failures, 1, "{report:?}");
 }
 
 #[test]

@@ -70,19 +70,31 @@ impl Saved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskFailed;
 
+impl Saved {
+    pub fn last_term(&self) -> u64 {
+        self.entries
+            .last()
+            .map_or(self.metadata().term, |entry| entry.term)
+    }
+
+    pub fn holds_together(&self) -> bool {
+        self.hard.term >= self.last_term()
+    }
+}
+
 pub trait Disk {
     fn load(&self) -> Saved;
-    fn write(&mut self, write: Write);
-    fn flush(&mut self) -> Result<(), DiskFailed>;
+    /// Saves every write of the unit together: after a crash the disk holds all of them or none.
+    fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed>;
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct PretendDisk {
     durable: Saved,
-    unflushed: Vec<Write>,
-    fail_next_flush: bool,
-    break_next_flush: bool,
-    pub flushes: u64,
+    in_doubt: Option<Vec<Write>>,
+    fails_after: Option<u64>,
+    breaks_next: bool,
+    pub saves: u64,
 }
 
 impl PretendDisk {
@@ -90,25 +102,24 @@ impl PretendDisk {
         PretendDisk::default()
     }
 
-    pub fn fail_next_flush(&mut self) {
-        self.fail_next_flush = true;
+    pub fn fail_after(&mut self, units: u64) {
+        self.fails_after = Some(units);
     }
 
-    pub fn break_next_flush(&mut self) {
-        self.break_next_flush = true;
+    pub fn break_next_save(&mut self) {
+        self.breaks_next = true;
     }
 
-    pub fn unflushed(&self) -> usize {
-        self.unflushed.len()
-    }
-
-    pub fn crash(&mut self, kept: usize) {
-        let kept = kept.min(self.unflushed.len());
-        for write in self.unflushed.drain(..).take(kept) {
-            self.durable.write(write);
+    pub fn crash(&mut self, keep_in_doubt: bool) {
+        if let Some(unit) = self.in_doubt.take()
+            && keep_in_doubt
+        {
+            for write in unit {
+                self.durable.write(write);
+            }
         }
-        self.fail_next_flush = false;
-        self.break_next_flush = false;
+        self.fails_after = None;
+        self.breaks_next = false;
     }
 }
 
@@ -117,17 +128,20 @@ impl Disk for PretendDisk {
         self.durable.clone()
     }
 
-    fn write(&mut self, write: Write) {
-        self.unflushed.push(write);
-    }
-
-    fn flush(&mut self) -> Result<(), DiskFailed> {
-        assert!(!self.break_next_flush, "the disk broke");
-        if self.fail_next_flush {
-            return Err(DiskFailed);
+    fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed> {
+        assert!(!self.breaks_next, "the disk broke");
+        match self.fails_after {
+            Some(0) => {
+                if self.in_doubt.is_none() {
+                    self.in_doubt = Some(unit);
+                }
+                return Err(DiskFailed);
+            }
+            Some(left) => self.fails_after = Some(left - 1),
+            None => {}
         }
-        self.flushes += 1;
-        for write in self.unflushed.drain(..) {
+        self.saves += 1;
+        for write in unit {
             self.durable.write(write);
         }
         Ok(())
@@ -179,23 +193,35 @@ mod tests {
     }
 
     #[test]
-    fn a_crash_keeps_what_was_flushed_and_at_most_a_first_part_of_the_rest() {
-        let mut disk = PretendDisk::new();
-        disk.write(Write::Install(Snapshot {
+    fn a_crash_keeps_a_unit_whole_or_not_at_all_and_never_a_later_one() {
+        let install = Write::Install(Snapshot {
             data: Vec::new(),
             metadata: Some(SnapshotMetadata::default()),
-        }));
-        disk.write(Write::Append(vec![entry(1, 1)]));
-        disk.flush().expect("flushes");
-        disk.write(Write::Append(vec![entry(2, 1)]));
-        disk.write(Write::Append(vec![entry(3, 1)]));
-        disk.fail_next_flush();
-        assert!(disk.flush().is_err());
+        });
+        let mut disk = PretendDisk::new();
+        disk.save_whole(vec![install, Write::Append(vec![entry(1, 1)])])
+            .expect("saves");
+        disk.fail_after(1);
+        disk.save_whole(vec![Write::Append(vec![entry(2, 1)])])
+            .expect("saves");
+        let raised = HardState {
+            term: 2,
+            ..HardState::default()
+        };
+        let unit = vec![Write::Append(vec![entry(3, 2)]), Write::Hard(raised)];
+        assert!(disk.save_whole(unit).is_err());
+        assert!(
+            disk.save_whole(vec![Write::Append(vec![entry(4, 2)])])
+                .is_err()
+        );
         let mut lost = disk.clone();
-        lost.crash(0);
-        assert_eq!(lost.load().last_index(), 1);
-        disk.crash(1);
-        assert_eq!(disk.load().last_index(), 2);
-        assert!(disk.flush().is_ok());
+        lost.crash(false);
+        let saved = lost.load();
+        assert_eq!((saved.last_index(), saved.hard.term), (2, 0));
+        disk.crash(true);
+        let saved = disk.load();
+        assert_eq!((saved.last_index(), saved.hard.term), (3, 2));
+        assert!(saved.holds_together());
+        assert!(disk.save_whole(Vec::new()).is_ok());
     }
 }

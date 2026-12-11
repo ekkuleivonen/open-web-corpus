@@ -5,7 +5,8 @@ use raft::eraftpb::{
     ConfState, Entry, EntryType, Message, MessageType, Snapshot, SnapshotMetadata,
 };
 use raft::{
-    Config, GetEntriesContext, RaftState, RawNode, SnapshotStatus, StateRole, Storage, StorageError,
+    CAMPAIGN_TRANSFER, Config, GetEntriesContext, RaftState, RawNode, SnapshotStatus, StateRole,
+    Storage, StorageError,
 };
 use slog::{Discard, Logger, o};
 
@@ -39,6 +40,7 @@ pub enum Refused {
     Numbers,
     Entries,
     WholeCopy,
+    TakeOver,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,9 +119,17 @@ pub struct Raft<D: Disk> {
     wait: (u64, StateRole, u64, usize),
     applied: u64,
     stopped: Option<Stopped>,
+    too_large: u64,
 }
 
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+pub const DISK_FAILED: &str = "the disk failed";
+
+pub struct Done {
+    pub messages: Vec<Message>,
+    pub confirmed: Vec<(Vec<u8>, u64)>,
+}
+
+pub(crate) fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|text| text.to_string())
@@ -153,10 +163,13 @@ impl<D: Disk> Raft<D> {
                     term: 0,
                 }),
             };
-            disk.write(Write::Install(snapshot.clone()));
-            disk.flush()
-                .map_err(|_| Stopped("the disk failed".to_owned()))?;
+            disk.save_whole(vec![Write::Install(snapshot.clone())])
+                .map_err(|_| Stopped(DISK_FAILED.to_owned()))?;
             saved.write(Write::Install(snapshot));
+        } else if !saved.holds_together() {
+            return Err(Stopped(
+                "the disk holds entries of a later term than its own".to_owned(),
+            ));
         } else {
             app.take_whole_copy(&saved.snapshot.data);
         }
@@ -189,11 +202,12 @@ impl<D: Disk> Raft<D> {
             disk,
             me,
             voters: sorted,
-            dice: Dice::new(seed),
+            dice: Dice::new(seed.wrapping_add(me.wrapping_mul(0xd1b5_4a32_d192_ed03))),
             timing,
             wait: (u64::MAX, StateRole::Follower, 0, 0),
             applied,
             stopped: None,
+            too_large: 0,
         };
         raft.settle_wait();
         Ok(raft)
@@ -324,7 +338,28 @@ impl<D: Disk> Raft<D> {
         self.guarded(|raw| raw.transfer_leader(to))
     }
 
-    pub fn check(&self, from: u64, message: &Message, app: &impl Applies) -> Result<(), Refused> {
+    pub fn is_transferring(&self) -> bool {
+        self.raw
+            .as_ref()
+            .is_some_and(|raw| raw.raft.lead_transferee.is_some())
+    }
+
+    pub fn heard_from(&self, id: u64) -> bool {
+        self.raw.as_ref().is_some_and(|raw| {
+            raw.raft
+                .prs()
+                .get(id)
+                .is_some_and(|progress| progress.recent_active)
+        })
+    }
+
+    pub fn check(
+        &self,
+        from: u64,
+        message: &Message,
+        may_take_over: bool,
+        app: &impl Applies,
+    ) -> Result<(), Refused> {
         let raw = self.raw.as_ref().ok_or(Refused::Stopped)?;
         if message.to != self.me {
             return Err(Refused::NotForMe);
@@ -361,8 +396,27 @@ impl<D: Disk> Raft<D> {
         if numbers.iter().any(|number| *number >= MOST_NUMBER) || message.term == 0 {
             return Err(Refused::Numbers);
         }
-        if kind == MessageType::MsgHeartbeat && message.commit > raw.raft.raft_log.last_index() {
+        let last = raw.raft.raft_log.last_index();
+        let past_the_end = match kind {
+            MessageType::MsgHeartbeat => message.commit > last,
+            MessageType::MsgAppendResponse => {
+                (!message.reject && message.index > last)
+                    || message.commit > last
+                    || message.request_snapshot > last
+            }
+            MessageType::MsgHeartbeatResponse => message.commit > last,
+            MessageType::MsgAppend => message.log_term > message.term,
+            _ => false,
+        };
+        if past_the_end {
             return Err(Refused::Numbers);
+        }
+        let votes = matches!(
+            kind,
+            MessageType::MsgRequestVote | MessageType::MsgRequestPreVote
+        );
+        if votes && message.context == CAMPAIGN_TRANSFER && !may_take_over {
+            return Err(Refused::TakeOver);
         }
         if kind == MessageType::MsgTimeoutNow
             && (message.from != raw.raft.leader_id || message.term != raw.raft.term)
@@ -400,6 +454,9 @@ impl<D: Disk> Raft<D> {
                 && conf.learners.is_empty()
                 && conf.voters_outgoing.is_empty()
                 && conf.learners_next.is_empty()
+                && !conf.auto_leave
+                && meta.index > 0
+                && meta.term > 0
                 && meta.index < MOST_NUMBER
                 && meta.term <= message.term
                 && app.whole_copy_is_sound(&snapshot.data);
@@ -412,20 +469,29 @@ impl<D: Disk> Raft<D> {
         Ok(())
     }
 
-    pub fn receive(&mut self, from: u64, bytes: &[u8], app: &impl Applies) -> Result<(), Refused> {
+    pub fn receive(
+        &mut self,
+        from: u64,
+        bytes: &[u8],
+        may_take_over: bool,
+        app: &impl Applies,
+    ) -> Result<MessageType, Refused> {
         if bytes.len() > self.timing.most_message {
             return Err(Refused::TooLarge);
         }
         let message = Message::decode(bytes).map_err(|_| Refused::Unreadable)?;
-        self.check(from, &message, app)?;
+        self.check(from, &message, may_take_over, app)?;
+        let kind = message.msg_type();
         self.guarded(|raw| {
             let _ = raw.step(message);
         })
-        .map_err(|_| Refused::Stopped)
+        .map_err(|_| Refused::Stopped)?;
+        Ok(kind)
     }
 
-    pub fn ready(&mut self, app: &mut impl Applies) -> Result<Vec<Message>, Stopped> {
+    pub fn ready(&mut self, app: &mut impl Applies) -> Result<Done, Stopped> {
         let mut out = Vec::new();
+        let mut confirmed = Vec::new();
         loop {
             let has_ready = self.guarded(|raw| raw.has_ready())?;
             if !has_ready {
@@ -433,27 +499,34 @@ impl<D: Disk> Raft<D> {
             }
             let mut ready = self.guarded(|raw| raw.ready())?;
             out.extend(ready.take_messages());
-            if !ready.snapshot().is_empty() {
-                let snapshot = ready.snapshot().clone();
-                app.take_whole_copy(&snapshot.data);
-                self.applied = snapshot.metadata.as_ref().map_or(0, |meta| meta.index);
-                self.write(Write::Install(snapshot));
+            let snapshot = (!ready.snapshot().is_empty()).then(|| ready.snapshot().clone());
+            let mut unit = Vec::new();
+            if let Some(snapshot) = &snapshot {
+                unit.push(Write::Install(snapshot.clone()));
             }
-            self.apply(ready.take_committed_entries(), app);
             if !ready.entries().is_empty() {
-                self.write(Write::Append(ready.take_entries()));
+                unit.push(Write::Append(ready.take_entries()));
             }
             if let Some(hard) = ready.hs() {
-                self.write(Write::Hard(*hard));
+                unit.push(Write::Hard(*hard));
             }
-            if self.disk.flush().is_err() {
-                return Err(self.stop("the disk failed".to_owned()));
+            self.save(unit)?;
+            if let Some(snapshot) = snapshot {
+                app.take_whole_copy(&snapshot.data);
+                self.applied = snapshot.metadata.as_ref().map_or(0, |meta| meta.index);
             }
+            confirmed.extend(
+                ready
+                    .take_read_states()
+                    .into_iter()
+                    .map(|state| (state.request_ctx, state.index)),
+            );
+            self.apply(ready.take_committed_entries(), app);
             out.extend(ready.take_persisted_messages());
             let mut light = self.guarded(|raw| raw.advance_append(ready))?;
             if light.commit_index().is_some() {
                 let hard = self.guarded(|raw| raw.raft.hard_state())?;
-                self.write(Write::Hard(hard));
+                self.save(vec![Write::Hard(hard)])?;
             }
             out.extend(light.take_messages());
             self.apply(light.take_committed_entries(), app);
@@ -461,22 +534,53 @@ impl<D: Disk> Raft<D> {
             self.guarded(|raw| raw.advance_apply_to(applied))?;
         }
         self.compact(app)?;
-        let sent_whole: Vec<u64> = out
-            .iter()
-            .filter(|message| message.msg_type == MessageType::MsgSnapshot as i32)
-            .map(|message| message.to)
-            .collect();
-        for to in sent_whole {
-            self.guarded(|raw| raw.report_snapshot(to, SnapshotStatus::Finish))?;
+        let most = self.timing.most_message;
+        let mut messages = Vec::with_capacity(out.len());
+        for message in out {
+            if message.msg_type != MessageType::MsgSnapshot as i32 {
+                messages.push(message);
+                continue;
+            }
+            let to = message.to;
+            let fits = message.encoded_len() <= most;
+            let status = if fits {
+                SnapshotStatus::Finish
+            } else {
+                self.too_large += 1;
+                SnapshotStatus::Failure
+            };
+            self.guarded(|raw| raw.report_snapshot(to, status))?;
+            if fits {
+                messages.push(message);
+            }
         }
-        Ok(out)
+        Ok(Done {
+            messages,
+            confirmed,
+        })
     }
 
-    fn write(&mut self, write: Write) {
-        if let Some(raw) = self.raw.as_mut() {
-            raw.mut_store().0.write(write.clone());
+    pub fn whole_copies_too_large(&self) -> u64 {
+        self.too_large
+    }
+
+    pub fn confirm_active(&mut self, context: Vec<u8>) -> Result<(), Stopped> {
+        self.guarded(|raw| raw.read_index(context))
+    }
+
+    fn save(&mut self, unit: Vec<Write>) -> Result<(), Stopped> {
+        if unit.is_empty() {
+            return Ok(());
         }
-        self.disk.write(write);
+        if self.disk.save_whole(unit.clone()).is_err() {
+            return Err(self.stop(DISK_FAILED.to_owned()));
+        }
+        if let Some(raw) = self.raw.as_mut() {
+            for write in unit {
+                raw.mut_store().0.write(write);
+            }
+        }
+        Ok(())
     }
 
     fn apply(&mut self, entries: Vec<Entry>, app: &mut impl Applies) {
@@ -513,11 +617,7 @@ impl<D: Disk> Raft<D> {
                 term,
             }),
         };
-        self.write(Write::Compact(snapshot));
-        if self.disk.flush().is_err() {
-            return Err(self.stop("the disk failed".to_owned()));
-        }
-        Ok(())
+        self.save(vec![Write::Compact(snapshot)])
     }
 }
 
@@ -541,23 +641,23 @@ mod tests {
             self.disk.load()
         }
 
-        fn write(&mut self, write: Write) {
-            let what = match &write {
-                Write::Install(_) => "install".to_owned(),
-                Write::Compact(_) => "compact".to_owned(),
-                Write::Append(entries) => format!(
-                    "append {:?}",
-                    entries.iter().map(|entry| entry.index).collect::<Vec<_>>()
-                ),
-                Write::Hard(hard) => format!("hard {}", hard.commit),
-            };
-            self.log.borrow_mut().push(what);
-            self.disk.write(write);
-        }
-
-        fn flush(&mut self) -> Result<(), DiskFailed> {
-            self.log.borrow_mut().push("flush".to_owned());
-            self.disk.flush()
+        fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed> {
+            let what: Vec<String> = unit
+                .iter()
+                .map(|write| match write {
+                    Write::Install(_) => "install".to_owned(),
+                    Write::Compact(_) => "compact".to_owned(),
+                    Write::Append(entries) => format!(
+                        "append {:?}",
+                        entries.iter().map(|entry| entry.index).collect::<Vec<_>>()
+                    ),
+                    Write::Hard(hard) => format!("hard {}", hard.commit),
+                })
+                .collect();
+            self.log
+                .borrow_mut()
+                .push(format!("save {}", what.join(", ")));
+            self.disk.save_whole(unit)
         }
     }
 
@@ -577,6 +677,7 @@ mod tests {
         }
 
         fn take_whole_copy(&mut self, data: &[u8]) {
+            self.log.borrow_mut().push("take a whole copy".to_owned());
             self.entries = vec![data.to_vec()];
         }
 
@@ -605,6 +706,10 @@ mod tests {
 
     impl Pair {
         fn new(count: u64, seed: u64) -> Pair {
+            Pair::with(count, seed, timing())
+        }
+
+        fn with(count: u64, seed: u64, timing: Timing) -> Pair {
             let log: Log = Rc::default();
             let voters: Vec<u64> = (1..=count).collect();
             let members = voters
@@ -618,7 +723,7 @@ mod tests {
                         disk: PretendDisk::new(),
                         log: log.clone(),
                     };
-                    let raft = Raft::start(*me, &voters, disk, timing(), seed + me, &mut book)
+                    let raft = Raft::start(*me, &voters, disk, timing.clone(), seed, &mut book)
                         .expect("starts");
                     (raft, book)
                 })
@@ -628,7 +733,7 @@ mod tests {
 
         fn ready(&mut self, member: usize) -> Vec<Message> {
             let (raft, book) = &mut self.members[member];
-            raft.ready(book).expect("runs")
+            raft.ready(book).expect("runs").messages
         }
 
         fn deliver(&mut self, messages: Vec<Message>) -> Vec<Message> {
@@ -636,7 +741,7 @@ mod tests {
             for message in messages {
                 let to = message.to as usize - 1;
                 let (raft, book) = &mut self.members[to];
-                raft.receive(message.from, &encode(&message), book)
+                raft.receive(message.from, &encode(&message), true, book)
                     .expect("accepted");
                 out.extend(self.ready(to));
             }
@@ -668,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_applies_what_was_committed_then_writes_and_flushes_before_answering() {
+    fn a_ready_saves_its_writes_as_one_unit_before_it_applies_or_answers() {
         let mut pair = Pair::new(2, 1);
         pair.elect_first();
         let first = pair.propose(b"first");
@@ -680,7 +785,7 @@ mod tests {
         let answers = pair.deliver(second);
         assert_eq!(
             *pair.log.borrow(),
-            ["apply 2", "append [3]", "hard 2", "flush"],
+            ["save append [3], hard 2", "apply 2"],
             "the standby's one ready"
         );
         assert!(
@@ -695,24 +800,122 @@ mod tests {
         alone.propose(b"only");
         assert_eq!(
             *alone.log.borrow(),
-            ["append [2]", "flush", "hard 2", "apply 2"],
+            ["save append [2]", "save hard 2", "apply 2"],
             "one librarian commits its own entry once it is on disk"
         );
     }
 
     #[test]
-    fn a_failed_flush_stops_the_librarian_before_any_message_that_needs_it_goes_out() {
+    fn a_whole_copy_is_taken_only_once_it_is_saved() {
+        let short = Timing {
+            compact_after: 2,
+            ..timing()
+        };
+        let mut pair = Pair::with(2, 6, short);
+        pair.elect_first();
+        let late = pair.members[1].0.disk.disk.clone();
+        for data in [b"a", b"b", b"c", b"d"] {
+            pair.members[0].0.propose(data.to_vec()).expect("runs");
+            let messages = pair.ready(0);
+            let (raft, book) = &mut pair.members[1];
+            for message in &messages {
+                raft.receive(message.from, &encode(message), true, book)
+                    .expect("accepted");
+            }
+            let answers = pair.ready(1);
+            pair.settle(answers);
+        }
+        let mut fresh = Pair::with(2, 6, timing());
+        fresh.members[1].0.disk.disk = late;
+        let (leader, _) = &mut pair.members[0];
+        leader
+            .guarded(|raw| raw.raft.prs().get(2).map(|p| p.next_idx))
+            .expect("runs");
+        let whole = {
+            let snapshot = leader.raw.as_ref().unwrap().store().snapshot(1, 2).unwrap();
+            let mut message = Message::default();
+            message.set_msg_type(MessageType::MsgSnapshot);
+            message.from = 1;
+            message.to = 2;
+            message.term = leader.term();
+            message.snapshot = Some(snapshot);
+            message
+        };
+        let (raft, book) = &mut fresh.members[1];
+        raft.disk.disk.fail_after(0);
+        raft.receive(1, &encode(&whole), true, book)
+            .expect("accepted");
+        fresh.log.borrow_mut().clear();
+        assert!(raft.ready(book).is_err());
+        assert!(
+            !fresh
+                .log
+                .borrow()
+                .iter()
+                .any(|line| line == "take a whole copy"),
+            "{:?}",
+            fresh.log.borrow()
+        );
+    }
+
+    #[test]
+    fn a_failed_save_stops_the_librarian_before_any_message_that_needs_it_goes_out() {
         let mut pair = Pair::new(2, 3);
         pair.elect_first();
         let append = pair.propose(b"entry");
-        pair.members[1].0.disk.disk.fail_next_flush();
+        pair.members[1].0.disk.disk.fail_after(0);
         let message = &append[0];
         let (raft, book) = &mut pair.members[1];
-        raft.receive(message.from, &encode(message), book)
+        raft.receive(message.from, &encode(message), true, book)
             .expect("accepted");
         assert!(raft.ready(book).is_err());
         assert!(raft.stopped().is_some());
         assert!(raft.tick().is_err());
+    }
+
+    #[test]
+    fn a_disk_whose_term_is_older_than_its_last_entry_is_refused() {
+        let mut disk = PretendDisk::new();
+        let entry = |index: u64, term: u64| Entry {
+            index,
+            term,
+            ..Entry::default()
+        };
+        disk.save_whole(vec![
+            Write::Install(Snapshot {
+                data: Vec::new(),
+                metadata: Some(SnapshotMetadata {
+                    conf_state: Some(ConfState {
+                        voters: vec![1, 2],
+                        ..ConfState::default()
+                    }),
+                    ..SnapshotMetadata::default()
+                }),
+            }),
+            Write::Append(vec![entry(1, 1), entry(2, 3)]),
+            Write::Hard(HardStateOf::term(2)),
+        ])
+        .expect("saves");
+        let mut book = Book {
+            entries: Vec::new(),
+            log: Rc::default(),
+        };
+        let refused = Raft::start(2, &[1, 2], disk.clone(), timing(), 1, &mut book);
+        assert!(refused.is_err());
+        disk.save_whole(vec![Write::Hard(HardStateOf::term(3))])
+            .expect("saves");
+        assert!(Raft::start(2, &[1, 2], disk, timing(), 1, &mut book).is_ok());
+    }
+
+    struct HardStateOf;
+
+    impl HardStateOf {
+        fn term(term: u64) -> raft::eraftpb::HardState {
+            raft::eraftpb::HardState {
+                term,
+                ..raft::eraftpb::HardState::default()
+            }
+        }
     }
 
     fn standby_after_one_entry() -> Pair {
@@ -727,6 +930,7 @@ mod tests {
     fn a_message_that_does_not_hold_together_never_reaches_raft() {
         let pair = standby_after_one_entry();
         let (raft, book) = &pair.members[1];
+        let (active, active_book) = &pair.members[0];
         let term = raft.term();
         let base = |kind: MessageType| {
             let mut message = Message::default();
@@ -742,6 +946,23 @@ mod tests {
             index,
             data: data.to_vec(),
             ..Entry::default()
+        };
+        let whole = |index: u64, edit: &dyn Fn(&mut ConfState)| {
+            let mut conf = ConfState {
+                voters: vec![1, 2, 3],
+                ..ConfState::default()
+            };
+            edit(&mut conf);
+            let mut message = base(MessageType::MsgSnapshot);
+            message.snapshot = Some(Snapshot {
+                data: Vec::new(),
+                metadata: Some(SnapshotMetadata {
+                    conf_state: Some(conf),
+                    index,
+                    term,
+                }),
+            });
+            message
         };
         let mut cases: Vec<(&str, Message, Refused)> = Vec::new();
         let mut heartbeat = base(MessageType::MsgHeartbeat);
@@ -781,19 +1002,21 @@ mod tests {
         gap.log_term = term;
         gap.entries = vec![entry(5, b"x", EntryType::EntryNormal)];
         cases.push(("entries with a gap", gap, Refused::Entries));
-        let mut whole = base(MessageType::MsgSnapshot);
-        whole.snapshot = Some(Snapshot {
-            data: Vec::new(),
-            metadata: Some(SnapshotMetadata {
-                conf_state: Some(ConfState {
-                    voters: vec![1, 2, 9],
-                    ..ConfState::default()
-                }),
-                index: 2,
-                term,
-            }),
-        });
-        cases.push(("a whole copy with other members", whole, Refused::WholeCopy));
+        cases.push((
+            "a whole copy with other members",
+            whole(2, &|conf| conf.voters = vec![1, 2, 9]),
+            Refused::WholeCopy,
+        ));
+        cases.push((
+            "a whole copy that leaves by itself",
+            whole(2, &|conf| conf.auto_leave = true),
+            Refused::WholeCopy,
+        ));
+        cases.push((
+            "a whole copy of nothing",
+            whole(0, &|_| {}),
+            Refused::WholeCopy,
+        ));
         cases.push((
             "a whole copy missing",
             base(MessageType::MsgSnapshot),
@@ -802,16 +1025,44 @@ mod tests {
         let mut timeout = base(MessageType::MsgTimeoutNow);
         timeout.from = 3;
         cases.push(("a call to vote from a standby", timeout, Refused::Stranger));
+        let mut take_over = base(MessageType::MsgRequestVote);
+        take_over.from = 3;
+        take_over.term = term + 1;
+        take_over.context = CAMPAIGN_TRANSFER.to_vec();
+        cases.push((
+            "a vote that ignores the active librarian, unmarked",
+            take_over,
+            Refused::TakeOver,
+        ));
         for (what, message, refused) in cases {
             assert_eq!(
-                raft.check(message.from, &message, book),
+                raft.check(message.from, &message, false, book),
                 Err(refused),
                 "{what}"
             );
         }
         let mut sound = base(MessageType::MsgHeartbeat);
         sound.commit = raft.last_index();
-        assert_eq!(raft.check(1, &sound, book), Ok(()));
+        assert_eq!(raft.check(1, &sound, false, book), Ok(()));
+
+        let answer = |index: u64| {
+            let mut message = Message::default();
+            message.set_msg_type(MessageType::MsgAppendResponse);
+            message.from = 2;
+            message.to = 1;
+            message.term = term;
+            message.index = index;
+            message
+        };
+        assert_eq!(
+            active.check(2, &answer(active.last_index() + 5), false, active_book),
+            Err(Refused::Numbers),
+            "an answer holding entries the active librarian never wrote"
+        );
+        assert_eq!(
+            active.check(2, &answer(active.last_index()), false, active_book),
+            Ok(())
+        );
     }
 
     #[test]
@@ -855,5 +1106,22 @@ mod tests {
         assert!(first.len() > 100);
         assert_eq!(first, election_messages(40));
         assert_ne!(first, election_messages(41));
+    }
+
+    #[test]
+    fn members_given_one_seed_still_vote_one_in() {
+        let mut pair = Pair::new(3, 9);
+        for _ in 0..400 {
+            let mut messages = Vec::new();
+            for member in 0..3 {
+                pair.members[member].0.tick().expect("ticks");
+                messages.extend(pair.ready(member));
+            }
+            pair.settle(messages);
+            if pair.members.iter().any(|(raft, _)| raft.is_active()) {
+                return;
+            }
+        }
+        panic!("three members that time out together never vote one in");
     }
 }

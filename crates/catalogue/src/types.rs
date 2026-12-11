@@ -14,6 +14,7 @@ pub const MOST_TEXT: usize = 8_192;
 pub const MOST_LEASE_PAGES: usize = 10_000;
 pub const MOST_LINKS: usize = 1_000_000;
 pub const MOST_LASTS: Time = 86_400_000;
+pub const LEASES_KEPT: Time = 30 * 86_400_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 #[cbor(transparent)]
@@ -48,6 +49,7 @@ pub struct Settings {
     pub lease_pages: u64,
     pub lease_length: Time,
     pub lease_slack_per_mille: u64,
+    pub stuck_ask_again: Time,
     pub peer_pace: Pace,
     pub site_pace: Pace,
     pub ceiling: u64,
@@ -67,7 +69,8 @@ impl Default for Settings {
         Settings {
             lease_pages: 20,
             lease_length: 60_000,
-            lease_slack_per_mille: 10,
+            lease_slack_per_mille: 50,
+            stuck_ask_again: 5_000,
             peer_pace: Pace::per_second(1),
             site_pace: Pace::per_second(5),
             ceiling: owc_crawl::CEILING,
@@ -85,12 +88,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn held_for(&self) -> Time {
-        self.lease_length + self.lease_length * self.lease_slack_per_mille / 1000
+    pub fn held_for(&self, lasts: Time) -> Time {
+        lasts.saturating_add(lasts.saturating_mul(self.lease_slack_per_mille) / 1000)
     }
 }
 
-fn text_is_sound(text: &str) -> bool {
+pub fn text_is_sound(text: &str) -> bool {
     text.len() <= MOST_TEXT
 }
 
@@ -401,6 +404,8 @@ pub enum Why {
     BadLimit,
     #[n(11)]
     AskedAgain,
+    #[n(12)]
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -459,15 +464,30 @@ pub enum Answer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum Stuck {
+pub enum Mark {
     #[n(0)]
     No,
     #[n(1)]
-    Ask,
+    AskStuck {
+        #[n(0)]
+        term: u64,
+        #[n(1)]
+        last_lease: LeaseId,
+    },
     #[n(2)]
-    Agree,
+    AgreeStuck {
+        #[n(0)]
+        term: u64,
+        #[n(1)]
+        last_lease: LeaseId,
+    },
     #[n(3)]
-    Call,
+    CallStuck {
+        #[n(0)]
+        last_lease: LeaseId,
+    },
+    #[n(4)]
+    StepBack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -477,7 +497,7 @@ pub struct Talk {
     #[n(1)]
     pub to: ByteArray<32>,
     #[n(2)]
-    pub stuck: Stuck,
+    pub mark: Mark,
     #[n(3)]
     pub message: ByteVec,
 }

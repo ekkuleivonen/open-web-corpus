@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         "most out",
         "messages",
         "idle 10m",
-        "over lowered"
+        "over rate"
     );
     let mut sound = true;
     for sites in [1, 10] {
@@ -63,7 +63,7 @@ fn main() -> ExitCode {
                     Pace(most).to_string(),
                     report.talks,
                     idle,
-                    report.over_lowered_rate
+                    report.over_rate
                 );
                 let complete = report
                     .pages
