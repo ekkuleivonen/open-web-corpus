@@ -1044,3 +1044,52 @@ fn a_lease_whose_running_out_is_proposed_is_not_sent_again() {
         "a lease that is being ended was sent again"
     );
 }
+
+#[test]
+fn a_lease_proposed_before_a_handover_and_held_during_it_is_answered_and_kept_by_the_next() {
+    let mut hand = Hand::new(Settings::default());
+    let active = hand.elect();
+    hand.request(active, "crawl");
+    hand.deliver();
+    let handed = hand.librarians[active].last_index() + 1;
+    hand.ask_as(active, FIRST, 1, None);
+    let held = hand.deliver_where(|mail| {
+        let (kind, message) = kind(&mail.bytes);
+        mail.to == active && kind == MessageType::MsgAppendResponse && message.index >= handed
+    });
+    assert_eq!(hand.librarians[active].last_index(), handed);
+    assert!(hand.leases_to(active, Some(FIRST)).is_empty());
+    let outs = hand.librarians[active].step_back(hand.now[active]);
+    hand.post(active, outs);
+    for mail in held {
+        let outs =
+            hand.librarians[mail.to].talk(hand.now[mail.to], librarian_id(mail.from), &mail.bytes);
+        hand.post(mail.to, outs);
+    }
+    let call = hand.deliver_where(|mail| kind(&mail.bytes).0 == MessageType::MsgTimeoutNow);
+    assert_eq!(call.len(), 1);
+    assert!(hand.librarians[active].is_active(), "still handing over");
+    let first = hand.leases_to(active, Some(FIRST));
+    assert_eq!(first.len(), 1, "answered once a quorum held it");
+    assert_eq!(first[0].lease, handed);
+    send_held(&mut hand, call);
+    assert!(!hand.librarians[active].is_active());
+    let next = hand.active().expect("the next is active");
+    pass(&mut hand, 2_000);
+    hand.ask_as(next, SECOND, 1, None);
+    pass(&mut hand, 2_000);
+    for given in hand.leases_to(next, Some(SECOND)) {
+        assert!(
+            given
+                .fetches
+                .iter()
+                .all(|fetch| !first[0].fetches.contains(fetch)),
+            "an address of the answered lease handed to another peer"
+        );
+    }
+    hand.ask_as(next, FIRST, 2, None);
+    pass(&mut hand, 2_000);
+    let again = hand.leases_to(next, Some(FIRST));
+    assert_eq!(again.len(), 1, "the next does not hold the lease");
+    assert_eq!(again[0].lease, handed);
+}
