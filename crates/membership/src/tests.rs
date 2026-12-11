@@ -5,6 +5,13 @@ use std::thread;
 
 use minicbor::bytes::{ByteArray, ByteVec};
 
+use crate::announcement::{
+    ANNOUNCEMENT_LABEL, AnnouncedHolder, AnnouncedOffer, AnnouncementPayload, Announcements,
+    Change, Kept, MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCED_ADDRS, MAX_ANNOUNCED_HOLDER_ADDRS,
+    MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_NUMBER_AHEAD_MILLIS, SignedAnnouncement,
+    next_number, unix_millis,
+};
+use crate::announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog};
 use crate::keys::{MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey};
 use crate::state::{ChainApplyOutcome, NetworkState, RecordChange, validate_transition};
 use crate::storage::{
@@ -674,4 +681,520 @@ fn owner_signed_fork_beats_non_owner_admin_even_with_larger_member_id() {
         state_admin_first.latest_record().unwrap().fingerprint(),
         owner_demotes_admin.fingerprint()
     );
+}
+
+fn announcement_of(
+    state: &NetworkState,
+    peer: &PeerKey,
+    member: [u8; 32],
+    pass: &PeerPass,
+    number: u64,
+) -> AnnouncementPayload {
+    AnnouncementPayload {
+        network_id: ByteArray::from(state.network_id()),
+        peer_id: ByteArray::from(peer.public()),
+        member_id: ByteArray::from(member),
+        number,
+        reach: "open".to_owned(),
+        addrs: vec!["/ip4/30.77.0.5/udp/4001/quic-v1".to_owned()],
+        holders: Vec::new(),
+        offer: AnnouncedOffer::default(),
+        storage_used: 0,
+        pass: pass.clone(),
+    }
+}
+
+#[test]
+fn only_a_newer_announcement_signed_by_its_peer_with_a_valid_pass_is_kept() {
+    let (owner, peer, mut state, pass) = genesis_network();
+    let mut held = Announcements::new(16);
+
+    let first = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 5),
+        &peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(first.clone(), &state).unwrap(), Kept::Newer);
+    assert_eq!(held.keep(first, &state).unwrap(), Kept::NotNewer);
+    let older = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 4),
+        &peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(older, &state).unwrap(), Kept::NotNewer);
+    assert_eq!(held.get(&peer.public()).unwrap().number(), 5);
+
+    let mut forged = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 9),
+        &peer,
+    )
+    .unwrap()
+    .envelope()
+    .clone();
+    let other = PeerKey::generate().unwrap();
+    forged.signature = ByteArray::from(other.sign(b"anything"));
+    assert!(SignedAnnouncement::from_envelope(forged).is_err());
+
+    let stranger = PeerKey::generate().unwrap();
+    let not_its_pass = SignedAnnouncement::sign(
+        announcement_of(&state, &stranger, owner.public(), &pass, 1),
+        &stranger,
+    )
+    .unwrap();
+    assert!(held.keep(not_its_pass, &state).is_err());
+
+    let other_member = MemberKey::generate().unwrap();
+    let wrong_member = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, other_member.public(), &pass, 10),
+        &peer,
+    )
+    .unwrap();
+    assert!(held.keep(wrong_member, &state).is_err());
+
+    let member = MemberKey::generate().unwrap();
+    let member_peer = PeerKey::generate().unwrap();
+    let approval = state.approve_member(member.public(), 200, &owner).unwrap();
+    state.add_approval(approval.clone()).unwrap();
+    let member_pass = PeerPass::sign(&approval, member_peer.public(), &member).unwrap();
+    let theirs = SignedAnnouncement::sign(
+        announcement_of(&state, &member_peer, member.public(), &member_pass, 1),
+        &member_peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(theirs, &state).unwrap(), Kept::Newer);
+    let removal = state.remove_member(member.public(), 300, &owner).unwrap();
+    state.add_removal(removal).unwrap();
+    assert_eq!(held.forget_member(&member.public()), 1);
+    let after_removal = SignedAnnouncement::sign(
+        announcement_of(&state, &member_peer, member.public(), &member_pass, 2),
+        &member_peer,
+    )
+    .unwrap();
+    assert!(held.keep(after_removal, &state).is_err());
+    assert!(held.get(&member_peer.public()).is_none());
+}
+
+#[test]
+fn an_announcement_too_large_or_past_the_limit_is_not_kept() {
+    let (owner, peer, state, pass) = genesis_network();
+    let mut payload = announcement_of(&state, &peer, owner.public(), &pass, 1);
+    payload.addrs = vec!["x".repeat(MAX_ANNOUNCED_ADDR_CHARS + 1)];
+    assert!(SignedAnnouncement::sign(payload.clone(), &peer).is_err());
+    let envelope = SignedEnvelope::sign(ANNOUNCEMENT_LABEL, encode_cbor(&payload), |message| {
+        peer.sign(message)
+    });
+    assert!(SignedAnnouncement::from_envelope(envelope).is_err());
+    let mut padded = announcement_of(&state, &peer, owner.public(), &pass, 1);
+    padded.offer.cores = Some(1);
+    let mut bytes = encode_cbor(&padded);
+    bytes.resize(MAX_ANNOUNCEMENT_BYTES + 1, 0);
+    let envelope = SignedEnvelope::sign(ANNOUNCEMENT_LABEL, bytes, |message| peer.sign(message));
+    assert!(SignedAnnouncement::from_envelope(envelope).is_err());
+
+    let mut held = Announcements::new(1);
+    let first = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 1),
+        &peer,
+    )
+    .unwrap();
+    held.keep(first, &state).unwrap();
+    let second_peer = PeerKey::generate().unwrap();
+    let approval = state.approval(&owner.public()).unwrap().clone();
+    let second_pass = PeerPass::sign(&approval, second_peer.public(), &owner).unwrap();
+    let second = SignedAnnouncement::sign(
+        announcement_of(&state, &second_peer, owner.public(), &second_pass, 1),
+        &second_peer,
+    )
+    .unwrap();
+    assert!(held.keep(second, &state).is_err());
+    let newer_first = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 2),
+        &peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(newer_first, &state).unwrap(), Kept::Newer);
+}
+
+struct Signer {
+    owner: MemberKey,
+    state: NetworkState,
+    approval: SignedMemberApproval,
+}
+
+impl Signer {
+    fn new() -> Signer {
+        let (owner, _, state, _) = genesis_network();
+        let approval = state.approval(&owner.public()).unwrap().clone();
+        Signer {
+            owner,
+            state,
+            approval,
+        }
+    }
+
+    fn sign(&self, peer: &PeerKey, number: u64) -> SignedAnnouncement {
+        let pass = PeerPass::sign(&self.approval, peer.public(), &self.owner).unwrap();
+        SignedAnnouncement::sign(
+            announcement_of(&self.state, peer, self.owner.public(), &pass, number),
+            peer,
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn the_fingerprint_kept_up_to_date_is_the_one_of_the_same_announcements_held_from_the_start() {
+    let signer = Signer::new();
+    let [first, second, third] = [0x31, 0x32, 0x33].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut changed = Announcements::new(16);
+    for (peer, number) in [(&first, 1), (&second, 1), (&third, 4), (&first, 7)] {
+        changed
+            .keep(signer.sign(peer, number), &signer.state)
+            .unwrap();
+    }
+    let before = changed.fingerprint();
+    changed.forget(&second.public());
+    assert_ne!(changed.fingerprint(), before);
+
+    let mut fresh = Announcements::new(16);
+    for (peer, number) in [(&third, 4), (&first, 7)] {
+        fresh
+            .keep(signer.sign(peer, number), &signer.state)
+            .unwrap();
+    }
+    assert_eq!(changed.fingerprint(), fresh.fingerprint());
+    let mut fewer = Announcements::new(16);
+    fewer.keep(signer.sign(&first, 7), &signer.state).unwrap();
+    assert_ne!(fewer.fingerprint(), fresh.fingerprint());
+    let mut older = Announcements::new(16);
+    for (peer, number) in [(&third, 4), (&first, 6)] {
+        older
+            .keep(signer.sign(peer, number), &signer.state)
+            .unwrap();
+    }
+    assert_ne!(older.fingerprint(), fresh.fingerprint());
+}
+
+fn kept(announcement: &SignedAnnouncement) -> Change {
+    Change::Kept {
+        peer: announcement.peer_id(),
+        number: announcement.number(),
+        envelope: announcement.envelope().clone(),
+    }
+}
+
+fn loaded_numbers(dir: &std::path::Path) -> Vec<([u8; 32], u64)> {
+    let mut numbers: Vec<([u8; 32], u64)> = AnnouncementLog::open(dir)
+        .unwrap()
+        .1
+        .into_iter()
+        .map(|announcement| (announcement.peer_id(), announcement.number()))
+        .collect();
+    numbers.sort();
+    numbers
+}
+
+#[test]
+fn the_log_gives_back_the_newest_of_each_announcement_and_none_forgotten_however_often_it_changed()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let [first, second, busy, late] =
+        [0x41, 0x42, 0x43, 0x44].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[
+        kept(&signer.sign(&first, 1)),
+        kept(&signer.sign(&second, 1)),
+        kept(&signer.sign(&first, 2)),
+        Change::Forgot(second.public()),
+    ])
+    .unwrap();
+    let busy_announcement = signer.sign(&busy, 9);
+    for _ in 0..1_100 {
+        log.write(&[kept(&busy_announcement)]).unwrap();
+        assert!(log.entries() <= 2 * 2 + 1024 + 1, "{}", log.entries());
+    }
+    drop(log);
+    let mut expected = vec![(first.public(), 2), (busy.public(), 9)];
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+
+    let path = dir.path().join("shared").join(ANNOUNCEMENTS_LOG);
+    let mut torn = fs::read(&path).unwrap();
+    torn.extend_from_slice(&[0, 0, 1, 0, 0xA2]);
+    fs::write(&path, &torn).unwrap();
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
+    drop(log);
+    expected.push((late.public(), 3));
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+}
+
+fn log_frames(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    let bytes = fs::read(dir.join("shared").join(ANNOUNCEMENTS_LOG)).unwrap();
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let length = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        frames.push(bytes[at + 4..at + 4 + length].to_vec());
+        at += 4 + length;
+    }
+    frames
+}
+
+fn damage_last_entry(dir: &std::path::Path) {
+    let path = dir.join("shared").join(ANNOUNCEMENTS_LOG);
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+}
+
+#[test]
+fn what_is_read_back_is_the_valid_announcement_with_the_highest_number_of_each_peer_in_any_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let [first, second] = [0x45, 0x46].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&first, 1)), kept(&signer.sign(&first, 2))])
+        .unwrap();
+    log.write(&[kept(&signer.sign(&first, 3))]).unwrap();
+    drop(log);
+    damage_last_entry(dir.path());
+    assert_eq!(loaded_numbers(dir.path()), vec![(first.public(), 2)]);
+
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    let misfiled = signer.sign(&first, 5);
+    log.write(&[
+        kept(&signer.sign(&first, 1)),
+        Change::Kept {
+            peer: second.public(),
+            number: 5,
+            envelope: misfiled.envelope().clone(),
+        },
+    ])
+    .unwrap();
+    drop(log);
+    assert_eq!(loaded_numbers(dir.path()), vec![(first.public(), 2)]);
+}
+
+#[test]
+fn the_log_is_rewritten_with_only_what_checked_out_at_most_once_a_while_and_not_at_start_unless_worth_it()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let [first, busy] = [0x47, 0x48].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&first, 1))]).unwrap();
+    log.write(&[kept(&signer.sign(&first, 2))]).unwrap();
+    drop(log);
+    damage_last_entry(dir.path());
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    assert_eq!(log.entries(), 2);
+    assert_eq!(log_frames(dir.path()).len(), 2);
+
+    let busy_announcement = signer.sign(&busy, 9);
+    let mut rewrites = 0;
+    let mut before = log.entries();
+    for _ in 0..2_200 {
+        log.write(&[kept(&busy_announcement)]).unwrap();
+        if log.entries() < before {
+            rewrites += 1;
+            let frames = log_frames(dir.path());
+            assert_eq!(frames.len(), 2);
+            for bytes in frames {
+                let entry: crate::announcement_log::Entry = decode_strict(&bytes, 4096).unwrap();
+                SignedAnnouncement::from_envelope(entry.kept.unwrap()).unwrap();
+            }
+        }
+        before = log.entries();
+    }
+    assert_eq!(rewrites, 1);
+    assert!(log.entries() > 2 * 2 + 1024, "{}", log.entries());
+    drop(log);
+    let mut expected = vec![(first.public(), 1), (busy.public(), 9)];
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+}
+
+#[test]
+fn the_fingerprint_of_the_announcements_is_not_a_sum_of_one_part_for_each() {
+    let signer = Signer::new();
+    let [first, second] = [0x49, 0x4A].map(|byte| PeerKey::from_secret([byte; 32]));
+    let fingerprint_of = |held: &[(&PeerKey, u64)]| {
+        let mut announcements = Announcements::new(16);
+        for (peer, number) in held {
+            announcements
+                .keep(signer.sign(peer, *number), &signer.state)
+                .unwrap();
+        }
+        announcements.fingerprint()
+    };
+    let add = |left: [u8; 32], right: [u8; 32]| {
+        let mut sum = [0u8; 32];
+        let mut carry = 0u16;
+        for index in (0..32).rev() {
+            let total = u16::from(left[index]) + u16::from(right[index]) + carry;
+            sum[index] = total as u8;
+            carry = total >> 8;
+        }
+        sum
+    };
+    let both = fingerprint_of(&[(&first, 1), (&second, 1)]);
+    let parts = [
+        fingerprint_of(&[]),
+        fingerprint_of(&[(&first, 1)]),
+        fingerprint_of(&[(&second, 1)]),
+    ];
+    assert_ne!(add(both, parts[0]), add(parts[1], parts[2]));
+}
+
+#[test]
+fn the_largest_announcement_an_honest_peer_makes_fits() {
+    let (owner, peer, state, pass) = genesis_network();
+    let longest = "/ip6/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/udp/65535/quic-v1".to_owned();
+    let mut open = announcement_of(&state, &peer, owner.public(), &pass, u64::MAX);
+    open.reach = "unknown".to_owned();
+    open.storage_used = u64::MAX;
+    open.offer = AnnouncedOffer {
+        storage_bytes: Some(u64::MAX),
+        bandwidth_bytes_per_day: Some(u64::MAX),
+        cores: Some(u32::MAX),
+        memory_bytes: Some(u64::MAX),
+        has_browser: true,
+        asking_members: u64::MAX,
+    };
+    let mut lines = open.clone();
+    open.addrs = vec![longest.clone(); MAX_ANNOUNCED_ADDRS];
+    lines.addrs = Vec::new();
+    lines.holders = (0..MAX_ANNOUNCED_HOLDERS)
+        .map(|_| AnnouncedHolder {
+            peer_id: ByteArray::from([0xFF; 32]),
+            addrs: vec![longest.clone(); MAX_ANNOUNCED_HOLDER_ADDRS],
+        })
+        .collect();
+    for payload in [open, lines] {
+        SignedAnnouncement::sign(payload, &peer).unwrap();
+    }
+}
+
+#[test]
+fn a_number_far_ahead_of_the_clock_is_refused_and_a_peer_starts_again_from_its_own_clock() {
+    let signer = Signer::new();
+    let peer = PeerKey::from_secret([0x51; 32]);
+    let mut held = Announcements::new(16);
+    let far = unix_millis() + MAX_NUMBER_AHEAD_MILLIS + 60_000;
+    assert!(held.keep(signer.sign(&peer, far), &signer.state).is_err());
+    let near = unix_millis() + MAX_NUMBER_AHEAD_MILLIS - 60_000;
+    assert_eq!(
+        held.keep(signer.sign(&peer, near), &signer.state).unwrap(),
+        Kept::Newer
+    );
+
+    let clock = 1_000_000;
+    assert_eq!(next_number(None, clock), clock);
+    assert_eq!(next_number(Some(clock - 5), clock), clock);
+    assert_eq!(next_number(Some(clock + 10), clock), clock + 11);
+    assert_eq!(
+        next_number(Some(clock + MAX_NUMBER_AHEAD_MILLIS), clock),
+        clock
+    );
+    assert_eq!(next_number(Some(u64::MAX), clock), clock);
+}
+
+#[test]
+fn an_access_request_is_answered_with_an_approval_only_for_an_approved_member_of_this_network_not_removed()
+ {
+    let (owner, _, mut state, _) = genesis_network();
+    let member = MemberKey::generate().unwrap();
+    let asked = |network_id: [u8; 32], member: &MemberKey| {
+        SignedAccessRequest::sign(network_id, 1, None, member).unwrap()
+    };
+    let network_id = state.network_id();
+    assert!(
+        state
+            .approval_answering(&asked(network_id, &member))
+            .is_none()
+    );
+    let approval = state.approve_member(member.public(), 200, &owner).unwrap();
+    state.add_approval(approval.clone()).unwrap();
+    assert_eq!(
+        state.approval_answering(&asked(network_id, &member)),
+        Some(&approval)
+    );
+    assert!(
+        state
+            .approval_answering(&asked([0x77; 32], &member))
+            .is_none()
+    );
+    let removal = state.remove_member(member.public(), 300, &owner).unwrap();
+    state.add_removal(removal).unwrap();
+    assert!(
+        state
+            .approval_answering(&asked(network_id, &member))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_rewrite_that_fails_after_the_new_file_took_the_old_name_loses_no_later_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let signer = Signer::new();
+    let [busy, late] = [0x49, 0x4A].map(|byte| PeerKey::from_secret([byte; 32]));
+    let busy_announcement = signer.sign(&busy, 9);
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&vec![kept(&busy_announcement); 1_000]).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o300)).unwrap();
+    let failed = log.write(&vec![kept(&busy_announcement); 100]);
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(log_frames(dir.path()).len(), 1);
+    log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
+    drop(log);
+    let mut expected = vec![(busy.public(), 9), (late.public(), 3)];
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+}
+
+#[test]
+fn a_lower_number_saved_after_a_higher_one_does_not_replace_it_when_the_log_is_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let peer = PeerKey::from_secret([0x4B; 32]);
+    let late = signer.sign(&peer, 1);
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&peer, 2))]).unwrap();
+    for _ in 0..1_100 {
+        log.write(&[kept(&late)]).unwrap();
+    }
+    assert!(log.entries() < 1_100);
+    drop(log);
+    assert_eq!(loaded_numbers(dir.path()), vec![(peer.public(), 2)]);
+}
+
+#[test]
+fn a_rewrite_that_fails_at_start_keeps_what_was_read_and_is_tried_again_at_the_next_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let signer = Signer::new();
+    let [busy, late] = [0x4C, 0x4D].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = log.write(&vec![kept(&signer.sign(&busy, 9)); 1_100]);
+    drop(log);
+    let opened = AnnouncementLog::open(dir.path());
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_err());
+    let (mut log, held) = opened.unwrap();
+    assert_eq!(
+        held.iter()
+            .map(SignedAnnouncement::number)
+            .collect::<Vec<_>>(),
+        vec![9]
+    );
+    log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
+    assert_eq!(log_frames(dir.path()).len(), 2);
 }

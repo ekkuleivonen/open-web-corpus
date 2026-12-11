@@ -817,6 +817,12 @@ impl PeerPass {
         })
     }
 
+    pub fn approved_by(&self) -> Option<[u8; 32]> {
+        decode_strict::<MemberApprovalPayload>(&self.approval.payload, MAX_SMALL_ENVELOPE_BYTES)
+            .ok()
+            .map(|payload| *payload.approved_by)
+    }
+
     pub fn verify_binding(
         &self,
         expected_network_id: &[u8; 32],

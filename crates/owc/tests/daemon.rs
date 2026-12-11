@@ -432,6 +432,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             sql: None,
             member: None,
             settings: None,
+            peer: None,
         },
     )
     .await
@@ -454,6 +455,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             sql: None,
             member: None,
             settings: None,
+            peer: None,
         },
     )
     .await

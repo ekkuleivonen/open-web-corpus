@@ -8,19 +8,19 @@ use owc_control::{
     AccessRequestInfo, COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_MEMBER_APPROVE,
     COMMAND_MEMBER_MAKE_ADMIN, COMMAND_MEMBER_MAKE_OWNER, COMMAND_MEMBER_REMOVE,
     COMMAND_MEMBER_REMOVE_ADMIN, COMMAND_MEMBER_REQUESTS, COMMAND_MEMBER_STEP_DOWN,
-    COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH, COMMAND_SEND_DIRECT,
-    COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE,
-    COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode,
-    InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, NetworkRecordView,
-    NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo,
-    Value, read_frame_with_limit, write_frame,
+    COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH, COMMAND_REACH_PEER,
+    COMMAND_SEND_DIRECT, COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP,
+    COMMAND_SYNC_STATE, COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener,
+    CrawlReport, ErrorCode, InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES,
+    NetworkRecordView, NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, Request,
+    Response, StatusInfo, Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_membership::{
-    NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange, SignedAccessRequest,
-    SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
+    AnnouncedOffer, NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange,
+    SignedAccessRequest, SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
 };
 use owc_net::{
     ConnectError, Multiaddr, NetClient, NetConfig, NetHandle, NetMembershipConfig, format_peer_id,
@@ -36,6 +36,9 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::format::{capture_event, crawl_requests, hex};
+
+const OFFER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const STORAGE_MEASURE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -144,6 +147,9 @@ where
         }
     };
     let net_client = net_handle.as_ref().map(|handle| handle.client());
+    let offer_task = net_client
+        .clone()
+        .map(|net| tokio::spawn(tell_what_this_peer_offers(Arc::new(data.clone()), net)));
     let readers = Readers::new();
     let rows_builder = RowsBuilder::start(
         data.clone(),
@@ -260,6 +266,9 @@ where
     .await;
     conn_tasks.abort_all();
 
+    if let Some(task) = offer_task {
+        task.abort();
+    }
     if let Some(handle) = net_handle
         && let Err(error) = handle.shutdown().await
     {
@@ -286,6 +295,50 @@ where
         return Err(error);
     }
     remove_result.map_err(|error| format!("removing control socket failed: {error}"))
+}
+
+fn announced(offer: &Offer) -> AnnouncedOffer {
+    AnnouncedOffer {
+        storage_bytes: offer.storage_bytes,
+        bandwidth_bytes_per_day: offer.bandwidth_bytes_per_day,
+        cores: offer.cores,
+        memory_bytes: offer.memory_bytes,
+        has_browser: false,
+        asking_members: offer.asking_members.unwrap_or(0),
+    }
+}
+
+fn bytes_under(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => bytes_under(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+async fn tell_what_this_peer_offers(data: Arc<PathBuf>, net: NetClient) {
+    let mut storage_used = None;
+    let mut storage_measured = tokio::time::Instant::now();
+    loop {
+        let now = tokio::time::Instant::now();
+        if storage_used.is_none() || now >= storage_measured + STORAGE_MEASURE_INTERVAL {
+            let folder = Arc::clone(&data);
+            storage_used = tokio::task::spawn_blocking(move || bytes_under(&folder))
+                .await
+                .ok();
+            storage_measured = now;
+        }
+        if let Ok(offer) = Offer::load(&data) {
+            net.set_offer(announced(&offer), storage_used.unwrap_or(0));
+        }
+        tokio::time::sleep(OFFER_CHECK_INTERVAL).await;
+    }
 }
 
 async fn start_parts(
@@ -326,6 +379,7 @@ async fn start_parts(
                 fetch_full_state,
             };
             let mut config = NetConfig::new(store.peer_secret(), membership_config);
+            config.offer = announced(&Offer::load(data)?);
             if !settings.listen.is_empty() {
                 config.listen = settings.listen;
             }
@@ -539,6 +593,11 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 role: status.as_ref().map(|status| status.role.clone()),
                 network_record_version: status.as_ref().map(|status| status.network_record_version),
                 peer_members: status.as_ref().map(|status| status.peer_members.clone()),
+                neighbours: status.as_ref().map(|status| status.neighbours.clone()),
+                announcements: status.as_ref().map(|status| status.announcements),
+                announcements_fingerprint: status
+                    .as_ref()
+                    .map(|status| status.announcements_fingerprint.clone()),
             };
             let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
         }
@@ -586,6 +645,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_SYNC_STATE => {
             let response = handle_sync_state(net.as_ref()).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_REACH_PEER => {
+            let response = handle_reach_peer(net.as_ref(), request.peer).await;
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_FIND_LINES => {
@@ -1043,6 +1106,29 @@ async fn handle_punch(
             };
             Response::error_with_kind(code, error.kind(), error.message())
         }
+    }
+}
+
+async fn handle_reach_peer(net: Option<&NetClient>, peer: Option<String>) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    let target = match peer.as_deref().map(parse_peer_id) {
+        Some(Ok(id)) => id,
+        Some(Err(error)) => {
+            return Response::error_with_kind(
+                ErrorCode::InvalidRequest,
+                "invalid",
+                error.to_string(),
+            );
+        }
+        None => {
+            return Response::error_with_kind(ErrorCode::InvalidRequest, "invalid", "missing peer");
+        }
+    };
+    match net.reach_peer(target).await {
+        Ok(()) => Response::ok(),
+        Err(error) => Response::error_with_kind(ErrorCode::Internal, error.kind(), error.message()),
     }
 }
 

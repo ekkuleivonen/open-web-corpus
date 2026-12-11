@@ -211,7 +211,8 @@ class RouterRebootWithoutUpnpDemotesAndFailsOverChild(WorldTest):
             world,
             "laptop-1",
             lambda s: s.get("reach") == "easy"
-            and set(s.get("open_lines", [])) == {ids["open-1"], ids["open-2"]},
+            and len(s.get("open_lines", [])) == 2
+            and set(s.get("open_lines", [])) <= {ids["open-1"], ids["open-2"], open4_id},
             "laptop-1 demoted to easy with 2 open lines",
             timeout=50.0,
         )
@@ -227,10 +228,11 @@ class RouterRebootWithoutUpnpDemotesAndFailsOverChild(WorldTest):
         )
         self.assertEqual(set(child_after["open_lines"]), {ids["open-1"], open4_id})
 
+        holder_addrs = {ids["open-1"]: addrs["open-1"], ids["open-2"]: addrs["open-2"], open4_id: open4_addr}
         found = wait_for_find_lines(
             world,
             "open-2",
-            addrs["open-1"],
+            holder_addrs[sorted(demoted["open_lines"])[0]],
             laptop_id,
             lambda r: r.get("reach") == "easy" and len(r.get("holders", [])) == 2,
             "find_lines reports laptop-1 as easy",

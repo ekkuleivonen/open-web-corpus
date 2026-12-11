@@ -277,6 +277,13 @@ impl CandidateTable {
         true
     }
 
+    pub(crate) fn offer(&mut self, addr: Multiaddr, ip: IpAddr, now: Instant) -> bool {
+        if self.count_by_source(CandidateSource::Observed) >= MAX_OBSERVED_CANDIDATES {
+            return false;
+        }
+        self.upsert(addr, ip, CandidateSource::Observed, now)
+    }
+
     pub(crate) fn get(&self, addr: &Multiaddr) -> Option<&CandidateEntry> {
         self.entries.get(addr)
     }

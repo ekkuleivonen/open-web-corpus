@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -26,6 +26,7 @@ pub const COMMAND_MEMBER_REMOVE_ADMIN: u32 = 17;
 pub const COMMAND_MEMBER_MAKE_OWNER: u32 = 18;
 pub const COMMAND_MEMBER_STEP_DOWN: u32 = 19;
 pub const COMMAND_SYNC_STATE: u32 = 20;
+pub const COMMAND_REACH_PEER: u32 = 21;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -198,6 +199,12 @@ pub struct StatusInfo {
     pub network_record_version: Option<u64>,
     #[n(16)]
     pub peer_members: Option<Vec<(String, String)>>,
+    #[n(17)]
+    pub neighbours: Option<Vec<String>>,
+    #[n(18)]
+    pub announcements: Option<u32>,
+    #[n(19)]
+    pub announcements_fingerprint: Option<String>,
 }
 
 impl StatusInfo {
@@ -436,6 +443,8 @@ pub struct Request {
     pub member: Option<String>,
     #[n(7)]
     pub settings: Option<NetworkSettingsInput>,
+    #[n(8)]
+    pub peer: Option<String>,
 }
 
 impl Request {
@@ -449,6 +458,7 @@ impl Request {
             sql: None,
             member: None,
             settings: None,
+            peer: None,
         }
     }
 
@@ -503,6 +513,12 @@ impl Request {
     pub fn punch(args: LineQueryArgs) -> Request {
         let mut req = Request::base(COMMAND_PUNCH);
         req.line_query = Some(args);
+        req
+    }
+
+    pub fn reach_peer(peer: String) -> Request {
+        let mut req = Request::base(COMMAND_REACH_PEER);
+        req.peer = Some(peer);
         req
     }
 

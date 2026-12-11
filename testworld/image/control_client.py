@@ -5,13 +5,14 @@ import struct
 import sys
 from pathlib import Path
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 COMMAND_FIND_LINES = 4
 COMMAND_SEND_MESSAGE = 5
 COMMAND_SEND_DIRECT = 6
 COMMAND_CALLBACK = 7
 COMMAND_TAKE_MESSAGES = 8
 COMMAND_PUNCH = 9
+COMMAND_REACH_PEER = 21
 
 RESPONSE_ERROR = 5
 RESPONSE_OK = 6
@@ -201,6 +202,10 @@ def main():
             sys.exit(f"unexpected response {resp}")
     elif cmd == "punch":
         resp = call({0: PROTOCOL_VERSION, 1: COMMAND_PUNCH, 3: {0: sys.argv[2], 1: sys.argv[3]}})
+        if resp.get(1) != RESPONSE_OK:
+            sys.exit(f"unexpected response {resp}")
+    elif cmd == "reach":
+        resp = call({0: PROTOCOL_VERSION, 1: COMMAND_REACH_PEER, 8: sys.argv[2]})
         if resp.get(1) != RESPONSE_OK:
             sys.exit(f"unexpected response {resp}")
     elif cmd == "take-messages":
