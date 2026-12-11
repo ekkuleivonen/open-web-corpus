@@ -24,7 +24,7 @@ hosts ──< pages ──1 captures ──1 documents
 ```
 
 - **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
-- **`pages` is the present.** It has one row per address, pointing at that address's latest complete capture.
+- **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. So does one whose parse gave no rows, and `parse_error` there says why.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
@@ -69,19 +69,19 @@ One row per host name in the corpus.
 
 ### `pages`
 
-One row per address with at least one complete capture, unless its latest complete capture is a redirect. An address that now redirects is not a page, and its captures stay in `captures`.
+One row per address with at least one unflagged capture, unless its latest unflagged capture is a redirect. An address that now redirects is not a page, and its captures stay in `captures`.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
 | `site` | text | Its registered domain |
-| `capture_id` | text | Its latest complete capture |
+| `capture_id` | text | Its latest unflagged capture |
 | `observed_at` | timestamp | When that capture was made |
 | `last_attempt_at` | timestamp | When the address was last fetched, whatever came of it |
 | `last_attempt_http_status` | integer | The status of that last fetch |
 
-A failed fetch never replaces a page. If the last attempt failed, `capture_id` still points at the last complete capture, and the two `last_attempt` columns show the failure.
+A flagged capture never replaces a page. If the last attempt was flagged, `capture_id` still points at the last unflagged capture, and the two `last_attempt` columns show the last attempt.
 
 ### `captures`
 
@@ -99,8 +99,8 @@ One row per fetch.
 | `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
-| `is_complete` | boolean | True when the page came back whole and was read fully |
-| `error` | text | Why not, when it is not complete: `http_error`, `network_error`, `document_too_large`, `not_text`, `refused` or `blocked` (a [bot blocker](glossary.md#bot-blocker)'s page, not the real page). A capture recorded while the fetch limit was 10 MiB says `too_large` for a document over it, and keeps saying so. |
+| `flagged` | boolean | True when it has any flags, so it is not the real page |
+| `flags` | list of text | Why it is not the real page, empty when it is. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the [flagger](glossary.md#flagger), worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` ([decision 59](decisions/059-the-flagger.md)) |
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |
