@@ -134,20 +134,21 @@ pub(super) fn state_answer(
 fn work(
     what: &str,
     peer: String,
-    named: &WorkMessage,
+    named: Option<&WorkMessage>,
     took: Duration,
     problem: Option<&str>,
 ) -> Line {
-    let mut line = Line::new(what)
-        .text("peer", peer)
-        .number("kind", u64::from(named.kind));
-    for (key, id) in [
-        ("crawl_request", &named.crawl_request),
-        ("crawl", &named.crawl),
-        ("lease", &named.lease),
-    ] {
-        if let Some(id) = id {
-            line = line.text(key, id);
+    let mut line = Line::new(what).text("peer", peer);
+    if let Some(named) = named {
+        line = line.number("kind", u64::from(named.kind));
+        for (key, id) in [
+            ("crawl_request", &named.crawl_request),
+            ("crawl", &named.crawl),
+            ("lease", &named.lease),
+        ] {
+            if let Some(id) = id {
+                line = line.text(key, id);
+            }
         }
     }
     match problem {
@@ -159,7 +160,7 @@ fn work(
 
 pub(super) fn work_asked(
     target: &[u8; 32],
-    named: &WorkMessage,
+    named: Option<&WorkMessage>,
     took: Duration,
     result: &Result<WorkMessage, WorkError>,
 ) -> Line {
@@ -182,7 +183,7 @@ pub(super) fn work_asked(
 
 pub(super) fn work_handled(
     peer: &PeerId,
-    named: &WorkMessage,
+    named: Option<&WorkMessage>,
     took: Duration,
     problem: Option<&str>,
 ) -> Line {

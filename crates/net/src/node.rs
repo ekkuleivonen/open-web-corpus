@@ -72,9 +72,12 @@ use crate::state_proto::{
     STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_SUMMARY, STATE_RESP_ERROR, STATE_RESP_ITEMS,
     STATE_VERSION, StateCodec, StateRequest, StateResponse,
 };
+#[cfg(test)]
+use crate::work::WorkRequestFrame;
 use crate::work::{
     IncomingWork, MAX_CONCURRENT_WORK_STREAMS, WORK_PROTOCOL, WorkCodec, WorkError, WorkMessage,
 };
+use work::WorkReply;
 
 const IDENTIFY_PROTOCOL: &str = "/owc/1.0.0";
 const DEFAULT_IGD_SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -536,12 +539,14 @@ enum Command {
     AskWork {
         target: [u8; 32],
         message: WorkMessage,
+        asker_waits: oneshot::Receiver<()>,
         reply: oneshot::Sender<Result<WorkMessage, WorkError>>,
     },
     #[cfg(test)]
-    SendRawWorkUnauth {
+    SendRawWork {
         peer: PeerId,
-        message: WorkMessage,
+        frame: WorkRequestFrame,
+        asker_waits: oneshot::Receiver<()>,
         reply: oneshot::Sender<Result<WorkMessage, WorkError>>,
     },
     Shutdown {
@@ -798,32 +803,40 @@ impl NetClient {
         limit: Duration,
     ) -> Result<WorkMessage, WorkError> {
         let started = Instant::now();
+        if let Some(problem) = message.problem() {
+            let result = Err(WorkError::Failed(problem));
+            self.diary
+                .write(diary::work_asked(&target, None, started.elapsed(), &result));
+            return result;
+        }
         let named = message.without_body();
-        let result = match timeout(limit, self.send_work(target, message)).await {
+        let asking = self.wait_for_work(|asker_waits, reply| Command::AskWork {
+            target,
+            message,
+            asker_waits,
+            reply,
+        });
+        let result = match timeout(limit, asking).await {
             Ok(result) => result,
             Err(_) => Err(WorkError::TimedOut),
         };
         self.diary.write(diary::work_asked(
             &target,
-            &named,
+            Some(&named),
             started.elapsed(),
             &result,
         ));
         result
     }
 
-    async fn send_work(
+    async fn wait_for_work(
         &self,
-        target: [u8; 32],
-        message: WorkMessage,
+        command: impl FnOnce(oneshot::Receiver<()>, WorkReply) -> Command,
     ) -> Result<WorkMessage, WorkError> {
+        let (_waiting, asker_waits) = oneshot::channel();
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::AskWork {
-                target,
-                message,
-                reply: tx,
-            })
+            .send(command(asker_waits, tx))
             .map_err(|_| WorkError::Failed("network task is stopped".to_owned()))?;
         rx.await.map_err(|_| {
             WorkError::Failed("network task stopped before the work was answered".to_owned())
@@ -1056,22 +1069,19 @@ impl NetHandle {
     }
 
     #[cfg(test)]
-    pub(crate) async fn send_raw_work_unauth(
+    pub(crate) async fn send_raw_work(
         &self,
         peer: PeerId,
-        message: WorkMessage,
+        frame: WorkRequestFrame,
     ) -> Result<WorkMessage, WorkError> {
-        let (tx, rx) = oneshot::channel();
         self.client
-            .commands
-            .send(Command::SendRawWorkUnauth {
+            .wait_for_work(|asker_waits, reply| Command::SendRawWork {
                 peer,
-                message,
-                reply: tx,
+                frame,
+                asker_waits,
+                reply,
             })
-            .map_err(|_| WorkError::Failed("network task is stopped".to_owned()))?;
-        rx.await
-            .map_err(|_| WorkError::Failed("network task stopped".to_owned()))?
+            .await
     }
 
     pub async fn shutdown(self) -> Result<(), String> {
@@ -1141,7 +1151,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
             .with_max_concurrent_streams(MAX_CONCURRENT_STATE_STREAMS),
     );
     let work = request_response::Behaviour::with_codec(
-        WorkCodec,
+        WorkCodec::default(),
         [(WORK_PROTOCOL, ProtocolSupport::Full)],
         request_response::Config::default()
             .with_request_timeout(config.work_request_timeout)
@@ -2623,8 +2633,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
             _ = state_sync_tick.tick(), if state.membership.pass.is_some() && !state.membership.self_removed && !state.peer_addrs.is_empty() => {
                 start_summary_sync_all(&mut swarm, &mut state);
             }
-            Some((request_id, answer)) = work_answers.recv() => {
-                work::answer(&mut swarm, &mut state, &config, request_id, answer);
+            Some(answer) = work_answers.recv() => {
+                work::answer(&mut swarm, &mut state, answer);
             }
             Some(commit) = persist_commit_rx.recv() => {
                 apply_local_mutation_commit(
@@ -3143,12 +3153,12 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         let id = swarm.behaviour_mut().state.send_request(&peer, request);
                         state.pending_raw_state_ops.insert(id, reply);
                     }
-                    Some(Command::AskWork { target, message, reply }) => {
-                        work::ask(&mut swarm, &mut state, target, message, reply);
+                    Some(Command::AskWork { target, message, asker_waits, reply }) => {
+                        work::ask(&mut swarm, &mut state, target, message, asker_waits, reply);
                     }
                     #[cfg(test)]
-                    Some(Command::SendRawWorkUnauth { peer, message, reply }) => {
-                        work::send(&mut swarm, &mut state, peer, message, reply);
+                    Some(Command::SendRawWork { peer, frame, asker_waits, reply }) => {
+                        work::send(&mut swarm, &mut state, peer, frame, asker_waits, reply);
                     }
                     Some(Command::Shutdown { reply }) => {
                         shutdown_reply = Some(reply);
@@ -3218,6 +3228,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         }
     }
     state.pending_forwards.clear();
+    state.work.stop();
     state.active_verifier_probes.clear();
     drop(swarm);
 
@@ -5446,6 +5457,9 @@ fn revalidate_after_chain_change(
         }
         state.peer_addrs.clear();
         state.membership.authenticated_peers.clear();
+        state
+            .work
+            .forget(|_| true, "this peer's pass is no longer valid");
         state.emit_status(status_tx);
         return;
     }
@@ -5473,6 +5487,9 @@ fn fail_peer_auth(
 ) {
     state.membership.pending_auth.remove(&peer_id);
     state.membership.authenticated_peers.remove(&peer_id);
+    state
+        .work
+        .forget(|peer| *peer == peer_id, "peer is not authenticated");
     let conns: Vec<ConnectionId> = state
         .membership
         .unauth_peer_conns
@@ -5522,6 +5539,9 @@ fn evict_member(
         .collect();
     for (peer_id, owc_id) in evicted {
         state.membership.authenticated_peers.remove(&peer_id);
+        state
+            .work
+            .forget(|peer| *peer == peer_id, "the asking member was removed");
         state.membership.pending_auth.remove(&peer_id);
         state.membership.unauth_peer_conns.remove(&peer_id);
         state.membership.syncing_peers.remove(&peer_id);
@@ -5591,6 +5611,9 @@ fn handle_self_removed(
         let _ = swarm.disconnect_peer_id(peer);
     }
     state.membership.authenticated_peers.clear();
+    state
+        .work
+        .forget(|_| true, "this peer's member was removed");
     state.membership.unauth_peer_conns.clear();
     state.membership.pending_auth.clear();
     state.peer_addrs.clear();

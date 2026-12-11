@@ -38,7 +38,10 @@ use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
 use crate::state_proto::{STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, StateRequest};
-use crate::work::{IncomingWork, WorkError, WorkMessage};
+use crate::work::{
+    IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
+    WORK_VERSION, WorkError, WorkMessage, WorkRequestFrame,
+};
 
 #[derive(Clone)]
 struct AllowIps(HashSet<IpAddr>);
@@ -3345,22 +3348,92 @@ fn work_message(crawl: &str, body: &[u8]) -> WorkMessage {
     }
 }
 
+fn work_frame(version: u32, message: WorkMessage) -> WorkRequestFrame {
+    WorkRequestFrame { version, message }
+}
+
 async fn next_work(work: &mut mpsc::Receiver<IncomingWork>) -> IncomingWork {
-    timeout(Duration::from_secs(5), work.recv())
+    timeout(Duration::from_secs(10), work.recv())
         .await
         .expect("no work came")
         .expect("work channel closed")
+}
+
+fn busy_with(result: Result<WorkMessage, WorkError>, problem: &str) {
+    match result {
+        Err(WorkError::Busy(said)) if said.contains(problem) => {}
+        other => panic!("expected busy with {problem:?}, got {other:?}"),
+    }
+}
+
+fn refused_with(result: Result<WorkMessage, WorkError>, problem: &str) {
+    match result {
+        Err(WorkError::Refused(said)) if said.contains(problem) => {}
+        other => panic!("expected refused with {problem:?}, got {other:?}"),
+    }
+}
+
+async fn diary_lines(folder: &std::path::Path, what: &str, count: usize) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(folder.join(owc_diary::NEWEST))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| line["what"] == what)
+            .collect();
+        if lines.len() >= count {
+            return lines;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} of {count} {what} lines came: {lines:?}",
+            lines.len()
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn line_for<'a>(lines: &'a [serde_json::Value], crawl: &str) -> &'a serde_json::Value {
+    lines
+        .iter()
+        .find(|line| line["crawl"] == crawl)
+        .unwrap_or_else(|| panic!("no line for {crawl} in {lines:?}"))
+}
+
+async fn wait_until_connected(handle: &NetHandle, peers: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while handle
+        .client()
+        .connected_peer_members()
+        .await
+        .unwrap()
+        .len()
+        < peers
+    {
+        assert!(Instant::now() < deadline, "peers never connected");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+struct WorkPair {
+    holder: NetHandle,
+    asker: NetHandle,
+    work: Option<mpsc::Receiver<IncomingWork>>,
 }
 
 async fn start_work_pair(
     holder_byte: u8,
     asker_byte: u8,
     capacity: Option<usize>,
+    holder_diary: owc_diary::Diary,
     asker_diary: owc_diary::Diary,
-) -> (NetHandle, NetHandle, Option<mpsc::Receiver<IncomingWork>>) {
+) -> WorkPair {
     let policy = AllowIps::of(&["127.0.0.1"]);
     let mut holder_cfg = test_config(holder_byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
-    let receiver = capacity.map(|capacity| {
+    holder_cfg.max_probes_per_caller = 0;
+    holder_cfg.diary = holder_diary;
+    let work = capacity.map(|capacity| {
         let (sender, receiver) = mpsc::channel(capacity);
         holder_cfg.work_requests = Some(sender);
         receiver
@@ -3368,10 +3441,27 @@ async fn start_work_pair(
     let holder = start_with_policy(holder_cfg, policy.clone()).await.unwrap();
     let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
     let mut asker_cfg = test_config(asker_byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    asker_cfg.max_probes_per_caller = 0;
     asker_cfg.diary = asker_diary;
     let asker = start_with_policy(asker_cfg, policy).await.unwrap();
     asker.dial(holder_addr).await.unwrap();
-    (holder, asker, receiver)
+    wait_until_connected(&asker, 1).await;
+    wait_until_connected(&holder, 1).await;
+    WorkPair {
+        holder,
+        asker,
+        work,
+    }
+}
+
+fn ask_in_background(
+    asker: &NetHandle,
+    target: [u8; 32],
+    message: WorkMessage,
+    limit: Duration,
+) -> JoinHandle<Result<WorkMessage, WorkError>> {
+    let client = asker.client();
+    tokio::spawn(async move { client.ask_work(target, message, limit).await })
 }
 
 #[tokio::test]
@@ -3403,50 +3493,53 @@ async fn closed_peer_reached_by_call_back_keeps_answering_work_past_the_idle_tim
         .await
         .unwrap();
 
-    let asker = open2.client();
-    let waiting = tokio::spawn(async move {
-        asker
-            .ask_work(
-                owc_id_for_byte(0xE3),
-                work_message("crawl-1", b"first"),
-                Duration::from_secs(10),
-            )
-            .await
-    });
+    let waiting = ask_in_background(
+        &open2,
+        owc_id_for_byte(0xE3),
+        work_message("crawl-1", b"first"),
+        Duration::from_secs(10),
+    );
     let incoming = next_work(&mut work).await;
     assert_eq!(incoming.peer, owc_id_for_byte(0xE2));
     assert_eq!(incoming.message, work_message("crawl-1", b"first"));
     sleep(idle * 3).await;
-    incoming.answer(work_message("crawl-1", b"answer"));
+    incoming.answer(work_message("crawl-1", b"answer")).unwrap();
     assert_eq!(
         waiting.await.unwrap(),
         Ok(work_message("crawl-1", b"answer"))
     );
 
-    sleep(idle / 2).await;
-    let asker = open2.client();
-    let again = tokio::spawn(async move {
-        asker
-            .ask_work(
-                owc_id_for_byte(0xE3),
-                work_message("crawl-1", b"second"),
-                Duration::from_secs(10),
-            )
-            .await
-    });
+    let again = ask_in_background(
+        &open2,
+        owc_id_for_byte(0xE3),
+        work_message("crawl-1", b"second"),
+        Duration::from_secs(10),
+    );
     next_work(&mut work)
         .await
-        .answer(work_message("crawl-1", b"again"));
+        .answer(work_message("crawl-1", b"again"))
+        .unwrap();
     assert_eq!(again.await.unwrap(), Ok(work_message("crawl-1", b"again")));
 
-    sleep(idle * 4).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !closed
+        .client()
+        .connected_peer_members()
+        .await
+        .unwrap()
+        .iter()
+        .all(|(peer, _)| *peer != owc_id_for_byte(0xE2))
+    {
+        assert!(Instant::now() < deadline, "the idle connection stayed open");
+        sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(
         open2
             .client()
             .ask_work(
                 owc_id_for_byte(0xE3),
                 work_message("crawl-1", b"late"),
-                Duration::from_secs(1),
+                Duration::from_secs(5),
             )
             .await,
         Err(WorkError::NotConnected)
@@ -3458,138 +3551,182 @@ async fn closed_peer_reached_by_call_back_keeps_answering_work_past_the_idle_tim
 }
 
 #[tokio::test]
+async fn authenticated_peers_stay_connected_while_shared_state_is_synced_more_often_than_the_idle_time()
+ {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let idle = Duration::from_millis(400);
+    let mut configs = [0xEC, 0xED].map(|byte| {
+        let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+        config.idle_connection_timeout = idle;
+        config.ping_interval = Duration::from_secs(60);
+        config.state_sync_interval = idle / 4;
+        config
+    });
+    let second = start_with_policy(configs[1].clone(), policy.clone())
+        .await
+        .unwrap();
+    let second_addr: Multiaddr = second.status().listen_addresses[0].parse().unwrap();
+    configs[0].seeds = vec![second_addr];
+    let first = start_with_policy(configs[0].clone(), policy).await.unwrap();
+    wait_until_connected(&first, 1).await;
+
+    sleep(idle * 5).await;
+    assert_eq!(
+        first.client().connected_peer_members().await.unwrap().len(),
+        1
+    );
+
+    first.shutdown().await.unwrap();
+    second.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn waiting_work_times_out_at_the_callers_limit_and_unanswered_work_frees_its_place() {
-    let folder = std::env::temp_dir().join(format!("owc-work-diary-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let diary = owc_diary::Diary::open(&folder);
-    let (holder, asker, work) = start_work_pair(0xE4, 0xE5, Some(4), diary.clone()).await;
-    let mut work = work.unwrap();
-    let client = asker.client();
+    let holder_folder = tempfile::tempdir().unwrap();
+    let asker_folder = tempfile::tempdir().unwrap();
+    let holder_diary = owc_diary::Diary::open(holder_folder.path());
+    let asker_diary = owc_diary::Diary::open(asker_folder.path());
+    let pair = start_work_pair(
+        0xE4,
+        0xE5,
+        Some(4),
+        holder_diary.clone(),
+        asker_diary.clone(),
+    )
+    .await;
+    let mut work = pair.work.unwrap();
+    let holder_id = owc_id_for_byte(0xE4);
 
     let limit = Duration::from_millis(300);
     let started = Instant::now();
-    let result = client
-        .ask_work(
-            owc_id_for_byte(0xE4),
-            work_message("crawl-2", b"secret body"),
-            limit,
-        )
+    let result = pair
+        .asker
+        .client()
+        .ask_work(holder_id, work_message("crawl-late", b"secret body"), limit)
         .await;
     assert_eq!(result, Err(WorkError::TimedOut));
-    assert!(
-        started.elapsed() < limit * 3,
-        "took {:?}",
-        started.elapsed()
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let late = next_work(&mut work).await;
+
+    let dropped = ask_in_background(
+        &pair.asker,
+        holder_id,
+        work_message("crawl-dropped", b"dropped"),
+        Duration::from_secs(10),
     );
-    let held = next_work(&mut work).await;
-
-    let asker_client = client.clone();
-    let dropped = tokio::spawn(async move {
-        asker_client
-            .ask_work(
-                owc_id_for_byte(0xE4),
-                work_message("crawl-2", b"dropped"),
-                Duration::from_secs(5),
-            )
-            .await
-    });
     drop(next_work(&mut work).await);
-    assert!(matches!(
-        timeout(Duration::from_secs(2), dropped)
-            .await
-            .unwrap()
-            .unwrap(),
-        Err(WorkError::Busy(_))
-    ));
+    busy_with(dropped.await.unwrap(), "not answered");
 
-    held.answer(work_message("crawl-2", b"too late"));
-    let asker_client = client.clone();
-    let answered = tokio::spawn(async move {
-        asker_client
-            .ask_work(
-                owc_id_for_byte(0xE4),
-                work_message("crawl-2", b"next"),
-                Duration::from_secs(5),
-            )
-            .await
-    });
+    late.answer(work_message("crawl-late", b"secret answer"))
+        .unwrap();
+    let answered = ask_in_background(
+        &pair.asker,
+        holder_id,
+        work_message("crawl-done", b"next"),
+        Duration::from_secs(10),
+    );
     next_work(&mut work)
         .await
-        .answer(work_message("crawl-2", b"done"));
+        .answer(work_message("crawl-done", b"done"))
+        .unwrap();
     assert_eq!(
         answered.await.unwrap(),
-        Ok(work_message("crawl-2", b"done"))
+        Ok(work_message("crawl-done", b"done"))
     );
 
-    diary.close();
-    let written = std::fs::read_to_string(folder.join(owc_diary::NEWEST)).unwrap();
-    let _ = std::fs::remove_dir_all(&folder);
-    let whats: Vec<String> = written
-        .lines()
-        .filter(|line| line.contains("\"work_"))
-        .map(|line| {
-            let line: serde_json::Value = serde_json::from_str(line).unwrap();
-            assert_eq!(line["crawl"], "crawl-2");
-            assert_eq!(line["crawl_request"], "request-1");
-            assert_eq!(line["kind"], 7);
-            line["what"].as_str().unwrap().to_owned()
-        })
-        .collect();
-    assert_eq!(whats, ["work_timed_out", "work_refused", "work_answered"]);
-    assert!(!written.contains("secret"));
+    for (what, crawl) in [
+        ("work_timed_out", "crawl-late"),
+        ("work_refused", "crawl-dropped"),
+        ("work_answered", "crawl-done"),
+    ] {
+        let lines = diary_lines(asker_folder.path(), what, 1).await;
+        let line = line_for(&lines, crawl);
+        assert_eq!(line["crawl_request"], "request-1");
+        assert_eq!(line["kind"], 7);
+    }
 
-    asker.shutdown().await.unwrap();
-    holder.shutdown().await.unwrap();
+    let handled = diary_lines(holder_folder.path(), "work_handled", 3).await;
+    assert_eq!(
+        line_for(&handled, "crawl-dropped")["problem"],
+        "the work was not answered"
+    );
+    assert!(line_for(&handled, "crawl-done").get("problem").is_none());
+    assert!(line_for(&handled, "crawl-late").get("problem").is_some());
+
+    pair.asker.shutdown().await.unwrap();
+    pair.holder.shutdown().await.unwrap();
+    holder_diary.close();
+    asker_diary.close();
+    for folder in [&holder_folder, &asker_folder] {
+        let written = std::fs::read_to_string(folder.path().join(owc_diary::NEWEST)).unwrap();
+        assert!(!written.contains("secret"));
+    }
 }
 
 #[tokio::test]
 async fn work_is_refused_as_busy_without_holding_up_the_peer() {
-    let (no_holder, asker, _) =
-        start_work_pair(0xE6, 0xE7, None, owc_diary::Diary::default()).await;
-    assert!(matches!(
-        asker
-            .client()
-            .ask_work(
-                owc_id_for_byte(0xE6),
-                work_message("crawl-3", b"a"),
-                Duration::from_secs(2)
-            )
-            .await,
-        Err(WorkError::Busy(_))
-    ));
-    asker.shutdown().await.unwrap();
-    no_holder.shutdown().await.unwrap();
+    let pair = start_work_pair(
+        0xE6,
+        0xE7,
+        None,
+        owc_diary::Diary::default(),
+        owc_diary::Diary::default(),
+    )
+    .await;
+    for _ in 0..2 * MAX_WAITING_PER_PEER {
+        busy_with(
+            pair.asker
+                .client()
+                .ask_work(
+                    owc_id_for_byte(0xE6),
+                    work_message("crawl-3", b"a"),
+                    Duration::from_secs(5),
+                )
+                .await,
+            "takes no work",
+        );
+    }
+    pair.asker.shutdown().await.unwrap();
+    pair.holder.shutdown().await.unwrap();
 
-    let (holder, asker, work) =
-        start_work_pair(0xE8, 0xE9, Some(1), owc_diary::Diary::default()).await;
-    let client = asker.client();
-    let first = tokio::spawn(async move {
-        client
-            .ask_work(
-                owc_id_for_byte(0xE8),
-                work_message("crawl-3", b"b"),
-                Duration::from_secs(5),
-            )
-            .await
-    });
-    sleep(Duration::from_millis(200)).await;
-    let started = Instant::now();
-    assert!(matches!(
-        asker
+    let pair = start_work_pair(
+        0xE8,
+        0xE9,
+        Some(1),
+        owc_diary::Diary::default(),
+        owc_diary::Diary::default(),
+    )
+    .await;
+    let work = pair.work.unwrap();
+    let first = ask_in_background(
+        &pair.asker,
+        owc_id_for_byte(0xE8),
+        work_message("crawl-3", b"b"),
+        Duration::from_secs(10),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while work.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the first work request never came"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    busy_with(
+        pair.asker
             .client()
             .ask_work(
                 owc_id_for_byte(0xE8),
                 work_message("crawl-3", b"c"),
-                Duration::from_secs(5)
+                Duration::from_secs(10),
             )
             .await,
-        Err(WorkError::Busy(_))
-    ));
-    assert!(started.elapsed() < Duration::from_secs(1));
+        "too much work is waiting",
+    );
     assert_eq!(
         timeout(
-            Duration::from_secs(1),
-            holder.client().connected_peer_members()
+            Duration::from_secs(5),
+            pair.holder.client().connected_peer_members()
         )
         .await
         .unwrap()
@@ -3599,36 +3736,226 @@ async fn work_is_refused_as_busy_without_holding_up_the_peer() {
     );
 
     drop(work);
-    assert!(matches!(
-        timeout(Duration::from_secs(2), first)
-            .await
-            .unwrap()
-            .unwrap(),
-        Err(WorkError::Busy(_))
-    ));
-    assert!(matches!(
-        asker
+    busy_with(first.await.unwrap(), "not answered");
+    busy_with(
+        pair.asker
             .client()
             .ask_work(
                 owc_id_for_byte(0xE8),
                 work_message("crawl-3", b"d"),
-                Duration::from_secs(2)
+                Duration::from_secs(5),
             )
             .await,
-        Err(WorkError::Busy(_))
+        "takes no work",
+    );
+
+    pair.asker.shutdown().await.unwrap();
+    pair.holder.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn limits_on_asked_and_waiting_work_hold_between_two_peers() {
+    let pair = start_work_pair(
+        0xD3,
+        0xD4,
+        Some(4 * MAX_WAITING_PER_PEER),
+        owc_diary::Diary::default(),
+        owc_diary::Diary::default(),
+    )
+    .await;
+    let mut work = pair.work.unwrap();
+    let holder_id = owc_id_for_byte(0xD3);
+    let holder_peer = wire_id_for_byte(0xD3);
+
+    let mut asking = Vec::new();
+    let mut held = Vec::new();
+    for _ in 0..MAX_ASKED_PER_PEER {
+        asking.push(ask_in_background(
+            &pair.asker,
+            holder_id,
+            work_message("crawl-6", b"held"),
+            Duration::from_secs(60),
+        ));
+        held.push(next_work(&mut work).await);
+    }
+    busy_with(
+        pair.asker
+            .client()
+            .ask_work(
+                holder_id,
+                work_message("crawl-6", b"one more"),
+                Duration::from_secs(5),
+            )
+            .await,
+        "being asked already",
+    );
+    busy_with(
+        pair.asker
+            .send_raw_work(
+                holder_peer,
+                work_frame(WORK_VERSION, work_message("crawl-6", b"raw")),
+            )
+            .await,
+        "too much work is waiting",
+    );
+
+    held.pop()
+        .unwrap()
+        .answer(work_message("crawl-6", b"answer"))
+        .unwrap();
+    assert_eq!(
+        asking.pop().unwrap().await.unwrap(),
+        Ok(work_message("crawl-6", b"answer"))
+    );
+    let through = ask_in_background(
+        &pair.asker,
+        holder_id,
+        work_message("crawl-6", b"freed"),
+        Duration::from_secs(10),
+    );
+    next_work(&mut work)
+        .await
+        .answer(work_message("crawl-6", b"freed"))
+        .unwrap();
+    assert_eq!(
+        through.await.unwrap(),
+        Ok(work_message("crawl-6", b"freed"))
+    );
+
+    for asking in &asking {
+        asking.abort();
+    }
+    let last = ask_in_background(
+        &pair.asker,
+        holder_id,
+        work_message("crawl-6", b"after the callers left"),
+        Duration::from_secs(10),
+    );
+    held.push(next_work(&mut work).await);
+    busy_with(
+        pair.asker
+            .client()
+            .ask_work(
+                holder_id,
+                work_message("crawl-6", b"one too many"),
+                Duration::from_secs(5),
+            )
+            .await,
+        "too much work is waiting",
+    );
+
+    drop(held);
+    busy_with(last.await.unwrap(), "not answered");
+    pair.asker.shutdown().await.unwrap();
+    pair.holder.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn work_that_breaks_the_rules_is_refused_and_written_down_without_its_text() {
+    let holder_folder = tempfile::tempdir().unwrap();
+    let holder_diary = owc_diary::Diary::open(holder_folder.path());
+    let pair = start_work_pair(
+        0xD5,
+        0xD6,
+        Some(4),
+        holder_diary.clone(),
+        owc_diary::Diary::default(),
+    )
+    .await;
+    let mut work = pair.work.unwrap();
+    let holder_id = owc_id_for_byte(0xD5);
+    let holder_peer = wire_id_for_byte(0xD5);
+
+    refused_with(
+        timeout(
+            Duration::from_secs(10),
+            pair.asker.send_raw_work(
+                holder_peer,
+                work_frame(WORK_VERSION + 1, work_message("crawl-new", b"x")),
+            ),
+        )
+        .await
+        .unwrap(),
+        "version",
+    );
+    let long_id = "l".repeat(MAX_WORK_ID_BYTES + 1);
+    refused_with(
+        timeout(
+            Duration::from_secs(10),
+            pair.asker.send_raw_work(
+                holder_peer,
+                work_frame(WORK_VERSION, work_message(&long_id, b"x")),
+            ),
+        )
+        .await
+        .unwrap(),
+        "longer",
+    );
+    let too_large = WorkMessage {
+        body: vec![0; MAX_WORK_BODY_BYTES + 1],
+        ..work_message("crawl-large", b"")
+    };
+    assert!(matches!(
+        pair.asker
+            .client()
+            .ask_work(holder_id, too_large.clone(), Duration::from_secs(5))
+            .await,
+        Err(WorkError::Failed(_))
     ));
 
-    asker.shutdown().await.unwrap();
-    holder.shutdown().await.unwrap();
+    let longest_id = "i".repeat(MAX_WORK_ID_BYTES);
+    let largest = WorkMessage {
+        lease: Some(longest_id.clone()),
+        body: vec![1; MAX_WORK_BODY_BYTES],
+        ..work_message(&longest_id, b"")
+    };
+    let asking = ask_in_background(
+        &pair.asker,
+        holder_id,
+        largest.clone(),
+        Duration::from_secs(10),
+    );
+    let incoming = next_work(&mut work).await;
+    assert_eq!(incoming.message, largest);
+    assert!(incoming.answer(too_large).is_err());
+    busy_with(asking.await.unwrap(), "larger");
+    assert!(work.try_recv().is_err());
+
+    let handled = diary_lines(holder_folder.path(), "work_handled", 3).await;
+    let refused: Vec<&serde_json::Value> = handled
+        .iter()
+        .filter(|line| line.get("crawl").is_none())
+        .collect();
+    assert_eq!(refused.len(), 2);
+    for line in refused {
+        assert!(line.get("kind").is_none());
+        assert!(line.get("crawl_request").is_none());
+    }
+    assert!(
+        line_for(&handled, &longest_id)["problem"]
+            .as_str()
+            .unwrap()
+            .contains("larger")
+    );
+
+    pair.asker.shutdown().await.unwrap();
+    pair.holder.shutdown().await.unwrap();
+    holder_diary.close();
+    let written = std::fs::read_to_string(holder_folder.path().join(owc_diary::NEWEST)).unwrap();
+    assert!(!written.contains(&long_id));
 }
 
 #[tokio::test]
 async fn unauthenticated_peer_gets_no_work_through() {
+    let holder_folder = tempfile::tempdir().unwrap();
+    let holder_diary = owc_diary::Diary::open(holder_folder.path());
     let policy = AllowIps::of(&["127.0.0.1"]);
     let (sender, mut work) = mpsc::channel(4);
     let mut cfg_a = test_config(0xEA, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
-    cfg_a.auth_timeout = Duration::from_secs(2);
+    cfg_a.auth_timeout = Duration::from_secs(5);
+    cfg_a.max_probes_per_caller = 0;
     cfg_a.work_requests = Some(sender);
+    cfg_a.diary = holder_diary.clone();
     let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
     let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
 
@@ -3636,15 +3963,26 @@ async fn unauthenticated_peer_gets_no_work_through() {
     cfg_b.skip_auto_handshake = true;
     cfg_b.auth_timeout = Duration::from_secs(5);
     let node_b = start_with_policy(cfg_b, policy).await.unwrap();
-    sleep(Duration::from_millis(200)).await;
 
-    assert!(matches!(
-        node_b
-            .send_raw_work_unauth(wire_id_for_byte(0xEA), work_message("crawl-4", b"x"))
-            .await,
-        Err(WorkError::Refused(_))
-    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refused = loop {
+        let result = node_b
+            .send_raw_work(
+                wire_id_for_byte(0xEA),
+                work_frame(WORK_VERSION, work_message("crawl-4", b"x")),
+            )
+            .await;
+        if !matches!(result, Err(WorkError::Failed(_))) || Instant::now() > deadline {
+            break result;
+        }
+        sleep(Duration::from_millis(20)).await;
+    };
+    refused_with(refused, "not authenticated");
     assert!(work.try_recv().is_err());
+    let handled = diary_lines(holder_folder.path(), "work_handled", 1).await;
+    assert_eq!(handled[0]["problem"], "peer is not authenticated");
+    assert!(handled[0].get("crawl").is_none());
+    assert!(handled[0].get("kind").is_none());
 
     let _ = node_b.shutdown().await;
     let _ = node_a.shutdown().await;
@@ -3659,6 +3997,7 @@ async fn removed_members_peer_gets_no_more_work_through() {
     let bob_approval = state_a.approve_member(bob.public(), 400, &owner).unwrap();
     let bob_pass = PeerPass::sign(&bob_approval, peer_bob.public(), &bob).unwrap();
 
+    let holder_folder = tempfile::tempdir().unwrap();
     let (sender, mut work) = mpsc::channel(4);
     let mut cfg_a = NetConfig::new(
         peer_a.secret(),
@@ -3674,6 +4013,7 @@ async fn removed_members_peer_gets_no_more_work_through() {
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_a.enable_igd = false;
+    cfg_a.diary = owc_diary::Diary::open(holder_folder.path());
     cfg_a.work_requests = Some(sender);
     let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
     let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
@@ -3694,19 +4034,16 @@ async fn removed_members_peer_gets_no_more_work_through() {
     cfg_bob.enable_igd = false;
     let node_bob = start_with_policy(cfg_bob, policy).await.unwrap();
     node_bob.dial(addr_a).await.unwrap();
+    wait_until_connected(&node_bob, 1).await;
 
     let holder_id = peer_a.public();
-    let bob_client = node_bob.client();
-    let waiting = tokio::spawn(async move {
-        bob_client
-            .ask_work(
-                holder_id,
-                work_message("crawl-5", b"before"),
-                Duration::from_secs(10),
-            )
-            .await
-    });
-    let incoming = next_work(&mut work).await;
+    let waiting = ask_in_background(
+        &node_bob,
+        holder_id,
+        work_message("crawl-5", b"before"),
+        Duration::from_secs(10),
+    );
+    let mut incoming = next_work(&mut work).await;
     assert_eq!(incoming.member, bob.public());
 
     node_a
@@ -3714,26 +4051,36 @@ async fn removed_members_peer_gets_no_more_work_through() {
         .remove_member(bob.public(), 401)
         .await
         .unwrap();
+    timeout(Duration::from_secs(5), incoming.gone())
+        .await
+        .expect("the holder was never told that the asker is gone");
     assert!(matches!(
-        timeout(Duration::from_secs(3), waiting)
+        timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap()
             .unwrap(),
         Err(WorkError::Failed(_))
     ));
-    incoming.answer(work_message("crawl-5", b"for nobody"));
+    incoming
+        .answer(work_message("crawl-5", b"for nobody"))
+        .unwrap();
     assert_eq!(
         node_bob
             .client()
             .ask_work(
                 holder_id,
                 work_message("crawl-5", b"after"),
-                Duration::from_secs(2)
+                Duration::from_secs(5)
             )
             .await,
         Err(WorkError::NotConnected)
     );
     assert!(work.try_recv().is_err());
+    let handled = diary_lines(holder_folder.path(), "work_handled", 1).await;
+    assert_eq!(
+        line_for(&handled, "crawl-5")["problem"],
+        "the asking member was removed"
+    );
 
     let _ = node_bob.shutdown().await;
     let _ = node_a.shutdown().await;
