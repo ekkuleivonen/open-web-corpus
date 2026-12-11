@@ -6,7 +6,9 @@ use owc_diary::{Diary, Line};
 
 use super::{LoopState, PortMapState};
 use crate::identity::{format_peer_id, owc_peer_id};
+use crate::membership::PendingStateOp;
 use crate::reach::Reach;
+use crate::state_proto::STATE_RESP_ITEMS;
 
 pub(super) struct Seen {
     reach: [Reach; 3],
@@ -90,4 +92,85 @@ pub(super) fn direct_try(
         None => line,
     }
     .took(took)
+}
+
+pub(super) fn state_part(op: &PendingStateOp) -> Option<(&'static str, PeerId)> {
+    match op {
+        PendingStateOp::Summary { peer } => Some(("summary", *peer)),
+        PendingStateOp::Records { peer, .. } => Some(("records", *peer)),
+        PendingStateOp::Removals { peer } => Some(("removals", *peer)),
+        PendingStateOp::Members { peer } => Some(("members", *peer)),
+        PendingStateOp::Requests { peer } => Some(("access_requests", *peer)),
+        PendingStateOp::Push => None,
+    }
+}
+
+pub(super) fn items_problem(kind: u32, rejected: usize) -> Option<String> {
+    if kind != STATE_RESP_ITEMS {
+        Some("the answer was not the kind asked for".to_owned())
+    } else if rejected > 0 {
+        Some(format!("{rejected} of what came could not be verified"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn state_answer(
+    peer: &PeerId,
+    part: &str,
+    took: Duration,
+    problem: Option<String>,
+) -> Line {
+    let line = match problem {
+        Some(problem) => Line::new("state_sync_failed").text("problem", problem),
+        None => Line::new("state_fetched"),
+    };
+    line.text("peer", peer_text(peer))
+        .text("part", part)
+        .took(took)
+}
+
+#[cfg(test)]
+mod tests {
+    use owc_membership::{
+        MemberKey, NetworkSettings, NetworkState, SignedEnvelope, SignedMemberApproval,
+        SignedNetworkRecord,
+    };
+
+    use super::items_problem;
+    use crate::membership::{MembershipRuntime, NetMembershipConfig};
+    use crate::state_proto::{STATE_RESP_ITEMS, STATE_RESP_SUMMARY};
+
+    #[test]
+    fn an_answer_of_the_wrong_kind_or_that_cannot_be_verified_is_not_fetched() {
+        let owner = MemberKey::from_secret([0xA5; 32]);
+        let genesis =
+            SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("test-net"), &owner)
+                .unwrap();
+        let approval = SignedMemberApproval::sign(genesis.network_id(), owner.public(), 1, &owner);
+        let state = NetworkState::from_genesis(genesis, approval.clone()).unwrap();
+        let mut membership = MembershipRuntime::new(NetMembershipConfig {
+            dir: None,
+            member_key: owner,
+            pass: None,
+            pending_request: None,
+            seeds: Vec::new(),
+            state,
+            fetch_full_state: false,
+        });
+        let known = approval.envelope().clone();
+        let forged = SignedEnvelope {
+            payload: known.payload.clone(),
+            signature: [0; 64].into(),
+        };
+        let (_, rejected) = membership.apply_approval_envelopes(&[known]);
+        assert_eq!(items_problem(STATE_RESP_ITEMS, rejected), None);
+        let (_, rejected) = membership.apply_approval_envelopes(std::slice::from_ref(&forged));
+        assert!(items_problem(STATE_RESP_ITEMS, rejected).is_some());
+        let (_, rejected) = membership.apply_removal_envelopes(std::slice::from_ref(&forged));
+        assert!(items_problem(STATE_RESP_ITEMS, rejected).is_some());
+        let (_, rejected) = membership.apply_request_envelopes(&[forged]);
+        assert!(items_problem(STATE_RESP_ITEMS, rejected).is_some());
+        assert!(items_problem(STATE_RESP_SUMMARY, 0).is_some());
+    }
 }

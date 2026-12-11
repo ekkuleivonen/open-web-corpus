@@ -1345,6 +1345,7 @@ struct LoopState {
     igd_done: bool,
     connection_remote_ips: HashMap<ConnectionId, IpAddr>,
     connection_remote_addrs: HashMap<ConnectionId, SocketAddr>,
+    connections_in_diary: HashMap<ConnectionId, Multiaddr>,
     peer_addrs: HashMap<PeerId, HashMap<ConnectionId, Multiaddr>>,
     open_peer_candidates: Vec<Multiaddr>,
     in_flight_line_dials: HashMap<ConnectionId, Multiaddr>,
@@ -2312,6 +2313,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         igd_done: igd.initial_done(),
         connection_remote_ips: HashMap::new(),
         connection_remote_addrs: HashMap::new(),
+        connections_in_diary: HashMap::new(),
         peer_addrs: HashMap::new(),
         open_peer_candidates,
         in_flight_line_dials: HashMap::new(),
@@ -3239,6 +3241,10 @@ fn handle_swarm_event<P: DialPolicy>(
             if swarm.behaviour().probe.is_probe_connection(&connection_id) {
                 return;
             }
+            if state.membership.self_removed {
+                let _ = swarm.close_connection(connection_id);
+                return;
+            }
             config.diary.write(
                 Line::new("connected")
                     .text("peer", diary::peer_text(&peer_id))
@@ -3249,10 +3255,9 @@ fn handle_swarm_event<P: DialPolicy>(
                     )
                     .took(established_in),
             );
-            if state.membership.self_removed {
-                let _ = swarm.close_connection(connection_id);
-                return;
-            }
+            state
+                .connections_in_diary
+                .insert(connection_id, endpoint.get_remote_address().clone());
             let now = Instant::now();
             let remote = endpoint.get_remote_address();
             let remote_ip = multiaddr_ip(remote);
@@ -3392,7 +3397,8 @@ fn handle_swarm_event<P: DialPolicy>(
             state.outbound_connections.remove(&connection_id);
             state.probe_capable_conns.remove(&connection_id);
             state.connection_remote_ips.remove(&connection_id);
-            if let Some(address) = state.connection_remote_addrs.remove(&connection_id) {
+            state.connection_remote_addrs.remove(&connection_id);
+            if let Some(address) = state.connections_in_diary.remove(&connection_id) {
                 let line = Line::new("disconnected")
                     .text("peer", diary::peer_text(&peer_id))
                     .text("address", address);
@@ -6411,13 +6417,15 @@ fn handle_state_event(
                     | PendingStateOp::Requests { peer } => Some(*peer),
                     PendingStateOp::Push => None,
                 };
+                if let Some((part, peer)) = diary::state_part(&pending.op) {
+                    config.diary.write(diary::state_answer(
+                        &peer,
+                        part,
+                        pending.sent.elapsed(),
+                        Some(error.to_string()),
+                    ));
+                }
                 if let Some(peer) = peer {
-                    config.diary.write(
-                        Line::new("state_sync_failed")
-                            .text("peer", diary::peer_text(&peer))
-                            .text("problem", &error)
-                            .took(pending.sent.elapsed()),
-                    );
                     if pending.retries < 2 && state.has_normal_connection(&peer) {
                         send_state_request(
                             swarm,
@@ -6578,13 +6586,13 @@ fn handle_inbound_state_request(
                 persist.persist_trust(&state.membership.trust_anchor());
                 revalidate_after_chain_change(swarm, state, igd, config, persist, status_tx);
             }
-            let added_approvals = state
+            let (added_approvals, _) = state
                 .membership
                 .apply_approval_envelopes(&request.approvals);
             if !added_approvals.is_empty() {
                 changed = true;
             }
-            let added_removals = state.membership.apply_removal_envelopes(&request.removals);
+            let (added_removals, _) = state.membership.apply_removal_envelopes(&request.removals);
             let added_requests = if !request.access_requests.is_empty()
                 && state.membership.is_local_admin()
                 && (caller_is_admin
@@ -6594,6 +6602,7 @@ fn handle_inbound_state_request(
                 state
                     .membership
                     .apply_request_envelopes(&request.access_requests)
+                    .0
             } else {
                 Vec::new()
             };
@@ -6666,14 +6675,16 @@ fn handle_outbound_state_response(
     let Some(pending) = state.membership.pending_state_ops.remove(&request_id) else {
         return;
     };
-    let op = pending.op;
-    let fetched = match op {
-        PendingStateOp::Records { peer, .. } => Some(("records", peer)),
-        PendingStateOp::Removals { peer } => Some(("removals", peer)),
-        PendingStateOp::Members { peer } => Some(("members", peer)),
-        PendingStateOp::Requests { peer } => Some(("access_requests", peer)),
-        PendingStateOp::Summary { .. } | PendingStateOp::Push => None,
+    let part = diary::state_part(&pending.op);
+    let took = pending.sent.elapsed();
+    let answered = |problem: Option<String>| {
+        if let Some((part, peer)) = part {
+            config
+                .diary
+                .write(diary::state_answer(&peer, part, took, problem));
+        }
     };
+    let op = pending.op;
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         let peer = match op {
             PendingStateOp::Summary { peer }
@@ -6687,30 +6698,18 @@ fn handle_outbound_state_response(
             let msg = response
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned());
-            config.diary.write(
-                Line::new("state_sync_failed")
-                    .text("peer", diary::peer_text(&peer))
-                    .text("problem", &msg)
-                    .took(pending.sent.elapsed()),
-            );
+            answered(Some(msg.clone()));
             state.membership.syncing_peers.remove(&peer);
             state.membership.fail_sync_waiters(msg);
         }
         return;
-    }
-    if let Some((part, peer)) = fetched {
-        config.diary.write(
-            Line::new("state_fetched")
-                .text("peer", diary::peer_text(&peer))
-                .text("part", part)
-                .took(pending.sent.elapsed()),
-        );
     }
 
     match op {
         PendingStateOp::Push => {}
         PendingStateOp::Summary { peer } => {
             let Some(summary) = response.summary else {
+                answered(Some("the answer had no summary".to_owned()));
                 state.membership.syncing_peers.remove(&peer);
                 state.membership.resolve_sync_waiters();
                 return;
@@ -6793,6 +6792,7 @@ fn handle_outbound_state_response(
             fallback_from_one,
         } => {
             if response.kind != STATE_RESP_ITEMS {
+                answered(diary::items_problem(response.kind, 0));
                 state.membership.syncing_peers.remove(&peer);
                 state.membership.resolve_sync_waiters();
                 return;
@@ -6802,37 +6802,39 @@ fn handle_outbound_state_response(
                 .last()
                 .and_then(|env| SignedNetworkRecord::from_envelope(env.clone()).ok())
                 .map(|r| r.version());
-            if !response.items.is_empty() {
-                match state.membership.apply_record_envelopes(&response.items) {
-                    Ok(true) => {
-                        persist.persist_shared(&state.membership.state);
-                        persist.persist_trust(&state.membership.trust_anchor());
-                        revalidate_after_chain_change(
-                            swarm, state, igd, config, persist, status_tx,
-                        );
-                        state.emit_status(status_tx);
-                    }
-                    Ok(false) => {}
-                    Err(_) if fallback_from_one && from_version > 1 => {
-                        send_state_request(
-                            swarm,
-                            state,
+            let applied = if response.items.is_empty() {
+                Ok(false)
+            } else {
+                state.membership.apply_record_envelopes(&response.items)
+            };
+            answered(applied.as_ref().err().cloned());
+            match applied {
+                Ok(true) => {
+                    persist.persist_shared(&state.membership.state);
+                    persist.persist_trust(&state.membership.trust_anchor());
+                    revalidate_after_chain_change(swarm, state, igd, config, persist, status_tx);
+                    state.emit_status(status_tx);
+                }
+                Ok(false) => {}
+                Err(_) if fallback_from_one && from_version > 1 => {
+                    send_state_request(
+                        swarm,
+                        state,
+                        peer,
+                        StateRequest::records(1, MAX_RECORDS_PAGE as u32),
+                        PendingStateOp::Records {
                             peer,
-                            StateRequest::records(1, MAX_RECORDS_PAGE as u32),
-                            PendingStateOp::Records {
-                                peer,
-                                from_version: 1,
-                                fallback_from_one: false,
-                            },
-                            0,
-                        );
-                        return;
-                    }
-                    Err(_) => {
-                        state.membership.syncing_peers.remove(&peer);
-                        state.membership.resolve_sync_waiters();
-                        return;
-                    }
+                            from_version: 1,
+                            fallback_from_one: false,
+                        },
+                        0,
+                    );
+                    return;
+                }
+                Err(_) => {
+                    state.membership.syncing_peers.remove(&peer);
+                    state.membership.resolve_sync_waiters();
+                    return;
                 }
             }
             if response.has_more
@@ -6863,13 +6865,17 @@ fn handle_outbound_state_response(
             }
         }
         PendingStateOp::Removals { peer } => {
+            if response.kind != STATE_RESP_ITEMS || response.items.is_empty() {
+                answered(diary::items_problem(response.kind, 0));
+            }
             if response.kind == STATE_RESP_ITEMS && !response.items.is_empty() {
                 let last_member = response
                     .items
                     .last()
                     .and_then(|env| SignedRemovedMember::from_envelope(env.clone()).ok())
                     .map(|r| r.member_id());
-                let added = state.membership.apply_removal_envelopes(&response.items);
+                let (added, rejected) = state.membership.apply_removal_envelopes(&response.items);
+                answered(diary::items_problem(response.kind, rejected));
                 if !added.is_empty() {
                     persist.persist_shared(&state.membership.state);
                     let now = Instant::now();
@@ -6907,13 +6913,17 @@ fn handle_outbound_state_response(
             }
         }
         PendingStateOp::Members { peer } => {
+            if response.kind != STATE_RESP_ITEMS || response.items.is_empty() {
+                answered(diary::items_problem(response.kind, 0));
+            }
             if response.kind == STATE_RESP_ITEMS && !response.items.is_empty() {
                 let last_member = response
                     .items
                     .last()
                     .and_then(|env| SignedMemberApproval::from_envelope(env.clone()).ok())
                     .map(|a| a.member_id());
-                let added = state.membership.apply_approval_envelopes(&response.items);
+                let (added, rejected) = state.membership.apply_approval_envelopes(&response.items);
+                answered(diary::items_problem(response.kind, rejected));
                 if !added.is_empty() {
                     persist.persist_shared(&state.membership.state);
                     state.emit_status(status_tx);
@@ -6947,13 +6957,17 @@ fn handle_outbound_state_response(
             }
         }
         PendingStateOp::Requests { peer } => {
+            if response.kind != STATE_RESP_ITEMS || response.items.is_empty() {
+                answered(diary::items_problem(response.kind, 0));
+            }
             if response.kind == STATE_RESP_ITEMS && !response.items.is_empty() {
                 let last_member = response
                     .items
                     .last()
                     .and_then(|env| SignedAccessRequest::from_envelope(env.clone()).ok())
                     .map(|r| r.member_id());
-                let added = state.membership.apply_request_envelopes(&response.items);
+                let (added, rejected) = state.membership.apply_request_envelopes(&response.items);
+                answered(diary::items_problem(response.kind, rejected));
                 if !added.is_empty() {
                     persist.persist_shared(&state.membership.state);
                 }
