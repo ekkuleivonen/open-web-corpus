@@ -256,7 +256,11 @@ where
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
 }
 
-pub(crate) async fn write_framed<T, Enc>(io: &mut T, value: &Enc, max_bytes: usize) -> io::Result<()>
+pub(crate) async fn write_framed<T, Enc>(
+    io: &mut T,
+    value: &Enc,
+    max_bytes: usize,
+) -> io::Result<()>
 where
     T: AsyncWrite + Unpin + Send,
     Enc: Encode<()>,

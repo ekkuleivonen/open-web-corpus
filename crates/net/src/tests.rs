@@ -3469,10 +3469,18 @@ async fn waiting_work_times_out_at_the_callers_limit_and_unanswered_work_frees_i
     let limit = Duration::from_millis(300);
     let started = Instant::now();
     let result = client
-        .ask_work(owc_id_for_byte(0xE4), work_message("crawl-2", b"secret body"), limit)
+        .ask_work(
+            owc_id_for_byte(0xE4),
+            work_message("crawl-2", b"secret body"),
+            limit,
+        )
         .await;
     assert_eq!(result, Err(WorkError::TimedOut));
-    assert!(started.elapsed() < limit * 3, "took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < limit * 3,
+        "took {:?}",
+        started.elapsed()
+    );
     let held = next_work(&mut work).await;
 
     let asker_client = client.clone();
@@ -3487,7 +3495,10 @@ async fn waiting_work_times_out_at_the_callers_limit_and_unanswered_work_frees_i
     });
     drop(next_work(&mut work).await);
     assert!(matches!(
-        timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap(),
+        timeout(Duration::from_secs(2), dropped)
+            .await
+            .unwrap()
+            .unwrap(),
         Err(WorkError::Busy(_))
     ));
 
@@ -3533,22 +3544,32 @@ async fn waiting_work_times_out_at_the_callers_limit_and_unanswered_work_frees_i
 
 #[tokio::test]
 async fn work_is_refused_as_busy_without_holding_up_the_peer() {
-    let (no_holder, asker, _) = start_work_pair(0xE6, 0xE7, None, owc_diary::Diary::default()).await;
+    let (no_holder, asker, _) =
+        start_work_pair(0xE6, 0xE7, None, owc_diary::Diary::default()).await;
     assert!(matches!(
         asker
             .client()
-            .ask_work(owc_id_for_byte(0xE6), work_message("crawl-3", b"a"), Duration::from_secs(2))
+            .ask_work(
+                owc_id_for_byte(0xE6),
+                work_message("crawl-3", b"a"),
+                Duration::from_secs(2)
+            )
             .await,
         Err(WorkError::Busy(_))
     ));
     asker.shutdown().await.unwrap();
     no_holder.shutdown().await.unwrap();
 
-    let (holder, asker, work) = start_work_pair(0xE8, 0xE9, Some(1), owc_diary::Diary::default()).await;
+    let (holder, asker, work) =
+        start_work_pair(0xE8, 0xE9, Some(1), owc_diary::Diary::default()).await;
     let client = asker.client();
     let first = tokio::spawn(async move {
         client
-            .ask_work(owc_id_for_byte(0xE8), work_message("crawl-3", b"b"), Duration::from_secs(5))
+            .ask_work(
+                owc_id_for_byte(0xE8),
+                work_message("crawl-3", b"b"),
+                Duration::from_secs(5),
+            )
             .await
     });
     sleep(Duration::from_millis(200)).await;
@@ -3556,29 +3577,43 @@ async fn work_is_refused_as_busy_without_holding_up_the_peer() {
     assert!(matches!(
         asker
             .client()
-            .ask_work(owc_id_for_byte(0xE8), work_message("crawl-3", b"c"), Duration::from_secs(5))
+            .ask_work(
+                owc_id_for_byte(0xE8),
+                work_message("crawl-3", b"c"),
+                Duration::from_secs(5)
+            )
             .await,
         Err(WorkError::Busy(_))
     ));
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(
-        timeout(Duration::from_secs(1), holder.client().connected_peer_members())
-            .await
-            .unwrap()
-            .unwrap()
-            .len(),
+        timeout(
+            Duration::from_secs(1),
+            holder.client().connected_peer_members()
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .len(),
         1
     );
 
     drop(work);
     assert!(matches!(
-        timeout(Duration::from_secs(2), first).await.unwrap().unwrap(),
+        timeout(Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap(),
         Err(WorkError::Busy(_))
     ));
     assert!(matches!(
         asker
             .client()
-            .ask_work(owc_id_for_byte(0xE8), work_message("crawl-3", b"d"), Duration::from_secs(2))
+            .ask_work(
+                owc_id_for_byte(0xE8),
+                work_message("crawl-3", b"d"),
+                Duration::from_secs(2)
+            )
             .await,
         Err(WorkError::Busy(_))
     ));
@@ -3664,22 +3699,37 @@ async fn removed_members_peer_gets_no_more_work_through() {
     let bob_client = node_bob.client();
     let waiting = tokio::spawn(async move {
         bob_client
-            .ask_work(holder_id, work_message("crawl-5", b"before"), Duration::from_secs(10))
+            .ask_work(
+                holder_id,
+                work_message("crawl-5", b"before"),
+                Duration::from_secs(10),
+            )
             .await
     });
     let incoming = next_work(&mut work).await;
     assert_eq!(incoming.member, bob.public());
 
-    node_a.client().remove_member(bob.public(), 401).await.unwrap();
+    node_a
+        .client()
+        .remove_member(bob.public(), 401)
+        .await
+        .unwrap();
     assert!(matches!(
-        timeout(Duration::from_secs(3), waiting).await.unwrap().unwrap(),
+        timeout(Duration::from_secs(3), waiting)
+            .await
+            .unwrap()
+            .unwrap(),
         Err(WorkError::Failed(_))
     ));
     incoming.answer(work_message("crawl-5", b"for nobody"));
     assert_eq!(
         node_bob
             .client()
-            .ask_work(holder_id, work_message("crawl-5", b"after"), Duration::from_secs(2))
+            .ask_work(
+                holder_id,
+                work_message("crawl-5", b"after"),
+                Duration::from_secs(2)
+            )
             .await,
         Err(WorkError::NotConnected)
     );

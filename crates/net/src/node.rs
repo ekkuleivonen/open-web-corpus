@@ -66,14 +66,14 @@ use crate::reach::{
     CandidateSource, CandidateStatus, CandidateTable, FamilyReachStatus, IpFamily, ObserverReport,
     Reach, classify_family_nat,
 };
-use crate::work::{
-    IncomingWork, MAX_CONCURRENT_WORK_STREAMS, WORK_PROTOCOL, WorkCodec, WorkError, WorkMessage,
-};
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, STATE_ERR_INVALID, STATE_ERR_OVERLOADED,
     STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_MEMBERS, STATE_REQ_PUSH, STATE_REQ_RECORDS,
     STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_SUMMARY, STATE_RESP_ERROR, STATE_RESP_ITEMS,
     STATE_VERSION, StateCodec, StateRequest, StateResponse,
+};
+use crate::work::{
+    IncomingWork, MAX_CONCURRENT_WORK_STREAMS, WORK_PROTOCOL, WorkCodec, WorkError, WorkMessage,
 };
 
 const IDENTIFY_PROTOCOL: &str = "/owc/1.0.0";

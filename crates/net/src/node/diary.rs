@@ -131,7 +131,13 @@ pub(super) fn state_answer(
         .took(took)
 }
 
-fn work(what: &str, peer: String, named: &WorkMessage, took: Duration, problem: Option<&str>) -> Line {
+fn work(
+    what: &str,
+    peer: String,
+    named: &WorkMessage,
+    took: Duration,
+    problem: Option<&str>,
+) -> Line {
     let mut line = Line::new(what)
         .text("peer", peer)
         .number("kind", u64::from(named.kind));
@@ -165,7 +171,13 @@ pub(super) fn work_asked(
         }
         Err(error) => ("work_failed", Some(error.to_string())),
     };
-    work(what, format_peer_id(target), named, took, problem.as_deref())
+    work(
+        what,
+        format_peer_id(target),
+        named,
+        took,
+        problem.as_deref(),
+    )
 }
 
 pub(super) fn work_handled(

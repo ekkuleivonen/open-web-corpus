@@ -107,7 +107,9 @@ pub(super) fn on_event(
                     .get(&peer)
                     .map(|auth| (auth.owc_peer_id, auth.member_id))
             };
-            take(swarm, state, config, peer, from, request_id, request, channel);
+            take(
+                swarm, state, config, peer, from, request_id, request, channel,
+            );
         }
         Event::Message {
             message:

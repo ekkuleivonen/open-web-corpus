@@ -8,9 +8,9 @@ mod policy;
 mod probe;
 mod reach;
 mod state_proto;
-mod work;
 #[cfg(test)]
 mod tests;
+mod work;
 
 pub use identity::{
     IdentityError, format_peer_id, keypair_from_secret, parse_peer_id, public_key_bytes,
