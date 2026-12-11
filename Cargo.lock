@@ -3524,6 +3524,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-catalogue"
+version = "0.1.0"
+dependencies = [
+ "minicbor",
+ "owc-address",
+ "owc-crawl",
+ "owc-parse",
+ "url",
+]
+
+[[package]]
 name = "owc-control"
 version = "0.1.0"
 dependencies = [
