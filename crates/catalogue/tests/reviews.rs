@@ -884,16 +884,38 @@ fn a_librarian_that_cannot_send_or_take_a_whole_copy_says_so() {
     pass(&mut hand, 3_000);
     assert!(hand.librarians[active].counts().whole_copies_too_large > 0);
     assert!(hand.librarians[starved].applied() < hand.librarians[active].applied());
-    let outs =
-        hand.librarians[starved].talk(hand.now[starved], librarian_id(active), &vec![0; 2_049]);
-    assert!(outs.is_empty());
-    assert_eq!(
+    let talk_of = |length: usize| {
+        let talk = Talk {
+            from: librarian_id(active).into(),
+            to: librarian_id(starved).into(),
+            mark: Mark::AskStuck {
+                term: u64::MAX,
+                last_lease: u64::MAX,
+            },
+            message: vec![0; length].into(),
+        };
+        minicbor::to_vec(&talk).expect("encodes")
+    };
+    let too_large = |hand: &Hand| {
         hand.librarians[starved]
             .counts()
             .refused
-            .get("whole copy too large"),
-        Some(&1)
-    );
+            .get("whole copy too large")
+            .copied()
+    };
+    for (length, refused) in [(2_048, None), (2_049, Some(1))] {
+        let outs = hand.librarians[starved].talk(
+            hand.now[starved],
+            librarian_id(active),
+            &talk_of(length),
+        );
+        assert!(outs.is_empty());
+        assert_eq!(
+            too_large(&hand),
+            refused,
+            "a message of {length} bytes, measured as its sender measures it"
+        );
+    }
 }
 
 #[test]

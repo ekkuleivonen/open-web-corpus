@@ -279,6 +279,8 @@ pub struct Librarian<D: Disk> {
     recent: Vec<Applied>,
 }
 
+const MOST_AROUND_A_MESSAGE: usize = 128;
+
 fn work_of(input: &Input) -> Work {
     match input {
         Input::Ask(ask) => Work {
@@ -646,7 +648,7 @@ impl<D: Disk> Librarian<D> {
     }
 
     fn talked(&mut self, now: Time, from: PeerId, bytes: &[u8], outs: &mut Vec<Out>) {
-        if bytes.len() > self.settings.most_talk {
+        if bytes.len() > self.settings.most_talk + MOST_AROUND_A_MESSAGE {
             self.refuse_count("whole copy too large");
             return;
         }
@@ -654,6 +656,10 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("unreadable");
             return;
         };
+        if talk.message.len() > self.settings.most_talk {
+            self.refuse_count("whole copy too large");
+            return;
+        }
         let Some(id) = self.raft_id(&from) else {
             self.refuse_count("stranger");
             return;
