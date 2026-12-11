@@ -1,96 +1,279 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use minicbor::bytes::ByteArray;
-use owc_crawl::Pattern;
+use minicbor::bytes::{ByteArray, ByteVec};
+use prost::Message as _;
+use raft::eraftpb::{Message, MessageType};
 
-use crate::catalogue::{Catalogue, How};
-use crate::rules::{self, Comer, Posting, SiteNow};
+use crate::catalogue::{Catalogue, How, Start, start_of};
+use crate::disk::Disk;
+use crate::raft::{Applies, Raft, Refused, Stopped, Timing, encode};
+use crate::rules::{self, Comer, SiteNow};
 use crate::types::{
-    Answer, Ask, Catchup, Change, Copy, CrawlRequest, Entry, Fetch, GiveBack, LeaseGiven, LeaseId,
-    MemberId, Out, Pace, PeerId, Position, Settings, Talk, Time, Why, Work,
+    Answer, Ask, Change, CrawlRequest, Entry, Fetch, GiveBack, Input, LeaseGiven, LeaseId, Out,
+    Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why, Work,
 };
 
-struct Active {
-    turn_start: u64,
-    acted: u64,
-    matched: BTreeMap<PeerId, u64>,
-    counts_from: BTreeMap<PeerId, u64>,
-    held: Vec<(u64, Out)>,
-    comers: VecDeque<Comer>,
-    last_beat: Time,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shelf {
+    pub from: String,
+    pub to: Option<String>,
 }
 
+pub fn reversed(site: &str) -> String {
+    site.split('.').rev().collect::<Vec<_>>().join(".")
+}
+
+impl Shelf {
+    pub fn whole_row() -> Shelf {
+        Shelf {
+            from: String::new(),
+            to: None,
+        }
+    }
+
+    pub fn holds(&self, site: &str) -> bool {
+        let key = reversed(site);
+        key >= self.from && self.to.as_ref().is_none_or(|to| key < *to)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Applied {
+    pub index: u64,
+    pub term: u64,
+    pub entry: Option<Entry>,
+    pub took: bool,
+}
+
+struct Held {
+    catalogue: Catalogue,
+    applied: Vec<Applied>,
+    unreadable: bool,
+}
+
+impl Applies for Held {
+    fn apply(&mut self, index: u64, term: u64, data: &[u8]) {
+        let entry = (!data.is_empty())
+            .then(|| Entry::decode_sound(data))
+            .flatten();
+        let took = entry
+            .as_ref()
+            .is_some_and(|entry| self.catalogue.apply(index, entry));
+        self.applied.push(Applied {
+            index,
+            term,
+            entry,
+            took,
+        });
+    }
+
+    fn whole_copy(&self) -> Vec<u8> {
+        self.catalogue.to_bytes()
+    }
+
+    fn take_whole_copy(&mut self, data: &[u8]) {
+        match Catalogue::from_bytes(data) {
+            Some(catalogue) => self.catalogue = catalogue,
+            None => self.unreadable = true,
+        }
+    }
+
+    fn entry_is_sound(&self, data: &[u8]) -> bool {
+        Entry::decode_sound(data).is_some()
+    }
+
+    fn whole_copy_is_sound(&self, data: &[u8]) -> bool {
+        Catalogue::from_bytes(data).is_some()
+    }
+}
+
+enum Act {
+    Lease {
+        site: String,
+        crawl: String,
+        items: Vec<u32>,
+        pace: u64,
+        ask: Ask,
+        given: LeaseGiven,
+    },
+    Return {
+        to: PeerId,
+        site: String,
+        crawl: String,
+        lease: LeaseId,
+    },
+    Late {
+        to: PeerId,
+        crawl: String,
+        lease: LeaseId,
+    },
+    RanOut {
+        lease: LeaseId,
+    },
+    Request {
+        to: Vec<PeerId>,
+        id: String,
+    },
+    Rate,
+}
+
+struct Pending {
+    term: u64,
+    at: Time,
+    act: Act,
+}
+
+struct Active {
+    term: u64,
+    ready: bool,
+    pending: BTreeMap<u64, Pending>,
+    taking: BTreeMap<String, BTreeSet<(String, u32)>>,
+    pace_taking: BTreeMap<String, u64>,
+    ending: BTreeSet<LeaseId>,
+    starting: BTreeMap<String, u64>,
+    comers: BTreeMap<String, VecDeque<Comer>>,
+    due: BTreeMap<LeaseId, (String, Time)>,
+    watchers: Vec<(PeerId, Time, u64)>,
+}
+
+impl Active {
+    fn new(term: u64) -> Active {
+        Active {
+            term,
+            ready: false,
+            pending: BTreeMap::new(),
+            taking: BTreeMap::new(),
+            pace_taking: BTreeMap::new(),
+            ending: BTreeSet::new(),
+            starting: BTreeMap::new(),
+            comers: BTreeMap::new(),
+            due: BTreeMap::new(),
+            watchers: Vec::new(),
+        }
+    }
+
+    fn in_flight_lease_of(&self, peer: &PeerId, site: &str) -> Option<(u64, u64)> {
+        self.pending.iter().find_map(|(index, pending)| match &pending.act {
+            Act::Lease {
+                site: wanted, ask, ..
+            } if *wanted == site && *ask.peer == *peer => Some((*index, ask.number)),
+            _ => None,
+        })
+    }
+
+    fn forget(&mut self, pending: &Pending) {
+        match &pending.act {
+            Act::Lease {
+                site,
+                crawl,
+                items,
+                pace,
+                ..
+            } => {
+                if let Some(taking) = self.taking.get_mut(site) {
+                    for index in items {
+                        taking.remove(&(crawl.clone(), *index));
+                    }
+                }
+                if let Some(taking) = self.pace_taking.get_mut(site) {
+                    *taking = taking.saturating_sub(*pace);
+                }
+            }
+            Act::RanOut { lease } => {
+                self.ending.remove(lease);
+            }
+            Act::Request { id, .. } => {
+                self.starting.remove(id);
+            }
+            Act::Return { .. } | Act::Late { .. } | Act::Rate => {}
+        }
+    }
+}
+
+#[derive(Default)]
 struct Board {
     version: u64,
-    shown: Option<(u64, u64)>,
-    since: Time,
+    shown: Vec<(String, u64, u64, u64)>,
+    since: BTreeMap<String, Time>,
 }
 
-pub struct Librarian {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub talks_sent: u64,
+    pub refused: BTreeMap<String, u64>,
+    pub stuck_calls: u64,
+    pub transfers: u64,
+}
+
+pub struct Librarian<D: Disk> {
     me: PeerId,
+    line: Vec<PeerId>,
+    shelf: Shelf,
     settings: Settings,
-    rate: Pace,
-    ranking: Vec<(PeerId, MemberId)>,
-    first_line: Vec<PeerId>,
-    catalogue: Catalogue,
-    last: Position,
-    base: Position,
-    tail: VecDeque<Entry>,
-    turn: u64,
-    voted: (u64, PeerId),
-    heard: BTreeMap<PeerId, Time>,
-    missing_reports: BTreeMap<PeerId, BTreeSet<PeerId>>,
-    work_mark: Time,
+    raft: Raft<D>,
+    held: Held,
     active: Option<Active>,
-    candidacy: Option<(u64, Time)>,
-    last_beat: Time,
+    ticked: Time,
+    leader_seen: Option<u64>,
+    work_mark: Time,
+    told_at: Option<Time>,
+    called_at: Option<Time>,
+    stuck_term: Option<u64>,
     board: Board,
+    stopped: Option<Stopped>,
+    counts: Counts,
+    acted: Vec<(u64, Answer)>,
 }
 
-const RESEND_CAP: u64 = 512;
-
-impl Librarian {
-    pub fn new(
+impl<D: Disk> Librarian<D> {
+    pub fn start(
         me: PeerId,
-        site: &str,
-        ranking: Vec<(PeerId, MemberId)>,
-        line: usize,
+        line: &[PeerId],
+        shelf: Shelf,
         settings: Settings,
-        rate: Pace,
+        disk: D,
+        seed: u64,
         now: Time,
-    ) -> Librarian {
-        let first_line: Vec<PeerId> = ranking.iter().take(line).map(|(peer, _)| *peer).collect();
-        let catalogue = Catalogue::new(site, &first_line, settings.ceiling);
-        let first = first_line.first().copied().unwrap_or(me);
-        let mut librarian = Librarian {
-            me,
-            settings,
-            rate,
-            ranking,
-            first_line: first_line.clone(),
-            catalogue,
-            last: Position::default(),
-            base: Position::default(),
-            tail: VecDeque::new(),
-            turn: 0,
-            voted: (0, first),
-            heard: first_line.iter().map(|peer| (*peer, now)).collect(),
-            missing_reports: BTreeMap::new(),
-            work_mark: now,
-            active: None,
-            candidacy: None,
-            last_beat: now,
-            board: Board {
-                version: 0,
-                shown: None,
-                since: now,
-            },
+    ) -> Result<Librarian<D>, Stopped> {
+        let position = line
+            .iter()
+            .position(|peer| *peer == me)
+            .ok_or_else(|| Stopped("not one of the shelf's librarians".to_owned()))?;
+        let mut held = Held {
+            catalogue: Catalogue::new(settings.site_pace, settings.ceiling),
+            applied: Vec::new(),
+            unreadable: false,
         };
-        if first == me && first_line.contains(&me) {
-            let mut outs = Vec::new();
-            librarian.become_active(now, &mut outs);
+        let timing = Timing {
+            heartbeat_ticks: settings.heartbeat_ticks,
+            election_ticks: settings.election_ticks,
+            compact_after: settings.compact_after,
+            most_message: settings.most_talk,
+        };
+        let voters: Vec<u64> = (1..=line.len() as u64).collect();
+        let raft = Raft::start(position as u64 + 1, &voters, disk, timing, seed, &mut held)?;
+        if held.unreadable {
+            return Err(Stopped("its own whole copy cannot be read".to_owned()));
         }
-        librarian
+        Ok(Librarian {
+            me,
+            line: line.to_vec(),
+            shelf,
+            settings,
+            raft,
+            held,
+            active: None,
+            ticked: now,
+            leader_seen: None,
+            work_mark: now,
+            told_at: None,
+            called_at: None,
+            stuck_term: None,
+            board: Board::default(),
+            stopped: None,
+            counts: Counts::default(),
+            acted: Vec::new(),
+        })
     }
 
     pub fn me(&self) -> PeerId {
@@ -98,792 +281,78 @@ impl Librarian {
     }
 
     pub fn catalogue(&self) -> &Catalogue {
-        &self.catalogue
-    }
-
-    pub fn last(&self) -> Position {
-        self.last
-    }
-
-    pub fn turn(&self) -> u64 {
-        self.turn
+        &self.held.catalogue
     }
 
     pub fn is_active(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() && self.stopped.is_none()
     }
 
-    pub fn acted(&self) -> Option<u64> {
-        self.active.as_ref().map(|active| active.acted)
+    pub fn term(&self) -> u64 {
+        self.raft.term()
     }
 
-    pub fn rate(&self) -> Pace {
-        self.rate
+    pub fn applied(&self) -> u64 {
+        self.raft.applied()
     }
 
-    pub fn set_rate(&mut self, rate: Pace) {
-        self.rate = rate;
+    pub fn last_index(&self) -> u64 {
+        self.raft.last_index()
     }
 
-    fn line(&self) -> Vec<PeerId> {
-        self.catalogue.line()
+    pub fn stopped(&self) -> Option<&Stopped> {
+        self.stopped.as_ref()
     }
 
-    fn in_line(&self) -> bool {
-        self.line().contains(&self.me)
+    pub fn counts(&self) -> &Counts {
+        &self.counts
     }
 
-    fn others(&self) -> Vec<PeerId> {
-        self.line()
-            .into_iter()
-            .filter(|peer| *peer != self.me)
-            .collect()
+    pub fn disk(&self) -> &D {
+        self.raft.disk()
     }
 
-    fn needed(&self) -> usize {
-        self.line().len() / 2
+    pub fn disk_mut(&mut self) -> &mut D {
+        self.raft.disk_mut()
     }
 
-    fn active_of(&self, turn: u64) -> Option<PeerId> {
-        self.catalogue.active_of(turn)
+    pub fn into_disk(self) -> D {
+        self.raft.into_disk()
     }
 
-    pub fn restart(&mut self, now: Time) -> Vec<Out> {
-        self.active = None;
-        self.candidacy = None;
-        self.heard = self.line().into_iter().map(|peer| (peer, now)).collect();
-        self.missing_reports.clear();
-        self.work_mark = now;
-        self.last_beat = now;
-        let mut outs = Vec::new();
-        if self.active_of(self.turn) == Some(self.me) && self.voted == (self.turn, self.me) {
-            self.become_active(now, &mut outs);
-        }
-        self.refresh_board(now);
-        outs
+    pub fn take_applied(&mut self) -> Vec<Applied> {
+        std::mem::take(&mut self.held.applied)
     }
 
-    fn become_active(&mut self, now: Time, outs: &mut Vec<Out>) {
-        self.candidacy = None;
-        self.voted = (self.turn, self.me);
-        let others = self.others();
-        self.active = Some(Active {
-            turn_start: self.last.number + 1,
-            acted: 0,
-            matched: others.iter().map(|peer| (*peer, 0)).collect(),
-            counts_from: BTreeMap::new(),
-            held: Vec::new(),
-            comers: VecDeque::new(),
-            last_beat: now.saturating_sub(self.settings.beat),
-        });
-        self.write(now, Change::TurnBegan, None, outs);
+    pub fn take_acted(&mut self) -> Vec<(u64, Answer)> {
+        std::mem::take(&mut self.acted)
     }
 
-    fn contains(&self, position: Position) -> bool {
-        if position == self.base {
-            return true;
-        }
-        if position.number <= self.base.number || position.number > self.last.number {
-            return false;
-        }
-        self.entry_at(position.number)
-            .is_some_and(|entry| entry.turn == position.turn)
-    }
-
-    fn entry_at(&self, number: u64) -> Option<&Entry> {
-        let offset = number.checked_sub(self.base.number + 1)?;
-        self.tail.get(offset as usize)
-    }
-
-    fn position_of(&self, number: u64) -> Position {
-        if number == self.base.number {
-            return self.base;
-        }
-        self.entry_at(number)
-            .map(Entry::position)
-            .unwrap_or(self.base)
-    }
-
-    fn hold(&mut self, entry: Entry, now: Time) {
-        let had_waiting = self.catalogue.has_waiting();
-        self.catalogue.apply(&entry);
-        if matches!(entry.change, Change::LeaseHanded { .. })
-            || (!had_waiting && self.catalogue.has_waiting())
-        {
-            self.work_mark = now;
-        }
-        self.last = entry.position();
-        self.tail.push_back(entry);
-        while self.tail.len() > self.settings.tail.max(1) {
-            let dropped = self.tail.pop_front().expect("the tail is not empty");
-            self.base = dropped.position();
-        }
-    }
-
-    fn copy(&self) -> Box<Copy> {
-        Box::new(Copy {
-            last: self.last,
-            catalogue: self.catalogue.clone(),
+    pub fn pending_leases(&self) -> Vec<LeaseId> {
+        self.active.as_ref().map_or_else(Vec::new, |active| {
+            active
+                .pending
+                .iter()
+                .filter(|(_, pending)| matches!(pending.act, Act::Lease { .. }))
+                .map(|(index, _)| *index)
+                .collect()
         })
     }
 
-    fn take_copy(&mut self, copy: Copy, now: Time) {
-        self.catalogue = copy.catalogue;
-        self.last = copy.last;
-        self.base = copy.last;
-        self.tail.clear();
-        self.work_mark = now;
+    pub fn active_peer(&self) -> Option<PeerId> {
+        let leader = self.raft.leader()?;
+        self.line.get(leader.checked_sub(1)? as usize).copied()
     }
 
-    fn write(&mut self, now: Time, change: Change, effect: Option<Out>, outs: &mut Vec<Out>) {
-        let prev = self.last;
-        let entry = Entry {
-            turn: self.turn,
-            number: self.last.number + 1,
-            at: now,
-            change,
-        };
-        let (gone, newcomer) = match &entry.change {
-            Change::Replaced { gone, newcomer } => (Some(**gone), Some(**newcomer)),
-            _ => (None, None),
-        };
-        let number = entry.number;
-        self.hold(entry.clone(), now);
-        let others = self.others();
-        if let Some(active) = self.active.as_mut() {
-            if let Some(effect) = effect {
-                active.held.push((number, effect));
-            }
-            if let Some(gone) = gone {
-                active.matched.remove(&gone);
-                active.counts_from.remove(&gone);
-            }
-            if let Some(newcomer) = newcomer {
-                active.counts_from.insert(newcomer, number);
-                active.matched.insert(newcomer, 0);
-            }
-        }
-        for peer in others {
-            if Some(peer) == newcomer {
-                outs.push(Out::Talk {
-                    to: peer,
-                    talk: Talk::Whole {
-                        turn: self.turn,
-                        copy: self.copy(),
-                    },
-                });
-            } else {
-                outs.push(Out::Talk {
-                    to: peer,
-                    talk: Talk::Append {
-                        turn: self.turn,
-                        prev,
-                        entries: vec![entry.clone()],
-                    },
-                });
-            }
-        }
-        self.release(outs);
-    }
-
-    fn release(&mut self, outs: &mut Vec<Out>) {
-        let needed = self.needed();
-        let Some(active) = self.active.as_mut() else {
-            return;
-        };
-        let mut confirmed: Vec<u64> = active
-            .matched
+    fn raft_id(&self, peer: &PeerId) -> Option<u64> {
+        self.line
             .iter()
-            .filter(|(peer, _)| {
-                active
-                    .counts_from
-                    .get(*peer)
-                    .is_none_or(|from| active.acted >= *from)
-            })
-            .map(|(_, number)| *number)
-            .collect();
-        confirmed.sort_unstable_by(|a, b| b.cmp(a));
-        let reached = if needed == 0 {
-            self.last.number
-        } else {
-            confirmed.get(needed - 1).copied().unwrap_or(0)
-        };
-        if reached >= active.turn_start && reached > active.acted {
-            active.acted = reached;
-        }
-        let acted = active.acted;
-        active.counts_from.retain(|_, from| acted < *from);
-        let (ready, waiting): (Vec<_>, Vec<_>) = active
-            .held
-            .drain(..)
-            .partition(|(number, _)| *number <= acted);
-        active.held = waiting;
-        outs.extend(ready.into_iter().map(|(_, out)| out));
+            .position(|known| known == peer)
+            .map(|position| position as u64 + 1)
     }
 
-    fn answer_when_acted(&mut self, number: u64, out: Out, outs: &mut Vec<Out>) {
-        if let Some(active) = self.active.as_mut() {
-            if active.acted >= number {
-                outs.push(out);
-            } else {
-                active.held.push((number, out));
-            }
-        }
-    }
-
-    fn step_down(&mut self, turn: u64, leader: Option<PeerId>, now: Time, outs: &mut Vec<Out>) {
-        if let Some(active) = self.active.take() {
-            for comer in active.comers {
-                outs.push(Out::Answer {
-                    to: *comer.ask.peer,
-                    answer: Answer::Refused {
-                        work: Work::default(),
-                        why: Why::NotActive {
-                            active: leader.map(ByteArray::from),
-                        },
-                    },
-                });
-            }
-        }
-        self.turn = turn;
-        if self.voted.0 < turn {
-            self.voted = (turn, leader.unwrap_or(self.me));
-        }
-        if self.candidacy.is_some_and(|(wanted, _)| wanted <= turn) {
-            self.candidacy = None;
-        }
-        if let Some(leader) = leader {
-            self.heard.insert(leader, now);
-        }
-        self.work_mark = now;
-    }
-
-    pub fn talk(&mut self, now: Time, from: PeerId, talk: Talk) -> Vec<Out> {
-        let mut outs = Vec::new();
-        if from == self.me {
-            return outs;
-        }
-        self.heard.insert(from, now);
-        match talk {
-            Talk::Append {
-                turn,
-                prev,
-                entries,
-            } => self.on_append(now, from, turn, prev, entries, &mut outs),
-            Talk::Whole { turn, copy } => self.on_whole(now, from, turn, *copy, &mut outs),
-            Talk::Confirm { turn, number } => {
-                if turn == self.turn
-                    && let Some(active) = self.active.as_mut()
-                    && let Some(matched) = active.matched.get_mut(&from)
-                {
-                    *matched = (*matched).max(number);
-                    self.release(&mut outs);
-                }
-            }
-            Talk::Behind { turn, last } => {
-                if turn == self.turn && self.active.is_some() {
-                    self.catch_up(from, last, &mut outs);
-                }
-            }
-            Talk::Takeover { turn, last } => self.on_takeover(now, from, turn, last, &mut outs),
-            Talk::Grant {
-                turn,
-                last,
-                catchup,
-            } => self.on_grant(now, from, turn, last, catchup, &mut outs),
-            Talk::Refuse { turn } => {
-                if turn > self.turn {
-                    let leader = self.active_of(turn);
-                    self.step_down(turn, leader, now, &mut outs);
-                }
-            }
-            Talk::Beat { turn, missing } => {
-                self.missing_reports
-                    .insert(from, missing.into_iter().map(|peer| *peer).collect());
-                if turn > self.turn && self.in_line() {
-                    let leader = self.active_of(turn);
-                    self.step_down(turn, leader, now, &mut outs);
-                }
-            }
-        }
-        self.refresh_board(now);
-        outs
-    }
-
-    fn on_append(
-        &mut self,
-        now: Time,
-        from: PeerId,
-        turn: u64,
-        prev: Position,
-        entries: Vec<Entry>,
-        outs: &mut Vec<Out>,
-    ) {
-        if turn < self.turn || (turn == self.turn && self.voted.1 != from && self.voted.0 == turn) {
-            outs.push(Out::Talk {
-                to: from,
-                talk: Talk::Refuse {
-                    turn: self.turn.max(self.voted.0),
-                },
-            });
-            return;
-        }
-        if turn > self.turn || self.active.is_some() || self.voted.0 < turn {
-            self.step_down(turn, Some(from), now, outs);
-        }
-        if !self.contains(prev) {
-            outs.push(Out::Talk {
-                to: from,
-                talk: Talk::Behind {
-                    turn,
-                    last: self.last,
-                },
-            });
-            return;
-        }
-        let mut reached = prev.number;
-        for entry in entries {
-            if entry.number <= self.last.number {
-                if self.contains(entry.position()) {
-                    reached = entry.number;
-                    continue;
-                }
-                outs.push(Out::Talk {
-                    to: from,
-                    talk: Talk::Behind {
-                        turn,
-                        last: self.last,
-                    },
-                });
-                return;
-            }
-            if entry.number != self.last.number + 1 {
-                break;
-            }
-            reached = entry.number;
-            self.hold(entry, now);
-        }
-        outs.push(Out::Talk {
-            to: from,
-            talk: Talk::Confirm {
-                turn,
-                number: reached,
-            },
-        });
-    }
-
-    fn on_whole(&mut self, now: Time, from: PeerId, turn: u64, copy: Copy, outs: &mut Vec<Out>) {
-        if turn < self.turn || (turn == self.turn && self.voted.0 == turn && self.voted.1 != from) {
-            outs.push(Out::Talk {
-                to: from,
-                talk: Talk::Refuse {
-                    turn: self.turn.max(self.voted.0),
-                },
-            });
-            return;
-        }
-        self.step_down(turn, Some(from), now, outs);
-        self.take_copy(copy, now);
-        self.heard = self.line().into_iter().map(|peer| (peer, now)).collect();
-        outs.push(Out::Talk {
-            to: from,
-            talk: Talk::Confirm {
-                turn,
-                number: self.last.number,
-            },
-        });
-    }
-
-    fn catch_up(&mut self, to: PeerId, last: Position, outs: &mut Vec<Out>) {
-        if self.contains(last) {
-            if let Some(active) = self.active.as_mut()
-                && let Some(matched) = active.matched.get_mut(&to)
-            {
-                *matched = (*matched).max(last.number);
-            }
-            self.release(outs);
-            self.send_after(to, last.number, outs);
-        } else {
-            outs.push(Out::Talk {
-                to,
-                talk: Talk::Whole {
-                    turn: self.turn,
-                    copy: self.copy(),
-                },
-            });
-        }
-    }
-
-    fn entries_after(&self, number: u64) -> Option<(Position, Vec<Entry>)> {
-        if number < self.base.number || number > self.last.number {
-            return None;
-        }
-        let prev = self.position_of(number);
-        let end = self.last.number.min(number + RESEND_CAP);
-        let entries = (number + 1..=end)
-            .filter_map(|at| self.entry_at(at).cloned())
-            .collect();
-        Some((prev, entries))
-    }
-
-    fn send_after(&self, to: PeerId, number: u64, outs: &mut Vec<Out>) {
-        let talk = match self.entries_after(number) {
-            Some((prev, entries)) => Talk::Append {
-                turn: self.turn,
-                prev,
-                entries,
-            },
-            None => Talk::Whole {
-                turn: self.turn,
-                copy: self.copy(),
-            },
-        };
-        outs.push(Out::Talk { to, talk });
-    }
-
-    fn gone(&self, peer: PeerId, now: Time, wait: Time) -> bool {
-        let heard = self.heard.get(&peer).copied().unwrap_or(0);
-        now.saturating_sub(heard) >= wait
-    }
-
-    fn stuck(&self, now: Time) -> bool {
-        self.catalogue.has_waiting()
-            && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
-    }
-
-    fn judges_active_lost(&self, now: Time) -> bool {
-        match self.active_of(self.turn) {
-            Some(active) if active != self.me => {
-                self.gone(active, now, self.settings.silence) || self.stuck(now)
-            }
-            _ => false,
-        }
-    }
-
-    fn on_takeover(
-        &mut self,
-        now: Time,
-        from: PeerId,
-        turn: u64,
-        last: Position,
-        outs: &mut Vec<Out>,
-    ) {
-        let refuse = Out::Talk {
-            to: from,
-            talk: Talk::Refuse {
-                turn: self.turn.max(self.voted.0),
-            },
-        };
-        if !self.in_line() || self.active_of(turn) != Some(from) {
-            outs.push(refuse);
-            return;
-        }
-        let again = self.voted == (turn, from);
-        if !again {
-            if self.voted.0 >= turn || turn <= self.turn || !self.judges_active_lost(now) {
-                outs.push(refuse);
-                return;
-            }
-            self.step_down(turn, Some(from), now, outs);
-            self.voted = (turn, from);
-        }
-        outs.push(Out::Talk {
-            to: from,
-            talk: Talk::Grant {
-                turn,
-                last: self.last,
-                catchup: self.catchup_for(last),
-            },
-        });
-    }
-
-    fn catchup_for(&self, theirs: Position) -> Option<Catchup> {
-        if self.contains(theirs) {
-            if theirs.number == self.last.number {
-                return None;
-            }
-            if self.last.number - theirs.number <= RESEND_CAP
-                && let Some((prev, entries)) = self.entries_after(theirs.number)
-            {
-                return Some(Catchup::Entries { prev, entries });
-            }
-        }
-        (self.last > theirs).then(|| Catchup::Whole(self.copy()))
-    }
-
-    fn on_grant(
-        &mut self,
-        now: Time,
-        from: PeerId,
-        turn: u64,
-        last: Position,
-        catchup: Option<Catchup>,
-        outs: &mut Vec<Out>,
-    ) {
-        if self.active_of(turn) != Some(self.me) || turn < self.turn || self.active.is_some() {
-            return;
-        }
-        if self.voted.0 > turn || (self.voted.0 == turn && self.voted.1 != self.me) {
-            return;
-        }
-        match catchup {
-            Some(Catchup::Entries { prev, entries }) => {
-                if self.contains(prev) {
-                    for entry in entries {
-                        if entry.number <= self.last.number {
-                            if self.contains(entry.position()) {
-                                continue;
-                            }
-                            break;
-                        }
-                        if entry.number != self.last.number + 1 {
-                            break;
-                        }
-                        self.hold(entry, now);
-                    }
-                }
-            }
-            Some(Catchup::Whole(copy)) if copy.last > self.last => self.take_copy(*copy, now),
-            _ => {}
-        }
-        if self.last < last {
-            if turn > self.turn {
-                self.step_down(turn, Some(self.me), now, outs);
-            }
-            self.candidacy = Some((turn, 0));
-            return;
-        }
-        self.turn = turn;
-        self.heard.insert(from, now);
-        self.become_active(now, outs);
-    }
-
-    pub fn step_back(&mut self, now: Time) -> Vec<Out> {
-        let mut outs = Vec::new();
-        if self.active.is_none() || self.line().len() < 2 {
-            return outs;
-        }
-        let turn = self.turn + 1;
-        let Some(next) = self.active_of(turn) else {
-            return outs;
-        };
-        self.step_down(turn, Some(next), now, &mut outs);
-        self.voted = (turn, next);
-        outs.push(Out::Talk {
-            to: next,
-            talk: Talk::Grant {
-                turn,
-                last: self.last,
-                catchup: None,
-            },
-        });
-        self.refresh_board(now);
-        outs
-    }
-
-    pub fn tick(&mut self, now: Time) -> Vec<Out> {
-        let mut outs = Vec::new();
-        if !self.in_line() {
-            return outs;
-        }
-        if self.active.is_some() {
-            self.tick_active(now, &mut outs);
-        } else {
-            self.tick_standby(now, &mut outs);
-        }
-        self.refresh_board(now);
-        outs
-    }
-
-    fn missing(&self, now: Time) -> Vec<PeerId> {
-        self.others()
-            .into_iter()
-            .filter(|peer| self.gone(*peer, now, self.settings.missing_wait))
-            .collect()
-    }
-
-    fn tick_standby(&mut self, now: Time, outs: &mut Vec<Out>) {
-        if now.saturating_sub(self.last_beat) >= self.settings.beat {
-            self.last_beat = now;
-            let missing: Vec<ByteArray<32>> =
-                self.missing(now).into_iter().map(ByteArray::from).collect();
-            for peer in self.others() {
-                outs.push(Out::Talk {
-                    to: peer,
-                    talk: Talk::Beat {
-                        turn: self.turn,
-                        missing: missing.clone(),
-                    },
-                });
-            }
-        }
-        let want = if self.active_of(self.turn) == Some(self.me) {
-            self.turn
-        } else if self.active_of(self.turn + 1) == Some(self.me) && self.judges_active_lost(now) {
-            self.turn + 1
-        } else {
-            self.candidacy = None;
-            return;
-        };
-        if self.voted.0 > want || (self.voted.0 == want && self.voted.1 != self.me) {
-            return;
-        }
-        let due = match self.candidacy {
-            Some((turn, sent)) => turn != want || now.saturating_sub(sent) >= self.settings.beat,
-            None => true,
-        };
-        if !due {
-            return;
-        }
-        self.candidacy = Some((want, now));
-        self.voted = (want, self.me);
-        let next = want;
-        for peer in self.others() {
-            outs.push(Out::Talk {
-                to: peer,
-                talk: Talk::Takeover {
-                    turn: next,
-                    last: self.last,
-                },
-            });
-        }
-    }
-
-    fn tick_active(&mut self, now: Time, outs: &mut Vec<Out>) {
-        let ran_out: Vec<LeaseId> = self
-            .catalogue
-            .leases
-            .iter()
-            .filter(|(_, lease)| lease.ended.is_none() && lease.due_at <= now)
-            .map(|(id, _)| *id)
-            .collect();
-        for lease in ran_out {
-            self.write(now, Change::LeaseRanOut { lease }, None, outs);
-        }
-        let wait = self.settings.ask_wait;
-        if let Some(active) = self.active.as_mut() {
-            while active
-                .comers
-                .front()
-                .is_some_and(|comer| now.saturating_sub(comer.came_at) >= wait)
-            {
-                let comer = active.comers.pop_front().expect("checked above");
-                outs.push(Out::Answer {
-                    to: *comer.ask.peer,
-                    answer: Answer::Refused {
-                        work: Work::default(),
-                        why: Why::NoWork,
-                    },
-                });
-            }
-        }
-        self.serve(now, outs);
-        self.replace_missing(now, outs);
-        let beat_due = self
-            .active
-            .as_ref()
-            .is_some_and(|active| now.saturating_sub(active.last_beat) >= self.settings.beat);
-        if beat_due {
-            let matched: Vec<(PeerId, u64)> = self
-                .active
-                .as_ref()
-                .map(|active| active.matched.iter().map(|(p, n)| (*p, *n)).collect())
-                .unwrap_or_default();
-            for (peer, number) in matched {
-                if number >= self.base.number {
-                    self.send_after(peer, number, outs);
-                } else {
-                    outs.push(Out::Talk {
-                        to: peer,
-                        talk: Talk::Append {
-                            turn: self.turn,
-                            prev: self.last,
-                            entries: Vec::new(),
-                        },
-                    });
-                }
-            }
-            if let Some(active) = self.active.as_mut() {
-                active.last_beat = now;
-            }
-        }
-    }
-
-    fn replace_missing(&mut self, now: Time, outs: &mut Vec<Out>) {
-        if self.line().len() < 3 {
-            return;
-        }
-        let pending = self
-            .active
-            .as_ref()
-            .is_some_and(|active| !active.counts_from.is_empty());
-        if pending {
-            return;
-        }
-        let line = self.line();
-        let back =
-            self.first_line.iter().copied().find(|peer| {
-                !line.contains(peer) && !self.gone(*peer, now, self.settings.beat * 3)
-            });
-        if let Some(back) = back
-            && let Some(stand_in) = line
-                .iter()
-                .copied()
-                .find(|peer| !self.first_line.contains(peer) && *peer != self.me)
-        {
-            self.write(
-                now,
-                Change::Replaced {
-                    gone: stand_in.into(),
-                    newcomer: back.into(),
-                },
-                None,
-                outs,
-            );
-            return;
-        }
-        for gone in self.missing(now) {
-            let agreed = line.iter().any(|other| {
-                *other != self.me
-                    && *other != gone
-                    && self
-                        .missing_reports
-                        .get(other)
-                        .is_some_and(|missing| missing.contains(&gone))
-            });
-            if !agreed {
-                continue;
-            }
-            if let Some(newcomer) = self.next_in_ranking(&line, gone) {
-                self.write(
-                    now,
-                    Change::Replaced {
-                        gone: gone.into(),
-                        newcomer: newcomer.into(),
-                    },
-                    None,
-                    outs,
-                );
-                return;
-            }
-        }
-    }
-
-    fn next_in_ranking(&self, line: &[PeerId], gone: PeerId) -> Option<PeerId> {
-        let staying: Vec<PeerId> = line.iter().copied().filter(|peer| *peer != gone).collect();
-        let members: BTreeSet<MemberId> = self
-            .ranking
-            .iter()
-            .filter(|(peer, _)| staying.contains(peer))
-            .map(|(_, member)| *member)
-            .collect();
-        let free = |(peer, _): &&(PeerId, MemberId)| *peer != gone && !staying.contains(peer);
-        self.ranking
-            .iter()
-            .filter(free)
-            .find(|(_, member)| !members.contains(member))
-            .or_else(|| self.ranking.iter().find(free))
-            .map(|(peer, _)| *peer)
+    fn refuse_count(&mut self, why: &str) {
+        *self.counts.refused.entry(why.to_owned()).or_default() += 1;
     }
 
     fn not_active(&self, work: Work) -> Answer {
@@ -891,15 +360,450 @@ impl Librarian {
             work,
             why: Why::NotActive {
                 active: self
-                    .active_of(self.turn)
+                    .active_peer()
                     .filter(|peer| *peer != self.me)
                     .map(ByteArray::from),
             },
         }
     }
 
-    pub fn take_request(&mut self, now: Time, from: PeerId, request: CrawlRequest) -> Vec<Out> {
+    pub fn tick(&mut self, now: Time) -> Vec<Out> {
         let mut outs = Vec::new();
+        if self.stopped.is_some() {
+            return outs;
+        }
+        let step = self.settings.tick.max(1);
+        let ticks = now.saturating_sub(self.ticked) / step;
+        self.ticked += ticks * step;
+        let most = (self.settings.election_ticks as u64) * 4;
+        for _ in 0..ticks.min(most) {
+            if let Err(stopped) = self.raft.tick() {
+                self.fail(stopped, &mut outs);
+                return outs;
+            }
+        }
+        if self.active.is_none() {
+            self.call_if_stuck(now);
+        }
+        if let Some(active) = self.active.as_mut() {
+            let wait = self.settings.ask_wait;
+            for comers in active.comers.values_mut() {
+                while comers
+                    .front()
+                    .is_some_and(|comer| now.saturating_sub(comer.came_at) >= wait)
+                {
+                    let comer = comers.pop_front().expect("checked above");
+                    outs.push(Out::Answer {
+                        to: *comer.ask.peer,
+                        answer: Answer::Refused {
+                            work: Work {
+                                ask: Some(comer.ask.number),
+                                ..Work::default()
+                            },
+                            why: Why::NoWork,
+                        },
+                    });
+                }
+            }
+        }
+        self.finish(now, &mut outs);
+        outs
+    }
+
+    fn judges_stuck(&self, now: Time) -> bool {
+        self.held.catalogue.has_waiting()
+            && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
+    }
+
+    fn call_if_stuck(&mut self, now: Time) {
+        let told = self
+            .told_at
+            .is_some_and(|told| now.saturating_sub(told) < self.settings.stuck_wait);
+        let rested = self
+            .called_at
+            .is_none_or(|called| now.saturating_sub(called) >= self.settings.stuck_wait);
+        if !(told && rested && self.judges_stuck(now)) {
+            return;
+        }
+        self.called_at = Some(now);
+        if let Ok(Some(term)) = self.raft.campaign_forced() {
+            self.stuck_term = Some(term);
+            self.counts.stuck_calls += 1;
+        }
+    }
+
+    pub fn step_back(&mut self, now: Time) -> Vec<Out> {
+        let mut outs = Vec::new();
+        if self.active.is_none() || self.line.len() < 2 {
+            return outs;
+        }
+        let me = self.raft.me();
+        let to = (1..=self.line.len() as u64)
+            .cycle()
+            .skip(me as usize)
+            .find(|id| *id != me)
+            .expect("two or more librarians");
+        if self.raft.transfer(to).is_ok() {
+            self.counts.transfers += 1;
+        }
+        self.finish(now, &mut outs);
+        outs
+    }
+
+    pub fn talk(&mut self, now: Time, from: PeerId, bytes: &[u8]) -> Vec<Out> {
+        let mut outs = Vec::new();
+        if self.stopped.is_some() {
+            return outs;
+        }
+        if bytes.len() > self.settings.most_talk {
+            self.refuse_count("too large");
+            return outs;
+        }
+        let Ok(talk) = minicbor::decode::<Talk>(bytes) else {
+            self.refuse_count("unreadable");
+            return outs;
+        };
+        let Some(id) = self.raft_id(&from) else {
+            self.refuse_count("stranger");
+            return outs;
+        };
+        if *talk.from != from || *talk.to != self.me {
+            self.refuse_count("stranger");
+            return outs;
+        }
+        if talk.stuck {
+            let vote = Message::decode(talk.message.as_slice())
+                .is_ok_and(|message| message.msg_type == MessageType::MsgRequestVote as i32);
+            if vote && !self.judges_stuck(now) {
+                self.refuse_count("not stuck");
+                return outs;
+            }
+        }
+        match self.raft.receive(id, &talk.message, &self.held) {
+            Ok(()) => {}
+            Err(Refused::Stopped) => {
+                if let Some(stopped) = self.raft.stopped().cloned() {
+                    self.fail(stopped, &mut outs);
+                }
+                return outs;
+            }
+            Err(refused) => {
+                self.refuse_count(&format!("{refused:?}"));
+                return outs;
+            }
+        }
+        self.finish(now, &mut outs);
+        outs
+    }
+
+    pub fn input(&mut self, now: Time, from: PeerId, bytes: &[u8]) -> Vec<Out> {
+        let mut outs = Vec::new();
+        if self.stopped.is_some() {
+            return outs;
+        }
+        if bytes.len() > self.settings.most_input {
+            self.refuse_count("too large");
+            return outs;
+        }
+        let Some(input) = minicbor::decode::<Input>(bytes)
+            .ok()
+            .filter(Input::is_sound)
+        else {
+            self.refuse_count("unreadable");
+            return outs;
+        };
+        match input {
+            Input::Ask(ask) => self.ask(now, from, ask, &mut outs),
+            Input::GiveBack(back) => self.give_back(now, from, back, &mut outs),
+            Input::Request(request) => self.take_request(now, from, request, &mut outs),
+            Input::Watch(watch) => self.watch(now, from, watch, &mut outs),
+        }
+        self.finish(now, &mut outs);
+        outs
+    }
+
+    pub fn set_rate(&mut self, now: Time, site: &str, pace: Pace) -> Vec<Out> {
+        let mut outs = Vec::new();
+        if self.active.is_some() && pace.is_sound() {
+            let change = Change::RateSet {
+                site: site.to_owned(),
+                pace,
+            };
+            self.propose(now, change, Act::Rate, &mut outs);
+        }
+        self.finish(now, &mut outs);
+        outs
+    }
+
+    fn propose(&mut self, now: Time, change: Change, act: Act, outs: &mut Vec<Out>) -> bool {
+        let data = minicbor::to_vec(Entry { at: now, change }).expect("an entry encodes");
+        match self.raft.propose(data) {
+            Ok(Some((index, term))) => {
+                if let Some(active) = self.active.as_mut() {
+                    active.pending.insert(index, Pending { term, at: now, act });
+                }
+                true
+            }
+            Ok(None) => {
+                self.answer_lost(act, outs);
+                false
+            }
+            Err(stopped) => {
+                self.answer_lost(act, outs);
+                self.fail(stopped, outs);
+                false
+            }
+        }
+    }
+
+    fn answer_lost(&self, act: Act, outs: &mut Vec<Out>) {
+        let mut send = |to: PeerId, work: Work| {
+            outs.push(Out::Answer {
+                to,
+                answer: self.not_active(work),
+            })
+        };
+        match act {
+            Act::Lease { ask, given, .. } => send(
+                *ask.peer,
+                Work {
+                    crawl: Some(given.crawl),
+                    lease: Some(given.lease),
+                    ask: Some(ask.number),
+                    ..Work::default()
+                },
+            ),
+            Act::Return {
+                to, crawl, lease, ..
+            }
+            | Act::Late { to, crawl, lease } => send(
+                to,
+                Work {
+                    crawl: Some(crawl),
+                    lease: Some(lease),
+                    ..Work::default()
+                },
+            ),
+            Act::Request { to, id } => {
+                for peer in to {
+                    send(
+                        peer,
+                        Work {
+                            crawl_request: Some(id.clone()),
+                            ..Work::default()
+                        },
+                    );
+                }
+            }
+            Act::RanOut { .. } | Act::Rate => {}
+        }
+    }
+
+    fn fail(&mut self, stopped: Stopped, outs: &mut Vec<Out>) {
+        self.step_down(outs);
+        self.stopped = Some(stopped);
+    }
+
+    fn step_down(&mut self, outs: &mut Vec<Out>) {
+        let Some(mut active) = self.active.take() else {
+            return;
+        };
+        for (_, pending) in std::mem::take(&mut active.pending) {
+            self.answer_lost(pending.act, outs);
+        }
+        for comer in active.comers.into_values().flatten() {
+            outs.push(Out::Answer {
+                to: *comer.ask.peer,
+                answer: self.not_active(Work {
+                    ask: Some(comer.ask.number),
+                    ..Work::default()
+                }),
+            });
+        }
+        for (peer, ..) in active.watchers {
+            outs.push(Out::Answer {
+                to: peer,
+                answer: self.not_active(Work::default()),
+            });
+        }
+    }
+
+    fn ask(&mut self, now: Time, from: PeerId, ask: Ask, outs: &mut Vec<Out>) {
+        let work = Work {
+            ask: Some(ask.number),
+            ..Work::default()
+        };
+        let refuse = |why: Why, work: Work| Out::Answer {
+            to: from,
+            answer: Answer::Refused { work, why },
+        };
+        if *ask.peer != from {
+            self.refuse_count("asked for another");
+            return;
+        }
+        if self.active.is_none() {
+            if ask.none_from.is_some_and(|active| Some(*active) == self.active_peer()) {
+                self.told_at = Some(now);
+            }
+            outs.push(Out::Answer {
+                to: from,
+                answer: self.not_active(work),
+            });
+            return;
+        }
+        if !self.shelf.holds(&ask.site) {
+            outs.push(refuse(Why::OtherShelf, work));
+            return;
+        }
+        let catalogue = &self.held.catalogue;
+        let Some(site) = catalogue.site(&ask.site) else {
+            outs.push(refuse(Why::NoWork, work));
+            return;
+        };
+        if let Some(id) = site.lease_of(&from) {
+            let lease = site.out.get(&id).expect("a holder's lease is out");
+            if let Some(crawl) = site.crawl(&lease.crawl) {
+                let given = LeaseGiven {
+                    site: ask.site.clone(),
+                    crawl: lease.crawl.clone(),
+                    lease: id,
+                    ask: lease.ask,
+                    fetches: fetches(crawl, &lease.items),
+                    pace: lease.pace,
+                    lasts: lease.lasts,
+                };
+                self.acted.push((self.raft.term(), Answer::Lease(given.clone())));
+                outs.push(Out::Answer {
+                    to: from,
+                    answer: Answer::Lease(given),
+                });
+            }
+            return;
+        }
+        if !rules::may_fetch(&ask, site.members()) {
+            outs.push(refuse(Why::SiteMinimum, work));
+            return;
+        }
+        let active = self.active.as_mut().expect("checked above");
+        if let Some((index, number)) = active.in_flight_lease_of(&from, &ask.site) {
+            if number != ask.number {
+                outs.push(refuse(
+                    Why::HoldsLease,
+                    Work {
+                        lease: Some(index),
+                        ..work
+                    },
+                ));
+            }
+            return;
+        }
+        let comers = active.comers.entry(ask.site.clone()).or_default();
+        if let Some(place) = comers.iter().position(|comer| *comer.ask.peer == from) {
+            let earlier = comers.remove(place).expect("found above");
+            if earlier.ask.number != ask.number {
+                outs.push(refuse(
+                    Why::AskedAgain,
+                    Work {
+                        ask: Some(earlier.ask.number),
+                        ..Work::default()
+                    },
+                ));
+            }
+            comers.insert(
+                place,
+                Comer {
+                    ask,
+                    came_at: earlier.came_at,
+                },
+            );
+        } else {
+            comers.push_back(Comer { ask, came_at: now });
+        }
+    }
+
+    fn give_back(&mut self, now: Time, from: PeerId, back: GiveBack, outs: &mut Vec<Out>) {
+        let work = Work {
+            crawl: Some(back.crawl.clone()),
+            lease: Some(back.lease),
+            ..Work::default()
+        };
+        if self.active.is_none() {
+            outs.push(Out::Answer {
+                to: from,
+                answer: self.not_active(work),
+            });
+            return;
+        }
+        let refuse = |why: Why| Out::Answer {
+            to: from,
+            answer: Answer::Refused {
+                work: work.clone(),
+                why,
+            },
+        };
+        let Some(site) = self.held.catalogue.site(&back.site) else {
+            outs.push(refuse(Why::UnknownLease));
+            return;
+        };
+        let Some(lease) = site.lease(back.lease) else {
+            outs.push(refuse(Why::UnknownLease));
+            return;
+        };
+        if *lease.peer != from || lease.crawl != back.crawl {
+            outs.push(refuse(Why::NotYours));
+            return;
+        }
+        let accepted = Answer::Accepted {
+            crawl: back.crawl.clone(),
+            lease: back.lease,
+        };
+        let late = Answer::RefusedLate {
+            crawl: back.crawl.clone(),
+            lease: back.lease,
+        };
+        match lease.ended.map(|end| end.how) {
+            Some(How::Returned) => {
+                self.acted.push((self.raft.term(), accepted.clone()));
+                outs.push(Out::Answer {
+                    to: from,
+                    answer: accepted,
+                });
+            }
+            Some(How::RefusedLate) => outs.push(Out::Answer {
+                to: from,
+                answer: late,
+            }),
+            Some(How::RanOut) => {
+                let change = Change::LeaseRefusedLate {
+                    site: back.site,
+                    lease: back.lease,
+                };
+                let act = Act::Late {
+                    to: from,
+                    crawl: back.crawl,
+                    lease: back.lease,
+                };
+                self.propose(now, change, act, outs);
+            }
+            None if lease.items.len() != back.outcomes.len() => outs.push(refuse(Why::BadReturn)),
+            None => {
+                let change = Change::LeaseReturned {
+                    site: back.site.clone(),
+                    lease: back.lease,
+                    outcomes: back.outcomes,
+                };
+                let act = Act::Return {
+                    to: from,
+                    site: back.site,
+                    crawl: back.crawl,
+                    lease: back.lease,
+                };
+                self.propose(now, change, act, outs);
+            }
+        }
+    }
+
+    fn take_request(&mut self, now: Time, from: PeerId, request: CrawlRequest, outs: &mut Vec<Out>) {
         let work = Work {
             crawl_request: Some(request.id.clone()),
             ..Work::default()
@@ -916,653 +820,584 @@ impl Librarian {
                 to: from,
                 answer: self.not_active(work.clone()),
             });
-            return outs;
+            return;
         }
-        let pattern = match Pattern::parse(&request.pattern) {
-            Ok(pattern) => pattern,
-            Err(bad) => {
-                outs.push(refuse(Why::BadPattern(bad.0)));
-                return outs;
+        let (pattern_site, ()) = match start_of(&request) {
+            Start::Bad(why) => {
+                outs.push(refuse(Why::BadPattern(why)));
+                return;
             }
+            Start::OtherSite => {
+                outs.push(refuse(Why::BadStart));
+                return;
+            }
+            Start::Good(pattern, _) => (crate::catalogue::site_of(&pattern.start()), ()),
         };
-        let start_site = crate::catalogue::start_of(&pattern, request.from.as_deref())
-            .and_then(|start| start.host_str().and_then(owc_address::site));
-        let pattern_site = pattern.start().host_str().and_then(owc_address::site);
-        if pattern_site.as_deref() != Some(self.catalogue.site.as_str())
-            || start_site != pattern_site
-            || request.limit == Some(0)
-        {
-            outs.push(refuse(Why::OtherSite));
-            return outs;
+        if request.limit == Some(0) {
+            outs.push(refuse(Why::BadLimit));
+            return;
         }
-        if let Some(crawl) = self.catalogue.crawl_of_request(&request.id) {
-            let receipt = Out::Answer {
-                to: from,
-                answer: Answer::Receipt {
-                    crawl_request: request.id.clone(),
-                    crawl: crawl.id.clone(),
-                },
+        let Some(site) = pattern_site.filter(|site| self.shelf.holds(site)) else {
+            outs.push(refuse(Why::OtherShelf));
+            return;
+        };
+        if let Some((_, crawl)) = self.held.catalogue.crawl_of_request(&request.id) {
+            let receipt = Answer::Receipt {
+                crawl_request: request.id.clone(),
+                crawl: crawl.id.clone(),
             };
-            self.answer_when_acted(self.last.number, receipt, &mut outs);
-            return outs;
+            self.acted.push((self.raft.term(), receipt.clone()));
+            outs.push(Out::Answer {
+                to: from,
+                answer: receipt,
+            });
+            return;
+        }
+        let active = self.active.as_mut().expect("checked above");
+        if let Some(index) = active.starting.get(&request.id)
+            && let Some(Pending {
+                act: Act::Request { to, .. },
+                ..
+            }) = active.pending.get_mut(index)
+        {
+            if !to.contains(&from) {
+                to.push(from);
+            }
+            return;
         }
         let limit = request
             .limit
             .unwrap_or(self.settings.ceiling)
             .min(self.settings.ceiling);
-        let (crawl, change) = match self.catalogue.covering(&request, limit) {
-            Some(crawl) => (
-                crawl.id.clone(),
-                Change::RequestJoined {
-                    crawl: crawl.id.clone(),
-                    request: request.clone(),
-                },
-            ),
-            None => (
-                request.id.clone(),
-                Change::CrawlStarted {
-                    request: request.clone(),
-                },
-            ),
-        };
-        let receipt = Out::Answer {
-            to: from,
-            answer: Answer::Receipt {
-                crawl_request: request.id.clone(),
-                crawl,
+        let change = match self
+            .held
+            .catalogue
+            .site(&site)
+            .and_then(|known| known.covering(&request, limit))
+        {
+            Some(crawl) => Change::RequestJoined {
+                crawl: crawl.id.clone(),
+                request: request.clone(),
+            },
+            None => Change::CrawlStarted {
+                request: request.clone(),
             },
         };
-        self.write(now, change, Some(receipt), &mut outs);
-        self.serve(now, &mut outs);
-        self.refresh_board(now);
-        outs
-    }
-
-    pub fn ask(&mut self, now: Time, ask: Ask) -> Vec<Out> {
-        let mut outs = Vec::new();
-        let peer = *ask.peer;
-        let refuse = |work: Work, why: Why| Out::Answer {
-            to: peer,
-            answer: Answer::Refused { work, why },
+        let id = request.id.clone();
+        let act = Act::Request {
+            to: vec![from],
+            id: id.clone(),
         };
-        if self.active.is_none() {
-            outs.push(Out::Answer {
-                to: peer,
-                answer: self.not_active(Work::default()),
-            });
-            return outs;
-        }
-        if let Some(lease) = self.catalogue.open_lease_of(&peer) {
-            let crawl = self.catalogue.leases[&lease].crawl.clone();
-            outs.push(refuse(
-                Work {
-                    crawl: Some(crawl),
-                    lease: Some(lease),
-                    ..Work::default()
-                },
-                Why::HoldsLease,
-            ));
-            return outs;
-        }
-        if !rules::may_fetch(&ask, &self.catalogue.members()) {
-            outs.push(refuse(Work::default(), Why::SiteMinimum));
-            return outs;
-        }
-        if let Some(active) = self.active.as_mut() {
-            active.comers.retain(|comer| *comer.ask.peer != peer);
-            active.comers.push_back(Comer { ask, came_at: now });
-        }
-        self.serve(now, &mut outs);
-        self.refresh_board(now);
-        outs
-    }
-
-    fn serve(&mut self, now: Time, outs: &mut Vec<Out>) {
-        loop {
-            let Some(active) = self.active.as_ref() else {
-                return;
-            };
-            let Some(index) = rules::choose(&active.comers) else {
-                return;
-            };
-            let most = active.comers[index].ask.most_pace;
-            let comers = active.comers.len() as u64;
-            let Some(crawl) = self
-                .catalogue
-                .crawls
-                .iter()
-                .find(|crawl| crawl.is_running() && !crawl.waiting.is_empty())
-            else {
-                return;
-            };
-            let free = self
-                .rate
-                .thousandths()
-                .saturating_sub(self.catalogue.out_pace(now));
-            let Some(terms) = rules::lease_terms(
-                free,
-                most,
-                crawl.waiting.len() as u64,
-                comers,
-                &self.settings,
-            ) else {
-                return;
-            };
-            let items: Vec<u32> = crawl
-                .waiting
-                .iter()
-                .take(terms.pages as usize)
-                .copied()
-                .collect();
-            let fetches = items
-                .iter()
-                .map(|index| {
-                    let item = &crawl.items[*index as usize];
-                    Fetch {
-                        address: item.address.clone(),
-                        linked: item.linked.clone(),
-                        follows: item.follows,
-                        keep: item.keep,
-                    }
-                })
-                .collect();
-            let crawl_id = crawl.id.clone();
-            let comer = self
-                .active
-                .as_mut()
-                .and_then(|active| active.comers.remove(index))
-                .expect("chosen from the comers");
-            let peer = comer.ask.peer;
-            let due_at = now + self.settings.lease_length;
-            let lease = LeaseId {
-                turn: self.turn,
-                number: self.last.number + 1,
-            };
-            let given = Out::Answer {
-                to: *peer,
-                answer: Answer::Lease(LeaseGiven {
-                    site: self.catalogue.site.clone(),
-                    crawl: crawl_id.clone(),
-                    lease,
-                    fetches,
-                    pace: terms.pace,
-                    due_at,
-                }),
-            };
-            self.write(
-                now,
-                Change::LeaseHanded {
-                    crawl: crawl_id,
-                    peer,
-                    items,
-                    pace: terms.pace,
-                    due_at,
-                },
-                Some(given),
-                outs,
-            );
+        if self.propose(now, change, act, outs) {
+            let index = self.raft.last_index();
+            if let Some(active) = self.active.as_mut() {
+                active.starting.insert(id, index);
+            }
         }
     }
 
-    pub fn give_back(&mut self, now: Time, from: PeerId, back: GiveBack) -> Vec<Out> {
-        let mut outs = Vec::new();
-        let work = Work {
-            crawl: Some(back.crawl.clone()),
-            lease: Some(back.lease),
-            ..Work::default()
-        };
+    fn watch(&mut self, now: Time, from: PeerId, watch: Watch, outs: &mut Vec<Out>) {
+        if *watch.peer != from {
+            self.refuse_count("watched for another");
+            return;
+        }
         if self.active.is_none() {
             outs.push(Out::Answer {
                 to: from,
-                answer: self.not_active(work),
+                answer: self.not_active(Work::default()),
             });
-            return outs;
+            return;
         }
-        let refuse = |why: Why| Out::Answer {
-            to: from,
-            answer: Answer::Refused {
-                work: work.clone(),
-                why,
-            },
-        };
-        let Some(lease) = self.catalogue.leases.get(&back.lease) else {
-            outs.push(refuse(Why::UnknownLease));
-            return outs;
-        };
-        if *lease.peer != from || lease.crawl != back.crawl {
-            outs.push(refuse(Why::NotYours));
-            return outs;
-        }
-        let accepted = Out::Answer {
-            to: from,
-            answer: Answer::Accepted {
-                crawl: back.crawl.clone(),
-                lease: back.lease,
-            },
-        };
-        let late = Out::Answer {
-            to: from,
-            answer: Answer::RefusedLate {
-                crawl: back.crawl.clone(),
-                lease: back.lease,
-            },
-        };
-        match lease.ended {
-            Some(end) if end.how == How::Returned => {
-                self.answer_when_acted(end.entry, accepted, &mut outs);
-            }
-            Some(end) if end.how == How::RefusedLate => {
-                self.answer_when_acted(end.entry, late, &mut outs);
-            }
-            Some(_) => {
-                self.write(
-                    now,
-                    Change::LeaseRefusedLate { lease: back.lease },
-                    Some(late),
-                    &mut outs,
-                );
-            }
-            None if now >= lease.due_at => {
-                self.write(
-                    now,
-                    Change::LeaseRanOut { lease: back.lease },
-                    None,
-                    &mut outs,
-                );
-                self.write(
-                    now,
-                    Change::LeaseRefusedLate { lease: back.lease },
-                    Some(late),
-                    &mut outs,
-                );
-            }
-            None if lease.items.len() != back.outcomes.len() => {
-                outs.push(refuse(Why::BadReturn));
-            }
-            None => {
-                self.write(
-                    now,
-                    Change::LeaseReturned {
-                        lease: back.lease,
-                        outcomes: back.outcomes,
-                    },
-                    Some(accepted),
-                    &mut outs,
-                );
-            }
-        }
-        self.serve(now, &mut outs);
         self.refresh_board(now);
-        outs
+        if watch.version != self.board.version {
+            outs.push(Out::Answer {
+                to: from,
+                answer: self.board_answer(now),
+            });
+            return;
+        }
+        let active = self.active.as_mut().expect("checked above");
+        active.watchers.retain(|(peer, ..)| *peer != from);
+        active.watchers.push((from, now, watch.version));
     }
 
-    fn site_now(&self, now: Time) -> SiteNow {
-        SiteNow {
-            waiting: self.catalogue.waiting(),
-            pending: self.catalogue.pending(),
-            free_pace: self
+    fn finish(&mut self, now: Time, outs: &mut Vec<Out>) {
+        loop {
+            if self.stopped.is_some() {
+                return;
+            }
+            let messages = match self.raft.ready(&mut self.held) {
+                Ok(messages) => messages,
+                Err(stopped) => {
+                    self.fail(stopped, outs);
+                    return;
+                }
+            };
+            if self.held.unreadable {
+                self.fail(Stopped("a whole copy could not be read".to_owned()), outs);
+                return;
+            }
+            for message in messages {
+                self.send(message, outs);
+            }
+            self.update_role(now, outs);
+            self.after_apply(now, outs);
+            if !self.serve(now, outs) {
+                break;
+            }
+        }
+        self.refresh_board(now);
+        self.answer_watchers(now, outs);
+    }
+
+    fn send(&mut self, message: Message, outs: &mut Vec<Out>) {
+        let Some(to) = message
+            .to
+            .checked_sub(1)
+            .and_then(|position| self.line.get(position as usize))
+            .copied()
+        else {
+            return;
+        };
+        let stuck = message.msg_type == MessageType::MsgRequestVote as i32
+            && Some(message.term) == self.stuck_term;
+        let talk = Talk {
+            from: self.me.into(),
+            to: to.into(),
+            stuck,
+            message: ByteVec::from(encode(&message)),
+        };
+        self.counts.talks_sent += 1;
+        outs.push(Out::Talk {
+            to,
+            bytes: minicbor::to_vec(&talk).expect("a talk encodes"),
+        });
+    }
+
+    fn update_role(&mut self, now: Time, outs: &mut Vec<Out>) {
+        let leader = self.raft.leader();
+        if leader != self.leader_seen {
+            self.leader_seen = leader;
+            self.work_mark = now;
+            self.told_at = None;
+        }
+        let term = self.raft.term();
+        let leading = self.raft.is_leader();
+        if self.active.as_ref().is_some_and(|active| !leading || active.term != term) {
+            self.step_down(outs);
+        }
+        if leading && self.active.is_none() {
+            self.active = Some(Active::new(term));
+        }
+    }
+
+    fn after_apply(&mut self, now: Time, outs: &mut Vec<Out>) {
+        let applied = std::mem::take(&mut self.held.applied);
+        let mut waiting = self.held.catalogue.has_waiting();
+        let held_for = self.settings.held_for();
+        for done in &applied {
+            let has_waiting = self.held.catalogue.has_waiting();
+            if (has_waiting && !waiting)
+                || (done.took && matches!(done.entry, Some(Entry { change: Change::LeaseHanded { .. }, .. })))
+            {
+                self.work_mark = now;
+            }
+            waiting = has_waiting;
+            let Some(active) = self.active.as_mut() else {
+                continue;
+            };
+            if done.term == active.term && !active.ready {
+                active.ready = true;
+                for (name, site) in &self.held.catalogue.sites {
+                    for id in site.out.keys() {
+                        active
+                            .due
+                            .entry(*id)
+                            .or_insert((name.clone(), now + held_for));
+                    }
+                }
+            }
+            let mine = active.pending.remove(&done.index);
+            if let Some(pending) = &mine {
+                active.forget(pending);
+            }
+            if let Some(Entry { change, .. }) = &done.entry {
+                match change {
+                    Change::LeaseHanded { site, .. } if done.took && active.ready => {
+                        let from = mine
+                            .as_ref()
+                            .filter(|pending| pending.term == done.term)
+                            .map_or(now, |pending| pending.at);
+                        active.due.insert(done.index, (site.clone(), from + held_for));
+                    }
+                    Change::LeaseReturned { lease, .. }
+                    | Change::LeaseRanOut { lease, .. }
+                    | Change::LeaseRefusedLate { lease, .. } => {
+                        if !self
+                            .held
+                            .catalogue
+                            .sites
+                            .values()
+                            .any(|site| site.out.contains_key(lease))
+                        {
+                            active.due.remove(lease);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match mine {
+                Some(pending) if pending.term == done.term => self.act(now, pending, done.took, outs),
+                Some(pending) => self.answer_lost(pending.act, outs),
+                None => {}
+            }
+        }
+        self.held.applied = applied;
+        let applied_to = self.raft.applied();
+        if let Some(active) = self.active.as_mut() {
+            let skipped: Vec<u64> = active.pending.range(..=applied_to).map(|(index, _)| *index).collect();
+            let lost: Vec<Pending> = skipped
+                .into_iter()
+                .filter_map(|index| active.pending.remove(&index))
+                .collect();
+            for pending in lost {
+                if let Some(active) = self.active.as_mut() {
+                    active.forget(&pending);
+                }
+                self.answer_lost(pending.act, outs);
+            }
+        }
+    }
+
+    fn act(&mut self, now: Time, pending: Pending, took: bool, outs: &mut Vec<Out>) {
+        let term = pending.term;
+        let answer = |to: PeerId, answer: Answer, acted: &mut Vec<(u64, Answer)>, outs: &mut Vec<Out>| {
+            acted.push((term, answer.clone()));
+            outs.push(Out::Answer { to, answer });
+        };
+        match pending.act {
+            Act::Lease { ask, given, site, .. } => {
+                if took {
+                    answer(*ask.peer, Answer::Lease(given), &mut self.acted, outs);
+                } else if let Some(active) = self.active.as_mut() {
+                    let comers = active.comers.entry(site).or_default();
+                    if !comers.iter().any(|comer| *comer.ask.peer == *ask.peer) {
+                        comers.push_front(Comer { ask, came_at: now });
+                    }
+                }
+            }
+            Act::Return {
+                to,
+                site,
+                crawl,
+                lease,
+            } => {
+                let how = self
+                    .held
+                    .catalogue
+                    .site(&site)
+                    .and_then(|known| known.lease(lease))
+                    .and_then(|lease| lease.ended)
+                    .map(|end| end.how);
+                match how {
+                    Some(How::Returned) => {
+                        answer(to, Answer::Accepted { crawl, lease }, &mut self.acted, outs)
+                    }
+                    Some(How::RanOut) if !took => {
+                        let change = Change::LeaseRefusedLate { site, lease };
+                        let act = Act::Late { to, crawl, lease };
+                        self.propose(now, change, act, outs);
+                    }
+                    _ => outs.push(Out::Answer {
+                        to,
+                        answer: Answer::RefusedLate { crawl, lease },
+                    }),
+                }
+            }
+            Act::Late { to, crawl, lease } => outs.push(Out::Answer {
+                to,
+                answer: Answer::RefusedLate { crawl, lease },
+            }),
+            Act::Request { to, id } => {
+                let receipt = self
+                    .held
+                    .catalogue
+                    .crawl_of_request(&id)
+                    .map(|(_, crawl)| crawl.id.clone());
+                for peer in to {
+                    match &receipt {
+                        Some(crawl) => answer(
+                            peer,
+                            Answer::Receipt {
+                                crawl_request: id.clone(),
+                                crawl: crawl.clone(),
+                            },
+                            &mut self.acted,
+                            outs,
+                        ),
+                        None => outs.push(Out::Answer {
+                            to: peer,
+                            answer: Answer::Refused {
+                                work: Work {
+                                    crawl_request: Some(id.clone()),
+                                    ..Work::default()
+                                },
+                                why: Why::BadStart,
+                            },
+                        }),
+                    }
+                }
+            }
+            Act::RanOut { .. } | Act::Rate => {}
+        }
+    }
+
+    fn serve(&mut self, now: Time, outs: &mut Vec<Out>) -> bool {
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
+        if !active.ready {
+            return false;
+        }
+        let mut proposed = false;
+        let ran_out: Vec<(LeaseId, String)> = active
+            .due
+            .iter()
+            .filter(|(id, (_, due))| *due <= now && !active.ending.contains(id))
+            .map(|(id, (site, _))| (*id, site.clone()))
+            .collect();
+        for (lease, site) in ran_out {
+            let change = Change::LeaseRanOut {
+                site,
+                lease,
+            };
+            if self.propose(now, change, Act::RanOut { lease }, outs) {
+                proposed = true;
+                if let Some(active) = self.active.as_mut() {
+                    active.ending.insert(lease);
+                }
+            }
+        }
+        let sites: Vec<String> = self
+            .active
+            .as_ref()
+            .map(|active| {
+                active
+                    .comers
+                    .iter()
+                    .filter(|(_, comers)| !comers.is_empty())
+                    .map(|(site, _)| site.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for site in sites {
+            while self.hand_one(now, &site, outs) {
+                proposed = true;
+            }
+        }
+        proposed
+    }
+
+    fn hand_one(&mut self, now: Time, name: &str, outs: &mut Vec<Out>) -> bool {
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
+        let Some(comers) = active.comers.get(name) else {
+            return false;
+        };
+        let Some(chosen) = rules::choose(comers) else {
+            return false;
+        };
+        let Some(site) = self.held.catalogue.site(name) else {
+            return false;
+        };
+        let empty = BTreeSet::new();
+        let taking = active.taking.get(name).unwrap_or(&empty);
+        let pace_taking = active.pace_taking.get(name).copied().unwrap_or(0);
+        let free = site
+            .rate
+            .thousandths()
+            .saturating_sub(site.out_pace())
+            .saturating_sub(pace_taking);
+        let waiting = site.waiting().saturating_sub(taking.len() as u64);
+        let comer = &comers[chosen];
+        let Some(terms) = rules::lease_terms(
+            free,
+            comer.ask.most_pace,
+            waiting,
+            comers.len() as u64,
+            &self.settings,
+        ) else {
+            return false;
+        };
+        let picked = site
+            .crawls
+            .iter()
+            .filter(|crawl| crawl.is_running())
+            .find_map(|crawl| {
+                let items: Vec<u32> = crawl
+                    .waiting_items()
+                    .filter(|index| !taking.contains(&(crawl.id.clone(), *index)))
+                    .take(terms.pages as usize)
+                    .collect();
+                (!items.is_empty()).then(|| (crawl, items))
+            });
+        let Some((crawl, items)) = picked else {
+            return false;
+        };
+        let crawl_id = crawl.id.clone();
+        let fetched = fetches(crawl, &items);
+        let active = self.active.as_mut().expect("checked above");
+        let comer = active
+            .comers
+            .get_mut(name)
+            .and_then(|comers| comers.remove(chosen))
+            .expect("chosen from the comers");
+        let lease = self.raft.last_index() + 1;
+        let given = LeaseGiven {
+            site: name.to_owned(),
+            crawl: crawl_id.clone(),
+            lease,
+            ask: comer.ask.number,
+            fetches: fetched,
+            pace: terms.pace,
+            lasts: self.settings.lease_length,
+        };
+        let change = Change::LeaseHanded {
+            site: name.to_owned(),
+            crawl: crawl_id.clone(),
+            peer: comer.ask.peer,
+            items: items.clone(),
+            pace: terms.pace,
+            lasts: self.settings.lease_length,
+            ask: comer.ask.number,
+        };
+        let act = Act::Lease {
+            site: name.to_owned(),
+            crawl: crawl_id.clone(),
+            items: items.clone(),
+            pace: terms.pace.thousandths(),
+            ask: comer.ask,
+            given,
+        };
+        if !self.propose(now, change, act, outs) {
+            return false;
+        }
+        let index = self.raft.last_index();
+        let active = self.active.as_mut().expect("still active after proposing");
+        if index != lease {
+            if let Some(Pending {
+                act: Act::Lease { given, .. },
+                ..
+            }) = active.pending.get_mut(&index)
+            {
+                given.lease = index;
+            }
+        }
+        let taking = active.taking.entry(name.to_owned()).or_default();
+        for index in items {
+            taking.insert((crawl_id.clone(), index));
+        }
+        *active.pace_taking.entry(name.to_owned()).or_default() += terms.pace.thousandths();
+        true
+    }
+
+    fn site_now(&self, name: &str) -> Option<SiteNow> {
+        let site = self.held.catalogue.site(name)?;
+        let active = self.active.as_ref()?;
+        let taking = active.taking.get(name).map_or(0, BTreeSet::len) as u64;
+        let pace_taking = active.pace_taking.get(name).copied().unwrap_or(0);
+        Some(SiteNow {
+            waiting: site.waiting().saturating_sub(taking),
+            pending: site.pending(),
+            free_pace: site
                 .rate
                 .thousandths()
-                .saturating_sub(self.catalogue.out_pace(now)),
-        }
+                .saturating_sub(site.out_pace())
+                .saturating_sub(pace_taking),
+            members: site.members().len() as u64,
+        })
     }
 
     fn refresh_board(&mut self, now: Time) {
-        let shown = if self.active.is_some() {
-            let site = self.site_now(now);
-            let room = rules::room(&site, &self.settings);
-            (room > 0).then_some((room, site.pending))
-        } else {
-            None
-        };
-        if shown != self.board.shown {
-            if self.board.shown.is_none() {
-                self.board.since = now;
+        let mut shown = Vec::new();
+        if self.active.as_ref().is_some_and(|active| active.ready) {
+            for name in self.held.catalogue.sites.keys() {
+                let Some(site) = self.site_now(name) else {
+                    continue;
+                };
+                let room = rules::room(&site, &self.settings);
+                if room > 0 {
+                    shown.push((name.clone(), site.members, room, site.pending));
+                }
             }
+        }
+        if shown != self.board.shown {
+            for (name, ..) in &shown {
+                self.board.since.entry(name.clone()).or_insert(now);
+            }
+            self.board
+                .since
+                .retain(|name, _| shown.iter().any(|(shown, ..)| shown == name));
             self.board.shown = shown;
             self.board.version += 1;
         }
-    }
-
-    pub fn posting(&self, now: Time) -> Option<Posting> {
-        self.active.as_ref()?;
-        rules::posting(
-            &self.catalogue.site,
-            &self.site_now(now),
-            &self.settings,
-            now.saturating_sub(self.board.since),
-        )
     }
 
     pub fn board_version(&self) -> u64 {
         self.board.version
     }
 
-    pub fn board_changed_since(&self, version: u64) -> bool {
-        self.board.version != version
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ME: PeerId = [1; 32];
-
-    fn alone() -> Librarian {
-        Librarian::new(
-            ME,
-            "example.com",
-            vec![(ME, [11; 32])],
-            1,
-            Settings::default(),
-            Pace::per_second(5),
-            0,
-        )
-    }
-
-    fn request(id: &str) -> CrawlRequest {
-        CrawlRequest {
-            id: id.to_owned(),
-            pattern: "example.com/*".to_owned(),
-            from: None,
-            limit: None,
-            member: [7; 32].into(),
-            requested_at: 0,
-        }
-    }
-
-    fn ask(peer: u8) -> Ask {
-        Ask {
-            peer: [peer; 32].into(),
-            member: [peer; 32].into(),
-            minimum: 0,
-            most_pace: Pace::per_second(1),
-        }
-    }
-
-    fn leases(outs: &[Out]) -> Vec<LeaseGiven> {
-        outs.iter()
-            .filter_map(|out| match out {
-                Out::Answer {
-                    answer: Answer::Lease(given),
-                    ..
-                } => Some(given.clone()),
-                _ => None,
+    pub fn postings(&self, now: Time) -> Vec<Posting> {
+        self.board
+            .shown
+            .iter()
+            .map(|(site, members, room, left)| Posting {
+                site: site.clone(),
+                members: *members,
+                room: *room,
+                left: *left,
+                waited: now.saturating_sub(self.board.since.get(site).copied().unwrap_or(now)),
             })
             .collect()
     }
 
-    const PEER: PeerId = [40; 32];
-
-    struct Hand {
-        librarians: Vec<Librarian>,
-        mail: Vec<(usize, usize, Talk)>,
-        answers: Vec<Answer>,
-    }
-
-    impl Hand {
-        fn new(settings: Settings) -> Hand {
-            let ranking: Vec<(PeerId, MemberId)> = (0..4)
-                .map(|index| ([index + 1; 32], [index + 11; 32]))
-                .collect();
-            let librarians = ranking
-                .iter()
-                .map(|(me, _)| {
-                    Librarian::new(
-                        *me,
-                        "example.com",
-                        ranking.clone(),
-                        3,
-                        settings.clone(),
-                        Pace::per_second(5),
-                        0,
-                    )
-                })
-                .collect();
-            let mut hand = Hand {
-                librarians,
-                mail: Vec::new(),
-                answers: Vec::new(),
-            };
-            let first = hand.librarians[0].restart(0);
-            hand.post(0, first);
-            hand
-        }
-
-        fn post(&mut self, from: usize, outs: Vec<Out>) {
-            for out in outs {
-                match out {
-                    Out::Talk { to, talk } => {
-                        let to = self.librarians.iter().position(|l| l.me() == to).unwrap();
-                        self.mail.push((from, to, talk));
-                    }
-                    Out::Answer { answer, .. } => self.answers.push(answer),
-                }
-            }
-        }
-
-        fn deliver(&mut self, now: Time, open: impl Fn(usize, usize) -> bool) {
-            for _ in 0..50 {
-                let mail = std::mem::take(&mut self.mail);
-                if mail.is_empty() {
-                    return;
-                }
-                for (from, to, talk) in mail {
-                    if open(from, to) {
-                        let sender = self.librarians[from].me();
-                        let outs = self.librarians[to].talk(now, sender, talk);
-                        self.post(to, outs);
-                    }
-                }
-            }
-        }
-
-        fn act(&mut self, index: usize, act: impl FnOnce(&mut Librarian) -> Vec<Out>) {
-            let outs = act(&mut self.librarians[index]);
-            self.post(index, outs);
-        }
-
-        fn count(&self, wanted: fn(&Answer) -> bool) -> usize {
-            self.answers.iter().filter(|answer| wanted(answer)).count()
+    fn board_answer(&self, now: Time) -> Answer {
+        Answer::Board {
+            version: self.board.version,
+            postings: self.postings(now),
         }
     }
 
-    fn everyone(_: usize, _: usize) -> bool {
-        true
-    }
-
-    fn lease_given(answer: &Answer) -> bool {
-        matches!(answer, Answer::Lease(_))
-    }
-
-    fn accepted(answer: &Answer) -> bool {
-        matches!(answer, Answer::Accepted { .. })
-    }
-
-    fn lease_for(hand: &mut Hand, now: Time, peer: u8) -> LeaseGiven {
-        hand.act(0, |l| l.ask(now, ask(peer)));
-        hand.deliver(now, everyone);
-        hand.answers
-            .iter()
-            .rev()
-            .find_map(|answer| match answer {
-                Answer::Lease(given) => Some(given.clone()),
-                _ => None,
-            })
-            .expect("a lease was handed out")
-    }
-
-    fn started(settings: Settings) -> Hand {
-        let mut hand = Hand::new(settings);
-        hand.deliver(0, everyone);
-        hand.act(0, |l| l.take_request(1, [3; 32], request("a")));
-        hand.deliver(1, everyone);
-        let first = lease_for(&mut hand, 2, PEER[0]);
-        hand.act(0, |l| l.give_back(2, PEER, back(&first)));
-        hand.deliver(2, everyone);
-        hand
-    }
-
-    fn back(given: &LeaseGiven) -> GiveBack {
-        GiveBack {
-            crawl: given.crawl.clone(),
-            lease: given.lease,
-            outcomes: vec![
-                crate::types::Outcome::Fetched {
-                    flagged: false,
-                    capture: None,
-                    links: (0..9)
-                        .map(|page| format!("https://example.com/{page}"))
-                        .collect(),
-                    jumps: Vec::new(),
-                };
-                given.fetches.len()
-            ],
-        }
-    }
-
-    #[test]
-    fn links_are_accepted_only_once_a_standby_has_them_even_after_a_restart() {
-        let mut hand = started(Settings::default());
-        let given = lease_for(&mut hand, 3, PEER[0]);
-        let before = hand.count(accepted);
-        hand.act(0, |l| l.give_back(3, PEER, back(&given)));
-        hand.mail.clear();
-        hand.act(0, |l| l.restart(4));
-        hand.act(0, |l| l.give_back(5, PEER, back(&given)));
-        assert_eq!(hand.count(accepted), before);
-        hand.deliver(5, everyone);
-        assert_eq!(hand.count(accepted), before + 1);
-    }
-
-    #[test]
-    fn a_replaced_librarian_that_believes_it_is_active_gets_nothing_confirmed() {
-        let mut hand = started(Settings::default());
-        let late = 10_000;
-        hand.act(1, |l| l.tick(late));
-        hand.act(2, |l| l.tick(late));
-        hand.deliver(late, |from, to| from != 0 && to != 0);
-        assert!(hand.librarians[1].is_active());
-        assert!(hand.librarians[0].is_active());
-        let handed = hand.count(lease_given);
-        hand.act(0, |l| l.ask(late + 1, ask(PEER[0] + 1)));
-        hand.deliver(late + 1, everyone);
-        assert_eq!(hand.count(lease_given), handed);
-        assert!(!hand.librarians[0].is_active());
-        assert_eq!(hand.librarians[0].turn(), 1);
-    }
-
-    #[test]
-    fn neither_a_newcomer_nor_a_replaced_librarian_confirms_for_the_two_that_brought_it_in() {
-        let settings = Settings {
-            missing_wait: 20_000,
-            ..Settings::default()
+    fn answer_watchers(&mut self, now: Time, outs: &mut Vec<Out>) {
+        let version = self.board.version;
+        let wait = self.settings.watch_wait;
+        let answer = self.board_answer(now);
+        let Some(active) = self.active.as_mut() else {
+            return;
         };
-        let mut hand = started(settings);
-        let mut now = 2;
-        let both = |from: usize, to: usize| from < 2 && to < 2;
-        loop {
-            now += 500;
-            assert!(now < 60_000, "the missing third was never replaced");
-            hand.act(1, |l| l.tick(now));
-            hand.deliver(now, both);
-            hand.act(0, |l| l.tick(now));
-            if hand.librarians[0].catalogue().line()[2] != hand.librarians[2].me() {
-                break;
-            }
-            hand.deliver(now, both);
+        let (due, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut active.watchers)
+            .into_iter()
+            .partition(|(_, since, seen)| *seen != version || now.saturating_sub(*since) >= wait);
+        active.watchers = stay;
+        for (peer, ..) in due {
+            outs.push(Out::Answer {
+                to: peer,
+                answer: answer.clone(),
+            });
         }
-        hand.deliver(now, |from, to| from != 1 && to != 1);
-        let last = hand.librarians[0].last().number;
-        let handed = hand.count(lease_given);
-        hand.act(0, |l| l.ask(now, ask(PEER[0] + 1)));
-        let stale = Talk::Confirm {
-            turn: 0,
-            number: last + 5,
-        };
-        let gone = hand.librarians[2].me();
-        hand.act(0, |l| l.talk(now, gone, stale));
-        hand.deliver(now, |from, to| from != 1 && to != 1);
-        assert_eq!(hand.count(lease_given), handed);
-        hand.deliver(now, everyone);
-        hand.act(0, |l| l.tick(now + 1_000));
-        hand.deliver(now + 1_000, everyone);
-        assert_eq!(hand.count(lease_given), handed + 1);
     }
+}
 
-    #[test]
-    fn a_repeated_crawl_request_is_one_crawl_and_a_peer_holds_one_lease() {
-        let mut librarian = alone();
-        librarian.take_request(1, [3; 32], request("a"));
-        let again = librarian.take_request(2, [3; 32], request("a"));
-        assert!(matches!(
-            &again[..],
-            [Out::Answer { answer: Answer::Receipt { crawl, .. }, .. }] if crawl == "a"
-        ));
-        assert_eq!(librarian.catalogue().crawls.len(), 1);
-        let given = leases(&librarian.ask(3, ask(4)));
-        assert_eq!(given.len(), 1);
-        let back = GiveBack {
-            crawl: "a".to_owned(),
-            lease: given[0].lease,
-            outcomes: vec![crate::types::Outcome::Fetched {
-                flagged: false,
-                capture: None,
-                links: (0..30)
-                    .map(|page| format!("https://example.com/{page}"))
-                    .collect(),
-                jumps: Vec::new(),
-            }],
-        };
-        librarian.give_back(4, [4; 32], back);
-        assert_eq!(leases(&librarian.ask(5, ask(4))).len(), 1);
-        assert!(matches!(
-            &librarian.ask(6, ask(4))[..],
-            [Out::Answer {
-                answer: Answer::Refused {
-                    why: Why::HoldsLease,
-                    ..
-                },
-                ..
-            }]
-        ));
-    }
-
-    #[test]
-    fn a_peer_whose_site_minimum_is_not_met_gets_work_only_from_its_own_member() {
-        let mut librarian = alone();
-        librarian.take_request(1, [3; 32], request("a"));
-        let cautious = |member: u8| Ask {
-            member: [member; 32].into(),
-            minimum: 2,
-            ..ask(4)
-        };
-        assert!(matches!(
-            &librarian.ask(2, cautious(4))[..],
-            [Out::Answer {
-                answer: Answer::Refused {
-                    why: Why::SiteMinimum,
-                    ..
-                },
-                ..
-            }]
-        ));
-        assert_eq!(leases(&librarian.ask(3, cautious(7))).len(), 1);
-    }
-
-    #[test]
-    fn the_board_changes_when_its_posting_does() {
-        let mut librarian = alone();
-        assert_eq!(librarian.posting(0), None);
-        let version = librarian.board_version();
-        librarian.take_request(1, [3; 32], request("a"));
-        assert!(librarian.board_changed_since(version));
-        let posting = librarian.posting(1).unwrap();
-        assert_eq!((posting.room, posting.left), (1, 1));
-        let version = librarian.board_version();
-        librarian.ask(2, ask(4));
-        assert!(librarian.board_changed_since(version));
-        assert_eq!(librarian.posting(2), None);
-    }
+fn fetches(crawl: &crate::catalogue::Crawl, items: &[u32]) -> Vec<Fetch> {
+    items
+        .iter()
+        .filter_map(|index| crawl.items.get(*index as usize))
+        .map(|item| Fetch {
+            address: item.address.clone(),
+            linked: item.linked.clone(),
+            follows: item.follows,
+            keep: item.keep,
+        })
+        .collect()
 }

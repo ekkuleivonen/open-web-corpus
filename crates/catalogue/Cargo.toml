@@ -15,4 +15,7 @@ minicbor = { version = "2", features = ["alloc", "derive"] }
 owc-address = { version = "0.1.0", path = "../address" }
 owc-crawl = { version = "0.1.0", path = "../crawl" }
 owc-parse = { version = "0.1.0", path = "../parse" }
+prost = "0.14"
+raft = { git = "https://github.com/tikv/raft-rs", rev = "b7a2521ac2fb5a68fab382eb62145f29ae1f4163", default-features = false, features = ["prost-codec"] }
+slog = "2"
 url = "2.5.9"

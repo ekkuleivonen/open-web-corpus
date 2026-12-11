@@ -1,13 +1,19 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
-use minicbor::bytes::ByteArray;
+use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Encode};
-
-use crate::catalogue::Catalogue;
 
 pub type Time = u64;
 pub type PeerId = [u8; 32];
 pub type MemberId = [u8; 32];
+pub type LeaseId = u64;
+
+pub const MOST_PACE: u64 = 1_000_000_000;
+pub const MOST_TEXT: usize = 8_192;
+pub const MOST_LEASE_PAGES: usize = 10_000;
+pub const MOST_LINKS: usize = 1_000_000;
+pub const MOST_LASTS: Time = 86_400_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 #[cbor(transparent)]
@@ -25,6 +31,10 @@ impl Pace {
     pub fn gap(self) -> Time {
         1_000_000_u64.div_ceil(self.0.max(1))
     }
+
+    pub fn is_sound(self) -> bool {
+        self.0 > 0 && self.0 <= MOST_PACE
+    }
 }
 
 impl fmt::Display for Pace {
@@ -33,40 +43,23 @@ impl fmt::Display for Pace {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
-pub struct Position {
-    #[n(0)]
-    pub turn: u64,
-    #[n(1)]
-    pub number: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
-pub struct LeaseId {
-    #[n(0)]
-    pub turn: u64,
-    #[n(1)]
-    pub number: u64,
-}
-
-impl fmt::Display for LeaseId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.turn, self.number)
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub lease_pages: u64,
     pub lease_length: Time,
+    pub lease_slack_per_mille: u64,
     pub peer_pace: Pace,
+    pub site_pace: Pace,
     pub ceiling: u64,
-    pub beat: Time,
-    pub silence: Time,
+    pub tick: Time,
+    pub heartbeat_ticks: usize,
+    pub election_ticks: usize,
     pub stuck_wait: Time,
-    pub missing_wait: Time,
     pub ask_wait: Time,
-    pub tail: usize,
+    pub watch_wait: Time,
+    pub compact_after: u64,
+    pub most_talk: usize,
+    pub most_input: usize,
 }
 
 impl Default for Settings {
@@ -74,16 +67,31 @@ impl Default for Settings {
         Settings {
             lease_pages: 20,
             lease_length: 60_000,
+            lease_slack_per_mille: 10,
             peer_pace: Pace::per_second(1),
+            site_pace: Pace::per_second(5),
             ceiling: owc_crawl::CEILING,
-            beat: 1_000,
-            silence: 5_000,
+            tick: 100,
+            heartbeat_ticks: 10,
+            election_ticks: 50,
             stuck_wait: 600_000,
-            missing_wait: 3_600_000,
             ask_wait: 30_000,
-            tail: 4_096,
+            watch_wait: 30_000,
+            compact_after: 1_000,
+            most_talk: 64 << 20,
+            most_input: 16 << 20,
         }
     }
+}
+
+impl Settings {
+    pub fn held_for(&self) -> Time {
+        self.lease_length + self.lease_length * self.lease_slack_per_mille / 1000
+    }
+}
+
+fn text_is_sound(text: &str) -> bool {
+    text.len() <= MOST_TEXT
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -100,6 +108,15 @@ pub struct CrawlRequest {
     pub member: ByteArray<32>,
     #[n(5)]
     pub requested_at: Time,
+}
+
+impl CrawlRequest {
+    pub fn is_sound(&self) -> bool {
+        !self.id.is_empty()
+            && text_is_sound(&self.id)
+            && text_is_sound(&self.pattern)
+            && self.from.as_deref().is_none_or(text_is_sound)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -119,163 +136,134 @@ pub enum Outcome {
     NotFetched,
 }
 
+fn outcomes_are_sound(outcomes: &[Outcome]) -> bool {
+    let mut links = 0;
+    outcomes.len() <= MOST_LEASE_PAGES
+        && outcomes.iter().all(|outcome| match outcome {
+            Outcome::NotFetched => true,
+            Outcome::Fetched {
+                links: found,
+                jumps,
+                ..
+            } => {
+                links += found.len() + jumps.len();
+                links <= MOST_LINKS
+                    && found.iter().chain(jumps).all(|link| text_is_sound(link))
+            }
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Change {
     #[n(0)]
-    TurnBegan,
-    #[n(1)]
     CrawlStarted {
         #[n(0)]
         request: CrawlRequest,
     },
-    #[n(2)]
+    #[n(1)]
     RequestJoined {
         #[n(0)]
         crawl: String,
         #[n(1)]
         request: CrawlRequest,
     },
-    #[n(3)]
+    #[n(2)]
     LeaseHanded {
         #[n(0)]
-        crawl: String,
+        site: String,
         #[n(1)]
-        peer: ByteArray<32>,
+        crawl: String,
         #[n(2)]
-        items: Vec<u32>,
+        peer: ByteArray<32>,
         #[n(3)]
-        pace: Pace,
+        items: Vec<u32>,
         #[n(4)]
-        due_at: Time,
+        pace: Pace,
+        #[n(5)]
+        lasts: Time,
+        #[n(6)]
+        ask: u64,
     },
-    #[n(4)]
+    #[n(3)]
     LeaseReturned {
         #[n(0)]
-        lease: LeaseId,
+        site: String,
         #[n(1)]
+        lease: LeaseId,
+        #[n(2)]
         outcomes: Vec<Outcome>,
     },
-    #[n(5)]
+    #[n(4)]
     LeaseRanOut {
         #[n(0)]
+        site: String,
+        #[n(1)]
+        lease: LeaseId,
+    },
+    #[n(5)]
+    LeaseRefusedLate {
+        #[n(0)]
+        site: String,
+        #[n(1)]
         lease: LeaseId,
     },
     #[n(6)]
-    LeaseRefusedLate {
+    RateSet {
         #[n(0)]
-        lease: LeaseId,
-    },
-    #[n(7)]
-    Replaced {
-        #[n(0)]
-        gone: ByteArray<32>,
+        site: String,
         #[n(1)]
-        newcomer: ByteArray<32>,
+        pace: Pace,
     },
+}
+
+impl Change {
+    pub fn is_sound(&self) -> bool {
+        match self {
+            Change::CrawlStarted { request } => request.is_sound(),
+            Change::RequestJoined { crawl, request } => text_is_sound(crawl) && request.is_sound(),
+            Change::LeaseHanded {
+                site,
+                crawl,
+                items,
+                pace,
+                lasts,
+                ..
+            } => {
+                let unique: BTreeSet<&u32> = items.iter().collect();
+                text_is_sound(site)
+                    && text_is_sound(crawl)
+                    && !items.is_empty()
+                    && items.len() <= MOST_LEASE_PAGES
+                    && unique.len() == items.len()
+                    && pace.is_sound()
+                    && *lasts > 0
+                    && *lasts <= MOST_LASTS
+            }
+            Change::LeaseReturned { site, outcomes, .. } => {
+                text_is_sound(site) && outcomes_are_sound(outcomes)
+            }
+            Change::LeaseRanOut { site, .. } | Change::LeaseRefusedLate { site, .. } => {
+                text_is_sound(site)
+            }
+            Change::RateSet { site, pace } => text_is_sound(site) && pace.is_sound(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Entry {
     #[n(0)]
-    pub turn: u64,
-    #[n(1)]
-    pub number: u64,
-    #[n(2)]
     pub at: Time,
-    #[n(3)]
+    #[n(1)]
     pub change: Change,
 }
 
 impl Entry {
-    pub fn position(&self) -> Position {
-        Position {
-            turn: self.turn,
-            number: self.number,
-        }
+    pub fn decode_sound(bytes: &[u8]) -> Option<Entry> {
+        minicbor::decode::<Entry>(bytes)
+            .ok()
+            .filter(|entry| entry.change.is_sound())
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-pub struct Copy {
-    #[n(0)]
-    pub last: Position,
-    #[n(1)]
-    pub catalogue: Catalogue,
-}
-
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-pub enum Catchup {
-    #[n(0)]
-    Entries {
-        #[n(0)]
-        prev: Position,
-        #[n(1)]
-        entries: Vec<Entry>,
-    },
-    #[n(1)]
-    Whole(#[n(0)] Box<Copy>),
-}
-
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-pub enum Talk {
-    #[n(0)]
-    Append {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        prev: Position,
-        #[n(2)]
-        entries: Vec<Entry>,
-    },
-    #[n(1)]
-    Whole {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        copy: Box<Copy>,
-    },
-    #[n(2)]
-    Confirm {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        number: u64,
-    },
-    #[n(3)]
-    Behind {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        last: Position,
-    },
-    #[n(4)]
-    Takeover {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        last: Position,
-    },
-    #[n(5)]
-    Grant {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        last: Position,
-        #[n(2)]
-        catchup: Option<Catchup>,
-    },
-    #[n(6)]
-    Refuse {
-        #[n(0)]
-        turn: u64,
-    },
-    #[n(7)]
-    Beat {
-        #[n(0)]
-        turn: u64,
-        #[n(1)]
-        missing: Vec<ByteArray<32>>,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -288,16 +276,59 @@ pub struct Ask {
     pub minimum: u64,
     #[n(3)]
     pub most_pace: Pace,
+    #[n(4)]
+    pub site: String,
+    #[n(5)]
+    pub number: u64,
+    #[n(6)]
+    pub none_from: Option<ByteArray<32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct GiveBack {
     #[n(0)]
-    pub crawl: String,
+    pub site: String,
     #[n(1)]
-    pub lease: LeaseId,
+    pub crawl: String,
     #[n(2)]
+    pub lease: LeaseId,
+    #[n(3)]
     pub outcomes: Vec<Outcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Watch {
+    #[n(0)]
+    pub peer: ByteArray<32>,
+    #[n(1)]
+    pub version: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Input {
+    #[n(0)]
+    Ask(#[n(0)] Ask),
+    #[n(1)]
+    GiveBack(#[n(0)] GiveBack),
+    #[n(2)]
+    Request(#[n(0)] CrawlRequest),
+    #[n(3)]
+    Watch(#[n(0)] Watch),
+}
+
+impl Input {
+    pub fn is_sound(&self) -> bool {
+        match self {
+            Input::Ask(ask) => text_is_sound(&ask.site) && ask.most_pace.thousandths() <= MOST_PACE,
+            Input::GiveBack(back) => {
+                text_is_sound(&back.site)
+                    && text_is_sound(&back.crawl)
+                    && outcomes_are_sound(&back.outcomes)
+            }
+            Input::Request(request) => request.is_sound(),
+            Input::Watch(_) => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -321,11 +352,13 @@ pub struct LeaseGiven {
     #[n(2)]
     pub lease: LeaseId,
     #[n(3)]
-    pub fetches: Vec<Fetch>,
+    pub ask: u64,
     #[n(4)]
-    pub pace: Pace,
+    pub fetches: Vec<Fetch>,
     #[n(5)]
-    pub due_at: Time,
+    pub pace: Pace,
+    #[n(6)]
+    pub lasts: Time,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -336,6 +369,8 @@ pub struct Work {
     pub crawl: Option<String>,
     #[n(2)]
     pub lease: Option<LeaseId>,
+    #[n(3)]
+    pub ask: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -354,13 +389,33 @@ pub enum Why {
     #[n(4)]
     BadPattern(#[n(0)] String),
     #[n(5)]
-    OtherSite,
+    OtherShelf,
     #[n(6)]
     UnknownLease,
     #[n(7)]
     NotYours,
     #[n(8)]
     BadReturn,
+    #[n(9)]
+    BadStart,
+    #[n(10)]
+    BadLimit,
+    #[n(11)]
+    AskedAgain,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Posting {
+    #[n(0)]
+    pub site: String,
+    #[n(1)]
+    pub members: u64,
+    #[n(2)]
+    pub room: u64,
+    #[n(3)]
+    pub left: u64,
+    #[n(4)]
+    pub waited: Time,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -395,10 +450,29 @@ pub enum Answer {
         #[n(1)]
         why: Why,
     },
+    #[n(5)]
+    Board {
+        #[n(0)]
+        version: u64,
+        #[n(1)]
+        postings: Vec<Posting>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Talk {
+    #[n(0)]
+    pub from: ByteArray<32>,
+    #[n(1)]
+    pub to: ByteArray<32>,
+    #[n(2)]
+    pub stuck: bool,
+    #[n(3)]
+    pub message: ByteVec,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
-    Talk { to: PeerId, talk: Talk },
+    Talk { to: PeerId, bytes: Vec<u8> },
     Answer { to: PeerId, answer: Answer },
 }

@@ -1,10 +1,13 @@
 pub mod catalogue;
+pub mod dice;
+pub mod disk;
 pub mod librarian;
-pub mod pretend;
+
+pub mod raft;
 pub mod rules;
 pub mod types;
 
-pub use catalogue::{Catalogue, Crawl, Ending, How, Item, ItemState, Lease, Role};
-pub use librarian::Librarian;
-pub use rules::{Picker, Posting, pick};
+pub use catalogue::{Catalogue, Crawl, Ending, How, Item, ItemState, Lease, Role, Site};
+pub use librarian::{Librarian, Shelf};
+pub use rules::{Picker, pick};
 pub use types::*;
