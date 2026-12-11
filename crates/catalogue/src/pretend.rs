@@ -461,6 +461,7 @@ pub struct World {
     sites: BTreeMap<String, PretendSite>,
     rate_sets: BTreeMap<String, Vec<(Time, u64)>>,
     site_requests: BTreeMap<String, Vec<(Time, u64)>>,
+    leases_owing: BTreeMap<String, BTreeMap<LeaseId, Time>>,
     fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
     troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
@@ -557,6 +558,7 @@ impl World {
             sites,
             rate_sets: BTreeMap::new(),
             site_requests: BTreeMap::new(),
+            leases_owing: BTreeMap::new(),
             fetches_told: BTreeMap::new(),
             troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
@@ -615,7 +617,26 @@ impl World {
             now,
         );
         match started {
-            Ok(librarian) => place.running = Some(librarian),
+            Ok(librarian) => {
+                let applied = librarian.applied();
+                let replayed: Vec<_> = librarian
+                    .disk()
+                    .load()
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.index <= applied)
+                    .map(|entry| {
+                        let decoded = (!entry.data.is_empty())
+                            .then(|| crate::types::Entry::decode_sound(&entry.data))
+                            .flatten();
+                        (entry.index, entry.term, decoded)
+                    })
+                    .collect();
+                place.running = Some(librarian);
+                for (index, term, entry) in replayed {
+                    self.note_committed(index, term, entry);
+                }
+            }
             Err(stopped) => {
                 self.note_stop(index, &stopped.0);
                 kept.crash(false);
@@ -900,42 +921,18 @@ impl World {
         let Some(librarian) = self.librarians[from].running.as_mut() else {
             return;
         };
-        for done in librarian.take_applied() {
-            match self.committed.get(&done.index) {
-                Some(seen) if *seen != (done.term, done.entry.clone()) => {
-                    self.report.disagreements += 1
-                }
-                Some(_) => {}
-                None => {
-                    if let Some(crate::types::Entry {
-                        change: crate::types::Change::RateSet { site, pace },
-                        ..
-                    }) = &done.entry
-                    {
-                        let now = self.now;
-                        let old_pace_until = self
-                            .running
-                            .values()
-                            .filter(|(running, _)| running.site == *site && running.until > now)
-                            .map(|(running, _)| running.until)
-                            .max()
-                            .unwrap_or(now);
-                        self.report.old_pace_lasted =
-                            self.report.old_pace_lasted.max(old_pace_until - now);
-                        self.rate_sets
-                            .entry(site.clone())
-                            .or_default()
-                            .push((now, pace.thousandths()));
-                    }
-                    self.committed
-                        .insert(done.index, (done.term, done.entry.clone()));
-                }
-            }
+        let applied = librarian.take_applied();
+        let acted = librarian.take_acted();
+        for done in applied {
+            self.note_committed(done.index, done.term, done.entry);
         }
-        for (term, answer) in librarian.take_acted() {
+        for (term, answer) in acted {
             self.acting.entry(term).or_default().insert(from);
             self.acted.push(answer);
         }
+        let Some(librarian) = self.librarians[from].running.as_ref() else {
+            return;
+        };
         let saved = librarian.disk().load();
         for out in outs {
             match out {
@@ -984,6 +981,36 @@ impl World {
             self.note_stop(from, &stopped.0);
             self.kill_librarian(from);
             self.fault(self.now + 5_000, Fault::ReviveLibrarian(from));
+        }
+    }
+
+    fn note_committed(&mut self, index: u64, term: u64, entry: Option<crate::types::Entry>) {
+        match self.committed.get(&index) {
+            Some(seen) if *seen != (term, entry.clone()) => self.report.disagreements += 1,
+            Some(_) => {}
+            None => {
+                if let Some(crate::types::Entry {
+                    change: crate::types::Change::RateSet { site, pace },
+                    ..
+                }) = &entry
+                {
+                    let now = self.now;
+                    let old_pace_until = self
+                        .running
+                        .values()
+                        .filter(|(running, _)| running.site == *site && running.until > now)
+                        .map(|(running, _)| running.until)
+                        .max()
+                        .unwrap_or(now);
+                    self.report.old_pace_lasted =
+                        self.report.old_pace_lasted.max(old_pace_until - now);
+                    self.rate_sets
+                        .entry(site.clone())
+                        .or_default()
+                        .push((now, pace.thousandths()));
+                }
+                self.committed.insert(index, (term, entry));
+            }
         }
     }
 
@@ -1317,15 +1344,15 @@ impl World {
                     self.report.fetches += 1;
                     self.fetch_log.entry(key).or_default().push(id);
                     let now = self.now;
-                    let at_once = self
-                        .running
-                        .values()
-                        .filter(|(running, _)| running.site == site && running.until > now)
-                        .count() as u64;
+                    let owed = gap * 1000 / (1000 - CLOCK_SLACK) + 1;
+                    let out = self.leases_owing.entry(site.clone()).or_default();
+                    out.retain(|_, until| *until > now);
+                    out.insert(id, now + owed);
+                    let at_once = out.len() as u64;
                     self.site_requests
                         .entry(site)
                         .or_default()
-                        .push((now, at_once.max(1)));
+                        .push((now, at_once));
                     self.wake_peer_after(index, gap);
                 } else {
                     let mut outcomes = std::mem::take(done);
