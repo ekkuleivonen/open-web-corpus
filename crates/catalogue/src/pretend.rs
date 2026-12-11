@@ -749,6 +749,9 @@ impl World {
         let Who::Librarian(to) = self.who_is(&to) else {
             return;
         };
+        if self.librarians[from].stuck && carries_entries(&bytes) {
+            return;
+        }
         if self.dice.chance(self.setup.drop_per_mille) {
             return;
         }
@@ -1262,6 +1265,12 @@ impl World {
         self.peer_send(index, Input::Ask(ask));
     }
 
+    fn give_back_from(&mut self, index: usize, mut back: GiveBack) {
+        back.none_from = self.peers[index].none_from.map(Into::into);
+        self.peers[index].state = PeerState::Returning { back: back.clone() };
+        self.peer_send(index, Input::GiveBack(back));
+    }
+
     fn next_guess(&mut self, index: usize) {
         let count = self.librarians.len();
         let peer = &mut self.peers[index];
@@ -1323,17 +1332,17 @@ impl World {
                         crawl: lease.crawl.clone(),
                         lease: lease.lease,
                         outcomes,
+                        none_from: None,
                     };
                     let id = lease.lease;
                     self.stop_running(id);
-                    self.peers[index].state = PeerState::Returning { back: back.clone() };
-                    self.peer_send(index, Input::GiveBack(back));
+                    self.give_back_from(index, back);
                 }
             }
             PeerState::Returning { back } => {
                 let back = back.clone();
                 self.next_guess(index);
-                self.peer_send(index, Input::GiveBack(back));
+                self.give_back_from(index, back);
             }
         }
     }
@@ -1439,6 +1448,7 @@ impl World {
             {
                 let site = back.site.clone();
                 self.peers[index].guess = from;
+                self.peers[index].none_from = None;
                 self.ask_from(index, site, false);
             }
             (PeerState::Returning { back }, Answer::RefusedLate { lease, .. })
@@ -1446,6 +1456,8 @@ impl World {
             {
                 self.report.refused_late += 1;
                 let site = back.site.clone();
+                self.peers[index].guess = from;
+                self.peers[index].none_from = None;
                 self.ask_from(index, site, false);
             }
             (PeerState::Returning { back }, Answer::Refused { work, why })
@@ -1465,7 +1477,7 @@ impl World {
                             None => self.next_guess(index),
                         }
                         if active.is_some() {
-                            self.peer_send(index, Input::GiveBack(back));
+                            self.give_back_from(index, back);
                         } else {
                             self.wake_peer_after(index, pause);
                         }
@@ -1873,6 +1885,13 @@ pub fn whole_copy_bytes(pages: u64) -> usize {
         assert!(catalogue.apply(at, &Entry { at, change }));
     }
     catalogue.to_bytes().len()
+}
+
+fn carries_entries(bytes: &[u8]) -> bool {
+    minicbor::decode::<Talk>(bytes)
+        .ok()
+        .and_then(|talk| Message::decode(talk.message.as_slice()).ok())
+        .is_some_and(|message| !message.entries.is_empty())
 }
 
 fn holds(catalogue: &Catalogue, answer: &Answer) -> bool {

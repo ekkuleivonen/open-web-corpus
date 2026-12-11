@@ -266,6 +266,7 @@ pub struct Librarian<D: Disk> {
     ticked: Time,
     active_seen: Option<u64>,
     work_mark: Time,
+    held_until: BTreeMap<LeaseId, Time>,
     told_at: Option<Time>,
     asked: Option<Asked>,
     stuck_call: Option<(u64, LeaseId)>,
@@ -347,7 +348,7 @@ impl<D: Disk> Librarian<D> {
             return Err(Stopped("its own whole copy cannot be read".to_owned()));
         }
         held.took_whole_copy = false;
-        Ok(Librarian {
+        let mut librarian = Librarian {
             me,
             line: line.to_vec(),
             shelf,
@@ -358,6 +359,7 @@ impl<D: Disk> Librarian<D> {
             ticked: now,
             active_seen: None,
             work_mark: now,
+            held_until: BTreeMap::new(),
             told_at: None,
             asked: None,
             stuck_call: None,
@@ -369,7 +371,9 @@ impl<D: Disk> Librarian<D> {
             counts: Counts::default(),
             acted: Vec::new(),
             recent: Vec::new(),
-        })
+        };
+        librarian.note_leases(now);
+        Ok(librarian)
     }
 
     pub fn me(&self) -> PeerId {
@@ -525,8 +529,30 @@ impl<D: Disk> Librarian<D> {
     }
 
     fn judges_stuck(&self, now: Time) -> bool {
-        self.held.catalogue.has_waiting()
-            && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
+        let since = if self.held.catalogue.has_waiting() {
+            Some(self.work_mark)
+        } else {
+            self.held_until
+                .values()
+                .min()
+                .map(|until| (*until).max(self.work_mark))
+        };
+        since.is_some_and(|since| now.saturating_sub(since) >= self.settings.stuck_wait)
+    }
+
+    fn note_leases(&mut self, now: Time) {
+        let mut held_until = BTreeMap::new();
+        for site in self.held.catalogue.sites.values() {
+            for (id, lease) in &site.out {
+                let until = self
+                    .held_until
+                    .get(id)
+                    .copied()
+                    .unwrap_or_else(|| now.saturating_add(self.settings.held_for(lease.lasts)));
+                held_until.insert(*id, until);
+            }
+        }
+        self.held_until = held_until;
     }
 
     fn agrees(&self, now: Time, last_lease: LeaseId) -> bool {
@@ -753,7 +779,8 @@ impl<D: Disk> Librarian<D> {
             match &input {
                 Input::Ask(ask) => self.hear(now, ask.none_from),
                 Input::Watch(watch) => self.hear(now, watch.none_from),
-                Input::GiveBack(_) | Input::Request(_) => {}
+                Input::GiveBack(back) => self.hear(now, back.none_from),
+                Input::Request(_) => {}
             }
             outs.push(Out::Answer {
                 to: from,
@@ -1380,6 +1407,7 @@ impl<D: Disk> Librarian<D> {
             }
         }
         self.recent.extend(applied);
+        self.note_leases(now);
         let applied_to = self.raft.applied();
         if let Some(active) = self.active.as_mut() {
             let skipped: Vec<u64> = active
@@ -1838,6 +1866,7 @@ mod tests {
                     crawl: given.crawl.clone(),
                     lease: given.lease,
                     outcomes,
+                    none_from: None,
                 }),
             )
         }

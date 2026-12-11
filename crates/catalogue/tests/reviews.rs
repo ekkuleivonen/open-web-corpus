@@ -198,6 +198,7 @@ impl Hand {
             crawl: given.crawl.clone(),
             lease: given.lease,
             outcomes,
+            none_from: None,
         };
         self.input(index, peer, &Input::GiveBack(back));
     }

@@ -296,6 +296,8 @@ pub struct GiveBack {
     pub lease: LeaseId,
     #[n(3)]
     pub outcomes: Vec<Outcome>,
+    #[n(4)]
+    pub none_from: Option<ByteArray<32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

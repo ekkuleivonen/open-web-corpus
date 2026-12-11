@@ -369,3 +369,26 @@ fn a_peer_takes_a_lease_only_for_the_ask_it_waits_on() {
         assert_sound(&world, &report, &format!("seed {seed}"));
     }
 }
+
+#[test]
+fn a_stuck_active_librarian_is_replaced_while_its_one_peer_returns_or_its_one_page_is_out() {
+    for (pages, waiting) in [(40, true), (1, false)] {
+        let mut setup = Setup::new(9, pages, 1);
+        setup.settings.stuck_wait = 30_000;
+        let mut world = World::new(setup);
+        world.request_every_site(0);
+        while !(world.holds_lease(0)
+            && world
+                .best()
+                .is_some_and(|catalogue| catalogue.has_waiting() == waiting))
+        {
+            assert!(world.step());
+        }
+        let stuck = world.active().expect("an active librarian");
+        world.fault(world.now, Fault::Stick(stuck));
+        let report = world.run();
+        let what = format!("{pages} pages");
+        assert_sound(&world, &report, &what);
+        assert!(report.stuck_calls >= 1, "{what}: {report:?}");
+    }
+}
