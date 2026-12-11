@@ -377,10 +377,7 @@ impl Report {
         );
         check(
             self.leased_twice > 0,
-            format!(
-                "{} addresses held by two running leases",
-                self.leased_twice
-            ),
+            format!("{} addresses held by two running leases", self.leased_twice),
         );
         check(
             self.unanswered_leases > 0,

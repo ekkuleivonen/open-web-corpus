@@ -94,7 +94,7 @@ enum Act {
         items: Vec<u32>,
         pace: u64,
         ask: Ask,
-        given: LeaseGiven,
+        given: Box<LeaseGiven>,
     },
     Return {
         to: PeerId,
@@ -1122,16 +1122,15 @@ impl<D: Disk> Librarian<D> {
                     }
                     Change::LeaseReturned { lease, .. }
                     | Change::LeaseRanOut { lease, .. }
-                    | Change::LeaseRefusedLate { lease, .. } => {
+                    | Change::LeaseRefusedLate { lease, .. }
                         if !self
                             .held
                             .catalogue
                             .sites
                             .values()
-                            .any(|site| site.out.contains_key(lease))
-                        {
-                            active.due.remove(lease);
-                        }
+                            .any(|site| site.out.contains_key(lease)) =>
+                    {
+                        active.due.remove(lease);
                     }
                     _ => {}
                 }
@@ -1177,7 +1176,7 @@ impl<D: Disk> Librarian<D> {
                 ask, given, site, ..
             } => {
                 if took {
-                    answer(*ask.peer, Answer::Lease(given), &mut self.acted, outs);
+                    answer(*ask.peer, Answer::Lease(*given), &mut self.acted, outs);
                 } else if let Some(active) = self.active.as_mut() {
                     let comers = active.comers.entry(site).or_default();
                     if !comers.iter().any(|comer| *comer.ask.peer == *ask.peer) {
@@ -1336,7 +1335,7 @@ impl<D: Disk> Librarian<D> {
                     .filter(|index| !taking.contains(&(crawl.id.clone(), *index)))
                     .take(terms.pages as usize)
                     .collect();
-                (!items.is_empty()).then(|| (crawl, items))
+                (!items.is_empty()).then_some((crawl, items))
             });
         let Some((crawl, items)) = picked else {
             return false;
@@ -1374,21 +1373,20 @@ impl<D: Disk> Librarian<D> {
             items: items.clone(),
             pace: terms.pace.thousandths(),
             ask: comer.ask,
-            given,
+            given: Box::new(given),
         };
         if !self.propose(now, change, act, outs) {
             return false;
         }
         let index = self.raft.last_index();
         let active = self.active.as_mut().expect("still active after proposing");
-        if index != lease {
-            if let Some(Pending {
+        if index != lease
+            && let Some(Pending {
                 act: Act::Lease { given, .. },
                 ..
             }) = active.pending.get_mut(&index)
-            {
-                given.lease = index;
-            }
+        {
+            given.lease = index;
         }
         let taking = active.taking.entry(name.to_owned()).or_default();
         for index in items {

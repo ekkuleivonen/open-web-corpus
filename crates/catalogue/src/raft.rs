@@ -51,7 +51,7 @@ struct Memory(Saved);
 impl Storage for Memory {
     fn initial_state(&self) -> raft::Result<RaftState> {
         Ok(RaftState {
-            hard_state: self.0.hard.clone(),
+            hard_state: self.0.hard,
             conf_state: self.0.metadata().conf_state.unwrap_or_default(),
         })
     }
@@ -444,7 +444,7 @@ impl<D: Disk> Raft<D> {
                 self.write(Write::Append(ready.take_entries()));
             }
             if let Some(hard) = ready.hs() {
-                self.write(Write::Hard(hard.clone()));
+                self.write(Write::Hard(*hard));
             }
             if self.disk.flush().is_err() {
                 return Err(self.stop("the disk failed".to_owned()));
