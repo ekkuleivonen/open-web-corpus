@@ -12,7 +12,10 @@ fn crawl(setup: Setup, faults: impl FnOnce(&mut World)) -> (World, Report) {
 }
 
 fn assert_sound(world: &World, report: &Report, what: &str) {
-    assert!(report.finished, "{what}: the crawl did not finish: {report:?}");
+    assert!(
+        report.finished,
+        "{what}: the crawl did not finish: {report:?}"
+    );
     assert_eq!(report.problems(), Vec::<String>::new(), "{what}");
     for (site, pages) in &report.pages {
         assert_eq!(*pages, world.site(site).all_pages(), "{what}: {site}");
@@ -64,7 +67,11 @@ fn every_rule_holds_across_seeds_with_every_fault() {
     assert!(total.ran_out > 0 && total.refused_late > 0);
     assert!(total.disk_failures > 0);
     for why in ["stranger", "unreadable", "Numbers"] {
-        assert!(total.refused.contains_key(why), "{why}: {:?}", total.refused);
+        assert!(
+            total.refused.contains_key(why),
+            "{why}: {:?}",
+            total.refused
+        );
     }
 }
 
@@ -74,7 +81,7 @@ fn killing_the_active_librarian_after_any_step_loses_nothing() {
         let Some(active) = world.active() else {
             return false;
         };
-        world.kill_librarian(active);
+        world.crash_librarian(active);
         world.fault(world.now + 2_000, Fault::ReviveLibrarian(active));
         true
     });
@@ -102,7 +109,7 @@ fn killing_a_librarian_at_any_step_of_a_vote_loses_nothing() {
     let start = |world: &mut World| -> usize {
         world.run_until(first_kill);
         let active = world.active().expect("an active librarian mid-crawl");
-        world.kill_librarian(active);
+        world.crash_librarian(active);
         world.fault(world.now + 20_000, Fault::ReviveLibrarian(active));
         active
     };
@@ -124,7 +131,7 @@ fn killing_a_librarian_at_any_step_of_a_vote_loses_nothing() {
                 continue;
             }
             world.run_until(first_kill + during);
-            world.kill_librarian(other);
+            world.crash_librarian(other);
             world.fault(world.now + 5_000, Fault::ReviveLibrarian(other));
             let report = world.run();
             let what = format!("librarian {other} killed {during} steps into the vote");
@@ -159,7 +166,11 @@ fn one_librarian_works_alone_and_two_need_each_other() {
     world.kill_librarian(1 - survivor);
     let before = leases_acted(&world);
     world.run_to(80_000);
-    assert_eq!(leases_acted(&world), before, "one of two handed out work alone");
+    assert_eq!(
+        leases_acted(&world),
+        before,
+        "one of two handed out work alone"
+    );
     world.fault(world.now, Fault::ReviveLibrarian(1 - survivor));
     let report = world.run();
     assert_sound(&world, &report, "two librarians, one killed for a minute");
@@ -242,7 +253,10 @@ fn a_stuck_active_librarian_is_replaced_only_on_a_peers_word() {
     let terms = world.report().terms;
     world.run_to(190_000);
     let report = world.report();
-    assert_eq!(report.stuck_questions, 0, "pages wait only because no peer is free");
+    assert_eq!(
+        report.stuck_questions, 0,
+        "pages wait only because no peer is free"
+    );
     assert_eq!(report.terms, terms);
 }
 

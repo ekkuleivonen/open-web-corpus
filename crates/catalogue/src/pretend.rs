@@ -183,6 +183,7 @@ pub enum Node {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     KillLibrarian(usize),
+    CrashLibrarian(usize),
     ReviveLibrarian(usize),
     FailFlush(usize),
     BreakDisk(usize),
@@ -1064,6 +1065,13 @@ impl World {
         self.dispatch(index, outs);
     }
 
+    pub fn crash_librarian(&mut self, index: usize) {
+        self.kill_librarian(index);
+        let from = Node::Librarian(index);
+        self.queue
+            .retain(|Reverse(scheduled)| !matches!(scheduled.event, Event::Talk { from: sender, .. } if sender == from));
+    }
+
     pub fn kill_librarian(&mut self, index: usize) {
         let Some(librarian) = self.librarians[index].running.take() else {
             return;
@@ -1085,6 +1093,7 @@ impl World {
     fn apply_fault(&mut self, fault: Fault) {
         match fault {
             Fault::KillLibrarian(index) => self.kill_librarian(index),
+            Fault::CrashLibrarian(index) => self.crash_librarian(index),
             Fault::ReviveLibrarian(index) => {
                 if self.librarians[index].running.is_none() {
                     self.librarians[index].stuck = false;
@@ -1581,7 +1590,12 @@ impl World {
             match self.dice.below(9) {
                 0 if librarians > 0 => {
                     let index = self.dice.below(librarians as u64) as usize;
-                    self.fault(at, Fault::KillLibrarian(index));
+                    let kill = if self.dice.chance(500) {
+                        Fault::KillLibrarian(index)
+                    } else {
+                        Fault::CrashLibrarian(index)
+                    };
+                    self.fault(at, kill);
                     self.fault(back, Fault::ReviveLibrarian(index));
                 }
                 1 if librarians > 0 => {
