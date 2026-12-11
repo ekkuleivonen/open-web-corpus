@@ -33,6 +33,7 @@ pub(super) struct Herald {
     paused: Vec<Paused>,
     slowed: HashMap<PeerId, u32>,
     rests: HashMap<PeerId, PullRest>,
+    reach_checked: bool,
 }
 
 struct PullRest {
@@ -60,6 +61,7 @@ impl Herald {
             paused: Vec::new(),
             slowed: HashMap::new(),
             rests: HashMap::new(),
+            reach_checked: false,
         }
     }
 
@@ -124,13 +126,19 @@ pub(super) fn refresh(
     let Some(pass) = state.membership.pass.clone() else {
         return false;
     };
-    let how = state.how_to_reach();
     let member = state.membership.local_member_id();
     let held = state
         .membership
         .announcements
         .get(&state.local_owc_id)
         .map(|own| own.payload().clone());
+    if state.reach != Reach::Unknown {
+        state.herald.reach_checked = true;
+    }
+    let how = match &held {
+        Some(own) if !state.herald.reach_checked => own.how_to_reach(),
+        _ => state.how_to_reach(),
+    };
     let changed = held.as_ref().is_none_or(|own| {
         own.how_to_reach() != how
             || own.offer != state.herald.offer

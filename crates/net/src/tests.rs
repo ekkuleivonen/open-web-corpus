@@ -5723,3 +5723,23 @@ fn summaries_from(folder: &std::path::Path, from: u8) -> usize {
         })
         .count()
 }
+
+#[tokio::test]
+async fn a_peer_started_again_announces_nothing_worse_before_its_first_check_of_reach() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x5F, Vec::new());
+    hold_from_start(
+        &mut config,
+        folder.path(),
+        vec![open_at([0x5F; 32], 1, vec![unused_quic_addr()])],
+    );
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(1_500)).await;
+    let held = number_held(&peer, 0x5F).await;
+    let status = peer.status();
+    peer.shutdown().await.unwrap();
+    assert_eq!(status.reach, Reach::Unknown);
+    assert_eq!(held, Some(1));
+}
