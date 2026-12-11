@@ -6,7 +6,7 @@ decisions: [51, 54, 55]
 
 # Desktop app
 
-The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer itself. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)*
+The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer inside its own process. It may start one, by running `owc peer start`. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)*
 
 ## What it does now
 
@@ -51,4 +51,12 @@ It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri li
 
 ## Later
 
-Each screen becomes real once its control command exists. Also open: installers that bundle `owc`, starting a peer from the desktop app, controlling a peer on another machine, Windows (issue #84), a mobile app, a view of the network itself, and changing what a peer offers. They are discussed in [#80](https://github.com/ekkuleivonen/open-web-corpus/discussions/80). *(Open)*
+Each screen becomes real once its control command exists. Planned, each with an issue:
+
+- A Start button when no peer is running, which runs `owc peer start` (#136).
+- Installers that bundle `owc` and update it with the desktop app (#137).
+- Changing what this computer's peer offers (#138).
+- A view of the network itself (#139).
+- Windows, which needs the local control transport (#84).
+
+Named, not built: controlling a peer on another machine, and a mobile app, which would be a control client too and needs that first. Before a phone holds a member key, it is settled whether it holds the member key or a key that only reaches one peer and can be taken back, since a stolen owner key cannot be undone. *(Open)*
