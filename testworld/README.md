@@ -35,6 +35,10 @@ make world-owc ARGS="crawl 'http://big.test/*' --limit 5"
 make world-logs                               # what owc printed on each peer
 make world-requests                           # what the test server saw
 make world-diaries                            # every peer's diary, joined in time order
+make world-kill PEER=laptop-1                 # owc on that peer dies at once, as if the power went
+make world-start PEER=laptop-1                # start it again, as it was started before
+make world-cut SIDE=laptop-1,open-1           # cut those peers off from every other peer
+make world-mend                               # take every cut away
 make world-down
 make world-test                               # every world test, each in a world of its own
 make world-test TEST=crawl_behind_a_router KEEP=1
@@ -46,7 +50,10 @@ make world-test TEST=crawl_behind_a_router KEEP=1
 | `PEERS=2` | With `world-up`: how many peers the world has behind the home router (`laptop-1`, ...) | 1 |
 | `OPEN_PEERS=1` | With `world-up`: how many peers sit directly on the fake internet (`open-1`, ...) | 0 |
 | `ROUTER=upnp` | With `world-up`: router mode: `closed`, `upnp`, `cgnat`, `upnp_blocked`, or `symmetric` | `closed` |
-| `PEER=laptop-2` | With `world-owc` and `world-logs`: which peer | `laptop-1`, and every peer for `world-logs` |
+| `PEER=laptop-2` | With `world-owc`, `world-logs`, `world-kill` and `world-start`: which peer | `laptop-1`, and every peer for `world-logs` |
+| `SIDE=laptop-1,open-1` | With `world-cut`: the peers on one side of the cut, split by commas or spaces | |
+| `OTHER_SIDE=laptop-2` | With `world-cut`: the peers on the other side | every peer not in `SIDE` |
+| `WITHOUT_SERVER=laptop-1` | With `world-cut`: peers of either side that lose the test server too | none |
 | `ARGS="…"` | With `world-owc`: what to hand to `owc`. It is split the way a shell splits it, so a `*` inside quotes reaches `owc` untouched | |
 | `TEST=text` | With `world-test`: run only the tests with this text in their name | every test |
 | `KEEP=1` | With `world-test`: leave the world of a failed test up | |
@@ -58,6 +65,7 @@ Good to know:
 - **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
 - **Crawls are slow on purpose.** The real program fetches one page a second from a site (decision 32), so 20 pages take 20 seconds.
 - **`make world-up` always starts fresh.** A world of the same name is taken down first, and its peers' stores go with it.
+- **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
 - **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
 
 ## What is in a world
@@ -115,7 +123,7 @@ What a test can use:
 | On `self.world` | What it gives |
 |---|---|
 | `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed. The test fails if `owc` ends with an error |
-| `start_peer(peer, *extra_args)` | Starts `owc peer run` with extra flags on a peer (when `World(..., auto_start=False)`) and waits until `owc status` answers |
+| `start_peer(peer, *extra_args)` | Starts `owc peer run` with extra flags on a peer (when `World(..., auto_start=False)`) and waits until `owc status` answers. It refuses while `owc` still runs there, and remembers the flags once the peer is up, for `start_again` |
 | `create_network(peer, network="owc-main")` | Creates a new network on `peer` (`owc network create --no-start`) and returns its `network_id` |
 | `join_network(peer, seed_addr, network_id, note=None, network="owc-main")` | Runs `owc peer join --no-start` on `peer` and returns its `member_id` |
 | `join_and_approve(admin_peer, join_peer, seed_addr, network_id, *start_args, ...)` | Joins `join_peer`, approves it on `admin_peer`, starts `join_peer`, and waits until it holds its membership pass |
@@ -132,6 +140,10 @@ What a test can use:
 | `change_router_outside_ip(new_host_octet)` | Moves `router-1`'s outside IPv4 address to simulate an ISP address change |
 | `reboot_router(keep_upnp=False)` | Flushes UPnP DNAT rules and conntrack entries on `router-1`, either disabling UPnP and blocking inbound (`keep_upnp=False`) or restarting `miniupnpd` with an empty lease table (`keep_upnp=True`) |
 | `block_inbound(peer)` | Installs a drop-unsolicited-inbound firewall on a peer so it acts as a closed peer without router hairpinning |
+| `kill_peer(peer)` | Kills every `owc` process on that peer at once, and waits until they are gone. See below |
+| `start_again(peer)` | Starts `owc peer run` on that peer again, with the flags it was last started with, and waits until `owc status` answers. It works after `kill_peer` and after `owc peer stop`, and refuses while `owc` still runs there |
+| `cut(side, other_side=None, without_server=())` | Cuts the network between two lists of peers. `other_side` is every other peer when it is not given. The peers in `without_server` lose the test server too. A new cut replaces the one before. See below |
+| `mend()` | Takes the cut away, so every peer reaches every other again |
 | `peer_address(peer)`, `router_address`, `router_outside`, `server_address` | The addresses of this world |
 
 What keeps a world test giving the same answer every time:
@@ -149,7 +161,17 @@ Every test must be able to catch a mistake that no faster test catches. The test
 - **`test_open_lines.py`** exercises open lines with the shipped `owc` peer over its local control socket: keeping two open lines behind CGNAT, announcing them to other peers, and replacing a stopped open peer while the other line stays up; delivering a small message and establishing a direct call-back that survives stopping the open-line peer; and recovering an open line under the same peer id after the router's outside address changes.
 - **`test_reachability.py`** exercises two-observer NAT classification and silent router reboot recovery with the shipped `owc` peer: classifying and announcing `easy` behind a `closed` router and `hard` behind a `symmetric` router; withdrawing `open`, failing over a child peer, and falling back to `easy` with two open lines after `reboot_router(keep_upnp=False)`; and withdrawing stale `open`, holding temporary lines, remapping UPnP, recovering `open`, and unmapping cleanly on `owc peer stop` after `reboot_router(keep_upnp=True)`.
 - **`test_simultaneous_dial.py`** exercises simultaneous dial between two closed peers behind separate home routers: two easy routers punch through both firewalls and keep talking directly after the open-line peer stops, while an easy peer attempting a simultaneous dial against a peer behind a `symmetric` router receives a structured `direct_failed` error promptly.
+- **`test_kill_and_start_again.py`** catches a kill that is really a clean stop, a start again that loses the peer's keys or the flags it was started with, and one that does not work after a clean stop: the peer that other peers know by its fixed address is killed, the other peer must see it gone, its last diary line must not be `peer_stopped`, and once started again it must have the same peer id and be connected again, also after a clean stop.
+- **`test_cut.py`** catches a cut that misses packets that pass through a home router, that leaves open connections carrying, that cuts a side from itself or from the test server, a `without_server` that does nothing, and a mend that leaves rules behind: with an open peer and a peer behind a home router on each side, each laptop keeps only its line to the open peer on its own side, the open peers lose each other, a message across the cut fails, every peer still fetches from the test server, and after mending each laptop holds lines with both open peers again.
 - **`test_membership.py`** exercises creating a network, joining with a note across a closed router, pending refusal before approval, admin approval and member id display, network record edits and on-demand show, foreign-network rejection, admin/owner role transitions and last-owner step-down refusal, and live member removal with eviction and self-removal.
+
+## Breaking things
+
+**Killing a peer kills its `owc` processes, not its container.** `kill_peer` sends `SIGKILL` to every `owc` process on the peer, so `owc peer run` gets no chance to stop: no `peer_stopped` line in its diary, no goodbye to the peers it was connected to, no port mapping removed, and a control socket left behind. They notice only when nothing more comes from it. The container stays, with the peer's data folder, its keys, its route to its router and its hosts file, so `start_again` brings back the same peer. Killing the container instead would lose the route and the hosts file, which the world sets when it starts, and would have to set them again. One difference from a machine that loses power: the peer's kernel is still there, so it may answer a packet for the dead peer with an ICMP "port unreachable".
+
+**A cut marks each packet with its side.** On every peer of a cut, a table of nftables rules (`owc_cut`) sets the DSCP field of each packet it sends to its side's mark, and drops each packet that arrives with the other side's mark. Routers and Docker's networks pass the field on untouched, so the cut holds however the packet travelled: on one home network, through a home router of any mode and its port mappings, through the carrier NAT, or between open peers. It drops packets, not new connections only, so a connection that was open stops carrying anything at once, and the program finds out the way it would on a real network. The test server sends no mark, so both sides still reach it, unless a peer is in `without_server`, which drops its packets to and from the test server too. A peer on neither side sends no mark and still reaches both sides. So it can also pass things between them: an open peer on neither side that holds a line for a peer of one side still forwards a small message to it from the other. For a network truly split in two, put every peer on a side, which is what leaving `other_side` out does. The rules are set on one peer after another, so for a moment during `cut` some peers are cut and others are not: a test waits for what it expects after `cut` returns and does not count from the moment it was called. The rules are set from a helper container with `NET_ADMIN`, as the route is, so a peer itself has no extra rights. `mend` removes the table on every peer.
+
+Program behaviour seen with these, not a fault of the world: an open peer asks its seeds again only when it has no connection at all, so after a cut is mended two open peers that each kept other connections do not connect to each other again by themselves.
 
 ## When a test fails
 
@@ -177,6 +199,6 @@ On a Mac, and anywhere with `BUILD=container`, the build is kept between runs in
 
 ## Not here yet
 
-- Commands that break things: a peer that sleeps, a cut link, a slow link, a deleted peer. Each comes with the networking part it tests.
+- Other ways to break things: a peer that sleeps, a slow link, a peer whose data folder is deleted. Each comes with the networking part it tests.
 - IPv6 home routers.
 - Saved real responses, and names under `replay.test`.

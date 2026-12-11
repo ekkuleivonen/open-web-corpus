@@ -34,6 +34,9 @@ PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
 ROUTER_MODES = ("closed", "upnp", "cgnat", "upnp_blocked", "symmetric")
 MAX_ROUTERS = 4
+GONE_SECONDS = 5.0
+CUT_TABLE = "owc_cut"
+SIDE_MARKS = ("af11", "af21")
 
 
 class Missing(Exception):
@@ -360,12 +363,17 @@ class World:
             "routers": self.routers,
         }))
 
-    def start_peer(self, peer, *extra_args):
+    def known(self, peer):
         if peer not in self.peers:
             raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
-        container = self.container(peer)
+        return peer
+
+    def start_peer(self, peer, *extra_args):
+        container = self.container(self.known(peer))
+        if not self.wait_until_owc_is_gone(peer):
+            raise Missing(f"owc is still running on {peer}. Stop it or kill it first.")
         cmd = shlex.join(["owc", "peer", "run", *extra_args])
-        run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} > {PEER_LOG} 2>&1")
+        run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} >> {PEER_LOG} 2>&1")
         deadline = time.monotonic() + PEER_READY_SECONDS
         last_output = ""
         probe = ["docker", "exec", container, "owc", "status"]
@@ -382,6 +390,7 @@ class World:
                 last_output = f"owc status timed out after {PEER_PROBE_SECONDS:.0f}s"
             else:
                 if done.returncode == 0:
+                    (self.folder / f"{peer}.start.json").write_text(json.dumps(list(extra_args)))
                     return
                 last_output = (done.stdout or "").strip()
             time.sleep(0.1)
@@ -394,6 +403,70 @@ class World:
         if peer_log:
             details += f"\npeer log:\n{peer_log}"
         raise CommandFailed(["owc", "peer", "run", *extra_args], details)
+
+    def owc_running(self, peer):
+        found = subprocess.run(["docker", "exec", self.container(peer), "pidof", "owc"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return found.returncode == 0
+
+    def wait_until_owc_is_gone(self, peer):
+        deadline = time.monotonic() + GONE_SECONDS
+        while self.owc_running(peer):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def kill_peer(self, peer):
+        container = self.container(self.known(peer))
+        if not self.owc_running(peer):
+            raise Missing(f"owc is not running on {peer}, so there is nothing to kill.")
+        deadline = time.monotonic() + GONE_SECONDS
+        while self.owc_running(peer):
+            if time.monotonic() > deadline:
+                raise Missing(f"owc on {peer} was killed, but is still there after {GONE_SECONDS:.0f}s.")
+            subprocess.run(["docker", "exec", container, "sh", "-c", "kill -KILL $(pidof owc)"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.1)
+
+    def start_again(self, peer):
+        started = self.folder / f"{self.known(peer)}.start.json"
+        if not started.exists():
+            raise Missing(f"{peer} was never started, so it cannot be started again.")
+        self.start_peer(peer, *json.loads(started.read_text()))
+
+    def set_rules(self, peer, rules):
+        run("docker", "run", "--rm", "--interactive", "--network", f"container:{self.container(peer)}",
+            "--cap-add", "NET_ADMIN", IMAGE, "nft", "-f", "-",
+            input=f"add table ip {CUT_TABLE}\ndelete table ip {CUT_TABLE}\n{rules}")
+
+    def cut(self, side, other_side=None, without_server=()):
+        side = [self.known(peer) for peer in side]
+        other_side = [self.known(peer) for peer in other_side or []] or [peer for peer in self.peers if peer not in side]
+        if not side or not other_side or set(side) & set(other_side):
+            raise Missing(f"A cut needs two sides with no peer in both. Got {', '.join(side)} and {', '.join(other_side)}.")
+        for peer in without_server:
+            if peer not in side + other_side:
+                raise Missing(f"{peer} is on neither side of the cut, so it cannot be cut from the test server.")
+        marks = {**{peer: SIDE_MARKS for peer in side}, **{peer: SIDE_MARKS[::-1] for peer in other_side}}
+        for peer in self.peers:
+            if peer not in marks:
+                self.set_rules(peer, "")
+                continue
+            mine, theirs = marks[peer]
+            server = peer in without_server
+            leaving = f"ip daddr {self.server_address} drop; " * server
+            arriving = f"ip saddr {self.server_address} drop; " * server
+            self.set_rules(peer, (
+                f"table ip {CUT_TABLE} {{\n"
+                f"  chain leaving {{ type filter hook output priority -10; {leaving}ip dscp set {mine}; }}\n"
+                f"  chain arriving {{ type filter hook input priority -10; {arriving}ip dscp {theirs} drop; }}\n"
+                "}\n"
+            ))
+
+    def mend(self):
+        for peer in self.peers:
+            self.set_rules(peer, "")
 
     def down(self, keep_folder=False):
         run("docker", "compose", "--project-name", self.project, "down", "--timeout", "1")
@@ -414,8 +487,7 @@ class World:
         return set(json.loads(self.control("/expected?pattern=" + quote(pattern, safe="")))["addresses"])
 
     def run_owc(self, peer, arguments):
-        if peer not in self.peers:
-            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        self.known(peer)
         command = ["docker", "exec", self.container(peer), "owc", *arguments]
         say("$ " + shlex.join(command))
         printed = ""
@@ -493,8 +565,7 @@ class World:
         raise AssertionError(f"{join_peer} never became approved member; last status:\n{last}")
 
     def control_call(self, peer, *args):
-        if peer not in self.peers:
-            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        self.known(peer)
         return run("docker", "exec", self.container(peer), "python3", "/opt/control_client.py", *args)
 
     def find_lines(self, peer, via, target):
@@ -568,8 +639,7 @@ class World:
         run("docker", "exec", self.container(ROUTER), "sh", "-c", "; ".join(parts))
 
     def block_inbound(self, peer):
-        if peer not in self.peers:
-            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        self.known(peer)
         rules = (
             "table ip peer_fw {\n"
             "  chain inbound {\n"
@@ -604,8 +674,7 @@ class World:
         return sorted((line for peer in self.peers for line in self.diary(peer)), key=lambda line: line["time"])
 
     def logs(self, peer):
-        if peer not in self.peers:
-            raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
+        self.known(peer)
         log = self.folder / f"{peer}.log"
         return log.read_text() if log.exists() else ""
 
