@@ -41,20 +41,36 @@ Beside those it uses Tailwind for styling, TanStack Router for moving between sc
 
 | Command | What it does |
 |---|---|
-| `make desktop-dev` | Builds `owc` as the sidecar and runs the desktop app, reloading the screens as they change and restarting it when its Rust changes |
-| `make desktop-build` | Builds the release `owc` sidecar and an installer for the machine it runs on, carrying `owc` beside the app |
-| `make desktop-lint` | Checks that `owc` and desktop versions match, builds the `owc` sidecar, type-checks and builds the screens, then checks the Rust formatting and runs clippy |
+| `make desktop-dev` | Builds `owc` and runs the desktop app with it, reloading the screens as they change and restarting it when its Rust changes |
+| `make desktop-build` | Builds the release `owc` and an installer for the machine it runs on, carrying that `owc` beside the app |
+| `make desktop-lint` | Checks that `owc` and desktop versions match, builds `owc`, type-checks and builds the screens, then checks the Rust formatting and runs clippy |
 
 The logo is the letters OWC in one colour, drawn from Inter ExtraBold (SIL Open Font License) with tight spacing. `desktop/app-icon.svg` is the source of the desktop app's icons, which `npx tauri icon app-icon.svg` turns into the files in `src-tauri/icons/`, and `src/components/brand/owc-logo.tsx` draws it in the desktop app.
 
 It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri lists.
+
+## Installing it
+
+Every installer carries the `owc` built in the same run as the app, with the same version, so the app and `owc` cannot come from different builds. *(Decided: issue #137.)* A release builds `owc` once for each system, and the same file goes into the `owc` archive that `install.sh` downloads and into the desktop installers. The release stops if an installer does not carry that `owc` where the table below says, or if it does not report the release's version.
+
+| Installer | Where `owc` goes | On `PATH` |
+|---|---|---|
+| Linux `.deb` | `/usr/bin/owc`, beside `/usr/bin/owc-desktop` | Yes |
+| Linux AppImage | Inside the one AppImage file | No. The AppImage is run, not installed. Use the `.deb` or `install.sh` for `owc` on `PATH`. |
+| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | Not yet. *(Open: see below.)* |
+
+There is no updater. Updating means installing a newer installer, which replaces the app and its `owc` together: a newer `.deb` replaces both files, and a newer app on macOS or a newer AppImage carries its own `owc`. Nothing updates one without the other. *(Proposed)*
+
+Two copies can still drift apart when a member also runs `install.sh`, which puts its own `owc` in `~/.local/bin`, usually ahead of `/usr/bin` on `PATH`. `owc --version` shows which one runs. This is named, not solved.
+
+How macOS puts `owc` on `PATH` is the maintainer's to choose, since every way either needs admin rights or a change to the member's shell set-up. *(Open)*
 
 ## Later
 
 Each screen becomes real once its control command exists. Planned, each with an issue:
 
 - A Start button when no peer is running, which runs `owc peer start` (#136).
-- Putting the bundled `owc` on `PATH` from macOS installers and updating both together (#137; `make desktop-build` and release installers already bundle the matching `owc` sidecar).
+- Putting the `owc` inside the macOS app on `PATH` (#137).
 - Changing what this computer's peer offers (#138).
 - A view of the network itself (#139).
 - Windows, which needs the local control transport (#84).

@@ -69,4 +69,4 @@ Commands that act on a single peer default to this machine's peer in the selecte
 - **No way to flag or vote.** Only admins remove content.
 - **No separate pause state.** Stopping a peer (`owc peer stop`) is reversible and leaves membership and data intact.
 - **Nothing is attached to results.** Coverage, sources and removals are tables to query.
-- **No installer yet.** Installers for the common systems and Windows local control transport come with the first outside members.
+- **No Windows yet.** `install.sh` installs `owc` alone on macOS and Linux, and the desktop installers carry it beside the [desktop app](gui.md#installing-it). Windows waits for its local control transport (#84).

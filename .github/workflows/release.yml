@@ -131,6 +131,21 @@ jobs:
             copy_one "dist-release/Open-Web-Corpus-${{ matrix.target }}.deb" "$bundle_dir"/deb/*.deb
             copy_one "dist-release/Open-Web-Corpus-${{ matrix.target }}.AppImage" "$bundle_dir"/appimage/*.AppImage
           fi
+      - run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            bundled="desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Open Web Corpus.app/Contents/MacOS/owc"
+          else
+            dpkg-deb -x "dist-release/Open-Web-Corpus-${{ matrix.target }}.deb" deb-contents
+            bundled=deb-contents/usr/bin/owc
+          fi
+          if [ ! -x "$bundled" ]; then
+            echo "The installer does not carry owc at $bundled" >&2
+            exit 1
+          fi
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          if [ "$host" = "${{ matrix.target }}" ]; then
+            "$bundled" --version | grep -Fqx "owc ${{ needs.prepare.outputs.version }}"
+          fi
       - uses: actions/upload-artifact@v5
         with:
           name: release-${{ matrix.target }}

@@ -16,4 +16,4 @@ The [desktop app](../glossary.md#desktop-app) is one more client of a peer's [co
 
 **The rules for finding a network live in `crates/control`.** Where the data folder is, which network is selected, and where its folder is are shared by `owc` and the desktop app, so the two can never look at different networks.
 
-**Not yet.** It runs only where the control socket does, on macOS and Linux, until Windows has one (issue #84). Installers bundle `owc` as a sidecar, but do not yet put it on `PATH` on macOS or update both together (#137); the app does not yet start a peer (#136) or control another machine's peer. A mobile app would be a control client too, and needs remote control first.
+**Not yet.** It runs only where the control socket does, on macOS and Linux, until Windows has one (issue #84). Every installer carries the `owc` of the same build, and the Linux `.deb` puts it on `PATH`; the macOS app does not yet (#137); the app does not yet start a peer (#136) or control another machine's peer. A mobile app would be a control client too, and needs remote control first.
