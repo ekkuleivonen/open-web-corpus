@@ -5,8 +5,7 @@ use raft::eraftpb::{
     ConfState, Entry, EntryType, Message, MessageType, Snapshot, SnapshotMetadata,
 };
 use raft::{
-    Config, GetEntriesContext, RaftState, RawNode, SnapshotStatus, StateRole, Storage,
-    StorageError,
+    Config, GetEntriesContext, RaftState, RawNode, SnapshotStatus, StateRole, Storage, StorageError,
 };
 use slog::{Discard, Logger, o};
 
@@ -247,10 +246,7 @@ impl<D: Disk> Raft<D> {
             .map_or(0, |raw| raw.raft.raft_log.last_index())
     }
 
-    fn guarded<T>(
-        &mut self,
-        work: impl FnOnce(&mut RawNode<Memory>) -> T,
-    ) -> Result<T, Stopped> {
+    fn guarded<T>(&mut self, work: impl FnOnce(&mut RawNode<Memory>) -> T) -> Result<T, Stopped> {
         if let Some(stopped) = &self.stopped {
             return Err(stopped.clone());
         }
@@ -522,5 +518,342 @@ impl<D: Disk> Raft<D> {
             return Err(self.stop("the disk failed".to_owned()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::disk::{DiskFailed, PretendDisk};
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    struct Recording {
+        disk: PretendDisk,
+        log: Log,
+    }
+
+    impl Disk for Recording {
+        fn load(&self) -> Saved {
+            self.disk.load()
+        }
+
+        fn write(&mut self, write: Write) {
+            let what = match &write {
+                Write::Install(_) => "install".to_owned(),
+                Write::Compact(_) => "compact".to_owned(),
+                Write::Append(entries) => format!(
+                    "append {:?}",
+                    entries.iter().map(|entry| entry.index).collect::<Vec<_>>()
+                ),
+                Write::Hard(hard) => format!("hard {}", hard.commit),
+            };
+            self.log.borrow_mut().push(what);
+            self.disk.write(write);
+        }
+
+        fn flush(&mut self) -> Result<(), DiskFailed> {
+            self.log.borrow_mut().push("flush".to_owned());
+            self.disk.flush()
+        }
+    }
+
+    struct Book {
+        entries: Vec<Vec<u8>>,
+        log: Log,
+    }
+
+    impl Applies for Book {
+        fn apply(&mut self, index: u64, _term: u64, data: &[u8]) {
+            self.log.borrow_mut().push(format!("apply {index}"));
+            self.entries.push(data.to_vec());
+        }
+
+        fn whole_copy(&self) -> Vec<u8> {
+            self.entries.concat()
+        }
+
+        fn take_whole_copy(&mut self, data: &[u8]) {
+            self.entries = vec![data.to_vec()];
+        }
+
+        fn entry_is_sound(&self, data: &[u8]) -> bool {
+            data != b"bad"
+        }
+
+        fn whole_copy_is_sound(&self, _data: &[u8]) -> bool {
+            true
+        }
+    }
+
+    fn timing() -> Timing {
+        Timing {
+            heartbeat_ticks: 1,
+            election_ticks: 5,
+            compact_after: 1_000,
+            most_message: 1 << 20,
+        }
+    }
+
+    struct Pair {
+        members: Vec<(Raft<Recording>, Book)>,
+        log: Log,
+    }
+
+    impl Pair {
+        fn new(count: u64, seed: u64) -> Pair {
+            let log: Log = Rc::default();
+            let voters: Vec<u64> = (1..=count).collect();
+            let members = voters
+                .iter()
+                .map(|me| {
+                    let mut book = Book {
+                        entries: Vec::new(),
+                        log: log.clone(),
+                    };
+                    let disk = Recording {
+                        disk: PretendDisk::new(),
+                        log: log.clone(),
+                    };
+                    let raft = Raft::start(*me, &voters, disk, timing(), seed + me, &mut book)
+                        .expect("starts");
+                    (raft, book)
+                })
+                .collect();
+            Pair { members, log }
+        }
+
+        fn ready(&mut self, member: usize) -> Vec<Message> {
+            let (raft, book) = &mut self.members[member];
+            raft.ready(book).expect("runs")
+        }
+
+        fn deliver(&mut self, messages: Vec<Message>) -> Vec<Message> {
+            let mut out = Vec::new();
+            for message in messages {
+                let to = message.to as usize - 1;
+                let (raft, book) = &mut self.members[to];
+                raft.receive(message.from, &encode(&message), book)
+                    .expect("accepted");
+                out.extend(self.ready(to));
+            }
+            out
+        }
+
+        fn settle(&mut self, mut messages: Vec<Message>) {
+            while !messages.is_empty() {
+                messages = self.deliver(messages);
+            }
+        }
+
+        fn elect_first(&mut self) {
+            for _ in 0..100 {
+                if self.members[0].0.is_leader() {
+                    return;
+                }
+                self.members[0].0.tick().expect("ticks");
+                let messages = self.ready(0);
+                self.settle(messages);
+            }
+            panic!("no active librarian");
+        }
+
+        fn propose(&mut self, data: &[u8]) -> Vec<Message> {
+            self.members[0].0.propose(data.to_vec()).expect("runs");
+            self.ready(0)
+        }
+    }
+
+    #[test]
+    fn a_ready_applies_what_was_committed_then_writes_and_flushes_before_answering() {
+        let mut pair = Pair::new(2, 1);
+        pair.elect_first();
+        let first = pair.propose(b"first");
+        let confirmed = pair.deliver(first);
+        let commit_broadcast = pair.deliver(confirmed);
+        assert!(!commit_broadcast.is_empty());
+        let second = pair.propose(b"second");
+        pair.log.borrow_mut().clear();
+        let answers = pair.deliver(second);
+        assert_eq!(
+            *pair.log.borrow(),
+            ["apply 2", "append [3]", "hard 2", "flush"],
+            "the standby's one ready"
+        );
+        assert!(
+            answers
+                .iter()
+                .all(|message| message.msg_type == MessageType::MsgAppendResponse as i32)
+        );
+
+        let mut alone = Pair::new(1, 2);
+        alone.elect_first();
+        alone.log.borrow_mut().clear();
+        alone.propose(b"only");
+        assert_eq!(
+            *alone.log.borrow(),
+            ["append [2]", "flush", "hard 2", "apply 2"],
+            "one librarian commits its own entry once it is on disk"
+        );
+    }
+
+    #[test]
+    fn a_failed_flush_stops_the_group_before_any_message_that_needs_it_goes_out() {
+        let mut pair = Pair::new(2, 3);
+        pair.elect_first();
+        let append = pair.propose(b"entry");
+        pair.members[1].0.disk.disk.fail_next_flush();
+        let message = &append[0];
+        let (raft, book) = &mut pair.members[1];
+        raft.receive(message.from, &encode(message), book)
+            .expect("accepted");
+        assert!(raft.ready(book).is_err());
+        assert!(raft.stopped().is_some());
+        assert!(raft.tick().is_err());
+    }
+
+    fn standby_after_one_entry() -> Pair {
+        let mut pair = Pair::new(3, 5);
+        pair.elect_first();
+        let append = pair.propose(b"entry");
+        pair.settle(append);
+        pair
+    }
+
+    #[test]
+    fn a_message_that_does_not_hold_together_never_reaches_raft() {
+        let pair = standby_after_one_entry();
+        let (raft, book) = &pair.members[1];
+        let term = raft.term();
+        let base = |kind: MessageType| {
+            let mut message = Message::default();
+            message.set_msg_type(kind);
+            message.from = 1;
+            message.to = 2;
+            message.term = term;
+            message
+        };
+        let entry = |index: u64, data: &[u8], kind: EntryType| Entry {
+            entry_type: kind as i32,
+            term,
+            index,
+            data: data.to_vec(),
+            ..Entry::default()
+        };
+        let mut cases: Vec<(&str, Message, Refused)> = Vec::new();
+        let mut heartbeat = base(MessageType::MsgHeartbeat);
+        heartbeat.commit = 1_000_000;
+        cases.push(("a heartbeat past the end", heartbeat, Refused::Numbers));
+        let mut huge = base(MessageType::MsgHeartbeat);
+        huge.term = u64::MAX;
+        cases.push(("an impossible term", huge, Refused::Numbers));
+        let mut other = base(MessageType::MsgHeartbeat);
+        other.from = 7;
+        cases.push(("not one of the three", other, Refused::Stranger));
+        let mut elsewhere = base(MessageType::MsgHeartbeat);
+        elsewhere.to = 3;
+        cases.push(("meant for another", elsewhere, Refused::NotForMe));
+        cases.push((
+            "a kind kept local",
+            base(MessageType::MsgPropose),
+            Refused::Kind,
+        ));
+        cases.push((
+            "a vote kept local",
+            base(MessageType::MsgHup),
+            Refused::Kind,
+        ));
+        let mut change = base(MessageType::MsgAppend);
+        change.index = 2;
+        change.log_term = term;
+        change.entries = vec![entry(3, b"x", EntryType::EntryConfChangeV2)];
+        cases.push(("a change of members", change, Refused::Entries));
+        let mut bad = base(MessageType::MsgAppend);
+        bad.index = 2;
+        bad.log_term = term;
+        bad.entries = vec![entry(3, b"bad", EntryType::EntryNormal)];
+        cases.push(("an entry that does not decode", bad, Refused::Entries));
+        let mut gap = base(MessageType::MsgAppend);
+        gap.index = 2;
+        gap.log_term = term;
+        gap.entries = vec![entry(5, b"x", EntryType::EntryNormal)];
+        cases.push(("entries with a gap", gap, Refused::Entries));
+        let mut whole = base(MessageType::MsgSnapshot);
+        whole.snapshot = Some(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata {
+                conf_state: Some(ConfState {
+                    voters: vec![1, 2, 9],
+                    ..ConfState::default()
+                }),
+                index: 2,
+                term,
+            }),
+        });
+        cases.push(("a whole copy with other members", whole, Refused::WholeCopy));
+        cases.push((
+            "a whole copy missing",
+            base(MessageType::MsgSnapshot),
+            Refused::WholeCopy,
+        ));
+        let mut timeout = base(MessageType::MsgTimeoutNow);
+        timeout.from = 3;
+        cases.push(("a call to vote from a standby", timeout, Refused::Stranger));
+        for (what, message, refused) in cases {
+            assert_eq!(
+                raft.check(message.from, &message, book),
+                Err(refused),
+                "{what}"
+            );
+        }
+        let mut sound = base(MessageType::MsgHeartbeat);
+        sound.commit = raft.last_index();
+        assert_eq!(raft.check(1, &sound, book), Ok(()));
+    }
+
+    #[test]
+    fn a_panic_in_raft_stops_only_that_group() {
+        let mut pair = standby_after_one_entry();
+        let (raft, _) = &mut pair.members[1];
+        let mut heartbeat = Message::default();
+        heartbeat.set_msg_type(MessageType::MsgHeartbeat);
+        heartbeat.from = 1;
+        heartbeat.to = 2;
+        heartbeat.term = raft.term();
+        heartbeat.commit = 1_000_000;
+        let stepped = raft.guarded(|raw| raw.step(heartbeat));
+        assert!(stepped.is_err());
+        assert!(raft.stopped().is_some());
+        assert!(raft.tick().is_err());
+        let (other, other_book) = &mut pair.members[2];
+        other.tick().expect("the third keeps going");
+        other.ready(other_book).expect("the third keeps going");
+    }
+
+    fn election_messages(seed: u64) -> Vec<(u64, Vec<u8>)> {
+        let mut pair = Pair::new(3, seed);
+        let mut seen = Vec::new();
+        for _ in 0..200 {
+            for member in 0..3 {
+                pair.members[member].0.tick().expect("ticks");
+                let mut messages = pair.ready(member);
+                while !messages.is_empty() {
+                    seen.extend(messages.iter().map(|message| (message.to, encode(message))));
+                    messages = pair.deliver(messages);
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_elections() {
+        let first = election_messages(40);
+        assert!(first.len() > 100);
+        assert_eq!(first, election_messages(40));
+        assert_ne!(first, election_messages(41));
     }
 }

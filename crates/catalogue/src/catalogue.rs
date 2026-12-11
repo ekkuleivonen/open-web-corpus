@@ -674,8 +674,18 @@ impl Site {
     }
 
     fn hand(&mut self, id: LeaseId, given: Handed<'_>, at: Time) -> bool {
-        let Handed { crawl, peer, items, pace, lasts, ask } = given;
-        if self.holders.contains_key(&peer) || self.out.contains_key(&id) || self.ended.contains_key(&id) {
+        let Handed {
+            crawl,
+            peer,
+            items,
+            pace,
+            lasts,
+            ask,
+        } = given;
+        if self.holders.contains_key(&peer)
+            || self.out.contains_key(&id)
+            || self.ended.contains_key(&id)
+        {
             return false;
         }
         let Some(running) = self.crawl_mut(crawl).filter(|c| c.is_running()) else {
@@ -845,7 +855,10 @@ impl Catalogue {
                     return false;
                 };
                 let rate = self.rate;
-                let site = self.sites.entry(name.clone()).or_insert_with(|| Site::new(rate));
+                let site = self
+                    .sites
+                    .entry(name.clone())
+                    .or_insert_with(|| Site::new(rate));
                 if site.crawl(&crawl.id).is_some() {
                     return false;
                 }

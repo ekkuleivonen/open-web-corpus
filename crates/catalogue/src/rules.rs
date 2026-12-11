@@ -156,7 +156,11 @@ mod tests {
                     members: 1,
                 };
                 let lease = lease_terms(free, Pace::per_second(9), waiting, 1, &settings);
-                assert_eq!(room(&site, &settings) > 0, lease.is_some(), "{free} {waiting}");
+                assert_eq!(
+                    room(&site, &settings) > 0,
+                    lease.is_some(),
+                    "{free} {waiting}"
+                );
             }
         }
     }

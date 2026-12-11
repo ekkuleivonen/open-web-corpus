@@ -147,8 +147,7 @@ fn outcomes_are_sound(outcomes: &[Outcome]) -> bool {
                 ..
             } => {
                 links += found.len() + jumps.len();
-                links <= MOST_LINKS
-                    && found.iter().chain(jumps).all(|link| text_is_sound(link))
+                links <= MOST_LINKS && found.iter().chain(jumps).all(|link| text_is_sound(link))
             }
         })
 }
@@ -380,8 +379,6 @@ pub enum Why {
         #[n(0)]
         active: Option<ByteArray<32>>,
     },
-    #[n(1)]
-    HoldsLease,
     #[n(2)]
     SiteMinimum,
     #[n(3)]

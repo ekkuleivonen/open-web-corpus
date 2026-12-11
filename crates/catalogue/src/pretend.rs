@@ -185,6 +185,7 @@ pub enum Fault {
     KillLibrarian(usize),
     ReviveLibrarian(usize),
     FailFlush(usize),
+    BreakDisk(usize),
     Cut(Vec<u8>),
     Heal,
     Block(Node, Node),
@@ -359,11 +360,17 @@ impl Report {
         );
         check(
             self.lost_acted > 0,
-            format!("{} acts that the final catalogue does not hold", self.lost_acted),
+            format!(
+                "{} acts that the final catalogue does not hold",
+                self.lost_acted
+            ),
         );
         check(
             self.over_rate > 0,
-            format!("{} times the leases hitting a site were over its rate", self.over_rate),
+            format!(
+                "{} times the leases hitting a site were over its rate",
+                self.over_rate
+            ),
         );
         check(
             self.leased_twice > 0,
@@ -379,11 +386,17 @@ impl Report {
         );
         check(
             self.disagreements > 0,
-            format!("{} committed entries that differ between librarians", self.disagreements),
+            format!(
+                "{} committed entries that differ between librarians",
+                self.disagreements
+            ),
         );
         check(
             self.unbacked > 0,
-            format!("{} messages sent before what they promise was on disk", self.unbacked),
+            format!(
+                "{} messages sent before what they promise was on disk",
+                self.unbacked
+            ),
         );
         check(
             !self.stopped.is_empty(),
@@ -495,7 +508,12 @@ impl World {
         let rates = setup
             .sites
             .iter()
-            .map(|(name, _)| (name.clone(), vec![(0, setup.settings.site_pace.thousandths())]))
+            .map(|(name, _)| {
+                (
+                    name.clone(),
+                    vec![(0, setup.settings.site_pace.thousandths())],
+                )
+            })
             .collect();
         let mut world = World {
             dice,
@@ -531,7 +549,13 @@ impl World {
         }
         for index in 0..world.peers.len() {
             let offset = world.dice.below(1_000);
-            world.schedule(offset, Event::PeerWake { peer: index, epoch: 0 });
+            world.schedule(
+                offset,
+                Event::PeerWake {
+                    peer: index,
+                    epoch: 0,
+                },
+            );
         }
         world
     }
@@ -560,7 +584,9 @@ impl World {
                 if stopped.0 == "the disk failed" {
                     self.report.disk_failures += 1;
                 } else {
-                    self.report.stopped.push(format!("librarian {index}: {}", stopped.0));
+                    self.report
+                        .stopped
+                        .push(format!("librarian {index}: {}", stopped.0));
                 }
                 kept.crash(0);
                 self.librarians[index].disk = Some(kept);
@@ -670,7 +696,11 @@ impl World {
         if self.dice.chance(self.setup.drop_per_mille) {
             return;
         }
-        let copies = if self.dice.chance(self.setup.twice_per_mille) { 2 } else { 1 };
+        let copies = if self.dice.chance(self.setup.twice_per_mille) {
+            2
+        } else {
+            1
+        };
         for _ in 0..copies {
             let at = self.now + self.delay();
             self.schedule(
@@ -712,7 +742,11 @@ impl World {
                 if let Some(other) = other {
                     talk.from = librarian_id(other).into();
                 }
-                (real, Node::Librarian(from), minicbor::to_vec(&talk).expect("encodes"))
+                (
+                    real,
+                    Node::Librarian(from),
+                    minicbor::to_vec(&talk).expect("encodes"),
+                )
             }
             _ => {
                 let mut talk: Talk = minicbor::decode(bytes).expect("our own talk decodes");
@@ -727,7 +761,11 @@ impl World {
                     message.snapshot = None;
                 }
                 talk.message = ByteVec::from(message.encode_to_vec());
-                (real, Node::Librarian(from), minicbor::to_vec(&talk).expect("encodes"))
+                (
+                    real,
+                    Node::Librarian(from),
+                    minicbor::to_vec(&talk).expect("encodes"),
+                )
             }
         }
     }
@@ -737,7 +775,11 @@ impl World {
             return;
         }
         let bytes = minicbor::to_vec(input).expect("an input encodes");
-        let copies = if self.dice.chance(self.setup.twice_per_mille) { 2 } else { 1 };
+        let copies = if self.dice.chance(self.setup.twice_per_mille) {
+            2
+        } else {
+            1
+        };
         for _ in 0..copies {
             let at = self.now + self.delay();
             self.schedule(
@@ -758,7 +800,11 @@ impl World {
             } else {
                 bytes.clone()
             };
-            let liar = if self.dice.chance(500) { STRANGER } else { identity };
+            let liar = if self.dice.chance(500) {
+                STRANGER
+            } else {
+                identity
+            };
             self.schedule(
                 at,
                 Event::Input {
@@ -828,38 +874,38 @@ impl World {
                         continue;
                     };
                     let kind = message.msg_type;
-                    let backed = if kind == MessageType::MsgRequestVoteResponse as i32 && !message.reject
-                    {
-                        saved.hard.term >= message.term && saved.hard.vote == message.to
-                    } else if kind == MessageType::MsgAppendResponse as i32 && !message.reject {
-                        saved.last_index() >= message.index
-                    } else {
-                        true
-                    };
+                    let backed =
+                        if kind == MessageType::MsgRequestVoteResponse as i32 && !message.reject {
+                            saved.hard.term >= message.term && saved.hard.vote == message.to
+                        } else if kind == MessageType::MsgAppendResponse as i32 && !message.reject {
+                            saved.last_index() >= message.index
+                        } else {
+                            true
+                        };
                     if !backed {
                         self.report.unbacked += 1;
                     }
                 }
-                Out::Answer { answer, .. } => {
-                    match answer {
-                        Answer::Lease(given) => {
-                            self.told.insert(given.lease);
-                        }
-                        Answer::Refused { work, .. } => {
-                            if let Some(lease) = work.lease {
-                                self.told.insert(lease);
-                            }
-                        }
-                        _ => {}
+                Out::Answer { answer, .. } => match answer {
+                    Answer::Lease(given) => {
+                        self.told.insert(given.lease);
                     }
-                }
+                    Answer::Refused { work, .. } => {
+                        if let Some(lease) = work.lease {
+                            self.told.insert(lease);
+                        }
+                    }
+                    _ => {}
+                },
             }
         }
         if let Some(stopped) = librarian.stopped() {
             if stopped.0 == "the disk failed" {
                 self.report.disk_failures += 1;
             } else {
-                self.report.stopped.push(format!("librarian {from}: {}", stopped.0));
+                self.report
+                    .stopped
+                    .push(format!("librarian {from}: {}", stopped.0));
             }
             self.kill_librarian(from);
         }
@@ -955,7 +1001,12 @@ impl World {
                 if !waiting.is_empty() {
                     for request in waiting {
                         for to in 0..self.librarians.len() {
-                            self.send_input(Node::Member, MEMBER, to, &Input::Request(request.clone()));
+                            self.send_input(
+                                Node::Member,
+                                MEMBER,
+                                to,
+                                &Input::Request(request.clone()),
+                            );
                         }
                     }
                     let at = self.now + 2_000;
@@ -1002,6 +1053,11 @@ impl World {
                     librarian.disk_mut().fail_next_flush();
                 }
             }
+            Fault::BreakDisk(index) => {
+                if let Some(librarian) = self.librarians[index].running.as_mut() {
+                    librarian.disk_mut().break_next_flush();
+                }
+            }
             Fault::Cut(groups) => self.groups = Some(groups),
             Fault::Heal => {
                 self.groups = None;
@@ -1011,7 +1067,9 @@ impl World {
                 self.blocked.insert((from, to));
             }
             Fault::Unblock => self.blocked.clear(),
-            Fault::CutPeersFrom(librarians) => self.cut_peers_from = librarians.into_iter().collect(),
+            Fault::CutPeersFrom(librarians) => {
+                self.cut_peers_from = librarians.into_iter().collect()
+            }
             Fault::KillPeer(index) => {
                 let peer = &mut self.peers[index];
                 peer.alive = false;
@@ -1139,7 +1197,10 @@ impl World {
                 if done.len() < lease.fetches.len() && local < *stop {
                     let fetch = &lease.fetches[done.len()];
                     let outcome = self.sites[&lease.site].fetch(&fetch.address);
-                    let key = (format!("{}/{}", lease.site, lease.crawl), path_of(&fetch.address));
+                    let key = (
+                        format!("{}/{}", lease.site, lease.crawl),
+                        path_of(&fetch.address),
+                    );
                     let gap = lease.pace.gap();
                     done.push(outcome);
                     self.report.fetches += 1;
@@ -1174,9 +1235,15 @@ impl World {
         };
         let stop = (asked + given.lasts).saturating_sub(self.setup.stop_early);
         let local = self.peers[index].clock.local(self.now);
-        let until = self.now + self.peers[index].clock.real_wait(stop.saturating_sub(local));
-        let addresses: BTreeSet<String> =
-            given.fetches.iter().map(|fetch| path_of(&fetch.address)).collect();
+        let until = self.now
+            + self.peers[index]
+                .clock
+                .real_wait(stop.saturating_sub(local));
+        let addresses: BTreeSet<String> = given
+            .fetches
+            .iter()
+            .map(|fetch| path_of(&fetch.address))
+            .collect();
         let now = self.now;
         self.running.retain(|_, (running, _)| running.until > now);
         for (other, (running, _)) in &self.running {
@@ -1261,14 +1328,15 @@ impl World {
             (PeerState::Watching | PeerState::Asking { .. }, Answer::Refused { why, work }) => {
                 match why {
                     Why::NotActive { active } => {
-                        match active.and_then(|active| self.line.iter().position(|id| *id == *active)) {
+                        match active
+                            .and_then(|active| self.line.iter().position(|id| *id == *active))
+                        {
                             Some(guess) => self.peers[index].guess = guess,
                             None => self.next_guess(index),
                         }
                         self.retry(index, if active.is_some() { 0 } else { pause });
                     }
                     Why::AskedAgain => {}
-                    Why::HoldsLease => self.wake_peer_after(index, pause),
                     _ => {
                         if work.ask.is_some_and(|ask| ask != self.peers[index].number) {
                             return;
@@ -1302,7 +1370,9 @@ impl World {
                 let back = back.clone();
                 match why {
                     Why::NotActive { active } => {
-                        match active.and_then(|active| self.line.iter().position(|id| *id == *active)) {
+                        match active
+                            .and_then(|active| self.line.iter().position(|id| *id == *active))
+                        {
                             Some(guess) => self.peers[index].guess = guess,
                             None => self.next_guess(index),
                         }
@@ -1408,7 +1478,11 @@ impl World {
                 }
             }
         }
-        report.two_acting = self.acting.values().filter(|acting| acting.len() > 1).count() as u64;
+        report.two_acting = self
+            .acting
+            .values()
+            .filter(|acting| acting.len() > 1)
+            .count() as u64;
         let Some(catalogue) = self.best() else {
             return report;
         };
@@ -1531,7 +1605,9 @@ fn holds(catalogue: &Catalogue, answer: &Answer) -> bool {
             site.lease(*id)
                 .is_some_and(|lease| lease.ended.map(|end| end.how) == Some(How::Returned))
         }),
-        Answer::Receipt { crawl_request, .. } => catalogue.crawl_of_request(crawl_request).is_some(),
+        Answer::Receipt { crawl_request, .. } => {
+            catalogue.crawl_of_request(crawl_request).is_some()
+        }
         _ => true,
     }
 }

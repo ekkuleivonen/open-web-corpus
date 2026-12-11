@@ -41,7 +41,9 @@ impl Saved {
             Write::Compact(snapshot) => {
                 let index = snapshot.metadata.as_ref().map_or(0, |meta| meta.index);
                 let first = self.first_index();
-                let gone = index.saturating_sub(first - 1).min(self.entries.len() as u64);
+                let gone = index
+                    .saturating_sub(first - 1)
+                    .min(self.entries.len() as u64);
                 self.entries.drain(..gone as usize);
                 self.snapshot = snapshot;
             }
@@ -79,6 +81,7 @@ pub struct PretendDisk {
     durable: Saved,
     unflushed: Vec<Write>,
     fail_next_flush: bool,
+    break_next_flush: bool,
     pub flushes: u64,
 }
 
@@ -91,6 +94,10 @@ impl PretendDisk {
         self.fail_next_flush = true;
     }
 
+    pub fn break_next_flush(&mut self) {
+        self.break_next_flush = true;
+    }
+
     pub fn unflushed(&self) -> usize {
         self.unflushed.len()
     }
@@ -101,6 +108,7 @@ impl PretendDisk {
             self.durable.write(write);
         }
         self.fail_next_flush = false;
+        self.break_next_flush = false;
     }
 }
 
@@ -114,6 +122,7 @@ impl Disk for PretendDisk {
     }
 
     fn flush(&mut self) -> Result<(), DiskFailed> {
+        assert!(!self.break_next_flush, "the disk broke");
         if self.fail_next_flush {
             return Err(DiskFailed);
         }
@@ -122,5 +131,71 @@ impl Disk for PretendDisk {
             self.durable.write(write);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(index: u64, term: u64) -> Entry {
+        Entry {
+            index,
+            term,
+            ..Entry::default()
+        }
+    }
+
+    fn started() -> Saved {
+        let mut saved = Saved::default();
+        saved.write(Write::Install(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata::default()),
+        }));
+        saved
+    }
+
+    #[test]
+    fn entries_written_again_from_an_index_replace_everything_after_it() {
+        let mut saved = started();
+        saved.write(Write::Append(
+            (1..=5).map(|index| entry(index, 1)).collect(),
+        ));
+        saved.write(Write::Append(vec![entry(3, 2), entry(4, 2)]));
+        let terms: Vec<(u64, u64)> = saved.entries.iter().map(|e| (e.index, e.term)).collect();
+        assert_eq!(terms, [(1, 1), (2, 1), (3, 2), (4, 2)]);
+        saved.write(Write::Compact(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata {
+                index: 2,
+                term: 1,
+                ..SnapshotMetadata::default()
+            }),
+        }));
+        assert_eq!((saved.first_index(), saved.last_index()), (3, 4));
+        saved.write(Write::Append(vec![entry(2, 3), entry(3, 3)]));
+        let terms: Vec<(u64, u64)> = saved.entries.iter().map(|e| (e.index, e.term)).collect();
+        assert_eq!(terms, [(3, 3)]);
+    }
+
+    #[test]
+    fn a_crash_keeps_what_was_flushed_and_at_most_a_first_part_of_the_rest() {
+        let mut disk = PretendDisk::new();
+        disk.write(Write::Install(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata::default()),
+        }));
+        disk.write(Write::Append(vec![entry(1, 1)]));
+        disk.flush().expect("flushes");
+        disk.write(Write::Append(vec![entry(2, 1)]));
+        disk.write(Write::Append(vec![entry(3, 1)]));
+        disk.fail_next_flush();
+        assert!(disk.flush().is_err());
+        let mut lost = disk.clone();
+        lost.crash(0);
+        assert_eq!(lost.load().last_index(), 1);
+        disk.crash(1);
+        assert_eq!(disk.load().last_index(), 2);
+        assert!(disk.flush().is_ok());
     }
 }
