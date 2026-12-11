@@ -3,7 +3,7 @@ id: 66
 title: "Every peer announces itself, and every peer holds the announcements"
 status: decided
 topics: [peers, networking]
-summary: "Each peer signs a short announcement of how to reach it and what it offers, and a new one whenever that changes. Every peer holds the newest announcement of every other peer, and every watcher's note. So any peer can reach any other, and work out the list of reliable peers, without asking."
+summary: "Each peer signs a short announcement of how to reach it and what it offers, and a new one whenever that changes. Every peer holds the newest announcement of every other peer, the ranking in force and the watchers' notes of the last few shifts. So any peer can reach any other, and work out each new list of reliable peers, without asking. A peer that has just joined is handed all of it by the first peer it reaches."
 ---
 
 # 66. Every peer announces itself, and every peer holds the announcements

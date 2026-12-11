@@ -76,7 +76,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 ## Catalogue
 
-What a shelf's three librarians keep, each in a copy of their own, for every site on the shelf: the crawl requests being served, the to-do list of each crawl, each lease and how it ended, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a quorum of the three hold it.
+What a shelf's librarians keep, each in a copy of their own, for every site on the shelf: the crawl requests being served, the to-do list of each crawl, each lease and how it ended, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a quorum of them hold it.
 
 - **It is not** the corpus: it holds a site's addresses, never its pages. It is not shared state either: only that shelf's librarians hold it.
 - **Use instead of:** books, ledger, index, site state.
@@ -408,14 +408,14 @@ One line on a board: a site that has room for more fetching peers, with how many
 
 ## Quorum
 
-More than half. A shelf's active librarian needs one of the other two to write each change down, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so while both sides of a split network hold the same list of reliable peers, it never has two librarians acting for one shelf.
+More than half of a shelf's librarians: two of three, both of two, the one of one. A shelf's active librarian needs a quorum to hold each change, itself among them, before it hands out work or passes on a removal. With three, two are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so while both sides of a split network hold the same list of reliable peers, it never has two librarians acting for one shelf.
 
-- **It is not** about members. It concerns only a shelf's librarians. Saying which peers hold a site needs no quorum: any one of the three answers. It is not the rule for the list of reliable peers either, which changes only with notes from two-thirds of a shift's watchers.
+- **It is not** about members. It concerns only a shelf's librarians. Saying which peers hold a site needs no quorum: any one of the shelf's librarians answers. It is not the rule for the list of reliable peers either, which changes only with notes from two-thirds of a shift's watchers.
 - **Use instead of:** majority, consensus.
 
 ## Raft
 
-The method by which a shelf's three librarians keep their copies of its catalogue the same, and by which one of them at a time is active. It is not ours: it was made for exactly this, proved, and is run in many databases. The program uses the raft-rs library for it.
+The method by which a shelf's librarians keep their copies of its catalogue the same, and by which one of them at a time is active. It is not ours: it was made for exactly this, proved, and is run in many databases. The program uses the raft-rs library for it.
 
 - **It is not** what a change to the catalogue means: leases, to-do lists and rates are our own code. It does not guard against a librarian that lies.
 - **Use instead of:** replication protocol, Paxos, agreement protocol.

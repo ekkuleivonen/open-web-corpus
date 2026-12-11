@@ -37,11 +37,12 @@ Proposed, the details:
 - A shift's watchers are the first seven reliable peers in a ranking by a fingerprint of the shift's number and each peer id, passing over a peer whose member already has two. So no member alone has the third of the watchers it takes to keep the list from changing. Where too few members have a reliable peer, the rule gives way and one member's peers fill the places that are left.
 - A watcher publishes one note for a shift. Where two different notes from one watcher turn up for the same shift, neither counts, and the two together show that it cheated.
 - A note also says, for each peer, what its announcement offered and whether it was open when the watcher checked. The list carries the middle value of what was offered, and counts a peer as open when more than half of the notes that speak of it say so. So every peer ranks with the same numbers.
-- A peer keeps the notes of the last few shifts and no more. How many is not settled.
 - **A list is fixed one shift later.** Each note also names the fingerprint of the list its watcher worked from. Once two-thirds of a shift's notes name the same list, that list is fixed, and a note for the shift before that turns up later changes nothing. Until then, a late note changes the list of the peers it reaches, and they swap notes with the others as above. Where the watchers still worked from different lists at the end of a shift, their notes name different ones and do not count, and the list in force stays.
 - An owner's peer makes the restart list from the peers that answer it.
 - A peer that was handed a list checks it against what its neighbours hold as it picks them, and where they differ it takes what most of them hold. The same goes for two peers whose lists still differ after they have swapped notes.
 - How many watchers a shift has and how long a shift lasts are settings in the network record. A test network sets a shift to a minute.
+
+Not settled: how many shifts of notes a peer keeps. It is a few, and no more.
 
 Weaknesses named, and not built against:
 
