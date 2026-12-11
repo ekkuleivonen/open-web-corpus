@@ -8,7 +8,7 @@ use libp2p::{PeerId, StreamProtocol};
 use minicbor::{Decode, Encode};
 use tokio::sync::mpsc;
 
-use crate::state_proto::{read_framed, write_framed};
+use crate::frame::{read_framed, write_framed};
 
 pub(crate) const WORK_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/work/1.0.0");
 pub(crate) const WORK_VERSION: u32 = 1;

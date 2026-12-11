@@ -1,4 +1,5 @@
 mod auth;
+mod frame;
 mod identity;
 mod igd;
 mod line;
