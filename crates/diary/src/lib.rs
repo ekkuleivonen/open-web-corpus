@@ -1,6 +1,7 @@
 use std::fmt::{self, Display, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -93,6 +94,7 @@ fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
                 .create(true)
                 .write(true)
                 .truncate(true)
+                .mode(0o600)
                 .open(&newest)
                 .ok()
                 .map(|file| (file, 0));
@@ -112,6 +114,7 @@ fn append(path: &PathBuf) -> Option<(File, u64)> {
         .create(true)
         .read(true)
         .append(true)
+        .mode(0o600)
         .open(path)
         .ok()?;
     let mut size = file.metadata().ok()?.len();
@@ -253,6 +256,24 @@ mod tests {
         assert!(numbers.len() > 1_000 / older.lines().next().unwrap().len());
         let first = numbers[0];
         assert_eq!(numbers, (first..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_the_owner_can_read_the_diary_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().unwrap();
+        let diary = Diary::open_with(folder.path(), 1_000);
+        for number in 0..50 {
+            diary.write(Line::new("counted").number("number", number));
+        }
+        drop(diary);
+        for name in [NEWEST, OLDER] {
+            let mode = fs::metadata(folder.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
+        }
     }
 
     #[test]
