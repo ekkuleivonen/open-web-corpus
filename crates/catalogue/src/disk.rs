@@ -84,7 +84,6 @@ impl Saved {
 
 pub trait Disk {
     fn load(&self) -> Saved;
-    /// Saves every write of the unit together: after a crash the disk holds all of them or none.
     fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed>;
 }
 
