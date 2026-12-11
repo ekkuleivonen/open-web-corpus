@@ -262,18 +262,23 @@ mod tests {
     fn only_the_owner_can_read_the_diary_files() {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = tempfile::tempdir().unwrap();
+        let mode = |name| {
+            fs::metadata(folder.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        let diary = Diary::open_with(folder.path(), 1_000);
+        diary.write(Line::new("first"));
+        drop(diary);
+        assert_eq!(mode(NEWEST), 0o600);
         let diary = Diary::open_with(folder.path(), 1_000);
         for number in 0..50 {
             diary.write(Line::new("counted").number("number", number));
         }
         drop(diary);
-        for name in [NEWEST, OLDER] {
-            let mode = fs::metadata(folder.path().join(name))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600, "{name}");
-        }
+        assert_eq!((mode(NEWEST), mode(OLDER)), (0o600, 0o600));
     }
 
     #[test]
