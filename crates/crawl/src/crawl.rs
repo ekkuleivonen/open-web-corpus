@@ -481,10 +481,10 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 Ending::Finished
             };
         }
-        if crawl.kept >= request.limit {
+        let item = crawl.queue.pop_front().expect("the queue is not empty");
+        if item.keep && crawl.kept >= request.limit {
             break Ending::Capped;
         }
-        let item = crawl.queue.pop_front().expect("the queue is not empty");
         let capture = tokio::select! {
             biased;
             _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
