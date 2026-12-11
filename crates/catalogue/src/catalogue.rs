@@ -1235,6 +1235,7 @@ impl<'b, C> Decode<'b, C> for Catalogue {
 mod tests {
     use super::*;
     use crate::dice::Dice;
+    use crate::types::MOST_TEXT;
 
     const SITE: &str = "example.com";
 
@@ -1265,14 +1266,12 @@ mod tests {
         }
 
         fn apply(&mut self, change: Change) -> bool {
+            self.apply_at(change, self.index + 1)
+        }
+
+        fn apply_at(&mut self, change: Change, at: Time) -> bool {
             self.index += 1;
-            self.catalogue.apply(
-                self.index,
-                &Entry {
-                    at: self.index,
-                    change,
-                },
-            )
+            self.catalogue.apply(self.index, &Entry { at, change })
         }
 
         fn crawl(&self) -> &Crawl {
@@ -1505,6 +1504,12 @@ mod tests {
         assert!(log.apply(Change::CrawlStarted {
             request: request("q", "other.test/*", None),
         }));
+        assert!(log.apply(Change::CrawlStarted {
+            request: CrawlRequest {
+                from: Some("https://third.test/".to_owned()),
+                ..request("p", "third.test/docs/*", None)
+            },
+        }));
         log
     }
 
@@ -1516,6 +1521,35 @@ mod tests {
         let mut catalogue = sound().catalogue;
         spoil(&mut catalogue);
         assert_eq!(Catalogue::from_bytes(&catalogue.to_bytes()), None, "{what}");
+    }
+
+    #[test]
+    fn a_crawl_that_ends_keeps_its_counts_and_its_leases_for_thirty_days() {
+        let mut log = Log::new(request("r", "example.com/*", None));
+        log.fetch_all(|_| links(&["https://example.com/a"], &[]));
+        log.fetch_all(|_| links(&[], &[]));
+        let crawl = log.crawl();
+        let ended_at = crawl.ended.expect("ended").1;
+        assert!(crawl.items.is_empty());
+        assert_eq!((crawl.admitted, crawl.captured), (2, 2));
+        let ended = &log.catalogue.sites[SITE].ended;
+        assert_eq!(ended.len(), 2);
+        assert!(
+            ended
+                .values()
+                .all(|lease| lease.items.is_empty() && lease.pages == 1 && lease.captured == 1)
+        );
+        assert_eq!(log.round_trip(), Some(log.catalogue.clone()));
+        let other = |id: &str, pattern: &str| Change::CrawlStarted {
+            request: request(id, pattern, None),
+        };
+        assert!(log.apply_at(other("s", "other.test/*"), ended_at + LEASES_KEPT - 1));
+        assert_eq!(log.catalogue.sites[SITE].ended.len(), 2);
+        assert_eq!(log.round_trip(), Some(log.catalogue.clone()));
+        assert!(log.apply_at(other("t", "other.test/x/*"), ended_at + LEASES_KEPT));
+        assert!(log.catalogue.sites[SITE].ended.is_empty());
+        assert_eq!(log.crawl().captured, 2);
+        assert_eq!(log.round_trip(), Some(log.catalogue.clone()));
     }
 
     #[test]
@@ -1552,6 +1586,33 @@ mod tests {
         refused("a crawl under another site's name", |c| {
             let other = c.sites.remove("other.test").unwrap();
             c.sites.insert("elsewhere.test".to_owned(), other);
+        });
+        refused("a crawl request that does not hold together", |c| {
+            let mut joined = site(c).crawls[0].requests[0].clone();
+            joined.id = String::new();
+            site(c).crawls[0].requests.push(joined);
+        });
+        refused("a crawl with no pages allowed", |c| {
+            c.sites.get_mut("third.test").unwrap().crawls[0].limit = 0;
+        });
+        refused("a crawl that kept more than its limit", |c| {
+            site(c).crawls[0].limit = 2;
+        });
+        refused("a lease that lasts no time", |c| {
+            site(c).out.values_mut().next().unwrap().lasts = 0;
+        });
+        refused("a lease that lasts too long", |c| {
+            site(c).out.values_mut().next().unwrap().lasts = MOST_LASTS + 1;
+        });
+        refused("an ended lease naming an address past the end", |c| {
+            site(c).ended.values_mut().next().unwrap().items = vec![99];
+        });
+        refused("an address that is too long", |c| {
+            site(c).crawls[0].items[3].address =
+                format!("https://example.com/{}", "x".repeat(MOST_TEXT));
+        });
+        refused("a lease numbered past the last one handed out", |c| {
+            c.last_lease = 1;
         });
         refused("one crawl request twice", |c| {
             let mut copy = c.sites["other.test"].crawls[0].clone();

@@ -400,12 +400,8 @@ impl<D: Disk> Raft<D> {
         let past_the_end = match kind {
             MessageType::MsgHeartbeat => message.commit > last,
             MessageType::MsgAppendResponse => {
-                (!message.reject && message.index > last)
-                    || message.commit > last
-                    || message.request_snapshot > last
+                (!message.reject && message.index > last) || message.request_snapshot > last
             }
-            MessageType::MsgHeartbeatResponse => message.commit > last,
-            MessageType::MsgAppend => message.log_term > message.term,
             _ => false,
         };
         if past_the_end {
@@ -983,7 +979,7 @@ mod tests {
             data: data.to_vec(),
             ..Entry::default()
         };
-        let whole = |index: u64, edit: &dyn Fn(&mut ConfState)| {
+        let whole_of = |index: u64, term: u64, edit: &dyn Fn(&mut ConfState)| {
             let mut conf = ConfState {
                 voters: vec![1, 2, 3],
                 ..ConfState::default()
@@ -1000,6 +996,7 @@ mod tests {
             });
             message
         };
+        let whole = |index: u64, edit: &dyn Fn(&mut ConfState)| whole_of(index, term, edit);
         let mut cases: Vec<(&str, Message, Refused)> = Vec::new();
         let mut heartbeat = base(MessageType::MsgHeartbeat);
         heartbeat.commit = 1_000_000;
@@ -1054,6 +1051,11 @@ mod tests {
             Refused::WholeCopy,
         ));
         cases.push((
+            "a whole copy of no term",
+            whole_of(2, 0, &|_| {}),
+            Refused::WholeCopy,
+        ));
+        cases.push((
             "a whole copy missing",
             base(MessageType::MsgSnapshot),
             Refused::WholeCopy,
@@ -1098,6 +1100,14 @@ mod tests {
         assert_eq!(
             active.check(2, &answer(active.last_index()), false, active_book),
             Ok(())
+        );
+        let mut asks_ahead = answer(1);
+        asks_ahead.reject = true;
+        asks_ahead.request_snapshot = active.last_index() + 1;
+        assert_eq!(
+            active.check(2, &asks_ahead, false, active_book),
+            Err(Refused::Numbers),
+            "a whole copy asked for past the end"
         );
     }
 
