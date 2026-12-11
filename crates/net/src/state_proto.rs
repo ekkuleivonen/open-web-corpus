@@ -207,7 +207,7 @@ pub(crate) struct StateSummary {
     #[n(6)]
     pub(crate) latest_record_fingerprint: Option<ByteArray<32>>,
     #[n(7)]
-    pub(crate) announcement_digest: ByteArray<32>,
+    pub(crate) announcement_fingerprint: ByteArray<32>,
     #[n(8)]
     pub(crate) announcement_count: u64,
 }

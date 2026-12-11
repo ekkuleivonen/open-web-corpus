@@ -226,6 +226,7 @@ pub struct NetStatus {
     pub peer_members: Vec<(String, String)>,
     pub neighbours: Vec<String>,
     pub announcements: u32,
+    pub announcements_fingerprint: String,
 }
 
 #[derive(Clone, Debug)]
@@ -1431,6 +1432,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         peer_members: Vec::new(),
         neighbours: Vec::new(),
         announcements: 0,
+        announcements_fingerprint: String::new(),
     };
     let (status_tx, status_rx) = watch::channel(initial_status);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
@@ -1743,6 +1745,7 @@ impl LoopState {
             peer_members,
             neighbours: self.neighbours().iter().map(diary::peer_text).collect(),
             announcements: self.membership.announcements.len() as u32,
+            announcements_fingerprint: format_id(&self.membership.announcements.fingerprint()),
         }
     }
 
@@ -7132,7 +7135,8 @@ fn handle_outbound_state_response(
                 state.membership.resolve_sync_waiters();
                 return;
             };
-            if summary.announcement_digest[..] != state.membership.announcements.digest() {
+            if summary.announcement_fingerprint[..] != state.membership.announcements.fingerprint()
+            {
                 announce::start_pull(swarm, state, peer);
             }
             let local_version = state.membership.state.latest_version();

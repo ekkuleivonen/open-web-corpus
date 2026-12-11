@@ -420,7 +420,11 @@ fn format_status(network: &str, status: &StatusInfo) -> String {
         lines.push(format!("neighbours {}", neighbours.join(", ")));
     }
     if let Some(announcements) = status.announcements {
-        lines.push(format!("announcements {announcements}"));
+        let fingerprint = status.announcements_fingerprint.as_deref().unwrap_or("");
+        lines.push(format!(
+            "announcements {announcements} fingerprint {}",
+            &fingerprint[..fingerprint.len().min(16)]
+        ));
     }
     if let Some(open_lines) = status.open_lines.as_deref()
         && !open_lines.is_empty()

@@ -444,7 +444,7 @@ impl MembershipRuntime {
             removed_count: self.state.removals().len() as u64,
             request_count: self.state.access_requests().len() as u64,
             latest_record_fingerprint: self.latest_record_fingerprint().map(ByteArray::from),
-            announcement_digest: ByteArray::from(self.announcements.digest()),
+            announcement_fingerprint: ByteArray::from(self.announcements.fingerprint()),
             announcement_count: self.announcements.len() as u64,
         }
     }

@@ -28,6 +28,7 @@ pub(super) struct Neighbours {
     resting: HashMap<PeerId, Instant>,
     next_swap: Option<Instant>,
     seeds_dialled_at: Option<Instant>,
+    caught_up: bool,
 }
 
 struct Asking {
@@ -60,6 +61,7 @@ impl Neighbours {
             resting: HashMap::new(),
             next_swap: None,
             seeds_dialled_at: None,
+            caught_up: false,
         }
     }
 
@@ -340,6 +342,10 @@ fn let_go(
 }
 
 pub(super) fn on_authenticated(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
+    if !state.neighbours.caught_up && state.membership.pass.is_some() {
+        state.neighbours.caught_up = true;
+        super::announce::start_pull(swarm, state, peer);
+    }
     let waiting = state
         .neighbours
         .asking
@@ -499,7 +505,7 @@ pub(super) fn compare_back(
     let same = theirs.latest_record_version == ours.latest_record_version
         && theirs.latest_record_fingerprint == ours.latest_record_fingerprint
         && theirs.removed_list_digest == ours.removed_list_digest
-        && theirs.announcement_digest == ours.announcement_digest;
+        && theirs.announcement_fingerprint == ours.announcement_fingerprint;
     if same {
         return;
     }

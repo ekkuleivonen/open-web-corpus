@@ -4614,3 +4614,31 @@ async fn a_peer_that_is_not_open_is_reached_by_its_peer_id_through_the_open_peer
         handle.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_newcomer_takes_the_announcements_of_the_first_peer_it_reaches_before_it_has_neighbours()
+{
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (open1, addr1, open2, _addr2) = start_verified_open_pair(0xC1, 0xC2, policy.clone()).await;
+    wait_status(
+        &open1,
+        |status| status.announcements == 2,
+        "the open peers hold each other's announcements",
+        Duration::from_secs(10),
+    )
+    .await;
+    let mut config = neighbour_config(0xC3, vec![addr1]);
+    config.neighbours = 0;
+    let newcomer = start_with_policy(config, policy).await.unwrap();
+    let status = wait_status(
+        &newcomer,
+        |status| status.announcements == 3,
+        "the newcomer holds every announcement",
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(status.neighbours.is_empty(), "{status:?}");
+    for handle in [newcomer, open2, open1] {
+        handle.shutdown().await.unwrap();
+    }
+}

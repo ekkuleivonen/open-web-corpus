@@ -597,6 +597,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 peer_members: status.as_ref().map(|status| status.peer_members.clone()),
                 neighbours: status.as_ref().map(|status| status.neighbours.clone()),
                 announcements: status.as_ref().map(|status| status.announcements),
+                announcements_fingerprint: status
+                    .as_ref()
+                    .map(|status| status.announcements_fingerprint.clone()),
             };
             let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
         }

@@ -249,7 +249,7 @@ impl Announcements {
         before - self.by_peer.len()
     }
 
-    pub fn digest(&self) -> [u8; 32] {
+    pub fn fingerprint(&self) -> [u8; 32] {
         let mut bytes = Vec::with_capacity(self.by_peer.len() * 40);
         for (peer_id, announcement) in &self.by_peer {
             bytes.extend_from_slice(peer_id);

@@ -203,6 +203,8 @@ pub struct StatusInfo {
     pub neighbours: Option<Vec<String>>,
     #[n(18)]
     pub announcements: Option<u32>,
+    #[n(19)]
+    pub announcements_fingerprint: Option<String>,
 }
 
 impl StatusInfo {
