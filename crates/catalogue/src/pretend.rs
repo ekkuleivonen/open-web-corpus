@@ -1,0 +1,2237 @@
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+use minicbor::bytes::ByteVec;
+use prost::Message as _;
+use raft::eraftpb::{Message, MessageType};
+
+use crate::catalogue::{Catalogue, How};
+use crate::dice::Dice;
+use crate::disk::{Disk, PretendDisk};
+use crate::librarian::{Librarian, Shelf};
+use crate::rules::{Picker, pick};
+use crate::types::{
+    Answer, Ask, Change, CrawlRequest, Entry, GiveBack, Input, LeaseGiven, LeaseId, Out, Outcome,
+    Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why,
+};
+
+pub const MEMBER: PeerId = [3; 32];
+pub const CLOCK_SLACK: u64 = 10;
+const STRANGER: PeerId = [9; 32];
+
+pub struct PretendSite {
+    pub name: String,
+    links: Vec<Vec<String>>,
+}
+
+pub fn address_of(site: &str, page: u64) -> String {
+    if page == 0 {
+        format!("https://{site}/")
+    } else {
+        format!("https://{site}/p/{page}")
+    }
+}
+
+pub fn path_of(address: &str) -> String {
+    address
+        .split_once("://")
+        .map(|(_, rest)| rest.to_owned())
+        .unwrap_or_else(|| address.to_owned())
+}
+
+impl PretendSite {
+    pub fn new(name: &str, seed: u64, pages: u64) -> PretendSite {
+        let mut dice = Dice::new(seed.wrapping_mul(31).wrapping_add(7));
+        let mut links: Vec<Vec<String>> = vec![Vec::new(); pages as usize];
+        for page in 1..pages {
+            let parent = dice.below(page);
+            links[parent as usize].push(address_of(name, page));
+        }
+        for page in 0..pages {
+            for _ in 0..dice.below(4) {
+                let target = dice.below(pages);
+                let written = match dice.below(10) {
+                    0 => address_of(name, target).replacen("https://", "http://", 1),
+                    1 => format!("{}?utm_source=mail", address_of(name, target)),
+                    2 => format!("{}#part", address_of(name, target)),
+                    _ => address_of(name, target),
+                };
+                links[page as usize].push(written);
+            }
+            if dice.chance(200) {
+                links[page as usize].push("https://other.test/elsewhere".to_owned());
+            }
+        }
+        PretendSite {
+            name: name.to_owned(),
+            links,
+        }
+    }
+
+    pub fn pages(&self) -> u64 {
+        self.links.len() as u64
+    }
+
+    pub fn all_pages(&self) -> BTreeSet<String> {
+        (0..self.pages())
+            .map(|page| path_of(&address_of(&self.name, page)))
+            .collect()
+    }
+
+    fn page_of(&self, address: &str) -> Option<u64> {
+        let rest = address
+            .strip_prefix("https://")
+            .or_else(|| address.strip_prefix("http://"))?
+            .strip_prefix(self.name.as_str())?;
+        if rest == "/" {
+            return Some(0);
+        }
+        rest.strip_prefix("/p/")?.parse().ok()
+    }
+
+    pub fn fetch(&self, address: &str) -> Outcome {
+        let links = self
+            .page_of(address)
+            .and_then(|page| self.links.get(page as usize))
+            .cloned()
+            .unwrap_or_default();
+        Outcome::Fetched {
+            flagged: false,
+            capture: None,
+            links,
+            jumps: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Setup {
+    pub seed: u64,
+    pub sites: Vec<(String, u64)>,
+    pub peers: usize,
+    pub librarians: usize,
+    pub settings: Settings,
+    pub delay: (Time, Time),
+    pub drop_per_mille: u64,
+    pub twice_per_mille: u64,
+    pub broken_per_mille: u64,
+    pub librarian_speeds: (u64, u64),
+    pub peer_speeds: (u64, u64),
+    pub crash_keeps_some: bool,
+    pub librarians_rate: Option<Pace>,
+    pub tick: Time,
+    pub answer_wait: Time,
+    pub deadline: Time,
+    pub max_steps: u64,
+}
+
+impl Setup {
+    pub fn new(seed: u64, pages: u64, peers: usize) -> Setup {
+        Setup::sites(seed, &[pages], peers)
+    }
+
+    pub fn sites(seed: u64, pages: &[u64], peers: usize) -> Setup {
+        let sites = if pages.len() == 1 {
+            vec![("site.test".to_owned(), pages[0])]
+        } else {
+            pages
+                .iter()
+                .enumerate()
+                .map(|(index, pages)| (format!("s{index}.test"), *pages))
+                .collect()
+        };
+        Setup {
+            seed,
+            sites,
+            peers,
+            librarians: 3,
+            settings: Settings {
+                ask_wait: 5_000,
+                watch_wait: 5_000,
+                ..Settings::default()
+            },
+            delay: (5, 50),
+            drop_per_mille: 0,
+            twice_per_mille: 0,
+            broken_per_mille: 0,
+            librarian_speeds: (1000, 1000),
+            peer_speeds: (1000, 1000),
+            crash_keeps_some: true,
+            librarians_rate: None,
+            tick: 100,
+            answer_wait: 8_000,
+            deadline: 3_600_000 * 4,
+            max_steps: 20_000_000,
+        }
+    }
+
+    pub fn harsh(mut self) -> Setup {
+        self.drop_per_mille = 30;
+        self.twice_per_mille = 30;
+        self.broken_per_mille = 20;
+        self.librarian_speeds = (1000 - CLOCK_SLACK, 1000 + CLOCK_SLACK);
+        self.peer_speeds = (1000 - CLOCK_SLACK, 1000 + CLOCK_SLACK);
+        self.delay = (5, 300);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Who {
+    Librarian(usize),
+    Peer(usize),
+    Member,
+    Stranger,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    KillLibrarian(usize),
+    CrashLibrarian(usize),
+    ReviveLibrarian(usize),
+    FailSave(usize, u64),
+    BreakDisk(usize),
+    Cut(Vec<u8>),
+    Heal,
+    Block(Who, Who),
+    Unblock,
+    CutPeersFrom(Vec<usize>),
+    KillPeer(usize),
+    RevivePeer(usize),
+    FreezePeer(usize, Time),
+    SetRate(String, Pace),
+    Stick(usize),
+    Unstick(usize),
+    StepBack(usize),
+    ReturnAtOnce(usize),
+}
+
+enum Event {
+    Talk {
+        to: usize,
+        from: Who,
+        identity: PeerId,
+        bytes: Vec<u8>,
+    },
+    Input {
+        to: usize,
+        from: Who,
+        identity: PeerId,
+        bytes: Vec<u8>,
+    },
+    Answer {
+        to: PeerId,
+        from: usize,
+        answer: Answer,
+    },
+    Tick(usize),
+    PeerWake {
+        peer: usize,
+        alarm: u64,
+    },
+    Member,
+    Fault(Fault),
+}
+
+struct Scheduled {
+    at: Time,
+    seq: u64,
+    event: Event,
+}
+
+impl PartialEq for Scheduled {
+    fn eq(&self, other: &Scheduled) -> bool {
+        (self.at, self.seq) == (other.at, other.seq)
+    }
+}
+
+impl Eq for Scheduled {}
+
+impl PartialOrd for Scheduled {
+    fn partial_cmp(&self, other: &Scheduled) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Scheduled {
+    fn cmp(&self, other: &Scheduled) -> Ordering {
+        (self.at, self.seq).cmp(&(other.at, other.seq))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Clock {
+    offset: Time,
+    speed: u64,
+}
+
+impl Clock {
+    fn local(&self, real: Time) -> Time {
+        self.offset + real * self.speed / 1000
+    }
+
+    fn real_wait(&self, local: Time) -> Time {
+        (local * 1000).div_ceil(self.speed.max(1))
+    }
+}
+
+struct PretendLibrarian {
+    running: Option<Librarian<PretendDisk>>,
+    disk: Option<PretendDisk>,
+    clock: Clock,
+    stuck: bool,
+    starts: u64,
+}
+
+enum PeerState {
+    Idle,
+    Watching,
+    Asking {
+        site: String,
+    },
+    Fetching {
+        lease: LeaseGiven,
+        done: Vec<Outcome>,
+        stop: Time,
+    },
+    Returning {
+        back: GiveBack,
+    },
+}
+
+struct PretendPeer {
+    id: PeerId,
+    member: PeerId,
+    alive: bool,
+    clock: Clock,
+    frozen_until: Time,
+    guess: usize,
+    state: PeerState,
+    alarm: u64,
+    board: u64,
+    working: BTreeSet<String>,
+    number: u64,
+    asked: Option<(u64, Time, Time)>,
+    none_from: Option<PeerId>,
+    returns_at_once: bool,
+}
+
+struct Running {
+    peer: usize,
+    site: String,
+    crawl: String,
+    addresses: BTreeSet<String>,
+    until: Time,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub finished: bool,
+    pub took: Time,
+    pub expected: BTreeMap<String, u64>,
+    pub pages: BTreeMap<String, BTreeSet<String>>,
+    pub leases: u64,
+    pub ran_out: u64,
+    pub refused_late: u64,
+    pub fetches: u64,
+    pub fetched_twice: u64,
+    pub leases_done_twice: u64,
+    pub two_captures: u64,
+    pub lost_acted: u64,
+    pub most_pace: BTreeMap<String, u64>,
+    pub requests_too_close: u64,
+    pub ended_early: u64,
+    pub paces_over_rate: u64,
+    pub over_whole_crawl: u64,
+    pub leased_twice: u64,
+    pub unanswered_leases: u64,
+    pub two_acting: u64,
+    pub disagreements: u64,
+    pub unbacked: u64,
+    pub stopped: Vec<String>,
+    pub talks: u64,
+    pub steps: u64,
+    pub terms: u64,
+    pub refused: BTreeMap<String, u64>,
+    pub stuck_calls: u64,
+    pub stuck_questions: u64,
+    pub disk_failures: u64,
+    pub old_pace_lasted: Time,
+    pub copies_differ: u64,
+    pub copies_behind: u64,
+    pub miscounted: u64,
+    pub whole_copies_too_large: u64,
+}
+
+impl Report {
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut check = |bad: bool, what: String| {
+            if bad {
+                problems.push(what);
+            }
+        };
+        check(
+            self.two_captures > 0,
+            format!("{} pages captured twice in one crawl", self.two_captures),
+        );
+        check(
+            self.lost_acted > 0,
+            format!(
+                "{} acts that the final catalogue does not hold",
+                self.lost_acted
+            ),
+        );
+        check(
+            self.requests_too_close > 0,
+            format!(
+                "{} requests of a lease closer than its gap",
+                self.requests_too_close
+            ),
+        );
+        check(
+            self.ended_early > 0,
+            format!(
+                "{} leases fetched outside their time or ended less than a gap after their last request",
+                self.ended_early
+            ),
+        );
+        check(
+            self.paces_over_rate > 0,
+            format!(
+                "{} leases handed out that took the paces out over a site's rate",
+                self.paces_over_rate
+            ),
+        );
+        check(
+            self.over_whole_crawl > 0,
+            format!(
+                "{} sites sent more than their rate over the whole crawl",
+                self.over_whole_crawl
+            ),
+        );
+        check(
+            self.fetched_twice > 0,
+            format!(
+                "{} pages fetched twice, not counting fetches under leases that ran out",
+                self.fetched_twice
+            ),
+        );
+        check(
+            self.leases_done_twice > 0,
+            format!("{} leases carried out twice", self.leases_done_twice),
+        );
+        check(
+            self.leased_twice > 0,
+            format!("{} addresses held by two running leases", self.leased_twice),
+        );
+        check(
+            self.unanswered_leases > 0,
+            format!("{} leases nobody was told of", self.unanswered_leases),
+        );
+        check(
+            self.two_acting > 0,
+            format!("{} terms with two librarians acting", self.two_acting),
+        );
+        check(
+            self.disagreements > 0,
+            format!(
+                "{} committed entries that differ between librarians",
+                self.disagreements
+            ),
+        );
+        check(
+            self.unbacked > 0,
+            format!(
+                "{} messages sent before what they promise was on disk",
+                self.unbacked
+            ),
+        );
+        check(
+            !self.stopped.is_empty(),
+            format!("librarians stopped: {:?}", self.stopped),
+        );
+        check(
+            self.copies_differ > 0,
+            format!(
+                "{} librarians whose catalogue differs at the same entry",
+                self.copies_differ
+            ),
+        );
+        check(
+            self.miscounted > 0,
+            format!(
+                "{} returned leases whose captures the catalogue counts wrong",
+                self.miscounted
+            ),
+        );
+        check(
+            self.copies_behind > 0,
+            "the librarians never came to hold the same entries".to_owned(),
+        );
+        problems
+    }
+
+    pub fn all_pages(&self) -> BTreeSet<String> {
+        self.pages.values().flatten().cloned().collect()
+    }
+}
+
+pub struct World {
+    pub setup: Setup,
+    dice: Dice,
+    pub now: Time,
+    events: BinaryHeap<Reverse<Scheduled>>,
+    seq: u64,
+    line: Vec<PeerId>,
+    librarians: Vec<PretendLibrarian>,
+    peers: Vec<PretendPeer>,
+    sites: BTreeMap<String, PretendSite>,
+    site_requests: BTreeMap<String, Vec<Time>>,
+    lease_requests: BTreeMap<LeaseId, (Pace, Vec<Time>)>,
+    returns_sent: BTreeMap<LeaseId, Time>,
+    committed_at: BTreeMap<u64, Time>,
+    fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
+    troubled: BTreeSet<usize>,
+    wanted_rates: BTreeMap<String, Pace>,
+    sides: Option<Vec<u8>>,
+    blocked: BTreeSet<(Who, Who)>,
+    cut_peers_from: BTreeSet<usize>,
+    requests: Vec<CrawlRequest>,
+    receipts: BTreeSet<String>,
+    running: BTreeMap<LeaseId, (Running, Time)>,
+    acted: Vec<Answer>,
+    acting: BTreeMap<u64, BTreeSet<usize>>,
+    told: BTreeSet<LeaseId>,
+    lost_with_librarian: BTreeSet<LeaseId>,
+    committed: BTreeMap<u64, (u64, Option<crate::types::Entry>)>,
+    fetch_log: BTreeMap<(String, String, String), Vec<LeaseId>>,
+    started: BTreeMap<LeaseId, u64>,
+    report: Report,
+    finished_at: Option<Time>,
+    pub steps: u64,
+}
+
+pub fn librarian_id(index: usize) -> PeerId {
+    let mut id = [0; 32];
+    id[0] = 1;
+    id[1] = index as u8;
+    id
+}
+
+fn peer_id(index: usize) -> PeerId {
+    let mut id = [0; 32];
+    id[0] = 2;
+    id[1..9].copy_from_slice(&(index as u64).to_be_bytes());
+    id
+}
+
+impl World {
+    pub fn new(setup: Setup) -> World {
+        let mut dice = Dice::new(setup.seed);
+        let sites = setup
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(index, (name, pages))| {
+                (
+                    name.clone(),
+                    PretendSite::new(name, setup.seed + index as u64, *pages),
+                )
+            })
+            .collect();
+        let clock = |dice: &mut Dice, (low, high): (u64, u64)| Clock {
+            offset: dice.below(1_000_000_000),
+            speed: dice.between(low, high),
+        };
+        let line: Vec<PeerId> = (0..setup.librarians).map(librarian_id).collect();
+        let mut librarians = Vec::new();
+        for _ in 0..setup.librarians {
+            librarians.push(PretendLibrarian {
+                running: None,
+                disk: Some(PretendDisk::new()),
+                clock: clock(&mut dice, setup.librarian_speeds),
+                stuck: false,
+                starts: 0,
+            });
+        }
+        let mut peers = Vec::new();
+        for index in 0..setup.peers {
+            let mut member = [0; 32];
+            member[0] = 20;
+            member[1..9].copy_from_slice(&(index as u64).to_be_bytes());
+            peers.push(PretendPeer {
+                id: peer_id(index),
+                member,
+                alive: true,
+                clock: clock(&mut dice, setup.peer_speeds),
+                frozen_until: 0,
+                guess: index % setup.librarians.max(1),
+                state: PeerState::Idle,
+                alarm: 0,
+                board: 0,
+                working: BTreeSet::new(),
+                number: 0,
+                asked: None,
+                none_from: None,
+                returns_at_once: false,
+            });
+        }
+        let mut world = World {
+            dice,
+            now: 0,
+            events: BinaryHeap::new(),
+            seq: 0,
+            line,
+            librarians,
+            peers,
+            sites,
+            site_requests: BTreeMap::new(),
+            lease_requests: BTreeMap::new(),
+            returns_sent: BTreeMap::new(),
+            committed_at: BTreeMap::new(),
+            fetches_told: BTreeMap::new(),
+            troubled: BTreeSet::new(),
+            wanted_rates: BTreeMap::new(),
+            sides: None,
+            blocked: BTreeSet::new(),
+            cut_peers_from: BTreeSet::new(),
+            requests: Vec::new(),
+            receipts: BTreeSet::new(),
+            running: BTreeMap::new(),
+            acted: Vec::new(),
+            acting: BTreeMap::new(),
+            told: BTreeSet::new(),
+            lost_with_librarian: BTreeSet::new(),
+            committed: BTreeMap::new(),
+            fetch_log: BTreeMap::new(),
+            started: BTreeMap::new(),
+            report: Report::default(),
+            finished_at: None,
+            steps: 0,
+            setup,
+        };
+        for index in 0..world.librarians.len() {
+            world.start_librarian(index);
+            let offset = world.dice.below(world.setup.tick);
+            world.schedule(offset, Event::Tick(index));
+        }
+        for index in 0..world.peers.len() {
+            let offset = world.dice.below(1_000);
+            world.schedule(
+                offset,
+                Event::PeerWake {
+                    peer: index,
+                    alarm: 0,
+                },
+            );
+        }
+        world
+    }
+
+    fn start_librarian(&mut self, index: usize) {
+        let settings = self.librarian_settings();
+        let place = &mut self.librarians[index];
+        let Some(disk) = place.disk.take() else {
+            return;
+        };
+        place.starts += 1;
+        let now = place.clock.local(self.now);
+        let seed = self.setup.seed ^ ((index as u64) << 32) ^ place.starts;
+        let mut kept = disk.clone();
+        let started = Librarian::start(
+            librarian_id(index),
+            &self.line,
+            Shelf::whole_row(),
+            settings,
+            disk,
+            seed,
+            now,
+        );
+        match started {
+            Ok(librarian) => {
+                let applied = librarian.applied();
+                let replayed: Vec<_> = librarian
+                    .disk()
+                    .load()
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.index <= applied)
+                    .map(|entry| {
+                        let decoded = (!entry.data.is_empty())
+                            .then(|| crate::types::Entry::decode_sound(&entry.data))
+                            .flatten();
+                        (entry.index, entry.term, decoded)
+                    })
+                    .collect();
+                place.running = Some(librarian);
+                for (index, term, entry) in replayed {
+                    self.note_committed(index, term, entry);
+                }
+            }
+            Err(stopped) => {
+                self.note_stop(index, &stopped.0);
+                kept.crash(false);
+                self.librarians[index].disk = Some(kept);
+                self.fault(self.now + 5_000, Fault::ReviveLibrarian(index));
+            }
+        }
+    }
+
+    fn librarian_settings(&self) -> Settings {
+        let mut settings = self.setup.settings.clone();
+        if let Some(rate) = self.setup.librarians_rate {
+            settings.site_pace = rate;
+        }
+        settings
+    }
+
+    pub fn request(&mut self, at: Time, pattern: &str, from: Option<&str>, limit: Option<u64>) {
+        let id = format!("request-{}", self.requests.len() + 1);
+        self.requests.push(CrawlRequest {
+            id,
+            pattern: pattern.to_owned(),
+            from: from.map(str::to_owned),
+            limit,
+            member: MEMBER.into(),
+            requested_at: at,
+        });
+        self.schedule(at, Event::Member);
+    }
+
+    pub fn request_every_site(&mut self, at: Time) {
+        let names: Vec<String> = self.sites.keys().cloned().collect();
+        for name in names {
+            self.request(at, &format!("{name}/*"), None, None);
+        }
+    }
+
+    pub fn fault(&mut self, at: Time, fault: Fault) {
+        self.schedule(at, Event::Fault(fault));
+    }
+
+    fn schedule(&mut self, at: Time, event: Event) {
+        self.seq += 1;
+        self.events.push(Reverse(Scheduled {
+            at,
+            seq: self.seq,
+            event,
+        }));
+    }
+
+    fn delay(&mut self) -> Time {
+        let (low, high) = self.setup.delay;
+        self.dice.between(low, high)
+    }
+
+    pub fn site(&self, name: &str) -> &PretendSite {
+        &self.sites[name]
+    }
+
+    pub fn librarian(&self, index: usize) -> Option<&Librarian<PretendDisk>> {
+        self.librarians[index].running.as_ref()
+    }
+
+    pub fn active(&self) -> Option<usize> {
+        (0..self.librarians.len())
+            .filter(|index| self.librarian(*index).is_some_and(Librarian::is_active))
+            .max_by_key(|index| self.librarian(*index).map_or(0, Librarian::term))
+    }
+
+    pub fn best(&self) -> Option<&Catalogue> {
+        (0..self.librarians.len())
+            .filter_map(|index| self.librarian(index))
+            .filter(|librarian| librarian.catalogue().is_some())
+            .max_by_key(|librarian| (librarian.is_active(), librarian.applied()))
+            .and_then(Librarian::catalogue)
+    }
+
+    fn note_stop(&mut self, index: usize, why: &str) {
+        if why == crate::raft::DISK_FAILED || why == "the disk broke" {
+            self.report.disk_failures += 1;
+        } else {
+            self.report
+                .stopped
+                .push(format!("librarian {index}: {why}"));
+        }
+    }
+
+    pub fn holds_lease(&self, peer: usize) -> bool {
+        self.peers[peer].alive && matches!(self.peers[peer].state, PeerState::Fetching { .. })
+    }
+
+    pub fn acted(&self) -> &[Answer] {
+        &self.acted
+    }
+
+    pub fn acting(&self) -> &BTreeMap<u64, BTreeSet<usize>> {
+        &self.acting
+    }
+
+    pub fn run_to(&mut self, time: Time) {
+        while self.now < time && self.step() {}
+    }
+
+    pub fn run_to_active(&mut self) -> Time {
+        while self.active().is_none() && self.now < self.setup.deadline && self.step() {}
+        self.now
+    }
+
+    fn cut(&self, from: Who, to: Who) -> bool {
+        if self.blocked.contains(&(from, to)) {
+            return true;
+        }
+        match (from, to) {
+            (Who::Librarian(a), Who::Librarian(b)) => self
+                .sides
+                .as_ref()
+                .is_some_and(|sides| sides.get(a) != sides.get(b)),
+            (Who::Peer(_), Who::Librarian(l)) | (Who::Librarian(l), Who::Peer(_)) => {
+                self.cut_peers_from.contains(&l)
+            }
+            _ => false,
+        }
+    }
+
+    fn who_is(&self, id: &PeerId) -> Who {
+        if let Some(index) = self.line.iter().position(|known| known == id) {
+            Who::Librarian(index)
+        } else if let Some(index) = self.peers.iter().position(|peer| peer.id == *id) {
+            Who::Peer(index)
+        } else if *id == MEMBER {
+            Who::Member
+        } else {
+            Who::Stranger
+        }
+    }
+
+    fn send_talk(&mut self, from: usize, to: PeerId, bytes: Vec<u8>) {
+        let Who::Librarian(to) = self.who_is(&to) else {
+            return;
+        };
+        if self.librarians[from].stuck && carries_entries(&bytes) {
+            return;
+        }
+        if self.dice.chance(self.setup.drop_per_mille) {
+            return;
+        }
+        let copies = if self.dice.chance(self.setup.twice_per_mille) {
+            2
+        } else {
+            1
+        };
+        for _ in 0..copies {
+            let at = self.now + self.delay();
+            self.schedule(
+                at,
+                Event::Talk {
+                    to,
+                    from: Who::Librarian(from),
+                    identity: librarian_id(from),
+                    bytes: bytes.clone(),
+                },
+            );
+        }
+        if self.dice.chance(self.setup.broken_per_mille) {
+            let (identity, from, broken) = self.broken(from, to, &bytes);
+            let at = self.now + self.delay();
+            self.schedule(
+                at,
+                Event::Talk {
+                    to,
+                    from,
+                    identity,
+                    bytes: broken,
+                },
+            );
+        }
+    }
+
+    fn broken(&mut self, from: usize, to: usize, bytes: &[u8]) -> (PeerId, Who, Vec<u8>) {
+        let real = librarian_id(from);
+        match self.dice.below(5) {
+            0 => {
+                let cut = self.dice.below(bytes.len() as u64) as usize;
+                (real, Who::Librarian(from), bytes[..cut].to_vec())
+            }
+            1 => (STRANGER, Who::Stranger, bytes.to_vec()),
+            2 => {
+                let other = (0..self.line.len()).find(|index| *index != from && *index != to);
+                let mut talk: Talk = minicbor::decode(bytes).expect("our own talk decodes");
+                if let Some(other) = other {
+                    talk.from = librarian_id(other).into();
+                }
+                (
+                    real,
+                    Who::Librarian(from),
+                    minicbor::to_vec(&talk).expect("encodes"),
+                )
+            }
+            _ => {
+                let mut talk: Talk = minicbor::decode(bytes).expect("our own talk decodes");
+                let Ok(mut message) = Message::decode(talk.message.as_slice()) else {
+                    return (
+                        real,
+                        Who::Librarian(from),
+                        bytes[..bytes.len() / 2].to_vec(),
+                    );
+                };
+                if self.dice.chance(500) {
+                    message.term = u64::MAX - self.dice.below(3);
+                } else {
+                    message.set_msg_type(MessageType::MsgHeartbeat);
+                    message.commit = 1_000_000_000 + self.dice.below(1_000);
+                    message.entries.clear();
+                    message.snapshot = None;
+                }
+                talk.message = ByteVec::from(message.encode_to_vec());
+                (
+                    real,
+                    Who::Librarian(from),
+                    minicbor::to_vec(&talk).expect("encodes"),
+                )
+            }
+        }
+    }
+
+    fn send_input(&mut self, from: Who, identity: PeerId, to: usize, input: &Input) {
+        if self.dice.chance(self.setup.drop_per_mille) {
+            return;
+        }
+        let bytes = minicbor::to_vec(input).expect("an input encodes");
+        let copies = if self.dice.chance(self.setup.twice_per_mille) {
+            2
+        } else {
+            1
+        };
+        for _ in 0..copies {
+            let at = self.now + self.delay();
+            self.schedule(
+                at,
+                Event::Input {
+                    to,
+                    from,
+                    identity,
+                    bytes: bytes.clone(),
+                },
+            );
+        }
+        if self.dice.chance(self.setup.broken_per_mille) {
+            let cut = self.dice.below(bytes.len() as u64) as usize;
+            let at = self.now + self.delay();
+            let broken = if self.dice.chance(500) {
+                bytes[..cut].to_vec()
+            } else {
+                bytes.clone()
+            };
+            let liar = if self.dice.chance(500) {
+                STRANGER
+            } else {
+                identity
+            };
+            self.schedule(
+                at,
+                Event::Input {
+                    to,
+                    from: Who::Stranger,
+                    identity: liar,
+                    bytes: broken,
+                },
+            );
+        }
+    }
+
+    fn dispatch(&mut self, from: usize, outs: Vec<Out>) {
+        self.observe(from, &outs);
+        for out in outs {
+            match out {
+                Out::Talk { to, bytes } => self.send_talk(from, to, bytes),
+                Out::Answer { to, answer } => {
+                    if self.dice.chance(self.setup.drop_per_mille) {
+                        continue;
+                    }
+                    let at = self.now + self.delay();
+                    self.schedule(at, Event::Answer { to, from, answer });
+                }
+            }
+        }
+    }
+
+    fn observe(&mut self, from: usize, outs: &[Out]) {
+        let Some(librarian) = self.librarians[from].running.as_mut() else {
+            return;
+        };
+        let applied = librarian.take_applied();
+        let acted = librarian.take_acted();
+        for done in applied {
+            self.note_committed(done.index, done.term, done.entry);
+        }
+        for (term, answer) in acted {
+            self.acting.entry(term).or_default().insert(from);
+            self.acted.push(answer);
+        }
+        let Some(librarian) = self.librarians[from].running.as_ref() else {
+            return;
+        };
+        let saved = librarian.disk().load();
+        for out in outs {
+            match out {
+                Out::Talk { bytes, .. } => {
+                    let Ok(talk) = minicbor::decode::<Talk>(bytes) else {
+                        continue;
+                    };
+                    let Ok(message) = Message::decode(talk.message.as_slice()) else {
+                        continue;
+                    };
+                    let kind = message.msg_type;
+                    let backed =
+                        if kind == MessageType::MsgRequestVoteResponse as i32 && !message.reject {
+                            saved.hard.term >= message.term && saved.hard.vote == message.to
+                        } else if kind == MessageType::MsgAppendResponse as i32 && !message.reject {
+                            saved.last_index() >= message.index
+                        } else {
+                            true
+                        };
+                    if !backed {
+                        self.report.unbacked += 1;
+                    }
+                }
+                Out::Answer {
+                    answer: Answer::Lease(given),
+                    ..
+                } => {
+                    self.told.insert(given.lease);
+                    let fetches = given
+                        .fetches
+                        .iter()
+                        .map(|fetch| (path_of(&fetch.address), fetch.keep))
+                        .collect();
+                    self.fetches_told
+                        .entry(given.lease)
+                        .or_insert((given.crawl.clone(), fetches));
+                }
+                Out::Answer { .. } => {}
+            }
+        }
+        self.report.whole_copies_too_large = self
+            .report
+            .whole_copies_too_large
+            .max(librarian.counts().whole_copies_too_large);
+        if let Some(stopped) = librarian.stopped().cloned() {
+            self.note_stop(from, &stopped.0);
+            self.kill_librarian(from);
+            self.fault(self.now + 5_000, Fault::ReviveLibrarian(from));
+        }
+    }
+
+    fn note_committed(&mut self, index: u64, term: u64, entry: Option<crate::types::Entry>) {
+        match self.committed.get(&index) {
+            Some(seen) if *seen != (term, entry.clone()) => self.report.disagreements += 1,
+            Some(_) => {}
+            None => {
+                if let Some(crate::types::Entry {
+                    change: crate::types::Change::RateSet { site, .. },
+                    ..
+                }) = &entry
+                {
+                    let now = self.now;
+                    let old_pace_until = self
+                        .running
+                        .values()
+                        .filter(|(running, _)| running.site == *site && running.until > now)
+                        .map(|(running, _)| running.until)
+                        .max()
+                        .unwrap_or(now);
+                    self.report.old_pace_lasted =
+                        self.report.old_pace_lasted.max(old_pace_until - now);
+                }
+                self.committed.insert(index, (term, entry));
+                self.committed_at.insert(index, self.now);
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        let Some(active) = self.active().and_then(|index| self.librarian(index)) else {
+            return false;
+        };
+        !self.requests.is_empty()
+            && self.requests.iter().all(|request| {
+                active
+                    .catalogue()
+                    .and_then(|catalogue| catalogue.crawl_of_request(&request.id))
+                    .is_some_and(|(_, crawl)| !crawl.is_running())
+            })
+            && active.applied() == active.last_index()
+    }
+
+    pub fn step(&mut self) -> bool {
+        let Some(Reverse(next)) = self.events.pop() else {
+            return false;
+        };
+        self.now = next.at;
+        self.steps += 1;
+        match next.event {
+            Event::Tick(index) => {
+                let at = self.now + self.setup.tick;
+                self.schedule(at, Event::Tick(index));
+                let now = self.librarians[index].clock.local(self.now);
+                if let Some(librarian) = self.librarians[index].running.as_mut() {
+                    let outs = librarian.tick(now);
+                    self.dispatch(index, outs);
+                }
+                self.ask_for_rates(index);
+            }
+            Event::Talk {
+                to,
+                from,
+                identity,
+                bytes,
+            } => {
+                if !self.cut(from, Who::Librarian(to)) {
+                    let now = self.librarians[to].clock.local(self.now);
+                    if let Some(librarian) = self.librarians[to].running.as_mut() {
+                        let outs = librarian.talk(now, identity, &bytes);
+                        self.dispatch(to, outs);
+                    }
+                }
+            }
+            Event::Input {
+                to,
+                from,
+                identity,
+                bytes,
+            } => {
+                let place = &self.librarians[to];
+                if !self.cut(from, Who::Librarian(to)) && !place.stuck {
+                    let now = place.clock.local(self.now);
+                    if let Some(librarian) = self.librarians[to].running.as_mut() {
+                        let outs = librarian.input(now, identity, &bytes);
+                        self.dispatch(to, outs);
+                    }
+                }
+            }
+            Event::Answer { to, from, answer } => {
+                let who = self.who_is(&to);
+                if !self.cut(Who::Librarian(from), who) {
+                    match who {
+                        Who::Member => {
+                            if let Answer::Receipt { crawl_request, .. } = answer {
+                                self.receipts.insert(crawl_request);
+                            }
+                        }
+                        Who::Peer(peer) => self.peer_answer(peer, from, answer),
+                        _ => {}
+                    }
+                }
+            }
+            Event::PeerWake { peer, alarm } => {
+                if self.peers[peer].alarm == alarm {
+                    self.peer_wake(peer);
+                }
+            }
+            Event::Member => {
+                let waiting: Vec<CrawlRequest> = self
+                    .requests
+                    .iter()
+                    .filter(|request| {
+                        request.requested_at <= self.now && !self.receipts.contains(&request.id)
+                    })
+                    .cloned()
+                    .collect();
+                if !waiting.is_empty() {
+                    for request in waiting {
+                        for to in 0..self.librarians.len() {
+                            self.send_input(
+                                Who::Member,
+                                MEMBER,
+                                to,
+                                &Input::Request(request.clone()),
+                            );
+                        }
+                    }
+                    let at = self.now + 2_000;
+                    self.schedule(at, Event::Member);
+                }
+            }
+            Event::Fault(fault) => self.apply_fault(fault),
+        }
+        if self.finished_at.is_none() && self.finished() {
+            self.finished_at = Some(self.now);
+        }
+        true
+    }
+
+    fn ask_for_rates(&mut self, index: usize) {
+        let now = self.librarians[index].clock.local(self.now);
+        let Some(librarian) = self.librarians[index].running.as_mut() else {
+            return;
+        };
+        if !librarian.is_active() {
+            return;
+        }
+        let differ: Vec<(String, Pace)> = self
+            .wanted_rates
+            .iter()
+            .filter(|(site, pace)| {
+                librarian
+                    .catalogue()
+                    .and_then(|catalogue| catalogue.site(site))
+                    .is_none_or(|known| known.rate != **pace)
+            })
+            .map(|(site, pace)| (site.clone(), *pace))
+            .collect();
+        let mut outs = Vec::new();
+        for (site, pace) in differ {
+            outs.extend(librarian.set_rate(now, &site, pace));
+        }
+        self.dispatch(index, outs);
+    }
+
+    pub fn crash_librarian(&mut self, index: usize) {
+        self.kill_librarian(index);
+        let from = Who::Librarian(index);
+        self.events
+            .retain(|Reverse(scheduled)| !matches!(scheduled.event, Event::Talk { from: sender, .. } if sender == from));
+    }
+
+    pub fn kill_librarian(&mut self, index: usize) {
+        let Some(librarian) = self.librarians[index].running.take() else {
+            return;
+        };
+        for lease in librarian.pending_leases() {
+            self.lost_with_librarian.insert(lease);
+        }
+        let mut disk = librarian.into_disk();
+        let keep = self.setup.crash_keeps_some && self.dice.chance(500);
+        disk.crash(keep);
+        self.librarians[index].disk = Some(disk);
+    }
+
+    fn apply_fault(&mut self, fault: Fault) {
+        match fault {
+            Fault::KillLibrarian(index) => self.kill_librarian(index),
+            Fault::CrashLibrarian(index) => self.crash_librarian(index),
+            Fault::ReviveLibrarian(index) => {
+                if self.librarians[index].running.is_none() {
+                    self.librarians[index].stuck = false;
+                    self.start_librarian(index);
+                }
+            }
+            Fault::FailSave(index, after) => {
+                if let Some(librarian) = self.librarians[index].running.as_mut() {
+                    librarian.disk_mut().fail_after(after);
+                }
+            }
+            Fault::BreakDisk(index) => {
+                if let Some(librarian) = self.librarians[index].running.as_mut() {
+                    librarian.disk_mut().break_next_save();
+                }
+            }
+            Fault::Cut(sides) => self.sides = Some(sides),
+            Fault::Heal => {
+                self.sides = None;
+                self.cut_peers_from.clear();
+            }
+            Fault::Block(from, to) => {
+                self.blocked.insert((from, to));
+            }
+            Fault::Unblock => self.blocked.clear(),
+            Fault::CutPeersFrom(librarians) => {
+                self.cut_peers_from = librarians.into_iter().collect()
+            }
+            Fault::KillPeer(index) => {
+                self.troubled.insert(index);
+                let peer = &mut self.peers[index];
+                peer.alive = false;
+                peer.alarm += 1;
+                peer.state = PeerState::Idle;
+                peer.working.clear();
+                self.running.retain(|_, (running, _)| running.peer != index);
+            }
+            Fault::RevivePeer(index) => {
+                if !self.peers[index].alive {
+                    self.peers[index].alive = true;
+                    self.wake_peer(index, self.now);
+                }
+            }
+            Fault::FreezePeer(index, until) => {
+                self.troubled.insert(index);
+                self.peers[index].frozen_until = until;
+            }
+            Fault::SetRate(site, pace) => {
+                self.wanted_rates.insert(site, pace);
+            }
+            Fault::Stick(index) => self.librarians[index].stuck = true,
+            Fault::Unstick(index) => self.librarians[index].stuck = false,
+            Fault::ReturnAtOnce(index) => self.peers[index].returns_at_once = true,
+            Fault::StepBack(index) => {
+                let now = self.librarians[index].clock.local(self.now);
+                if let Some(librarian) = self.librarians[index].running.as_mut() {
+                    let outs = librarian.step_back(now);
+                    self.dispatch(index, outs);
+                }
+            }
+        }
+    }
+
+    fn wake_peer(&mut self, index: usize, at: Time) {
+        let peer = &mut self.peers[index];
+        peer.alarm += 1;
+        let alarm = peer.alarm;
+        self.schedule(at, Event::PeerWake { peer: index, alarm });
+    }
+
+    fn wake_peer_after(&mut self, index: usize, local: Time) {
+        let at = self.now + self.peers[index].clock.real_wait(local);
+        self.wake_peer(index, at);
+    }
+
+    fn peer_send(&mut self, index: usize, input: Input) {
+        let peer = &self.peers[index];
+        let (to, identity) = (peer.guess, peer.id);
+        self.send_input(Who::Peer(index), identity, to, &input);
+        let wait = match input {
+            Input::Watch(_) => self.setup.settings.watch_wait + self.setup.answer_wait,
+            _ => self.setup.answer_wait,
+        };
+        self.wake_peer_after(index, wait);
+    }
+
+    fn watch_from(&mut self, index: usize) {
+        let peer = &mut self.peers[index];
+        peer.state = PeerState::Watching;
+        let watch = Watch {
+            peer: peer.id.into(),
+            version: peer.board,
+            none_from: peer.none_from.map(Into::into),
+        };
+        self.peer_send(index, Input::Watch(watch));
+    }
+
+    fn ask_from(&mut self, index: usize, site: String, again: bool) {
+        let local = self.peers[index].clock.local(self.now);
+        let peer = &mut self.peers[index];
+        if !again {
+            peer.number += 1;
+            peer.asked = Some((peer.number, local, self.now));
+        }
+        let ask = Ask {
+            peer: peer.id.into(),
+            member: peer.member.into(),
+            minimum: 0,
+            most_pace: self.setup.settings.peer_pace,
+            site: site.clone(),
+            number: peer.number,
+            none_from: peer.none_from.map(Into::into),
+        };
+        peer.state = PeerState::Asking { site };
+        self.peer_send(index, Input::Ask(ask));
+    }
+
+    fn give_back_from(&mut self, index: usize, mut back: GiveBack) {
+        self.returns_sent.entry(back.lease).or_insert(self.now);
+        back.none_from = self.peers[index].none_from.map(Into::into);
+        self.peers[index].state = PeerState::Returning { back: back.clone() };
+        self.peer_send(index, Input::GiveBack(back));
+    }
+
+    fn next_guess(&mut self, index: usize) {
+        let count = self.librarians.len();
+        let peer = &mut self.peers[index];
+        peer.none_from = Some(librarian_id(peer.guess));
+        peer.guess = (peer.guess + 1) % count;
+    }
+
+    fn stop_running(&mut self, lease: LeaseId) {
+        self.running.remove(&lease);
+    }
+
+    fn peer_wake(&mut self, index: usize) {
+        if !self.peers[index].alive {
+            return;
+        }
+        if self.now < self.peers[index].frozen_until {
+            let at = self.peers[index].frozen_until;
+            self.wake_peer(index, at);
+            return;
+        }
+        let local = self.peers[index].clock.local(self.now);
+        match &mut self.peers[index].state {
+            PeerState::Idle => self.watch_from(index),
+            PeerState::Watching => {
+                self.next_guess(index);
+                self.watch_from(index);
+            }
+            PeerState::Asking { site } => {
+                let site = site.clone();
+                self.next_guess(index);
+                self.ask_from(index, site, true);
+            }
+            PeerState::Fetching { lease, done, stop } => {
+                let gap = lease.pace.gap();
+                if done.len() < lease.fetches.len() && local + gap <= *stop {
+                    let fetch = &lease.fetches[done.len()];
+                    let outcome = self.sites[&lease.site].fetch(&fetch.address);
+                    let key = (
+                        lease.site.clone(),
+                        lease.crawl.clone(),
+                        path_of(&fetch.address),
+                    );
+                    let (id, site) = (lease.lease, lease.site.clone());
+                    done.push(outcome);
+                    self.report.fetches += 1;
+                    self.fetch_log.entry(key).or_default().push(id);
+                    let (now, pace, last) =
+                        (self.now, lease.pace, done.len() == lease.fetches.len());
+                    self.site_requests.entry(site).or_default().push(now);
+                    self.lease_requests
+                        .entry(id)
+                        .or_insert((pace, Vec::new()))
+                        .1
+                        .push(now);
+                    if last && self.peers[index].returns_at_once {
+                        self.wake_peer(index, now);
+                    } else {
+                        self.wake_peer_after(index, gap);
+                    }
+                } else {
+                    let mut outcomes = std::mem::take(done);
+                    outcomes.resize(lease.fetches.len(), Outcome::NotFetched);
+                    let back = GiveBack {
+                        site: lease.site.clone(),
+                        crawl: lease.crawl.clone(),
+                        lease: lease.lease,
+                        outcomes,
+                        none_from: None,
+                    };
+                    let id = lease.lease;
+                    self.stop_running(id);
+                    self.give_back_from(index, back);
+                }
+            }
+            PeerState::Returning { back } => {
+                let back = back.clone();
+                self.next_guess(index);
+                self.give_back_from(index, back);
+            }
+        }
+    }
+
+    fn receive_lease(&mut self, index: usize, given: LeaseGiven) {
+        let Some((_, asked, asked_real)) = self.peers[index]
+            .asked
+            .take_if(|(number, ..)| *number == given.ask)
+        else {
+            return;
+        };
+        self.peers[index].none_from = None;
+        let stop = asked + given.lasts;
+        let local = self.peers[index].clock.local(self.now);
+        let until = self.now
+            + self.peers[index]
+                .clock
+                .real_wait(stop.saturating_sub(local));
+        let addresses: BTreeSet<String> = given
+            .fetches
+            .iter()
+            .map(|fetch| path_of(&fetch.address))
+            .collect();
+        *self.started.entry(given.lease).or_default() += 1;
+        let now = self.now;
+        self.running.retain(|_, (running, _)| running.until > now);
+        for (other, (running, _)) in &self.running {
+            if until > now
+                && *other != given.lease
+                && running.site == given.site
+                && running.crawl == given.crawl
+                && !running.addresses.is_disjoint(&addresses)
+            {
+                self.report.leased_twice += 1;
+            }
+        }
+        self.running.insert(
+            given.lease,
+            (
+                Running {
+                    peer: index,
+                    site: given.site.clone(),
+                    crawl: given.crawl.clone(),
+                    addresses,
+                    until,
+                },
+                asked_real,
+            ),
+        );
+        let peer = &mut self.peers[index];
+        peer.working.insert(given.site.clone());
+        peer.state = PeerState::Fetching {
+            lease: given,
+            done: Vec::new(),
+            stop,
+        };
+        self.wake_peer(index, self.now);
+    }
+
+    fn peer_answer(&mut self, index: usize, from: usize, answer: Answer) {
+        if !self.peers[index].alive {
+            return;
+        }
+        let pause = 1_000;
+        match (&self.peers[index].state, answer) {
+            (PeerState::Watching, Answer::Board { version, postings }) => {
+                self.peers[index].board = version;
+                self.peers[index].none_from = None;
+                self.peers[index].guess = from;
+                self.choose_site(index, &postings);
+            }
+            (PeerState::Asking { site }, Answer::Lease(given)) if *site == given.site => {
+                self.receive_lease(index, given)
+            }
+            (PeerState::Watching | PeerState::Asking { .. }, Answer::Refused { why, work }) => {
+                let why = match why {
+                    Why::Stopped => Why::NotActive { active: None },
+                    why => why,
+                };
+                match why {
+                    Why::NotActive { active } => {
+                        match active
+                            .and_then(|active| self.line.iter().position(|id| *id == *active))
+                        {
+                            Some(guess) => self.peers[index].guess = guess,
+                            None => self.next_guess(index),
+                        }
+                        self.retry(index, if active.is_some() { 0 } else { pause });
+                    }
+                    Why::AskedAgain => {}
+                    _ => {
+                        if work.ask.is_some_and(|ask| ask != self.peers[index].number) {
+                            return;
+                        }
+                        let peer = &mut self.peers[index];
+                        if let PeerState::Asking { site } = &peer.state {
+                            peer.working.remove(site);
+                        }
+                        peer.state = PeerState::Idle;
+                        self.wake_peer_after(index, pause);
+                    }
+                }
+            }
+            (PeerState::Returning { back }, Answer::Accepted { lease, .. })
+                if back.lease == lease =>
+            {
+                let site = back.site.clone();
+                self.peers[index].guess = from;
+                self.peers[index].none_from = None;
+                self.ask_from(index, site, false);
+            }
+            (PeerState::Returning { back }, Answer::RefusedLate { lease, .. })
+                if back.lease == lease =>
+            {
+                self.report.refused_late += 1;
+                let site = back.site.clone();
+                self.peers[index].guess = from;
+                self.peers[index].none_from = None;
+                self.ask_from(index, site, false);
+            }
+            (PeerState::Returning { back }, Answer::Refused { work, why })
+                if work.lease == Some(back.lease) =>
+            {
+                let back = back.clone();
+                let why = match why {
+                    Why::Stopped => Why::NotActive { active: None },
+                    why => why,
+                };
+                match why {
+                    Why::NotActive { active } => {
+                        match active
+                            .and_then(|active| self.line.iter().position(|id| *id == *active))
+                        {
+                            Some(guess) => self.peers[index].guess = guess,
+                            None => self.next_guess(index),
+                        }
+                        if active.is_some() {
+                            self.give_back_from(index, back);
+                        } else {
+                            self.wake_peer_after(index, pause);
+                        }
+                    }
+                    _ => {
+                        self.peers[index].state = PeerState::Idle;
+                        self.wake_peer_after(index, pause);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn retry(&mut self, index: usize, after: Time) {
+        if after == 0 {
+            match &self.peers[index].state {
+                PeerState::Watching => self.watch_from(index),
+                PeerState::Asking { site } => {
+                    let site = site.clone();
+                    self.ask_from(index, site, true);
+                }
+                _ => {}
+            }
+        } else {
+            self.wake_peer_after(index, after);
+        }
+    }
+
+    fn choose_site(&mut self, index: usize, postings: &[Posting]) {
+        let peer = &self.peers[index];
+        let own = BTreeSet::new();
+        let working = peer.working.clone();
+        let picker = Picker {
+            own_sites: &own,
+            working: &working,
+            minimum: 0,
+        };
+        match pick(postings, &picker) {
+            Some(posting) => {
+                let site = posting.site.clone();
+                self.ask_from(index, site, false);
+            }
+            None => {
+                self.peers[index].working.clear();
+                self.watch_from(index);
+            }
+        }
+    }
+
+    pub fn run_until(&mut self, steps: u64) {
+        while self.steps < steps && self.now < self.setup.deadline && self.finished_at.is_none() {
+            if !self.step() {
+                break;
+            }
+        }
+    }
+
+    pub fn run(&mut self) -> Report {
+        let cap = self.setup.max_steps;
+        self.run_until(cap);
+        if self.finished_at.is_some() {
+            self.settle_copies();
+        }
+        self.report()
+    }
+
+    fn settle_copies(&mut self) {
+        let until = self.now + 300_000;
+        loop {
+            let running: Vec<&Librarian<PretendDisk>> = self
+                .librarians
+                .iter()
+                .filter_map(|place| place.running.as_ref())
+                .collect();
+            let index = running.first().map(|librarian| librarian.applied());
+            let level = running.iter().all(|librarian| {
+                Some(librarian.applied()) == index && librarian.last_index() == librarian.applied()
+            });
+            if level {
+                let first = running[0].catalogue();
+                self.report.copies_differ += running[1..]
+                    .iter()
+                    .filter(|librarian| librarian.catalogue() != first)
+                    .count() as u64;
+                return;
+            }
+            if self.now >= until || !self.step() {
+                self.report.copies_behind += 1;
+                return;
+            }
+        }
+    }
+
+    fn far_enough(after: Time, before: Time, pace: Pace) -> bool {
+        u128::from(after.saturating_sub(before)) * 1000
+            >= u128::from(pace.gap()) * u128::from(1000 - CLOCK_SLACK)
+            && after >= before
+    }
+
+    fn check_rates(&self, report: &mut Report) {
+        let settings = self.librarian_settings();
+        let mut catalogue = Catalogue::new(settings.site_pace, settings.ceiling);
+        let mut rates: BTreeMap<String, u64> = BTreeMap::new();
+        let mut highest: BTreeMap<String, u64> = BTreeMap::new();
+        let mut handed: BTreeMap<LeaseId, Time> = BTreeMap::new();
+        let mut ended: BTreeMap<LeaseId, Time> = BTreeMap::new();
+        let first_rate = self.setup.settings.site_pace.thousandths();
+        for (index, (_, entry)) in &self.committed {
+            let Some(entry) = entry else {
+                continue;
+            };
+            let at = self.committed_at.get(index).copied().unwrap_or(0);
+            if let Change::RateSet { site, pace } = &entry.change {
+                let rate = rates.entry(site.clone()).or_insert(first_rate);
+                *rate = pace.thousandths();
+                let most = highest.entry(site.clone()).or_insert(first_rate);
+                *most = (*most).max(*rate);
+            }
+            let out_before: BTreeSet<LeaseId> = match &entry.change {
+                Change::LeaseReturned { site, .. }
+                | Change::LeaseRanOut { site, .. }
+                | Change::LeaseRefusedLate { site, .. } => catalogue
+                    .site(site)
+                    .map(|known| known.out.keys().copied().collect())
+                    .unwrap_or_default(),
+                _ => BTreeSet::new(),
+            };
+            if !catalogue.apply(*index, entry) {
+                continue;
+            }
+            match &entry.change {
+                Change::LeaseHanded { site, .. } => {
+                    handed.insert(*index, at);
+                    let rate = rates.get(site).copied().unwrap_or(first_rate);
+                    let out: u64 = catalogue
+                        .site(site)
+                        .map(|known| {
+                            known
+                                .out
+                                .values()
+                                .map(|lease| lease.pace.thousandths())
+                                .sum()
+                        })
+                        .unwrap_or(0);
+                    if out > rate {
+                        report.paces_over_rate += 1;
+                    }
+                }
+                Change::LeaseReturned { site, lease, .. }
+                | Change::LeaseRanOut { site, lease }
+                | Change::LeaseRefusedLate { site, lease } => {
+                    let still_out = catalogue
+                        .site(site)
+                        .is_some_and(|known| known.out.contains_key(lease));
+                    if out_before.contains(lease) && !still_out {
+                        ended.insert(*lease, at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (id, (pace, requests)) in &self.lease_requests {
+            for pair in requests.windows(2) {
+                if !World::far_enough(pair[1], pair[0], *pace) {
+                    report.requests_too_close += 1;
+                }
+            }
+            let (Some(first), Some(last)) = (requests.first(), requests.last()) else {
+                continue;
+            };
+            let early_return = self
+                .returns_sent
+                .get(id)
+                .is_some_and(|sent| !World::far_enough(*sent, *last, *pace));
+            let before_handed = handed.get(id).is_none_or(|from| first < from);
+            let early_end = ended
+                .get(id)
+                .is_some_and(|end| !World::far_enough(*end, *last, *pace));
+            if early_return || before_handed || early_end {
+                report.ended_early += 1;
+            }
+        }
+        let peers = self.peers.len() as u128;
+        for (site, requests) in &self.site_requests {
+            let rate = highest.get(site).copied().unwrap_or(first_rate);
+            let allowed =
+                u128::from(rate) * u128::from(1000 + CLOCK_SLACK) * u128::from(report.took)
+                    / 1_000_000_000
+                    + peers;
+            if requests.len() as u128 > allowed {
+                report.over_whole_crawl += 1;
+            }
+            let window = 60_000;
+            let mut first = 0;
+            let mut most = 0;
+            for (last, at) in requests.iter().enumerate() {
+                while requests[first] + window <= *at {
+                    first += 1;
+                }
+                most = most.max(last + 1 - first);
+            }
+            report
+                .most_pace
+                .insert(site.clone(), most as u64 * 1_000_000 / window);
+        }
+    }
+
+    pub fn idle_talks(&mut self, length: Time) -> u64 {
+        let before = self.talks();
+        let until = self.now + length;
+        while self.now < until && self.step() {}
+        self.talks() - before
+    }
+
+    fn talks(&self) -> u64 {
+        self.librarians
+            .iter()
+            .filter_map(|place| place.running.as_ref())
+            .map(|librarian| librarian.counts().talks_sent)
+            .sum::<u64>()
+            + self.report.talks
+    }
+
+    pub fn report(&self) -> Report {
+        let mut report = self.report.clone();
+        report.steps = self.steps;
+        report.finished = self.finished_at.is_some();
+        let asked = self
+            .requests
+            .iter()
+            .map(|request| request.requested_at)
+            .min()
+            .unwrap_or(0);
+        report.took = self.finished_at.unwrap_or(self.now).saturating_sub(asked);
+        report.talks = self.talks();
+        report.expected = self
+            .sites
+            .iter()
+            .map(|(name, site)| (name.clone(), site.pages()))
+            .collect();
+        for place in &self.librarians {
+            if let Some(librarian) = &place.running {
+                report.terms = report.terms.max(librarian.term());
+                report.stuck_calls += librarian.counts().stuck_calls;
+                report.stuck_questions += librarian.counts().stuck_questions;
+                for (why, count) in &librarian.counts().refused {
+                    *report.refused.entry(why.clone()).or_default() += count;
+                }
+            }
+        }
+        report.two_acting = self
+            .acting
+            .values()
+            .filter(|acting| acting.len() > 1)
+            .count() as u64;
+        let Some(catalogue) = self.best() else {
+            return report;
+        };
+        self.check_rates(&mut report);
+        let mut captures: BTreeMap<(String, String), u64> = BTreeMap::new();
+        let mut returned: BTreeMap<LeaseId, &Vec<Outcome>> = BTreeMap::new();
+        for (_, entry) in self.committed.values() {
+            if let Some(crate::types::Entry {
+                change:
+                    Change::LeaseReturned {
+                        lease, outcomes, ..
+                    },
+                ..
+            }) = entry
+            {
+                returned.entry(*lease).or_insert(outcomes);
+            }
+        }
+        for (name, site) in &catalogue.sites {
+            let pages = report.pages.entry(name.clone()).or_default();
+            for (id, lease) in site.out.iter().chain(&site.ended) {
+                report.leases += 1;
+                if matches!(
+                    lease.ended.map(|end| end.how),
+                    Some(How::RanOut) | Some(How::RefusedLate)
+                ) {
+                    report.ran_out += 1;
+                }
+                let troubled = matches!(self.who_is(&lease.peer), Who::Peer(peer) if self.troubled.contains(&peer));
+                if !self.told.contains(id) && !self.lost_with_librarian.contains(id) && !troubled {
+                    report.unanswered_leases += 1;
+                }
+                if lease.ended.map(|end| end.how) != Some(How::Returned) {
+                    continue;
+                }
+                let (Some((crawl, fetches)), Some(outcomes)) =
+                    (self.fetches_told.get(id), returned.get(id))
+                else {
+                    report.miscounted += 1;
+                    continue;
+                };
+                let mut captured = 0;
+                for ((path, keep), outcome) in fetches.iter().zip(outcomes.iter()) {
+                    if *keep && matches!(outcome, Outcome::Fetched { .. }) {
+                        captured += 1;
+                        pages.insert(path.clone());
+                        *captures.entry((crawl.clone(), path.clone())).or_default() += 1;
+                    }
+                }
+                if captured != lease.captured {
+                    report.miscounted += 1;
+                }
+            }
+        }
+        report.two_captures = captures.values().filter(|count| **count > 1).count() as u64;
+        let ran_out = |site: &str, id: LeaseId| {
+            catalogue
+                .site(site)
+                .and_then(|known| known.lease(id))
+                .and_then(|lease| lease.ended)
+                .is_some_and(|end| matches!(end.how, How::RanOut | How::RefusedLate))
+        };
+        report.fetched_twice = self
+            .fetch_log
+            .iter()
+            .filter(|((site, ..), leases)| {
+                leases.iter().filter(|id| !ran_out(site, **id)).count() > 1
+            })
+            .count() as u64;
+        report.leases_done_twice = self.started.values().filter(|count| **count > 1).count() as u64;
+        report.lost_acted = self
+            .acted
+            .iter()
+            .filter(|answer| !holds(catalogue, answer))
+            .count() as u64;
+        report
+    }
+
+    pub fn chaos(&mut self, until: Time, faults: u64) {
+        let librarians = self.librarians.len();
+        let peers = self.peers.len();
+        let names: Vec<String> = self.sites.keys().cloned().collect();
+        for _ in 0..faults {
+            let at = self.dice.below(until);
+            let length = self.dice.between(1_000, 30_000);
+            let back = (at + length).min(until);
+            let librarian = self.dice.below(librarians.max(1) as u64) as usize;
+            let peer = self.dice.below(peers.max(1) as u64) as usize;
+            match self.dice.below(12) {
+                0 if librarians > 0 => {
+                    let kill = if self.dice.chance(500) {
+                        Fault::KillLibrarian(librarian)
+                    } else {
+                        Fault::CrashLibrarian(librarian)
+                    };
+                    self.fault(at, kill);
+                    self.fault(back, Fault::ReviveLibrarian(librarian));
+                }
+                1 if librarians > 0 => {
+                    let after = self.dice.below(3);
+                    self.fault(at, Fault::FailSave(librarian, after));
+                    self.fault(back, Fault::ReviveLibrarian(librarian));
+                }
+                2 if librarians > 1 => {
+                    let sides = (0..librarians).map(|_| self.dice.below(3) as u8).collect();
+                    self.fault(at, Fault::Cut(sides));
+                    self.fault(back, Fault::Heal);
+                }
+                3 if librarians > 1 => {
+                    let to = self.dice.below(librarians as u64) as usize;
+                    self.fault(
+                        at,
+                        Fault::Block(Who::Librarian(librarian), Who::Librarian(to)),
+                    );
+                    self.fault(back, Fault::Unblock);
+                }
+                4 if librarians > 0 => {
+                    let cut = (0..librarians).filter(|_| self.dice.chance(500)).collect();
+                    self.fault(at, Fault::CutPeersFrom(cut));
+                    self.fault(back, Fault::Heal);
+                }
+                5 if peers > 0 => {
+                    self.fault(at, Fault::KillPeer(peer));
+                    self.fault(back, Fault::RevivePeer(peer));
+                }
+                6 if peers > 0 => {
+                    let until_then = at + self.dice.between(30_000, 90_000);
+                    self.fault(at, Fault::FreezePeer(peer, until_then));
+                }
+                7 if !names.is_empty() => {
+                    let site = names[self.dice.below(names.len() as u64) as usize].clone();
+                    let pace = Pace(self.dice.between(500, 5_000));
+                    self.fault(at, Fault::SetRate(site, pace));
+                }
+                8 if librarians > 0 => {
+                    self.fault(at, Fault::Stick(librarian));
+                    self.fault(back, Fault::Unstick(librarian));
+                }
+                9 if librarians > 0 => {
+                    self.fault(at, Fault::BreakDisk(librarian));
+                    self.fault(back, Fault::ReviveLibrarian(librarian));
+                }
+                10 if librarians > 0 && peers > 0 => {
+                    let one_way = if self.dice.chance(500) {
+                        (Who::Peer(peer), Who::Librarian(librarian))
+                    } else {
+                        (Who::Librarian(librarian), Who::Peer(peer))
+                    };
+                    self.fault(at, Fault::Block(one_way.0, one_way.1));
+                    self.fault(back, Fault::Unblock);
+                }
+                _ if librarians > 1 => {
+                    self.fault(at, Fault::StepBack(librarian));
+                }
+                _ => {}
+            }
+        }
+        for index in 0..librarians {
+            self.fault(until, Fault::Unstick(index));
+            self.fault(until, Fault::ReviveLibrarian(index));
+        }
+        self.fault(until, Fault::Heal);
+        self.fault(until, Fault::Unblock);
+        for index in 0..peers {
+            self.fault(until, Fault::RevivePeer(index));
+        }
+    }
+}
+
+pub fn whole_copy_bytes(pages: u64) -> usize {
+    let mut catalogue = Catalogue::new(Pace::per_second(5), owc_crawl::CEILING);
+    let site = "site.test".to_owned();
+    let crawl = "measured".to_owned();
+    let changes = [
+        Change::CrawlStarted {
+            request: CrawlRequest {
+                id: crawl.clone(),
+                pattern: "site.test/*".to_owned(),
+                from: None,
+                limit: None,
+                member: MEMBER.into(),
+                requested_at: 0,
+            },
+        },
+        Change::LeaseHanded {
+            site: site.clone(),
+            crawl,
+            peer: peer_id(0).into(),
+            items: vec![0],
+            pace: Pace::per_second(1),
+            lasts: 60_000,
+            ask: 1,
+        },
+        Change::LeaseReturned {
+            site,
+            lease: 2,
+            outcomes: vec![Outcome::Fetched {
+                flagged: false,
+                capture: Some([1; 32].into()),
+                links: (1..pages)
+                    .map(|page| {
+                        format!(
+                            "https://site.test/section-{}/an-article-with-a-title-{page}",
+                            page % 100
+                        )
+                    })
+                    .collect(),
+                jumps: Vec::new(),
+            }],
+        },
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let at = index as u64 + 1;
+        assert!(catalogue.apply(at, &Entry { at, change }));
+    }
+    catalogue.to_bytes().len()
+}
+
+fn carries_entries(bytes: &[u8]) -> bool {
+    minicbor::decode::<Talk>(bytes)
+        .ok()
+        .and_then(|talk| Message::decode(talk.message.as_slice()).ok())
+        .is_some_and(|message| !message.entries.is_empty())
+}
+
+fn holds(catalogue: &Catalogue, answer: &Answer) -> bool {
+    let lease = |site: &str, id: LeaseId| catalogue.site(site).and_then(|site| site.lease(id));
+    match answer {
+        Answer::Lease(given) => lease(&given.site, given.lease).is_some(),
+        Answer::Accepted { lease: id, .. } => catalogue.sites.values().any(|site| {
+            site.lease(*id)
+                .is_some_and(|lease| lease.ended.map(|end| end.how) == Some(How::Returned))
+        }),
+        Answer::Receipt { crawl_request, .. } => {
+            catalogue.crawl_of_request(crawl_request).is_some()
+        }
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Fetch;
+
+    struct Log {
+        world: World,
+        crawl: String,
+        next_item: u32,
+    }
+
+    impl Log {
+        fn new() -> Log {
+            let mut log = Log {
+                world: World::new(Setup::new(1, 10, 5)),
+                crawl: String::new(),
+                next_item: 1,
+            };
+            let request = CrawlRequest {
+                id: "r".to_owned(),
+                pattern: "site.test/*".to_owned(),
+                from: None,
+                limit: None,
+                member: MEMBER.into(),
+                requested_at: 0,
+            };
+            log.add(0, Change::CrawlStarted { request });
+            let mut catalogue = Catalogue::new(Pace(1), 1_000);
+            catalogue.apply(1, &log.world.committed[&1].1.clone().unwrap());
+            log.crawl = catalogue.crawl_of_request("r").unwrap().1.id.clone();
+            let first = log.hand(0, 1, Pace(1), 0);
+            let links = (1..=30).map(|page| address_of("site.test", page)).collect();
+            log.add(
+                0,
+                Change::LeaseReturned {
+                    site: "site.test".to_owned(),
+                    lease: first,
+                    outcomes: vec![Outcome::Fetched {
+                        flagged: false,
+                        capture: None,
+                        links,
+                        jumps: Vec::new(),
+                    }],
+                },
+            );
+            log
+        }
+
+        fn add(&mut self, at: Time, change: Change) -> u64 {
+            let index = self.world.committed.len() as u64 + 1;
+            self.world
+                .committed
+                .insert(index, (1, Some(Entry { at, change })));
+            self.world.committed_at.insert(index, at);
+            index
+        }
+
+        fn hand(&mut self, at: Time, peer: u8, pace: Pace, item: u32) -> LeaseId {
+            let change = Change::LeaseHanded {
+                site: "site.test".to_owned(),
+                crawl: self.crawl.clone(),
+                peer: [peer; 32].into(),
+                items: vec![item],
+                pace,
+                lasts: 60_000 + pace.gap(),
+                ask: 1,
+            };
+            self.add(at, change)
+        }
+
+        fn hand_next(&mut self, at: Time, peer: u8, pace: Pace) -> LeaseId {
+            let item = self.next_item;
+            self.next_item += 1;
+            self.hand(at, peer, pace, item)
+        }
+
+        fn set_rate(&mut self, at: Time, pace: Pace) {
+            let site = "site.test".to_owned();
+            self.add(at, Change::RateSet { site, pace });
+        }
+
+        fn paces_over_rate(&self) -> u64 {
+            let mut report = Report::default();
+            self.world.check_rates(&mut report);
+            report.paces_over_rate
+        }
+    }
+
+    #[test]
+    fn a_lease_handed_out_after_a_rate_is_lowered_counts_against_the_new_rate() {
+        let mut log = Log::new();
+        for peer in 10..15 {
+            log.hand_next(10_000, peer, Pace(1_000));
+        }
+        assert_eq!(log.paces_over_rate(), 0);
+        log.hand_next(10_000, 15, Pace(1));
+        assert_eq!(log.paces_over_rate(), 1, "over the first rate");
+        let mut log = Log::new();
+        for peer in 10..15 {
+            log.hand_next(10_000, peer, Pace(1_000));
+        }
+        log.set_rate(20_000, Pace(1_000));
+        assert_eq!(log.paces_over_rate(), 0, "the leases out keep their pace");
+        log.hand_next(21_000, 20, Pace(1));
+        assert_eq!(log.paces_over_rate(), 1, "on top of the leases still out");
+    }
+
+    #[test]
+    fn a_rate_lowered_and_raised_again_frees_no_pace_the_leases_out_still_hold() {
+        let mut log = Log::new();
+        for peer in 10..15 {
+            log.hand_next(10_000, peer, Pace(1_000));
+        }
+        log.set_rate(20_000, Pace(4_000));
+        log.set_rate(21_000, Pace(5_000));
+        assert_eq!(log.paces_over_rate(), 0);
+        log.hand_next(22_000, 20, Pace(1_000));
+        assert_eq!(log.paces_over_rate(), 1);
+    }
+
+    #[test]
+    fn a_slow_lease_keeps_its_pace_after_a_rate_is_lowered_for_as_long_as_it_lasts() {
+        let mut log = Log::new();
+        let slow = log.hand_next(10_000, 10, Pace(10));
+        log.set_rate(20_000, Pace(10));
+        assert_eq!(log.paces_over_rate(), 0);
+        let mut early = Log::new();
+        early.hand_next(10_000, 10, Pace(10));
+        early.set_rate(20_000, Pace(10));
+        early.hand_next(150_000, 11, Pace(10));
+        assert_eq!(early.paces_over_rate(), 1, "while the slow lease is out");
+        log.add(
+            180_000,
+            Change::LeaseRanOut {
+                site: "site.test".to_owned(),
+                lease: slow,
+            },
+        );
+        log.hand_next(181_000, 11, Pace(10));
+        assert_eq!(log.paces_over_rate(), 0, "once the slow lease has ended");
+    }
+
+    #[test]
+    fn an_address_counts_as_leased_twice_only_by_a_lease_that_can_fetch() {
+        let mut world = World::new(Setup::new(1, 10, 2));
+        world.now = 1_000_000;
+        world.running.insert(
+            1,
+            (
+                Running {
+                    peer: 1,
+                    site: "site.test".to_owned(),
+                    crawl: "first".to_owned(),
+                    addresses: BTreeSet::from([path_of(&address_of("site.test", 0))]),
+                    until: u64::MAX,
+                },
+                0,
+            ),
+        );
+        let now = world.peers[0].clock.local(1_000_000);
+        let mut leased_twice = |crawl: &str, asked: Time| {
+            let ask = world.peers[0].number + 1;
+            world.peers[0].number = ask;
+            world.peers[0].asked = Some((ask, asked, world.now));
+            let given = LeaseGiven {
+                site: "site.test".to_owned(),
+                crawl: crawl.to_owned(),
+                lease: 100 + ask,
+                ask,
+                fetches: vec![Fetch {
+                    address: address_of("site.test", 0),
+                    linked: String::new(),
+                    follows: None,
+                    keep: true,
+                }],
+                pace: Pace(1_000),
+                lasts: 2_000,
+            };
+            let before = world.report.leased_twice;
+            world.receive_lease(0, given);
+            world.running.remove(&(100 + ask));
+            world.report.leased_twice - before
+        };
+        assert_eq!(leased_twice("first", now), 1);
+        assert_eq!(leased_twice("first", 0), 0, "a lease whose time had passed");
+    }
+}

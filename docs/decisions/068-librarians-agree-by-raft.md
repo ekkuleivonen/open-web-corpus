@@ -27,7 +27,7 @@ Keeping three copies of a catalogue the same, across peers that stop, start agai
 
 **A lease says how long it lasts.** No two peers compare their clocks. A fetching peer counts a lease from the moment it asked, which is before the librarian handed it out, so the peer always stops first. A librarian that becomes active treats every lease it finds as running for a whole lease from that moment.
 
-**A lowered rate takes a lease to arrive.** Leases already out keep their pace until they end, about a minute. Calling them back would be a mechanism of its own, for something rare.
+**A lowered rate takes a lease to arrive.** Leases already out keep their pace until they end: a lease lasts a minute and one gap at its pace, so a slow one lasts longer than a minute. Calling them back would be a mechanism of its own, for something rare.
 
 **What our code checks before Raft sees a message.** Raft trusts its members. So a message is handed to it only when its sender is one of the shelf's librarians, known by its peer key, and the message is whole and within its size. Each shelf runs so that a fault in one stops that shelf on that peer, and not the peer.
 
