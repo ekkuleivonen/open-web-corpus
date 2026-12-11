@@ -953,3 +953,37 @@ fn a_number_far_ahead_of_the_clock_is_refused_and_a_peer_starts_again_from_its_o
     );
     assert_eq!(next_number(Some(u64::MAX), clock), clock);
 }
+
+#[test]
+fn an_access_request_is_answered_with_an_approval_only_for_an_approved_member_of_this_network_not_removed()
+ {
+    let (owner, _, mut state, _) = genesis_network();
+    let member = MemberKey::generate().unwrap();
+    let asked = |network_id: [u8; 32], member: &MemberKey| {
+        SignedAccessRequest::sign(network_id, 1, None, member).unwrap()
+    };
+    let network_id = state.network_id();
+    assert!(
+        state
+            .approval_answering(&asked(network_id, &member))
+            .is_none()
+    );
+    let approval = state.approve_member(member.public(), 200, &owner).unwrap();
+    state.add_approval(approval.clone()).unwrap();
+    assert_eq!(
+        state.approval_answering(&asked(network_id, &member)),
+        Some(&approval)
+    );
+    assert!(
+        state
+            .approval_answering(&asked([0x77; 32], &member))
+            .is_none()
+    );
+    let removal = state.remove_member(member.public(), 300, &owner).unwrap();
+    state.add_removal(removal).unwrap();
+    assert!(
+        state
+            .approval_answering(&asked(network_id, &member))
+            .is_none()
+    );
+}

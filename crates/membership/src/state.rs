@@ -263,6 +263,16 @@ impl NetworkState {
         self.approvals.get(member_id)
     }
 
+    pub fn approval_answering(
+        &self,
+        request: &SignedAccessRequest,
+    ) -> Option<&SignedMemberApproval> {
+        if request.network_id() != self.network_id || self.is_removed(&request.member_id()) {
+            return None;
+        }
+        self.approval(&request.member_id())
+    }
+
     pub fn removals(&self) -> &BTreeMap<[u8; 32], SignedRemovedMember> {
         &self.removals
     }

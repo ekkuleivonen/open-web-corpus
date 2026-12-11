@@ -341,6 +341,18 @@ impl Announcements {
         self.forget_where(|announcement| announcement.member_id() == *member_id)
     }
 
+    pub fn forget_without_pass(&mut self, state: &NetworkState) -> usize {
+        let admins = state.known_admins();
+        self.forget_where(|announcement| {
+            state.is_removed(&announcement.member_id())
+                || announcement
+                    .payload()
+                    .pass
+                    .approved_by()
+                    .is_none_or(|by| !admins.contains(&by))
+        })
+    }
+
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
     }

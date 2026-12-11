@@ -932,11 +932,12 @@ impl NetClient {
             ConnectError::NotHeld("this peer holds no announcement of that peer".to_owned())
         })?;
         if how.reach == "open" {
-            let addrs: Vec<Multiaddr> = how
-                .addrs
-                .iter()
-                .filter_map(|addr| addr.parse().ok())
-                .collect();
+            let addrs = looked.open_at;
+            if addrs.is_empty() {
+                return Err(ConnectError::NotHeld(
+                    "the announcement names no address this peer may call".to_owned(),
+                ));
+            }
             let (tx, rx) = oneshot::channel();
             self.commands
                 .send(Command::DialPeer {
@@ -964,7 +965,7 @@ impl NetClient {
                 continue;
             };
             for addr in &holder.addrs {
-                let Ok(addr) = addr.parse::<Multiaddr>() else {
+                let Ok((addr, _)) = parse_direct_quic_addr_raw(addr, Some(holder_peer)) else {
                     continue;
                 };
                 let via = addr.with(Protocol::P2p(holder_peer));
@@ -998,6 +999,7 @@ struct LookedUp {
     connected: bool,
     open_here: bool,
     how: Option<HowToReach>,
+    open_at: Vec<Multiaddr>,
     number: Option<u64>,
 }
 
@@ -1832,7 +1834,7 @@ impl LoopState {
         if self.membership.self_removed
             || self.membership.pass.is_none()
             || config.target_open_lines == 0
-            || (self.open_peer_candidates.is_empty() && self.open_announced().is_empty())
+            || (self.open_peer_candidates.is_empty() && self.open_announced(now).is_empty())
             || self.reach == Reach::Open
         {
             return false;
@@ -1970,12 +1972,17 @@ fn pick_observer_conn(
         .probe_capable_conns
         .iter()
         .filter(|(cid, info)| {
-            info.family == family
-                && !swarm.behaviour().probe.is_probe_connection(cid)
-                && (!kept_only || kept.contains(&info.peer_id))
+            info.family == family && !swarm.behaviour().probe.is_probe_connection(cid)
         })
         .map(|(&cid, info)| (cid, info))
         .collect();
+    if kept_only
+        && matching
+            .iter()
+            .any(|(_, info)| kept.contains(&info.peer_id))
+    {
+        matching.retain(|(_, info)| kept.contains(&info.peer_id));
+    }
     matching.sort_by_key(|(cid, info)| {
         let same_as_last = last_verifier == Some(info.peer_id);
         (same_as_last, !info.is_outbound, *cid)
@@ -2195,7 +2202,7 @@ fn maintain_open_lines(
     }
 
     let mut needed = target - in_flight;
-    let candidates = state.line_candidates();
+    let candidates = state.line_candidates(now);
     for candidate in candidates {
         if needed == 0 {
             break;
@@ -2216,6 +2223,9 @@ fn maintain_open_lines(
             .get(&normalized)
             .is_some_and(|&until| now < until)
         {
+            continue;
+        }
+        if !state.may_dial_announced(&candidate, now) {
             continue;
         }
         let opts = match embedded_p2p(&candidate) {
@@ -2627,7 +2637,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
         held_register_responses: Vec::new(),
         membership,
         work: work_desk,
-        neighbours: neighbours::Neighbours::new(),
+        neighbours: neighbours::Neighbours::new({
+            let policy = policy.clone();
+            Arc::new(move |ip| policy.allows(ip))
+        }),
         herald: announce::Herald::new(config.secret, config.offer.clone()),
         peer_dials: HashMap::new(),
         family_reach: FamilyReachStatus {
@@ -2840,6 +2853,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     state.emit_status(&status_tx);
                 }
                 announce::resume_pulls(&mut swarm, &mut state, now);
+                state.peer_dials.retain(|_, replies| {
+                    replies.retain(|reply| !reply.is_closed());
+                    !replies.is_empty()
+                });
             }
             command = commands.recv() => {
                 match command {
@@ -3321,6 +3338,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             connected,
                             open_here: state.reach == Reach::Open,
                             how: held.map(|announcement| announcement.payload().how_to_reach()),
+                            open_at: state.announced_open(&target),
                             number: held.map(|announcement| announcement.number()),
                         });
                     }
@@ -3330,12 +3348,23 @@ async fn run_loop<P: DialPolicy + Unpin>(
                                 let _ = reply.send(Ok(()));
                             }
                             Ok(peer) => {
-                                let opts = DialOpts::peer_id(peer)
-                                    .addresses(addrs)
-                                    .condition(PeerCondition::DisconnectedAndNotDialing)
-                                    .build();
-                                let _ = swarm.dial(opts);
-                                state.peer_dials.entry(peer).or_default().push(reply);
+                                let addrs = state.may_dial(addrs, Instant::now());
+                                if addrs.is_empty() {
+                                    let _ = reply.send(Err("this peer called that address too often in the last minute".to_owned()));
+                                } else {
+                                    let opts = DialOpts::peer_id(peer)
+                                        .addresses(addrs)
+                                        .condition(PeerCondition::DisconnectedAndNotDialing)
+                                        .build();
+                                    match swarm.dial(opts) {
+                                        Ok(()) | Err(libp2p::swarm::DialError::DialPeerConditionFalse(_)) => {
+                                            state.peer_dials.entry(peer).or_default().push(reply);
+                                        }
+                                        Err(error) => {
+                                            let _ = reply.send(Err(error.to_string()));
+                                        }
+                                    }
+                                }
                             }
                             Err(error) => {
                                 let _ = reply.send(Err(error.to_string()));
@@ -3696,7 +3725,7 @@ fn handle_swarm_event<P: DialPolicy>(
             if let Some(peer) = peer_id
                 && !state.has_normal_connection(&peer)
             {
-                neighbours::dial_failed(state, config, peer);
+                neighbours::dial_failed(state, config, peer, Instant::now());
                 for reply in state.peer_dials.remove(&peer).unwrap_or_default() {
                     let _ = reply.send(Err(error.to_string()));
                 }
@@ -5678,6 +5707,10 @@ fn revalidate_after_chain_change(
         handle_self_removed(swarm, state, igd, config, persist, status_tx);
         return;
     }
+    state
+        .membership
+        .announcements
+        .forget_without_pass(&state.membership.state);
     let known_admins = state.membership.state.known_admins();
     if let Some(pass) = state.membership.pass.as_ref()
         && let Ok(parts) =
@@ -5691,6 +5724,10 @@ fn revalidate_after_chain_change(
         }
         state.peer_addrs.clear();
         state.membership.authenticated_peers.clear();
+        state.active_lines.clear();
+        state.held_lines.clear();
+        state.dirty_registrations.clear();
+        state.neighbours.clear();
         state
             .work
             .forget(|_| true, "this peer's pass is no longer valid");
@@ -7012,7 +7049,7 @@ fn handle_inbound_state_request(
                     .filter_map(|envelope| {
                         SignedAccessRequest::from_envelope(envelope.clone()).ok()
                     })
-                    .filter_map(|asked| state.membership.state.approval(&asked.member_id()))
+                    .filter_map(|asked| state.membership.state.approval_answering(&asked).cloned())
                     .map(|approval| approval.envelope().clone())
                     .collect()
             } else {

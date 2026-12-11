@@ -1,4 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use libp2p::multiaddr::Protocol;
@@ -6,20 +8,30 @@ use libp2p::swarm::Swarm;
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::{Multiaddr, PeerId};
 use owc_diary::Line;
+use owc_membership::SignedAnnouncement;
 use rand::seq::{IndexedRandom, SliceRandom};
 use tokio::time::Instant;
 
 use super::diary::peer_text;
 use super::{
-    Behaviour, LoopState, NetConfig, dial_addrs_list, jittered_interval, send_state_request,
-    strip_p2p,
+    Behaviour, LoopState, NetConfig, embedded_p2p, jittered_interval, send_state_request, strip_p2p,
 };
-use crate::identity::wire_peer_id;
+use crate::identity::{owc_peer_id, wire_peer_id};
+use crate::line::{RateWindow, parse_direct_quic_addr_raw};
 use crate::membership::PendingStateOp;
 use crate::reach::Reach;
-use crate::state_proto::{STATE_RESP_ACCEPTED, STATE_RESP_FULL, StateRequest, StateResponse};
+use crate::state_proto::{
+    STATE_ERR_OVERLOADED, STATE_RESP_ACCEPTED, STATE_RESP_FULL, StateRequest, StateResponse,
+    StateSummary,
+};
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+const FIRST_REST_IN_COOLDOWNS: u32 = 15;
+const LONGEST_REST: Duration = Duration::from_secs(6 * 60 * 60);
+const DIALS_PER_ADDRESS: usize = 8;
+const DIAL_WINDOW: Duration = Duration::from_secs(60);
+
+pub(super) type Dialable = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
 pub(super) struct Neighbours {
     picked: BTreeSet<PeerId>,
@@ -28,11 +40,20 @@ pub(super) struct Neighbours {
     resting: HashMap<PeerId, Instant>,
     next_swap: Option<Instant>,
     seeds_dialled_at: Option<Instant>,
+    tried: HashMap<PeerId, Tried>,
+    dials: HashMap<IpAddr, RateWindow>,
+    dialable: Dialable,
 }
 
 struct Asking {
     until: Instant,
     asked: bool,
+}
+
+struct Tried {
+    number: u64,
+    failures: u32,
+    until: Instant,
 }
 
 pub(super) enum Answer {
@@ -52,7 +73,7 @@ impl Answer {
 }
 
 impl Neighbours {
-    pub(super) fn new() -> Neighbours {
+    pub(super) fn new(dialable: Dialable) -> Neighbours {
         Neighbours {
             picked: BTreeSet::new(),
             accepted: BTreeSet::new(),
@@ -60,6 +81,9 @@ impl Neighbours {
             resting: HashMap::new(),
             next_swap: None,
             seeds_dialled_at: None,
+            tried: HashMap::new(),
+            dials: HashMap::new(),
+            dialable,
         }
     }
 
@@ -68,6 +92,26 @@ impl Neighbours {
         self.accepted.clear();
         self.asking.clear();
     }
+
+    fn may_dial(&mut self, addrs: Vec<Multiaddr>, now: Instant) -> Vec<Multiaddr> {
+        self.dials.retain(|_, window| !window.is_empty(now));
+        addrs
+            .into_iter()
+            .filter(|addr| {
+                let Some(ip) = super::multiaddr_ip(addr) else {
+                    return false;
+                };
+                self.dials
+                    .entry(ip)
+                    .or_insert_with(|| RateWindow::new(DIAL_WINDOW, DIALS_PER_ADDRESS))
+                    .allow(now)
+            })
+            .collect()
+    }
+}
+
+fn picks_first(state: &LoopState, peer: &PeerId) -> bool {
+    owc_peer_id(peer).is_some_and(|theirs| state.local_owc_id < theirs)
 }
 
 impl LoopState {
@@ -112,30 +156,50 @@ impl LoopState {
                 .any(|pending| pending.op.peer() == Some(*peer))
     }
 
-    pub(super) fn open_announced(&self) -> Vec<(PeerId, Vec<Multiaddr>)> {
+    pub(super) fn callable(&self, peer: PeerId, raws: &[String]) -> Vec<Multiaddr> {
+        raws.iter()
+            .filter_map(|raw| parse_direct_quic_addr_raw(raw, Some(peer)).ok())
+            .filter(|(_, ip)| (self.neighbours.dialable)(*ip))
+            .map(|(addr, _)| addr)
+            .collect()
+    }
+
+    fn open_at(&self, announcement: &SignedAnnouncement) -> Option<(PeerId, Vec<Multiaddr>)> {
+        if announcement.payload().reach != "open" {
+            return None;
+        }
+        let peer = wire_peer_id(announcement.peer_id()).ok()?;
+        let addrs = self.callable(peer, &announcement.payload().addrs);
+        (!addrs.is_empty()).then_some((peer, addrs))
+    }
+
+    pub(super) fn announced_open(&self, target: &[u8; 32]) -> Vec<Multiaddr> {
+        self.membership
+            .announcements
+            .get(target)
+            .and_then(|announcement| self.open_at(announcement))
+            .map(|(_, addrs)| addrs)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn open_announced(&self, now: Instant) -> Vec<(PeerId, Vec<Multiaddr>)> {
         self.membership
             .announcements
             .iter()
-            .filter(|announcement| {
-                announcement.peer_id() != self.local_owc_id
-                    && announcement.payload().reach == "open"
-            })
+            .filter(|announcement| announcement.peer_id() != self.local_owc_id)
             .filter_map(|announcement| {
-                let peer = wire_peer_id(announcement.peer_id()).ok()?;
-                let addrs: Vec<Multiaddr> = announcement
-                    .payload()
-                    .addrs
-                    .iter()
-                    .filter_map(|addr| addr.parse().ok())
-                    .collect();
-                (!addrs.is_empty()).then_some((peer, addrs))
+                let (peer, addrs) = self.open_at(announcement)?;
+                let resting = self.neighbours.tried.get(&peer).is_some_and(|tried| {
+                    tried.number >= announcement.number() && now < tried.until
+                });
+                (!resting).then_some((peer, addrs))
             })
             .collect()
     }
 
-    pub(super) fn line_candidates(&mut self) -> Vec<Multiaddr> {
+    pub(super) fn line_candidates(&mut self, now: Instant) -> Vec<Multiaddr> {
         let mut announced: Vec<Multiaddr> = self
-            .open_announced()
+            .open_announced(now)
             .into_iter()
             .filter_map(|(peer, addrs)| {
                 addrs
@@ -155,6 +219,22 @@ impl LoopState {
         let mut candidates = self.open_peer_candidates.clone();
         candidates.extend(announced);
         candidates
+    }
+
+    pub(super) fn may_dial_announced(&mut self, addr: &Multiaddr, now: Instant) -> bool {
+        let is_seed = self
+            .open_peer_candidates
+            .iter()
+            .any(|seed| strip_p2p(seed) == strip_p2p(addr));
+        is_seed
+            || !self
+                .neighbours
+                .may_dial(vec![strip_p2p(addr)], now)
+                .is_empty()
+    }
+
+    pub(super) fn may_dial(&mut self, addrs: Vec<Multiaddr>, now: Instant) -> Vec<Multiaddr> {
+        self.neighbours.may_dial(addrs, now)
     }
 }
 
@@ -180,6 +260,7 @@ pub(super) fn tend(
         return;
     }
     state.neighbours.resting.retain(|_, until| now < *until);
+    state.neighbours.tried.retain(|_, tried| now < tried.until);
     let expired: Vec<PeerId> = state
         .neighbours
         .asking
@@ -195,46 +276,45 @@ pub(super) fn tend(
             .insert(peer, now + config.dial_cooldown);
     }
 
-    let candidates = candidates(state);
     let swap_due = state.neighbours.next_swap.is_some_and(|at| now >= at);
-    if swap_due && !candidates.is_empty() {
-        let picked: Vec<PeerId> = state.neighbours.picked.iter().copied().collect();
-        if let Some(&peer) = picked.choose(&mut state.rng) {
-            state.neighbours.picked.remove(&peer);
-            state
-                .neighbours
-                .resting
-                .insert(peer, now + config.swap_interval);
-            let_go(swarm, state, config, peer, "neighbour_swapped");
+    let room = state.neighbours.picked.len() + state.neighbours.asking.len() < config.neighbours;
+    if swap_due || room {
+        let mut candidates = candidates(state, now);
+        if swap_due && !candidates.is_empty() {
+            let picked: Vec<PeerId> = state.neighbours.picked.iter().copied().collect();
+            if let Some(&peer) = picked.choose(&mut state.rng) {
+                state.neighbours.picked.remove(&peer);
+                state
+                    .neighbours
+                    .resting
+                    .insert(peer, now + config.swap_interval);
+                let_go(swarm, state, config, peer, "neighbour_swapped");
+            }
+        }
+        candidates.shuffle(&mut state.rng);
+        for (peer, addrs) in candidates {
+            if state.neighbours.picked.len() + state.neighbours.asking.len() >= config.neighbours {
+                break;
+            }
+            ask(swarm, state, config, peer, addrs, now);
         }
     }
     if swap_due || state.neighbours.next_swap.is_none() {
         state.neighbours.next_swap =
             Some(now + jittered_interval(config.swap_interval, &mut state.rng));
     }
-
-    let mut candidates = candidates;
-    candidates.shuffle(&mut state.rng);
-    for (peer, addrs) in candidates {
-        if state.neighbours.picked.len() + state.neighbours.asking.len() >= config.neighbours {
-            break;
-        }
-        if state.neighbours.resting.contains_key(&peer) {
-            continue;
-        }
-        ask(swarm, state, peer, addrs, now);
-    }
-    if state.neighbours.picked.is_empty() && state.neighbours.asking.is_empty() {
+    if config.neighbours > 0 && state.neighbours().is_empty() {
         start_from_seeds(swarm, state, config, now);
     }
 }
 
-fn candidates(state: &LoopState) -> Vec<(PeerId, Vec<Multiaddr>)> {
+fn candidates(state: &LoopState, now: Instant) -> Vec<(PeerId, Vec<Multiaddr>)> {
     state
-        .open_announced()
+        .open_announced(now)
         .into_iter()
         .filter(|(peer, _)| {
             !state.neighbours.picked.contains(peer)
+                && !state.neighbours.accepted.contains(peer)
                 && !state.neighbours.asking.contains_key(peer)
                 && !state.neighbours.resting.contains_key(peer)
         })
@@ -247,45 +327,46 @@ fn start_from_seeds(
     config: &NetConfig,
     now: Instant,
 ) {
-    let seeds: Vec<Multiaddr> = state.open_peer_candidates.iter().map(strip_p2p).collect();
-    if seeds.is_empty() {
-        return;
-    }
-    let connected_seeds: Vec<PeerId> = state
-        .peer_addrs
-        .iter()
-        .filter(|(peer, addrs)| {
-            state.membership.authenticated_peers.contains_key(peer)
-                && addrs.values().any(|addr| seeds.contains(addr))
-        })
-        .map(|(peer, _)| *peer)
-        .collect();
-    let mut asked = false;
-    for peer in connected_seeds {
-        if state.neighbours.picked.len() + state.neighbours.asking.len() >= config.neighbours {
-            break;
+    let mut unreached = Vec::new();
+    for seed in state.open_peer_candidates.clone() {
+        let addr = strip_p2p(&seed);
+        let connected = embedded_p2p(&seed)
+            .filter(|peer| state.has_normal_connection(peer))
+            .or_else(|| {
+                state
+                    .peer_addrs
+                    .iter()
+                    .find(|(_, addrs)| addrs.values().any(|known| *known == addr))
+                    .map(|(peer, _)| *peer)
+            });
+        match connected {
+            Some(peer) => {
+                let free = !state.neighbours.picked.contains(&peer)
+                    && !state.neighbours.asking.contains_key(&peer)
+                    && !state.neighbours.resting.contains_key(&peer)
+                    && state.membership.authenticated_peers.contains_key(&peer);
+                if free {
+                    ask(swarm, state, config, peer, Vec::new(), now);
+                }
+            }
+            None => unreached.push(seed),
         }
-        if state.neighbours.resting.contains_key(&peer) {
-            continue;
-        }
-        ask(swarm, state, peer, Vec::new(), now);
-        asked = true;
     }
-    if !asked
+    if !unreached.is_empty()
         && state
             .neighbours
             .seeds_dialled_at
             .is_none_or(|at| now >= at + config.seed_retry_interval)
     {
         state.neighbours.seeds_dialled_at = Some(now);
-        let seeds = state.open_peer_candidates.clone();
-        dial_addrs_list(swarm, &seeds);
+        super::dial_addrs_list(swarm, &unreached);
     }
 }
 
 fn ask(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
+    config: &NetConfig,
     peer: PeerId,
     addrs: Vec<Multiaddr>,
     now: Instant,
@@ -308,11 +389,14 @@ fn ask(
         );
         return;
     }
+    let addrs = state.neighbours.may_dial(addrs, now);
+    if addrs.is_empty() {
+        return;
+    }
     let opts = DialOpts::peer_id(peer)
         .addresses(addrs)
         .condition(PeerCondition::DisconnectedAndNotDialing)
         .build();
-    let _ = swarm.dial(opts);
     state.neighbours.asking.insert(
         peer,
         Asking {
@@ -320,6 +404,9 @@ fn ask(
             asked: false,
         },
     );
+    if swarm.dial(opts).is_err() && !state.has_normal_connection(&peer) {
+        dial_failed(state, config, peer, now);
+    }
 }
 
 fn let_go(
@@ -345,6 +432,7 @@ fn let_go(
 }
 
 pub(super) fn on_authenticated(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
+    state.neighbours.tried.remove(&peer);
     super::announce::catch_up(swarm, state, Some(peer));
     let waiting = state
         .neighbours
@@ -366,7 +454,7 @@ pub(super) fn on_authenticated(swarm: &mut Swarm<Behaviour>, state: &mut LoopSta
     }
 }
 
-pub(super) fn dial_failed(state: &mut LoopState, config: &NetConfig, peer: PeerId) {
+pub(super) fn dial_failed(state: &mut LoopState, config: &NetConfig, peer: PeerId, now: Instant) {
     let unasked = state
         .neighbours
         .asking
@@ -377,8 +465,31 @@ pub(super) fn dial_failed(state: &mut LoopState, config: &NetConfig, peer: PeerI
         state
             .neighbours
             .resting
-            .insert(peer, Instant::now() + config.dial_cooldown);
+            .insert(peer, now + config.dial_cooldown);
     }
+    let Some(number) = owc_peer_id(&peer)
+        .and_then(|id| state.membership.announcements.get(&id))
+        .map(SignedAnnouncement::number)
+    else {
+        return;
+    };
+    let failures = match state.neighbours.tried.get(&peer) {
+        Some(tried) if tried.number == number => tried.failures.saturating_add(1),
+        _ => 1,
+    };
+    let rest = config
+        .dial_cooldown
+        .saturating_mul(FIRST_REST_IN_COOLDOWNS)
+        .saturating_mul(1 << (failures - 1).min(16))
+        .min(LONGEST_REST);
+    state.neighbours.tried.insert(
+        peer,
+        Tried {
+            number,
+            failures,
+            until: now + rest,
+        },
+    );
 }
 
 pub(super) fn answered(
@@ -394,6 +505,10 @@ pub(super) fn answered(
     let now = Instant::now();
     match answer {
         Answer::Accepted if state.has_normal_connection(&peer) => {
+            if state.neighbours.accepted.contains(&peer) && !picks_first(state, &peer) {
+                return;
+            }
+            state.neighbours.accepted.remove(&peer);
             state.neighbours.picked.insert(peer);
             config
                 .diary
@@ -424,7 +539,20 @@ pub(super) fn asked_by(state: &mut LoopState, config: &NetConfig, peer: PeerId) 
     if state.reach.is_not_open() {
         return StateResponse::full();
     }
+    if state.reach != Reach::Open {
+        return StateResponse::error(
+            STATE_ERR_OVERLOADED,
+            "this peer does not know yet whether it is open",
+        );
+    }
     if state.neighbours.accepted.contains(&peer) {
+        return StateResponse::accepted();
+    }
+    if state.neighbours.picked.contains(&peer) {
+        if !picks_first(state, &peer) {
+            state.neighbours.picked.remove(&peer);
+            state.neighbours.accepted.insert(peer);
+        }
         return StateResponse::accepted();
     }
     if state.neighbours.accepted.len() >= config.accepted_neighbours {
@@ -440,12 +568,20 @@ pub(super) fn let_go_by(
     config: &NetConfig,
     peer: PeerId,
 ) {
-    state.neighbours.accepted.remove(&peer);
-    if state.neighbours.picked.remove(&peer) {
+    let now = Instant::now();
+    let was_accepted = state.neighbours.accepted.remove(&peer);
+    let was_picked = state.neighbours.picked.remove(&peer);
+    if was_accepted || was_picked {
+        state
+            .neighbours
+            .resting
+            .insert(peer, now + config.swap_interval);
+    }
+    if was_picked {
         config
             .diary
             .write(Line::new("neighbour_lost").text("peer", peer_text(&peer)));
-        tend(swarm, state, config, Instant::now());
+        tend(swarm, state, config, now);
     }
 }
 
@@ -496,16 +632,22 @@ pub(super) fn compare_back(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     peer: PeerId,
-    theirs: &crate::state_proto::StateSummary,
+    theirs: &StateSummary,
 ) {
     if !state.is_neighbour(&peer) || state.is_asking_something_of(&peer) {
         return;
     }
     let ours = state.membership.summary();
+    let members_differ =
+        state.membership.fetch_full_state && theirs.member_list_digest != ours.member_list_digest;
+    let requests_differ =
+        state.membership.is_local_admin() && theirs.request_count != ours.request_count;
     let same = theirs.latest_record_version == ours.latest_record_version
         && theirs.latest_record_fingerprint == ours.latest_record_fingerprint
         && theirs.removed_list_digest == ours.removed_list_digest
-        && theirs.announcement_fingerprint == ours.announcement_fingerprint;
+        && theirs.announcement_fingerprint == ours.announcement_fingerprint
+        && !members_differ
+        && !requests_differ;
     if same {
         return;
     }

@@ -3093,6 +3093,7 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
     );
     cfg_member.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_member.enable_igd = false;
+    cfg_member.seeds = vec![addr_loser.clone()];
     let node_member = start_with_policy(cfg_member, policy.clone()).await.unwrap();
     node_member.dial(addr_loser.clone()).await.unwrap();
     assert_eq!(node_loser.status().connected_peers, 1);
@@ -3113,6 +3114,20 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
     cfg_winner.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_winner.enable_igd = false;
     let node_winner = start_with_policy(cfg_winner, policy).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while node_loser
+        .client()
+        .announcement_number(peer_member.public())
+        .await
+        .unwrap()
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the loser never held the member's announcement"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
 
     node_winner.dial(addr_loser).await.unwrap();
 
@@ -3137,6 +3152,14 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
         );
         sleep(Duration::from_millis(50)).await;
     }
+    assert_eq!(
+        node_loser
+            .client()
+            .announcement_number(peer_member.public())
+            .await
+            .unwrap(),
+        None
+    );
 
     let _ = node_member.shutdown().await;
     let _ = node_winner.shutdown().await;
@@ -3592,6 +3615,8 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     let mut holder_cfg = neighbour_config(0xEC, Vec::new());
     quiet(&mut holder_cfg);
     holder_cfg.work_requests = Some(sender);
+    holder_cfg.accepted_neighbours = 1;
+    holder_cfg.neighbours = 0;
     let holder = start_with_policy(holder_cfg, policy.clone()).await.unwrap();
     let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
 
@@ -3602,12 +3627,26 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     let neighbour = start_with_policy(neighbour_cfg, policy.clone())
         .await
         .unwrap();
-    let mut asker_cfg = neighbour_config(0xEE, Vec::new());
+    let neighbour_addr: Multiaddr = neighbour.status().listen_addresses[0].parse().unwrap();
+    wait_status(
+        &neighbour,
+        |status| status.neighbours.len() == 1,
+        "the neighbour picked the holder",
+        Duration::from_secs(10),
+    )
+    .await;
+    let mut asker_cfg = neighbour_config(0xEE, vec![neighbour_addr]);
     quiet(&mut asker_cfg);
-    asker_cfg.neighbours = 0;
+    asker_cfg.neighbours = 1;
     let asker = start_with_policy(asker_cfg, policy).await.unwrap();
+    wait_status(
+        &asker,
+        |status| status.neighbours.len() == 1,
+        "the asker has a neighbour of its own",
+        Duration::from_secs(10),
+    )
+    .await;
     asker.dial(holder_addr).await.unwrap();
-    wait_until_connected(&asker, 1).await;
 
     let waiting = ask_in_background(
         &asker,
@@ -3622,7 +3661,7 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     let answered = Instant::now();
     let closed = wait_status(
         &asker,
-        |status| status.connected_peers == 0,
+        |status| status.connected_peers == 1 && status.neighbours.len() == 1,
         "the connection made for work closed",
         idle * 6,
     )
@@ -3635,8 +3674,8 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     assert!(open_for <= idle * 4, "closed after {open_for:?}");
     sleep(idle * 2).await;
     let status = neighbour.status();
-    assert_eq!(status.connected_peers, 1, "{status:?}");
-    assert_eq!(status.neighbours.len(), 1, "{status:?}");
+    assert_eq!(status.connected_peers, 2, "{status:?}");
+    assert_eq!(status.neighbours.len(), 2, "{status:?}");
 
     asker.shutdown().await.unwrap();
     neighbour.shutdown().await.unwrap();
@@ -4704,8 +4743,10 @@ async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_
     let next = start_holding(0xD2, many_announcements(0..5_000))
         .await
         .unwrap();
+    let folder = tempfile::tempdir().unwrap();
     let mut config = neighbour_config(0xD3, Vec::new());
     config.neighbours = 0;
+    config.diary = owc_diary::Diary::open(folder.path());
     as_ordinary_member(&mut config);
     let newcomer = start_with_policy(config, policy.clone()).await.unwrap();
 
@@ -4749,6 +4790,12 @@ async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_
     for handle in [newcomer, next, first] {
         handle.shutdown().await.unwrap();
     }
+    let pages = diary_lines(folder.path(), "state_fetched", 1)
+        .await
+        .into_iter()
+        .filter(|line| line["part"] == "announcement_numbers")
+        .count();
+    assert!(pages >= 5, "{pages} pages of numbers in the diary");
 }
 
 fn removed_members_announcement(config: &mut NetConfig) -> SignedEnvelope {
@@ -4851,4 +4898,386 @@ async fn a_failure_to_save_the_announcements_is_written_in_the_diary() {
     let lines = diary_lines(folder.path(), "announcements_not_saved", 1).await;
     assert!(lines[0]["problem"].as_str().unwrap().contains("shared"));
     peer.shutdown().await.unwrap();
+}
+
+fn diary_count(folder: &std::path::Path, what: &str, peer: &[u8; 32]) -> usize {
+    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| line["what"] == what && line["peer"] == format_peer_id(peer))
+        .count()
+}
+
+fn unused_quic_addr() -> String {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
+}
+
+#[tokio::test]
+async fn two_peers_that_find_each_other_are_one_pair_and_one_let_go_does_not_pick_the_other_again()
+{
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut config = neighbour_config(0x21, Vec::new());
+    config.diary = owc_diary::Diary::open(folders[0].path());
+    let first = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(
+        0x22,
+        vec![first.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.diary = owc_diary::Diary::open(folders[1].path());
+    let second = start_with_policy(config, policy).await.unwrap();
+    for handle in [&first, &second] {
+        wait_status(
+            handle,
+            |status| status.neighbours.len() == 1,
+            "the two are neighbours",
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    sleep(Duration::from_millis(500)).await;
+    let picked = diary_count(
+        folders[0].path(),
+        "neighbour_picked",
+        &owc_id_for_byte(0x22),
+    ) + diary_count(
+        folders[1].path(),
+        "neighbour_picked",
+        &owc_id_for_byte(0x21),
+    );
+    assert_eq!(picked, 1);
+
+    let answer = first
+        .send_raw_state(wire_id_for_byte(0x22), StateRequest::let_go())
+        .await
+        .unwrap();
+    assert_ne!(answer.kind, STATE_RESP_ERROR);
+    sleep(Duration::from_millis(800)).await;
+    let status = second.status();
+    assert!(status.neighbours.is_empty(), "{status:?}");
+    for handle in [first, second] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_answers_full_is_left_alone_until_the_next_swap_and_another_is_picked() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0x24, Vec::new());
+    config.neighbours = 0;
+    let free = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(
+        0x23,
+        vec![free.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.accepted_neighbours = 0;
+    config.neighbours = 1;
+    let full = start_with_policy(config, policy.clone()).await.unwrap();
+    wait_status(
+        &full,
+        |status| status.neighbours.len() == 1,
+        "the full peer picked the free one",
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &free,
+        |status| status.announcements == 2,
+        "the free peer holds the full one's announcement",
+        Duration::from_secs(10),
+    )
+    .await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(
+        0x25,
+        vec![free.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.neighbours = 2;
+    config.diary = owc_diary::Diary::open(folder.path());
+    let asker = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &asker,
+        |status| status.neighbours == vec![format_peer_id(&owc_id_for_byte(0x24))],
+        "the asker picked the free peer",
+        Duration::from_secs(10),
+    )
+    .await;
+    diary_lines(folder.path(), "neighbour_refused", 1).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        diary_count(folder.path(), "neighbour_refused", &owc_id_for_byte(0x23)),
+        1
+    );
+    for handle in [asker, free, full] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+fn open_at(secret: [u8; 32], number: u64, addrs: Vec<String>) -> SignedEnvelope {
+    announcement_with_secret(secret, number, addrs)
+}
+
+async fn start_open_with(
+    byte: u8,
+    held: Vec<SignedEnvelope>,
+    policy: AllowIps,
+    folder: &std::path::Path,
+    change: impl FnOnce(&mut NetConfig),
+) -> (NetHandle, NetHandle) {
+    let mut config = neighbour_config(byte.wrapping_add(1), Vec::new());
+    config.neighbours = 0;
+    config.accepted_neighbours = 0;
+    let observer = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(
+        byte,
+        vec![observer.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.membership.announcements = held;
+    config.diary = owc_diary::Diary::open(folder);
+    change(&mut config);
+    let peer = start_with_policy(config, policy).await.unwrap();
+    wait_reach(&peer, Reach::Open, Duration::from_secs(10)).await;
+    (peer, observer)
+}
+
+#[tokio::test]
+async fn an_announced_address_this_peer_may_not_call_is_never_a_reason_to_let_a_neighbour_go() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x26, Vec::new());
+    config.neighbours = 0;
+    let neighbour = start_with_policy(config, policy.clone()).await.unwrap();
+    let neighbour_addr: Multiaddr = neighbour.status().listen_addresses[0].parse().unwrap();
+    let uncallable = [
+        vec!["/ip4/10.0.0.5/udp/4001/quic-v1".to_owned()],
+        vec!["/dns4/example.org/udp/4001/quic-v1".to_owned()],
+        vec!["/ip4/127.0.0.1/tcp/4001".to_owned()],
+        Vec::new(),
+    ];
+    let held: Vec<SignedEnvelope> = uncallable
+        .iter()
+        .enumerate()
+        .map(|(index, addrs)| open_at([0x60 + index as u8; 32], 1, addrs.clone()))
+        .collect();
+    let mut config = neighbour_config(0x27, vec![neighbour_addr]);
+    config.neighbours = 1;
+    config.swap_interval = Duration::from_millis(300);
+    config.membership.announcements = held;
+    config.diary = owc_diary::Diary::open(folder.path());
+    let peer = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &peer,
+        |status| status.neighbours.len() == 1,
+        "the peer has its neighbour",
+        Duration::from_secs(10),
+    )
+    .await;
+    sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(
+        diary_count(folder.path(), "neighbour_swapped", &owc_id_for_byte(0x26)),
+        0
+    );
+    for index in 0..uncallable.len() {
+        let target = PeerKey::from_secret([0x60 + index as u8; 32]).public();
+        assert_eq!(diary_count(folder.path(), "connect_failed", &target), 0);
+        let reached = timeout(Duration::from_secs(1), peer.client().reach_peer(target))
+            .await
+            .expect("reaching a peer at no callable address fails at once");
+        assert!(
+            matches!(reached, Err(ConnectError::NotHeld(_))),
+            "{reached:?}"
+        );
+    }
+    for handle in [peer, neighbour] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_announced_address_that_failed_is_left_alone_until_a_newer_announcement_and_one_address_is_called_only_so_often()
+ {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.2"]);
+    let folder = tempfile::tempdir().unwrap();
+    let lone = [0x70; 32];
+    let lone_addr = unused_quic_addr();
+    let crowded_addr = unused_quic_addr().replace("127.0.0.1", "127.0.0.2");
+    let mut held = vec![open_at(lone, 1, vec![lone_addr.clone()])];
+    let crowd: Vec<[u8; 32]> = (0..12u8).map(|index| [0x80 + index; 32]).collect();
+    held.extend(
+        crowd
+            .iter()
+            .map(|secret| open_at(*secret, 1, vec![crowded_addr.clone()])),
+    );
+    let (peer, observer) = start_open_with(0x28, held, policy, folder.path(), |config| {
+        config.neighbours = 13;
+    })
+    .await;
+    let lone_id = PeerKey::from_secret(lone).public();
+    let crowd_ids: Vec<[u8; 32]> = crowd
+        .iter()
+        .map(|secret| PeerKey::from_secret(*secret).public())
+        .collect();
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(diary_count(folder.path(), "connect_failed", &lone_id), 1);
+    let crowd_dials: usize = crowd_ids
+        .iter()
+        .map(|id| diary_count(folder.path(), "connect_failed", id))
+        .sum();
+    assert_eq!(crowd_dials, 8);
+
+    let answer = observer
+        .send_raw_state(
+            wire_id_for_byte(0x28),
+            push_of(vec![open_at(lone, 2, vec![lone_addr])]),
+        )
+        .await
+        .unwrap();
+    assert_ne!(answer.kind, STATE_RESP_ERROR, "{answer:?}");
+    sleep(Duration::from_millis(600)).await;
+    assert_eq!(diary_count(folder.path(), "connect_failed", &lone_id), 2);
+    for handle in [peer, observer] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_peer_whose_announced_peers_are_all_gone_gets_round_to_its_starting_peer_and_one_that_wants_none_does_not_call_it_again()
+ {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0x29, Vec::new());
+    config.neighbours = 0;
+    let seed = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed_addr: Multiaddr = seed.status().listen_addresses[0].parse().unwrap();
+    let silent: Vec<std::net::UdpSocket> = (0..10)
+        .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let gone: Vec<SignedEnvelope> = silent
+        .iter()
+        .enumerate()
+        .map(|(index, socket)| {
+            let port = socket.local_addr().unwrap().port();
+            open_at(
+                [0x90 + index as u8; 32],
+                1,
+                vec![format!("/ip4/127.0.0.1/udp/{port}/quic-v1")],
+            )
+        })
+        .collect();
+    let mut config = neighbour_config(0x2A, vec![seed_addr.clone()]);
+    config.membership.announcements = gone;
+    config.handshake_timeout = Duration::from_secs(5);
+    let back = start_with_policy(config, policy.clone()).await.unwrap();
+    wait_status(
+        &back,
+        |status| status.neighbours == vec![format_peer_id(&owc_id_for_byte(0x29))],
+        "the peer that came back picked its starting peer",
+        Duration::from_secs(3),
+    )
+    .await;
+
+    let outgoing = |folder: &std::path::Path| {
+        std::fs::read_to_string(folder.join(owc_diary::NEWEST))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| line["what"] == "connected" && line["direction"] == "out")
+            .count()
+    };
+    let content_folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x2B, vec![seed_addr]);
+    config.neighbours = 0;
+    config.diary = owc_diary::Diary::open(content_folder.path());
+    let content = start_with_policy(config, policy.clone()).await.unwrap();
+
+    let mut config = neighbour_config(0x2C, Vec::new());
+    config.neighbours = 0;
+    config.accepted_neighbours = 0;
+    let lonely = start_with_policy(config, policy.clone()).await.unwrap();
+    let refused_folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(
+        0x2D,
+        vec![lonely.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.neighbours = 1;
+    config.diary = owc_diary::Diary::open(refused_folder.path());
+    let refused = start_with_policy(config, policy).await.unwrap();
+    wait_until_connected(&content, 1).await;
+    wait_until_connected(&refused, 1).await;
+    sleep(Duration::from_secs(1)).await;
+    assert!(content.status().neighbours.is_empty());
+    assert_eq!(outgoing(content_folder.path()), 1);
+    assert!(refused.status().neighbours.is_empty());
+    assert_eq!(outgoing(refused_folder.path()), 1);
+    for handle in [refused, lonely, content, back, seed] {
+        handle.shutdown().await.unwrap();
+    }
+    drop(silent);
+}
+
+#[tokio::test]
+async fn an_admin_that_only_accepted_a_neighbour_pulls_an_approval_it_missed_when_compared_with() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0x2E, Vec::new());
+    config.neighbours = 0;
+    let accepting = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(
+        0x2F,
+        vec![accepting.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.neighbours = 1;
+    let picking = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &picking,
+        |status| status.neighbours.len() == 1,
+        "one admin picked the other",
+        Duration::from_secs(10),
+    )
+    .await;
+    let settled = || {
+        let fingerprint = picking.status().announcements_fingerprint;
+        fingerprint == accepting.status().announcements_fingerprint
+            && picking.status().announcements == 2
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !settled() {
+        assert!(Instant::now() < deadline, "the two never held the same");
+        sleep(Duration::from_millis(50)).await;
+    }
+    sleep(Duration::from_secs(1)).await;
+    assert!(settled());
+    let mut refused = false;
+    while !refused {
+        let answer = picking
+            .send_raw_state(wire_id_for_byte(0x2E), StateRequest::summary())
+            .await
+            .unwrap();
+        refused = answer.error_code == Some(STATE_ERR_OVERLOADED);
+    }
+    let member = MemberKey::from_secret([0x3F; 32]);
+    picking
+        .client()
+        .approve_member(member.public(), 500)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let members = accepting.client().member_list().await.unwrap();
+        if members
+            .iter()
+            .any(|approval| approval.member_id() == member.public())
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the accepting admin never pulled the approval"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+    for handle in [picking, accepting] {
+        handle.shutdown().await.unwrap();
+    }
 }
