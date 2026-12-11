@@ -2536,7 +2536,6 @@ fn sweep_expired(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn open_announcement_log(
     config: &NetConfig,
 ) -> (Option<AnnouncementLog>, Vec<SignedAnnouncement>) {
@@ -2557,6 +2556,7 @@ async fn open_announcement_log(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_loop<P: DialPolicy + Unpin>(
     mut swarm: Swarm<Behaviour>,
     local_owc_id: [u8; 32],
