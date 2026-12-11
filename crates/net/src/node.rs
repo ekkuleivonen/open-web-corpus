@@ -7385,11 +7385,6 @@ fn handle_outbound_state_response(
         }
     };
     let op = pending.op;
-    if let (Some(peer), Some(counts)) = (op.peer(), response.neighbour)
-        && neighbours::told(swarm, state, config, peer, counts)
-    {
-        state.emit_status(status_tx);
-    }
     if let PendingStateOp::Neighbour { peer } = op {
         let answer = if response.version == STATE_VERSION {
             neighbours::Answer::of(&response)
@@ -7399,6 +7394,11 @@ fn handle_outbound_state_response(
         neighbours::answered(swarm, state, config, peer, answer);
         state.emit_status(status_tx);
         return;
+    }
+    if let (Some(peer), Some(counts)) = (op.peer(), response.neighbour)
+        && neighbours::told(swarm, state, config, peer, counts)
+    {
+        state.emit_status(status_tx);
     }
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         if let PendingStateOp::Numbers { peer, .. } | PendingStateOp::Fetch { peer, .. } = op {

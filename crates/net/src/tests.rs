@@ -41,7 +41,9 @@ use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_OVERLOADED,
-    STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, STATE_RESP_ITEMS, StateRequest,
+    STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_LET_GO, STATE_REQ_NEIGHBOUR,
+    STATE_RESP_ACCEPTED, STATE_RESP_ERROR, STATE_RESP_ITEMS, StateCodec, StateRequest,
+    StateResponse,
 };
 use crate::work::{
     IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
@@ -1892,6 +1894,131 @@ mod mock_behaviour {
 }
 
 use mock_behaviour::{MockBehaviour, MockBehaviourEvent};
+
+mod mock_state_behaviour {
+    #![allow(unreachable_code)]
+
+    use libp2p::request_response;
+
+    use crate::auth::PassCodec;
+    use crate::state_proto::StateCodec;
+
+    #[derive(libp2p::swarm::NetworkBehaviour)]
+    pub(super) struct MockStateBehaviour {
+        pub(super) pass: request_response::Behaviour<PassCodec>,
+        pub(super) state: request_response::Behaviour<StateCodec>,
+    }
+}
+
+use mock_state_behaviour::{MockStateBehaviour, MockStateBehaviourEvent};
+
+async fn spawn_crossing_neighbour(
+    secret_byte: u8,
+) -> (Multiaddr, mpsc::UnboundedReceiver<u32>, oneshot::Sender<()>) {
+    let secret = [secret_byte; 32];
+    let membership = shared_test_membership(secret);
+    let local_pass = membership.pass.unwrap();
+    let local_version = membership.state.latest_version();
+    let local_digest = membership.state.removed_list_digest();
+    let keypair = keypair_from_secret(secret).unwrap();
+    let peer_id = keypair.public().to_peer_id();
+    let transport = quic::tokio::Transport::new(quic::Config::new(&keypair))
+        .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
+        .boxed();
+    let pass = request_response::Behaviour::with_codec(
+        PassCodec,
+        [(PASS_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default(),
+    );
+    let state = request_response::Behaviour::with_codec(
+        StateCodec,
+        [(STATE_PROTOCOL, ProtocolSupport::Full)],
+        request_response::Config::default(),
+    );
+    let mut swarm = Swarm::new(
+        transport,
+        MockStateBehaviour { pass, state },
+        peer_id,
+        libp2p::swarm::Config::with_tokio_executor(),
+    );
+    swarm
+        .listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
+        .unwrap();
+    let addr = loop {
+        if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+            break address.with(libp2p::multiaddr::Protocol::P2p(peer_id));
+        }
+    };
+    let (heard_tx, heard_rx) = mpsc::unbounded_channel();
+    let (stop_tx, mut stop_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut held = None;
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                event = swarm.select_next_some() => match event {
+                    SwarmEvent::Behaviour(MockStateBehaviourEvent::Pass(
+                        request_response::Event::Message {
+                            message: Message::Request { channel, .. },
+                            ..
+                        },
+                    )) => {
+                        let _ = swarm.behaviour_mut().pass.send_response(
+                            channel,
+                            PassResponse::ok(
+                                local_pass.clone(),
+                                local_version,
+                                None,
+                                local_digest,
+                                Vec::new(),
+                            ),
+                        );
+                    }
+                    SwarmEvent::Behaviour(MockStateBehaviourEvent::State(
+                        request_response::Event::Message {
+                            peer,
+                            message: Message::Request { request, channel, .. },
+                            ..
+                        },
+                    )) => {
+                        let _ = heard_tx.send(request.kind);
+                        if request.kind == STATE_REQ_NEIGHBOUR && held.is_none() {
+                            held = Some(channel);
+                            swarm
+                                .behaviour_mut()
+                                .state
+                                .send_request(&peer, StateRequest::neighbour());
+                        } else {
+                            let _ = swarm.behaviour_mut().state.send_response(
+                                channel,
+                                StateResponse::error(STATE_ERR_OVERLOADED, "busy"),
+                            );
+                        }
+                    }
+                    SwarmEvent::Behaviour(MockStateBehaviourEvent::State(
+                        request_response::Event::Message {
+                            message: Message::Response { response, .. },
+                            ..
+                        },
+                    )) => {
+                        let _ = heard_tx.send(response.kind);
+                        if let Some(channel) = held.take() {
+                            let _ = swarm.behaviour_mut().state.send_response(
+                                channel,
+                                StateResponse {
+                                    neighbour: Some(false),
+                                    ..StateResponse::accepted()
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+    });
+    (addr, heard_rx, stop_tx)
+}
 
 async fn spawn_raw_line_responder(
     secret_byte: u8,
@@ -5188,6 +5315,52 @@ async fn a_sync_of_many_pages_longer_than_the_silence_time_keeps_the_tie_on_both
         );
     }
     for handle in pair.handles {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_peer_told_it_is_not_counted_in_the_answer_to_its_crossing_ask_keeps_the_tie_and_sends_no_let_go()
+ {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0xC7, Vec::new());
+    config.neighbours = 0;
+    config.accepted_neighbours = 0;
+    let observer = start_with_policy(config, policy.clone()).await.unwrap();
+    let (mock_addr, mut heard, stop) = spawn_crossing_neighbour(0xC8).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(
+        0xC6,
+        vec![
+            observer.status().listen_addresses[0].parse().unwrap(),
+            mock_addr,
+        ],
+    );
+    config.neighbours = 1;
+    config.compare_interval = Duration::from_secs(60);
+    config.diary = owc_diary::Diary::open(folder.path());
+    let peer = start_with_policy(config, policy).await.unwrap();
+    let mut kinds = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        while !kinds.contains(&STATE_RESP_ACCEPTED) {
+            kinds.push(heard.recv().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    assert!(kinds.contains(&STATE_REQ_NEIGHBOUR), "{kinds:?}");
+    sleep(Duration::from_millis(500)).await;
+    while let Ok(kind) = heard.try_recv() {
+        kinds.push(kind);
+    }
+    assert!(!kinds.contains(&STATE_REQ_LET_GO), "{kinds:?}");
+    assert_eq!(
+        diary_count(folder.path(), "neighbour_lost", &owc_id_for_byte(0xC8)),
+        0
+    );
+    assert_eq!(peer.status().neighbours.len(), 1);
+    let _ = stop.send(());
+    for handle in [peer, observer] {
         handle.shutdown().await.unwrap();
     }
 }
