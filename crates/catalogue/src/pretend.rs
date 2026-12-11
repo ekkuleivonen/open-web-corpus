@@ -173,7 +173,7 @@ impl Setup {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Node {
+pub enum Who {
     Librarian(usize),
     Peer(usize),
     Member,
@@ -189,7 +189,7 @@ pub enum Fault {
     BreakDisk(usize),
     Cut(Vec<u8>),
     Heal,
-    Block(Node, Node),
+    Block(Who, Who),
     Unblock,
     CutPeersFrom(Vec<usize>),
     KillPeer(usize),
@@ -203,13 +203,13 @@ pub enum Fault {
 enum Event {
     Talk {
         to: usize,
-        from: Node,
+        from: Who,
         identity: PeerId,
         bytes: Vec<u8>,
     },
     Input {
         to: usize,
-        from: Node,
+        from: Who,
         identity: PeerId,
         bytes: Vec<u8>,
     },
@@ -221,7 +221,7 @@ enum Event {
     Tick(usize),
     PeerWake {
         peer: usize,
-        epoch: u64,
+        alarm: u64,
     },
     Member,
     Fault(Fault),
@@ -269,7 +269,7 @@ impl Clock {
     }
 }
 
-struct LibrarianNode {
+struct PretendLibrarian {
     running: Option<Librarian<PretendDisk>>,
     disk: Option<PretendDisk>,
     clock: Clock,
@@ -293,7 +293,7 @@ enum PeerState {
     },
 }
 
-struct PeerNode {
+struct PretendPeer {
     id: PeerId,
     member: PeerId,
     alive: bool,
@@ -301,7 +301,7 @@ struct PeerNode {
     frozen_until: Time,
     guess: usize,
     state: PeerState,
-    epoch: u64,
+    alarm: u64,
     board: u64,
     working: BTreeSet<String>,
     number: u64,
@@ -377,7 +377,10 @@ impl Report {
         );
         check(
             self.leased_twice > 0,
-            format!("{} addresses held by two running leases", self.leased_twice),
+            format!(
+                "{} addresses held by two running leases",
+                self.leased_twice
+            ),
         );
         check(
             self.unanswered_leases > 0,
@@ -420,13 +423,13 @@ pub struct World {
     queue: BinaryHeap<Reverse<Scheduled>>,
     seq: u64,
     line: Vec<PeerId>,
-    librarians: Vec<LibrarianNode>,
-    peers: Vec<PeerNode>,
+    librarians: Vec<PretendLibrarian>,
+    peers: Vec<PretendPeer>,
     sites: BTreeMap<String, PretendSite>,
     rates: BTreeMap<String, Vec<(Time, u64)>>,
     wanted_rates: BTreeMap<String, Pace>,
     groups: Option<Vec<u8>>,
-    blocked: BTreeSet<(Node, Node)>,
+    blocked: BTreeSet<(Who, Who)>,
     cut_peers_from: BTreeSet<usize>,
     requests: Vec<CrawlRequest>,
     receipts: BTreeSet<String>,
@@ -480,7 +483,7 @@ impl World {
         let line: Vec<PeerId> = (0..setup.librarians).map(librarian_id).collect();
         let mut librarians = Vec::new();
         for _ in 0..setup.librarians {
-            librarians.push(LibrarianNode {
+            librarians.push(PretendLibrarian {
                 running: None,
                 disk: Some(PretendDisk::new()),
                 clock: clock(&mut dice),
@@ -493,7 +496,7 @@ impl World {
             let mut member = [0; 32];
             member[0] = 20;
             member[1..9].copy_from_slice(&(index as u64).to_be_bytes());
-            peers.push(PeerNode {
+            peers.push(PretendPeer {
                 id: peer_id(index),
                 member,
                 alive: true,
@@ -501,7 +504,7 @@ impl World {
                 frozen_until: 0,
                 guess: index % setup.librarians.max(1),
                 state: PeerState::Idle,
-                epoch: 0,
+                alarm: 0,
                 board: 0,
                 working: BTreeSet::new(),
                 number: 0,
@@ -558,7 +561,7 @@ impl World {
                 offset,
                 Event::PeerWake {
                     peer: index,
-                    epoch: 0,
+                    alarm: 0,
                 },
             );
         }
@@ -566,13 +569,13 @@ impl World {
     }
 
     fn start_librarian(&mut self, index: usize) {
-        let node = &mut self.librarians[index];
-        let Some(disk) = node.disk.take() else {
+        let place = &mut self.librarians[index];
+        let Some(disk) = place.disk.take() else {
             return;
         };
-        node.starts += 1;
-        let now = node.clock.local(self.now);
-        let seed = self.setup.seed ^ ((index as u64) << 32) ^ node.starts;
+        place.starts += 1;
+        let now = place.clock.local(self.now);
+        let seed = self.setup.seed ^ ((index as u64) << 32) ^ place.starts;
         let mut kept = disk.clone();
         let started = Librarian::start(
             librarian_id(index),
@@ -584,7 +587,7 @@ impl World {
             now,
         );
         match started {
-            Ok(librarian) => node.running = Some(librarian),
+            Ok(librarian) => place.running = Some(librarian),
             Err(stopped) => {
                 if stopped.0 == "the disk failed" {
                     self.report.disk_failures += 1;
@@ -675,36 +678,36 @@ impl World {
         while self.now < time && self.step() {}
     }
 
-    fn cut(&self, from: Node, to: Node) -> bool {
+    fn cut(&self, from: Who, to: Who) -> bool {
         if self.blocked.contains(&(from, to)) {
             return true;
         }
         match (from, to) {
-            (Node::Librarian(a), Node::Librarian(b)) => self
+            (Who::Librarian(a), Who::Librarian(b)) => self
                 .groups
                 .as_ref()
                 .is_some_and(|groups| groups.get(a) != groups.get(b)),
-            (Node::Peer(_), Node::Librarian(l)) | (Node::Librarian(l), Node::Peer(_)) => {
+            (Who::Peer(_), Who::Librarian(l)) | (Who::Librarian(l), Who::Peer(_)) => {
                 self.cut_peers_from.contains(&l)
             }
             _ => false,
         }
     }
 
-    fn node_of(&self, id: &PeerId) -> Node {
+    fn who_is(&self, id: &PeerId) -> Who {
         if let Some(index) = self.line.iter().position(|known| known == id) {
-            Node::Librarian(index)
+            Who::Librarian(index)
         } else if let Some(index) = self.peers.iter().position(|peer| peer.id == *id) {
-            Node::Peer(index)
+            Who::Peer(index)
         } else if *id == MEMBER {
-            Node::Member
+            Who::Member
         } else {
-            Node::Stranger
+            Who::Stranger
         }
     }
 
     fn send_talk(&mut self, from: usize, to: PeerId, bytes: Vec<u8>) {
-        let Node::Librarian(to) = self.node_of(&to) else {
+        let Who::Librarian(to) = self.who_is(&to) else {
             return;
         };
         if self.dice.chance(self.setup.drop_per_mille) {
@@ -721,7 +724,7 @@ impl World {
                 at,
                 Event::Talk {
                     to,
-                    from: Node::Librarian(from),
+                    from: Who::Librarian(from),
                     identity: librarian_id(from),
                     bytes: bytes.clone(),
                 },
@@ -742,14 +745,14 @@ impl World {
         }
     }
 
-    fn broken(&mut self, from: usize, to: usize, bytes: &[u8]) -> (PeerId, Node, Vec<u8>) {
+    fn broken(&mut self, from: usize, to: usize, bytes: &[u8]) -> (PeerId, Who, Vec<u8>) {
         let real = librarian_id(from);
         match self.dice.below(5) {
             0 => {
                 let cut = self.dice.below(bytes.len() as u64) as usize;
-                (real, Node::Librarian(from), bytes[..cut].to_vec())
+                (real, Who::Librarian(from), bytes[..cut].to_vec())
             }
-            1 => (STRANGER, Node::Stranger, bytes.to_vec()),
+            1 => (STRANGER, Who::Stranger, bytes.to_vec()),
             2 => {
                 let other = (0..self.line.len()).find(|index| *index != from && *index != to);
                 let mut talk: Talk = minicbor::decode(bytes).expect("our own talk decodes");
@@ -758,7 +761,7 @@ impl World {
                 }
                 (
                     real,
-                    Node::Librarian(from),
+                    Who::Librarian(from),
                     minicbor::to_vec(&talk).expect("encodes"),
                 )
             }
@@ -767,7 +770,7 @@ impl World {
                 let Ok(mut message) = Message::decode(talk.message.as_slice()) else {
                     return (
                         real,
-                        Node::Librarian(from),
+                        Who::Librarian(from),
                         bytes[..bytes.len() / 2].to_vec(),
                     );
                 };
@@ -782,14 +785,14 @@ impl World {
                 talk.message = ByteVec::from(message.encode_to_vec());
                 (
                     real,
-                    Node::Librarian(from),
+                    Who::Librarian(from),
                     minicbor::to_vec(&talk).expect("encodes"),
                 )
             }
         }
     }
 
-    fn send_input(&mut self, from: Node, identity: PeerId, to: usize, input: &Input) {
+    fn send_input(&mut self, from: Who, identity: PeerId, to: usize, input: &Input) {
         if self.dice.chance(self.setup.drop_per_mille) {
             return;
         }
@@ -828,7 +831,7 @@ impl World {
                 at,
                 Event::Input {
                     to,
-                    from: Node::Stranger,
+                    from: Who::Stranger,
                     identity: liar,
                     bytes: broken,
                 },
@@ -978,7 +981,7 @@ impl World {
                 identity,
                 bytes,
             } => {
-                if !self.cut(from, Node::Librarian(to)) {
+                if !self.cut(from, Who::Librarian(to)) {
                     let now = self.librarians[to].clock.local(self.now);
                     if let Some(librarian) = self.librarians[to].running.as_mut() {
                         let outs = librarian.talk(now, identity, &bytes);
@@ -992,9 +995,9 @@ impl World {
                 identity,
                 bytes,
             } => {
-                let node = &self.librarians[to];
-                if !self.cut(from, Node::Librarian(to)) && !node.stuck {
-                    let now = node.clock.local(self.now);
+                let place = &self.librarians[to];
+                if !self.cut(from, Who::Librarian(to)) && !place.stuck {
+                    let now = place.clock.local(self.now);
                     if let Some(librarian) = self.librarians[to].running.as_mut() {
                         let outs = librarian.input(now, identity, &bytes);
                         self.dispatch(to, outs);
@@ -1002,21 +1005,21 @@ impl World {
                 }
             }
             Event::Answer { to, from, answer } => {
-                let node = self.node_of(&to);
-                if !self.cut(Node::Librarian(from), node) {
-                    match node {
-                        Node::Member => {
+                let place = self.who_is(&to);
+                if !self.cut(Who::Librarian(from), place) {
+                    match place {
+                        Who::Member => {
                             if let Answer::Receipt { crawl_request, .. } = answer {
                                 self.receipts.insert(crawl_request);
                             }
                         }
-                        Node::Peer(peer) => self.peer_answer(peer, from, answer),
+                        Who::Peer(peer) => self.peer_answer(peer, from, answer),
                         _ => {}
                     }
                 }
             }
-            Event::PeerWake { peer, epoch } => {
-                if self.peers[peer].epoch == epoch {
+            Event::PeerWake { peer, alarm } => {
+                if self.peers[peer].alarm == alarm {
                     self.peer_wake(peer);
                 }
             }
@@ -1033,7 +1036,7 @@ impl World {
                     for request in waiting {
                         for to in 0..self.librarians.len() {
                             self.send_input(
-                                Node::Member,
+                                Who::Member,
                                 MEMBER,
                                 to,
                                 &Input::Request(request.clone()),
@@ -1080,7 +1083,7 @@ impl World {
 
     pub fn crash_librarian(&mut self, index: usize) {
         self.kill_librarian(index);
-        let from = Node::Librarian(index);
+        let from = Who::Librarian(index);
         self.queue
             .retain(|Reverse(scheduled)| !matches!(scheduled.event, Event::Talk { from: sender, .. } if sender == from));
     }
@@ -1138,7 +1141,7 @@ impl World {
             Fault::KillPeer(index) => {
                 let peer = &mut self.peers[index];
                 peer.alive = false;
-                peer.epoch += 1;
+                peer.alarm += 1;
                 peer.state = PeerState::Idle;
                 peer.working.clear();
                 self.running.retain(|_, (running, _)| running.peer != index);
@@ -1166,9 +1169,9 @@ impl World {
 
     fn wake_peer(&mut self, index: usize, at: Time) {
         let peer = &mut self.peers[index];
-        peer.epoch += 1;
-        let epoch = peer.epoch;
-        self.schedule(at, Event::PeerWake { peer: index, epoch });
+        peer.alarm += 1;
+        let alarm = peer.alarm;
+        self.schedule(at, Event::PeerWake { peer: index, alarm });
     }
 
     fn wake_peer_after(&mut self, index: usize, local: Time) {
@@ -1179,7 +1182,7 @@ impl World {
     fn peer_send(&mut self, index: usize, input: Input) {
         let peer = &self.peers[index];
         let (to, identity) = (peer.guess, peer.id);
-        self.send_input(Node::Peer(index), identity, to, &input);
+        self.send_input(Who::Peer(index), identity, to, &input);
         let wait = match input {
             Input::Watch(_) => self.setup.settings.watch_wait + self.setup.answer_wait,
             _ => self.setup.answer_wait,
@@ -1514,7 +1517,7 @@ impl World {
     fn talks(&self) -> u64 {
         self.librarians
             .iter()
-            .filter_map(|node| node.running.as_ref())
+            .filter_map(|place| place.running.as_ref())
             .map(|librarian| librarian.counts().talks_sent)
             .sum::<u64>()
             + self.report.talks
@@ -1531,8 +1534,8 @@ impl World {
             .iter()
             .map(|(name, site)| (name.clone(), site.pages()))
             .collect();
-        for node in &self.librarians {
-            if let Some(librarian) = &node.running {
+        for place in &self.librarians {
+            if let Some(librarian) = &place.running {
                 report.terms = report.terms.max(librarian.term());
                 report.stuck_calls += librarian.counts().stuck_calls;
                 report.stuck_questions += librarian.counts().stuck_questions;
@@ -1624,7 +1627,7 @@ impl World {
                 3 if librarians > 1 => {
                     let from = self.dice.below(librarians as u64) as usize;
                     let to = self.dice.below(librarians as u64) as usize;
-                    self.fault(at, Fault::Block(Node::Librarian(from), Node::Librarian(to)));
+                    self.fault(at, Fault::Block(Who::Librarian(from), Who::Librarian(to)));
                     self.fault(back, Fault::Unblock);
                 }
                 4 if librarians > 0 => {

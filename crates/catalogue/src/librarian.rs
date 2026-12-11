@@ -213,7 +213,7 @@ pub struct Librarian<D: Disk> {
     held: Held,
     active: Option<Active>,
     ticked: Time,
-    leader_seen: Option<u64>,
+    active_seen: Option<u64>,
     work_mark: Time,
     told_at: Option<Time>,
     asked_at: Option<Time>,
@@ -264,7 +264,7 @@ impl<D: Disk> Librarian<D> {
             held,
             active: None,
             ticked: now,
-            leader_seen: None,
+            active_seen: None,
             work_mark: now,
             told_at: None,
             asked_at: None,
@@ -362,8 +362,8 @@ impl<D: Disk> Librarian<D> {
     }
 
     pub fn active_peer(&self) -> Option<PeerId> {
-        let leader = self.raft.leader()?;
-        self.line.get(leader.checked_sub(1)? as usize).copied()
+        let active = self.raft.active()?;
+        self.line.get(active.checked_sub(1)? as usize).copied()
     }
 
     fn raft_id(&self, peer: &PeerId) -> Option<u64> {
@@ -1052,22 +1052,22 @@ impl<D: Disk> Librarian<D> {
     }
 
     fn update_role(&mut self, now: Time, outs: &mut Vec<Out>) {
-        let leader = self.raft.leader();
-        if leader != self.leader_seen {
-            self.leader_seen = leader;
+        let active = self.raft.active();
+        if active != self.active_seen {
+            self.active_seen = active;
             self.work_mark = now;
             self.told_at = None;
         }
         let term = self.raft.term();
-        let leading = self.raft.is_leader();
+        let voted_in = self.raft.is_active();
         if self
             .active
             .as_ref()
-            .is_some_and(|active| !leading || active.term != term)
+            .is_some_and(|active| !voted_in || active.term != term)
         {
             self.step_down(outs);
         }
-        if leading && self.active.is_none() {
+        if voted_in && self.active.is_none() {
             self.active = Some(Active::new(term));
         }
     }

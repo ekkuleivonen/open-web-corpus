@@ -219,17 +219,17 @@ impl<D: Disk> Raft<D> {
         self.me
     }
 
-    pub fn is_leader(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.raw
             .as_ref()
             .is_some_and(|raw| raw.raft.state == StateRole::Leader)
     }
 
-    pub fn leader(&self) -> Option<u64> {
+    pub fn active(&self) -> Option<u64> {
         self.raw
             .as_ref()
             .map(|raw| raw.raft.leader_id)
-            .filter(|leader| *leader != 0)
+            .filter(|active| *active != 0)
     }
 
     pub fn term(&self) -> u64 {
@@ -651,7 +651,7 @@ mod tests {
 
         fn elect_first(&mut self) {
             for _ in 0..100 {
-                if self.members[0].0.is_leader() {
+                if self.members[0].0.is_active() {
                     return;
                 }
                 self.members[0].0.tick().expect("ticks");
