@@ -348,6 +348,7 @@ impl<D: Disk> Librarian<D> {
             return Err(Stopped("its own whole copy cannot be read".to_owned()));
         }
         held.took_whole_copy = false;
+        held.applied.clear();
         let mut librarian = Librarian {
             me,
             line: line.to_vec(),
@@ -2050,7 +2051,7 @@ mod tests {
         one.request("a", 7, |_| {});
         let applied = one.librarian.applied();
         let disk = one.librarian.into_disk();
-        let started = Librarian::start(
+        let mut started = Librarian::start(
             ME,
             &[ME],
             Shelf::whole_row(),
@@ -2063,6 +2064,18 @@ mod tests {
         assert_eq!(started.applied(), applied);
         let catalogue = started.catalogue().expect("running");
         assert!(catalogue.crawl_of_request("a").is_some());
+        started.tick(one.now + 100);
+        let again: Vec<u64> = started
+            .take_applied()
+            .iter()
+            .map(|done| done.index)
+            .filter(|index| *index <= applied)
+            .collect();
+        assert_eq!(
+            again,
+            Vec::<u64>::new(),
+            "entries replayed at start handed out again"
+        );
     }
 
     struct Unreadable;
