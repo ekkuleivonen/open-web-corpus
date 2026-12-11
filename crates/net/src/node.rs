@@ -1281,10 +1281,10 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         .map(|(peer_id, muxer), _| (peer_id, StreamMuxerBox::new(muxer)))
         .boxed();
 
-    let identify = identify::Behaviour::new(
-        identify::Config::new(IDENTIFY_PROTOCOL.to_owned(), keypair.public())
-            .with_interval(config.reach_recheck_interval),
-    );
+    let identify = identify::Behaviour::new(identify::Config::new(
+        IDENTIFY_PROTOCOL.to_owned(),
+        keypair.public(),
+    ));
     let ping = ping::Behaviour::new(ping::Config::new().with_interval(config.ping_interval));
     let probe = ProbeBehaviour::new();
     let line = request_response::Behaviour::with_codec(
@@ -1963,12 +1963,16 @@ fn pick_observer_conn(
     state: &LoopState,
     family: IpFamily,
     last_verifier: Option<PeerId>,
+    kept_only: bool,
 ) -> Option<(PeerId, ConnectionId)> {
+    let kept = state.neighbours();
     let mut matching: Vec<(ConnectionId, &ProbeConnInfo)> = state
         .probe_capable_conns
         .iter()
         .filter(|(cid, info)| {
-            info.family == family && !swarm.behaviour().probe.is_probe_connection(cid)
+            info.family == family
+                && !swarm.behaviour().probe.is_probe_connection(cid)
+                && (!kept_only || kept.contains(&info.peer_id))
         })
         .map(|(&cid, info)| (cid, info))
         .collect();
@@ -1994,8 +1998,9 @@ fn start_due_probes(
         if state.pending_probes.len() >= MAX_CONCURRENT_OUTBOUND_PROBES {
             break;
         }
+        let kept_only = entry.status != CandidateStatus::Untested;
         let Some((verifier, conn_id)) =
-            pick_observer_conn(swarm, state, entry.family, entry.last_verifier)
+            pick_observer_conn(swarm, state, entry.family, entry.last_verifier, kept_only)
         else {
             continue;
         };
@@ -2795,6 +2800,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
             }
             _ = compare_tick.tick(), if state.membership.pass.is_some() && !state.membership.self_removed => {
                 neighbours::compare(&mut swarm, &mut state);
+                let kept = state.neighbours();
+                swarm.behaviour_mut().identify.push(kept);
             }
             Some(answer) = work_answers.recv() => {
                 work::answer(&mut swarm, &mut state, answer);

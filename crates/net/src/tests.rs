@@ -3585,6 +3585,8 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
         config.idle_connection_timeout = idle;
         config.ping_interval = Duration::from_secs(60);
         config.compare_interval = idle / 4;
+        config.reach_recheck_interval = idle / 3;
+        config.failed_recheck_interval = idle / 3;
     };
     let (sender, mut work) = mpsc::channel(4);
     let mut holder_cfg = neighbour_config(0xEC, Vec::new());
