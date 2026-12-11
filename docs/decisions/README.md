@@ -53,6 +53,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [40. Protecting the connection a peer runs on](040-protecting-the-connection.md)
 - [41. Each peer says which sites it works on](041-site-minimums.md)
 - [53. Bot blockers are not got past](053-bot-blockers-are-not-got-past.md)
+- [60. A rendered page counts once](060-a-rendered-page-counts-once.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
