@@ -16,6 +16,7 @@ use super::{
 };
 use crate::identity::wire_peer_id;
 use crate::membership::PendingStateOp;
+use crate::reach::Reach;
 use crate::state_proto::{STATE_RESP_ACCEPTED, STATE_RESP_FULL, StateRequest, StateResponse};
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -162,13 +163,15 @@ pub(super) fn tend(
         return;
     }
     if state.reach.is_not_open() {
-        let picked: Vec<PeerId> = std::mem::take(&mut state.neighbours.picked)
-            .into_iter()
-            .collect();
-        for peer in picked {
-            let_go(swarm, state, config, peer, "neighbour_let_go");
+        let picked = std::mem::take(&mut state.neighbours.picked);
+        let accepted = std::mem::take(&mut state.neighbours.accepted);
+        for peer in picked.union(&accepted) {
+            let_go(swarm, state, config, *peer, "neighbour_let_go");
         }
         state.neighbours.asking.clear();
+        return;
+    }
+    if state.reach != Reach::Open {
         return;
     }
     state.neighbours.resting.retain(|_, until| now < *until);
@@ -425,8 +428,19 @@ pub(super) fn asked_by(state: &mut LoopState, config: &NetConfig, peer: PeerId) 
     StateResponse::accepted()
 }
 
-pub(super) fn let_go_by(state: &mut LoopState, peer: PeerId) {
+pub(super) fn let_go_by(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    config: &NetConfig,
+    peer: PeerId,
+) {
     state.neighbours.accepted.remove(&peer);
+    if state.neighbours.picked.remove(&peer) {
+        config
+            .diary
+            .write(Line::new("neighbour_lost").text("peer", peer_text(&peer)));
+        tend(swarm, state, config, Instant::now());
+    }
 }
 
 pub(super) fn on_disconnected(

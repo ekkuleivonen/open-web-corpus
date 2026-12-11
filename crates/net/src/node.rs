@@ -6847,7 +6847,7 @@ fn handle_inbound_state_request(
             state.emit_status(status_tx);
         }
         STATE_REQ_LET_GO => {
-            neighbours::let_go_by(state, peer);
+            neighbours::let_go_by(swarm, state, config, peer);
             let _ = swarm
                 .behaviour_mut()
                 .state
