@@ -1987,6 +1987,27 @@ mod tests {
         assert_eq!(why(&answer), Some(&Why::OtherShelf));
     }
 
+    #[test]
+    fn a_librarian_that_starts_again_holds_what_was_committed_before_its_first_tick() {
+        let mut one = One::new();
+        one.request("a", 7, |_| {});
+        let applied = one.librarian.applied();
+        let disk = one.librarian.into_disk();
+        let started = Librarian::start(
+            ME,
+            &[ME],
+            Shelf::whole_row(),
+            Settings::default(),
+            disk,
+            1,
+            one.now,
+        )
+        .expect("starts");
+        assert_eq!(started.applied(), applied);
+        let catalogue = started.catalogue().expect("running");
+        assert!(catalogue.crawl_of_request("a").is_some());
+    }
+
     struct Unreadable;
 
     impl Disk for Unreadable {

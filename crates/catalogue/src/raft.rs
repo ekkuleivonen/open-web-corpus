@@ -173,8 +173,18 @@ impl<D: Disk> Raft<D> {
         } else {
             app.take_whole_copy(&saved.snapshot.data);
         }
-        let applied = saved.metadata().index;
+        let mut applied = saved.metadata().index;
         saved.hard.commit = saved.hard.commit.max(applied).min(saved.last_index());
+        for entry in saved
+            .entries
+            .iter()
+            .take_while(|entry| entry.index <= saved.hard.commit)
+        {
+            if entry.entry_type == EntryType::EntryNormal as i32 {
+                app.apply(entry.index, entry.term, &entry.data);
+            }
+            applied = entry.index;
+        }
         let config = Config {
             id: me,
             election_tick: timing.election_ticks,
@@ -607,10 +617,10 @@ impl<D: Disk> Raft<D> {
             return Ok(());
         }
         let applied = self.applied;
-        let term = raw
-            .store()
-            .term(applied)
-            .map_err(|error| Stopped(error.to_string()))?;
+        let term = match raw.store().term(applied) {
+            Ok(term) => term,
+            Err(error) => return Err(self.stop(error.to_string())),
+        };
         let snapshot = Snapshot {
             data: app.whole_copy(),
             metadata: Some(SnapshotMetadata {
