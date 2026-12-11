@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 64, 65, 66, 69]
+decisions: [37, 38, 42, 61, 64, 65, 66, 69, 72]
 ---
 
 # Networking
@@ -51,7 +51,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 **A few neighbours.** A peer keeps a connection to a few peers, its **neighbours**, and what every peer holds is passed from neighbour to neighbour: announcements, watchers' notes and the map of shelves. In a network of ten thousand peers it reaches everyone in four or five steps, within seconds. Every other connection is made for a piece of work and closes about a minute after the last message on it. *(Decided: see decision 69.)*
 
 - A peer picks its neighbours at random from the announcements it holds, lets one go every few minutes and picks another, and replaces a lost one at once. So a network that was split comes together again: each side still holds the other side's announcements, and before long a pick lands across the old split.
-- An open peer keeps eight neighbours, and accepts a stated number. A peer that is not open keeps its open lines, and the open peers that hold them are its neighbours. *(Proposed)*
+- A peer has as many neighbours as there are peers it can keep a connection to, up to its number, and a network of one peer has none (decision 72). An open peer's number is eight, and it accepts a stated number. A peer that is not open keeps its open lines, and the open peers that hold them are its neighbours. *(Proposed: the numbers.)*
 - A peer passes news on as soon as it arrives, and now and then compares what it holds with a neighbour, so that a peer that was asleep catches up. *(Proposed)*
 
 How neighbours are built: *(Proposed)*
@@ -94,7 +94,7 @@ How neighbours are built: *(Proposed)*
 
 **A changed address.** Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
 
-**Starting.** A new peer needs the address of at least one open peer. The program ships with a list, and every peer remembers many others it has seen, so the list matters only the first time a peer starts. *(Proposed)*
+**Starting.** A new peer needs the address of at least one open peer. The program ships with a list, and every peer remembers many others it has seen, so the list matters only the first time a peer starts. *(Proposed)* Once a peer has its membership pass, the first peer it reaches hands it what every peer holds, or says where to get it: the admins' ids and the removed list, the announcements, the list of reliable peers and the ranking in force, the watchers' notes of the last few shifts, and the map of shelves. A peer that comes back after a long time is handed the same. It picks its neighbours from those announcements. *(Decided: see decisions 61, 69 and 72.)*
 
 **Nothing should depend on machines the project runs.** A member who leaves a machine on at home, behind a router that opens a port, runs an open peer on a home connection. Enough of those can carry a network. A small network may have too few, so at first some open peers are the project's own. *(Proposed)*
 

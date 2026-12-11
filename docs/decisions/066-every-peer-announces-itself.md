@@ -3,7 +3,7 @@ id: 66
 title: "Every peer announces itself, and every peer holds the announcements"
 status: decided
 topics: [peers, networking]
-summary: "Each peer signs a short announcement of how to reach it and what it offers, and a new one whenever that changes. Every peer holds the newest announcement of every other peer, and every watcher's note. So any peer can reach any other, and work out the list of reliable peers, without asking."
+summary: "Each peer signs a short announcement of how to reach it and what it offers, and a new one whenever that changes. Every peer holds the newest announcement of every other peer, the ranking in force and the watchers' notes of the last few shifts. So any peer can reach any other, and work out each new list of reliable peers, without asking. A peer that has just joined, or was away for a long time, is handed all of it by the first peer it reaches, or told where to get it."
 ---
 
 # 66. Every peer announces itself, and every peer holds the announcements
@@ -22,7 +22,9 @@ It signs a new one at once whenever how to reach it or what it offers changes, s
 
 **Every peer holds every announcement.** A peer passes on each new announcement to its neighbours, as it does the rest of what every peer holds, and keeps the newest one of every peer. So a peer that needs to reach another looks it up, and a changed address is known across the network within seconds. A librarian whose address changes is not missing for hours.
 
-**Every peer holds the watchers' notes too,** and works out the list of reliable peers from them ([decision 61](061-watchers-and-the-list.md)). **And the map of shelves** ([decision 67](067-sites-share-a-shelf.md)).
+**Every peer holds the ranking in force and the watchers' notes too,** and works out the list of reliable peers from them ([decision 61](061-watchers-and-the-list.md)). **And the map of shelves** ([decision 67](067-sites-share-a-shelf.md)).
+
+**A peer that has just joined, or was away for a long time,** is handed all of this by the first peer it reaches, or told where to get it ([decision 72](072-a-network-grows-from-one-peer.md)).
 
 **It is passed from neighbour to neighbour.** A peer does not connect to every other peer to hear the news ([decision 69](069-a-peer-keeps-a-few-neighbours.md)).
 

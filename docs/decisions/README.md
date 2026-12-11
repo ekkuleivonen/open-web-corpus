@@ -13,6 +13,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [22. The project](022-the-project.md)
 - [23. No AI in the tables or the corpus](023-no-ai.md)
 - [28. The program is written in Rust](028-rust.md)
+- [72. A network grows from one peer](072-a-network-grows-from-one-peer.md)
 
 **[peers](../architecture/peers.md)**: what a peer is, and what it holds
 

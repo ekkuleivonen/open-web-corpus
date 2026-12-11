@@ -76,7 +76,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 ## Catalogue
 
-What a shelf's three librarians keep, each in a copy of their own, for every site on the shelf: the crawl requests being served, the to-do list of each crawl, each lease and how it ended, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a quorum of the three hold it.
+What a shelf's librarians keep, each in a copy of their own, for every site on the shelf: the crawl requests being served, the to-do list of each crawl, each lease and how it ended, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a quorum of them hold it.
 
 - **It is not** the corpus: it holds a site's addresses, never its pages. It is not shared state either: only that shelf's librarians hold it.
 - **Use instead of:** books, ledger, index, site state.
@@ -206,14 +206,14 @@ A short-lived permission to fetch a few pages of one site, at a set pace. It say
 
 ## Librarian
 
-A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members, one active and the others standing by, and a site's librarians are those of its shelf. They are worked out from the shelf's name and the list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the three hold it, and two of the three can replace it or bring in a new third. They keep their copies in step by Raft.
+A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members where there are that many, one active and the others standing by, and a site's librarians are those of its shelf. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone, and two need each other. They are worked out from the shelf's name and the list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the shelf's librarians hold it, and with three, two of them can replace it or bring in a new third. They keep their copies in step by Raft.
 
 - **It is not** a third kind of peer, and it is not chosen by anyone. A reliable peer is a librarian for some sites whatever its site minimum, and open peers come first: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** bookkeeper, coordinator, leader, tracker, scheduler, master.
 
 ## List of reliable peers
 
-The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out from the watchers' notes by one fixed rule, and it changes only when notes from at least two-thirds of the shift's watchers are there. Every peer works out who holds each role from it, such as a site's librarians, and every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list.
+The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out by one fixed rule from the ranking it holds and the watchers' notes, and the list changes only when notes from at least two-thirds of the shift's watchers are there. A peer that has just joined is handed the ranking by the first peer it reaches. Every peer works out who holds each role from it, such as a site's librarians, and every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list.
 
 - **It is not** the member list, which names everyone an admin approved. It is not part of the network record either, and it names no roles: those are worked out from it.
 - **Use instead of:** core list, validator set, roster.
@@ -299,7 +299,7 @@ The fingerprint of version 1 of a network's signed network record. Every later v
 
 The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimum, the number of copies, the settings for the reliable peers, admins and owners. Its owners change the settings.
 
-- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which every peer works out from the watchers' notes.
+- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which every peer works out from the ranking it holds and the watchers' notes.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
 
 ## Node
@@ -408,14 +408,14 @@ One line on a board: a site that has room for more fetching peers, with how many
 
 ## Quorum
 
-More than half. A shelf's active librarian needs one of the other two to write each change down, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so while both sides of a split network hold the same list of reliable peers, it never has two librarians acting for one shelf.
+More than half of a shelf's librarians: two of three, both of two, the one of one. A shelf's active librarian needs a quorum to hold each change, itself among them, before it hands out work or passes on a removal. With three, two are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so while both sides of a split network hold the same list of reliable peers, it never has two librarians acting for one shelf.
 
-- **It is not** about members. It concerns only a shelf's librarians. Saying which peers hold a site needs no quorum: any one of the three answers. It is not the rule for the list of reliable peers either, which changes only with notes from two-thirds of a shift's watchers.
+- **It is not** about members. It concerns only a shelf's librarians. Saying which peers hold a site needs no quorum: any one of the shelf's librarians answers. It is not the rule for the list of reliable peers either, which changes only with notes from two-thirds of a shift's watchers.
 - **Use instead of:** majority, consensus.
 
 ## Raft
 
-The method by which a shelf's three librarians keep their copies of its catalogue the same, and by which one of them at a time is active. It is not ours: it was made for exactly this, proved, and is run in many databases. The program uses the raft-rs library for it.
+The method by which a shelf's librarians keep their copies of its catalogue the same, and by which one of them at a time is active. It is not ours: it was made for exactly this, proved, and is run in many databases. The program uses the raft-rs library for it.
 
 - **It is not** what a change to the catalogue means: leases, to-do lists and rates are our own code. It does not guard against a librarian that lies.
 - **Use instead of:** replication protocol, Paxos, agreement protocol.
@@ -491,21 +491,21 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What a network's peers hold in common, apart from the corpus and the catalogues: the network record, the member list, the removals, every peer's announcement, the watchers' notes with the list of reliable peers worked out from them, and the map of shelves. Every peer holds the announcements, the notes, the list and the map. The reliable peers hold all of it.
+What a network's peers hold in common, apart from the corpus and the catalogues: the network record, the member list, the removals, every peer's announcement, the ranking in force and the watchers' notes with the list of reliable peers worked out from them, and the map of shelves. Every peer holds the announcements, the ranking, the notes, the list and the map. The reliable peers hold all of it.
 
 - **It is not** the corpus. Only its small parts are on every peer: what a peer needs to find the others. An ordinary peer fetches the rest when it needs it.
 - **Use instead of:** metadata, control plane, ledger, global state.
 
 ## Shelf
 
-A stretch of the row of all sites, sorted by site name with its labels turned around. Sites share a shelf: it has three librarians and one catalogue, which covers every site on it. A network starts with one shelf, and a shelf that is too heavy is cut in two at the halfway mark of its load. Every peer holds the map of shelves.
+A stretch of the row of all sites, sorted by site name with its labels turned around. Sites share a shelf: it has three librarians, or as many as there are reliable peers where that is fewer, and one catalogue, which covers every site on it. A network starts with one shelf, and a shelf that is too heavy is cut in two at the halfway mark of its load. Every peer holds the map of shelves.
 
 - **It is not** a part, which is a stretch of one site's pages and is held by the peers that store them. A shelf holds no pages: its catalogue holds each site's to-do lists and where its parts are.
 - **Use instead of:** shard, bucket, range, group, region.
 
 ## Shift
 
-A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they publish their notes, from which every peer works out the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when too few notes come.
+A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they publish their notes. From the ranking it holds and those notes, every peer works out the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when too few notes come.
 
 - **It is not** a lease, which is about a minute of one peer's work on one site.
 - **Use instead of:** term, epoch, round, period.
@@ -546,9 +546,9 @@ The rule that decides whether a response is kept: its document must have no cont
 
 ## Watcher
 
-A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, no more than two from one member where there are enough members, worked out from the shift's number and the list of reliable peers. At the end of the shift each watcher publishes its note. Every peer works out the next list from the notes, once notes from at least two-thirds of the shift's watchers are there.
+A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, no more than two from one member where there are enough members, worked out from the shift's number and the list of reliable peers. At the end of the shift each watcher publishes its note. Every peer works out the next list from the ranking it holds and the notes, once notes from at least two-thirds of the shift's watchers are there.
 
-- **It is not** someone who chooses. A fixed rule turns the notes into the list, and anyone can work it out again. It does not sign or vote on the list either. And it is not an admin's role: admins have no part in it.
+- **It is not** someone who chooses. A fixed rule turns the ranking before and the notes into the list, and anyone who holds both can work it out again. It does not sign or vote on the list either. And it is not an admin's role: admins have no part in it.
 - **Use instead of:** recruiter, monitor, validator, witness, prober.
 
 ## Work request
