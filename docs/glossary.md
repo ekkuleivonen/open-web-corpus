@@ -143,7 +143,7 @@ One reason a capture is not the real page. A capture carries a list of them, emp
 
 ## Flagger
 
-The list of fixed rules that flags a capture that is not the real page. Each rule gives one flag when all its conditions hold: the status is one of some codes, a header is present or has a value, and the text contains a phrase. It has a version number, raised whenever any capture's flags could come out different.
+The list of fixed rules that flags a capture that is not the real page. Each rule gives one flag when all of its conditions hold. A rule has one or more conditions, each one of these: the status is one of some codes, a header is present or has a value, or the text contains a phrase. It has a version number, raised whenever any capture's flags could come out different.
 
 - **It is not** a score or a model, and it is not the parsers. It adds flags and never changes rows.
 - **Use instead of:** classifier, detector, rules engine, filter.

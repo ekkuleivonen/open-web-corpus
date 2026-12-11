@@ -144,10 +144,10 @@ Nothing was attached to the answer, so you ask.
 
 ```
 $ owc sql "SELECT flags, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY flags"
-flags                   count
-[]                      2,430
-[http_error]              104
-[http_error, blocked]      18
+flags                      count
+[]                         2,430
+["http_error"]               104
+["http_error","blocked"]      18
 (3 rows, 0.4 s)
 
 $ owc sql "SELECT peer, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY peer"
