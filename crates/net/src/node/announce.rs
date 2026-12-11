@@ -7,8 +7,8 @@ use minicbor::bytes::ByteArray;
 use owc_diary::Line;
 use owc_membership::{
     AnnouncedHolder, AnnouncedOffer, AnnouncementPayload, HowToReach, Kept, MAX_ANNOUNCED_ADDRS,
-    MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENTS, PeerKey, SignedAnnouncement, SignedEnvelope,
-    next_number, unix_millis,
+    MAX_ANNOUNCED_HOLDER_ADDRS, MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENTS, PeerKey,
+    SignedAnnouncement, SignedEnvelope, next_number, unix_millis,
 };
 use tokio::time::Instant;
 
@@ -75,7 +75,7 @@ impl LoopState {
             .take(MAX_ANNOUNCED_HOLDERS)
             .map(|holder| AnnouncedHolder {
                 peer_id: ByteArray::from(holder.peer_id),
-                addrs: holder.addrs.into_iter().take(MAX_ANNOUNCED_ADDRS).collect(),
+                addrs: one_of_each_family_first(holder.addrs),
             })
             .collect();
         HowToReach {
@@ -84,6 +84,20 @@ impl LoopState {
             holders,
         }
     }
+}
+
+fn one_of_each_family_first(addrs: Vec<String>) -> Vec<String> {
+    let mut chosen: Vec<String> = ["/ip4/", "/ip6/"]
+        .into_iter()
+        .filter_map(|family| addrs.iter().find(|addr| addr.starts_with(family)).cloned())
+        .collect();
+    for addr in addrs {
+        if !chosen.contains(&addr) {
+            chosen.push(addr);
+        }
+    }
+    chosen.truncate(MAX_ANNOUNCED_HOLDER_ADDRS);
+    chosen
 }
 
 pub(super) fn refresh(

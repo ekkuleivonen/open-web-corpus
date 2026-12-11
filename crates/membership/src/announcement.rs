@@ -10,10 +10,11 @@ use crate::state::NetworkState;
 use crate::types::{MembershipError, PeerPass, SignedEnvelope, decode_strict, encode_cbor};
 
 pub const ANNOUNCEMENT_LABEL: &[u8] = b"owc:announcement:v1";
-pub const MAX_ANNOUNCEMENT_BYTES: usize = 4 * 1024;
+pub const MAX_ANNOUNCEMENT_BYTES: usize = 1280;
 pub const MAX_ANNOUNCEMENTS: usize = 100_000;
 pub const MAX_ANNOUNCED_ADDRS: usize = 8;
 pub const MAX_ANNOUNCED_HOLDERS: usize = 4;
+pub const MAX_ANNOUNCED_HOLDER_ADDRS: usize = 2;
 pub const MAX_ANNOUNCED_ADDR_CHARS: usize = 128;
 pub const MAX_NUMBER_AHEAD_MILLIS: u64 = 24 * 60 * 60 * 1000;
 pub const ANNOUNCED_REACHES: [&str; 5] = ["unknown", "open", "easy", "hard", "closed"];
@@ -106,7 +107,7 @@ impl AnnouncementPayload {
         if self
             .holders
             .iter()
-            .any(|holder| holder.addrs.len() > MAX_ANNOUNCED_ADDRS)
+            .any(|holder| holder.addrs.len() > MAX_ANNOUNCED_HOLDER_ADDRS)
         {
             return Err(MembershipError::new(
                 "announcement names too many addresses",

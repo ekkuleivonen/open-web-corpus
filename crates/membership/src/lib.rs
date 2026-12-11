@@ -10,8 +10,8 @@ mod types;
 pub use announcement::{
     ANNOUNCED_REACHES, ANNOUNCEMENT_LABEL, AnnouncedHolder, AnnouncedOffer, AnnouncementPayload,
     Announcements, Change, HowToReach, Kept, MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCED_ADDRS,
-    MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_ANNOUNCEMENTS, MAX_NUMBER_AHEAD_MILLIS,
-    SignedAnnouncement, next_number, unix_millis,
+    MAX_ANNOUNCED_HOLDER_ADDRS, MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_ANNOUNCEMENTS,
+    MAX_NUMBER_AHEAD_MILLIS, SignedAnnouncement, next_number, unix_millis,
 };
 pub use announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog, REWRITE_INTERVAL};
 pub use keys::{

@@ -6,8 +6,9 @@ use std::thread;
 use minicbor::bytes::{ByteArray, ByteVec};
 
 use crate::announcement::{
-    ANNOUNCEMENT_LABEL, AnnouncedOffer, AnnouncementPayload, Announcements, Change, Kept,
-    MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCEMENT_BYTES, MAX_NUMBER_AHEAD_MILLIS, SignedAnnouncement,
+    ANNOUNCEMENT_LABEL, AnnouncedHolder, AnnouncedOffer, AnnouncementPayload, Announcements,
+    Change, Kept, MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCED_ADDRS, MAX_ANNOUNCED_HOLDER_ADDRS,
+    MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_NUMBER_AHEAD_MILLIS, SignedAnnouncement,
     next_number, unix_millis,
 };
 use crate::announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog};
@@ -1046,6 +1047,35 @@ fn the_fingerprint_of_the_announcements_is_not_a_sum_of_one_part_for_each() {
         fingerprint_of(&[(&second, 1)]),
     ];
     assert_ne!(add(both, parts[0]), add(parts[1], parts[2]));
+}
+
+#[test]
+fn the_largest_announcement_an_honest_peer_makes_fits() {
+    let (owner, peer, state, pass) = genesis_network();
+    let longest = "/ip6/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/udp/65535/quic-v1".to_owned();
+    let mut open = announcement_of(&state, &peer, owner.public(), &pass, u64::MAX);
+    open.reach = "unknown".to_owned();
+    open.storage_used = u64::MAX;
+    open.offer = AnnouncedOffer {
+        storage_bytes: Some(u64::MAX),
+        bandwidth_bytes_per_day: Some(u64::MAX),
+        cores: Some(u32::MAX),
+        memory_bytes: Some(u64::MAX),
+        has_browser: true,
+        asking_members: u64::MAX,
+    };
+    let mut lines = open.clone();
+    open.addrs = vec![longest.clone(); MAX_ANNOUNCED_ADDRS];
+    lines.addrs = Vec::new();
+    lines.holders = (0..MAX_ANNOUNCED_HOLDERS)
+        .map(|_| AnnouncedHolder {
+            peer_id: ByteArray::from([0xFF; 32]),
+            addrs: vec![longest.clone(); MAX_ANNOUNCED_HOLDER_ADDRS],
+        })
+        .collect();
+    for payload in [open, lines] {
+        SignedAnnouncement::sign(payload, &peer).unwrap();
+    }
 }
 
 #[test]
