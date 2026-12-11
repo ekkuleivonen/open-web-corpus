@@ -59,6 +59,21 @@ A peer is one running copy of OWC. It is a single program with these parts.
 
 **A peer's diary.** A peer writes one line for each thing that happened to it and each thing that took time: watching a board, asking for a lease, trying to connect to another peer. Each line has the time, what happened, how long it took, and the ids it concerns, such as the crawl and the lease. The diary is a file of a fixed size in the peer's data folder, and when it is full the oldest lines go. Only the peer's own member reads it, it never leaves the machine by itself, and no query is written in it. In the test world, where every peer is ours, the diaries of all peers are collected and joined, to follow one crawl request across every peer it touched. No diary is collected from a network's peers. *(Decided: see decision 65.)*
 
+**Where the diary is, and what a line looks like.** The diary is two files in the network's folder of the data folder: `diary.jsonl` and `diary.older.jsonl`. Each holds at most 16 MiB. When `diary.jsonl` is full it becomes `diary.older.jsonl`, the lines that were there go, and a new `diary.jsonl` starts, so a peer's diary never takes more than 32 MiB. Each line is one JSON object: `time`, when the line was written, in UTC to the microsecond; `what` happened; `took_ms`, for a thing that took time, which ended at `time`; and the ids it concerns, such as `crawl`, `site` and `peer`. Lines are written to the file by a thread of the peer's own. A line is dropped when 4,096 lines are already waiting for it, or when the file cannot be written, so the diary never holds up or fails the work it describes. *(Proposed)*
+
+What a peer writes today: *(Proposed)*
+
+| `what` | When | Besides the time |
+|---|---|---|
+| `peer_started`, `peer_stopped` | The peer starts or stops | `peer`; on stopping, how long it ran, and the `problem` if it stopped because of one |
+| `crawl_started`, `crawl_carried_on`, `crawl_ended` | A crawl starts, carries on after a stop, or ends | `crawl`, `pattern`, `from` and `limit`; at the end how it ended (`finished`, `capped`, or `stopped` when the peer stopped or the store failed), how many captures it kept, and how long it ran |
+| `fetch` | A crawl fetched a page and parsed what came back | `crawl`, `site`, `address`, the HTTP `status` or the `problem` (the capture's flag), `waited_ms` for its turn under the site's pace, `took_ms` from its turn to the end of the answer, and `parse_ms` |
+| `connected`, `disconnected`, `connect_failed` | A connection to another peer is made, lost, or could not be made | `peer`, `address`, `direction` (`in` or `out`), how long it took to make, and the `problem` |
+| `call_back`, `simultaneous_dial` | A try to reach a peer that is not open, asked for through one of its open lines | `peer`, `via`, how long it took, and the `problem` if it failed |
+| `line_made`, `line_lost`, `held_line_made`, `held_line_lost` | One of this peer's open lines, or one it holds for another peer, starts or ends | `holder`, or `for` |
+| `reach_changed`, `port_map_changed` | How this peer can be reached changes, or its router's port mapping does | `reach`, `ipv4` and `ipv6`; or `port_map` and its `address` |
+| `state_fetched`, `state_sync_failed` | Shared state came from another peer, or asking for it failed | `peer`, which `part` of the shared state, how long it took, and the `problem` |
+
 **What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer announces the change. *(Decided: see decisions 40 and 41.)*
 
 **No query without the minimum.** A peer answers queries only from a member who has a peer offering the network's minimum. The `peers` table names each peer's member, so any peer can check. Nothing checks, at first, that a peer delivers what it offers. *(Decided)*

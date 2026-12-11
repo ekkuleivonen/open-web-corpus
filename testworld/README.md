@@ -34,6 +34,7 @@ make world-status                             # the test server, the router and 
 make world-owc ARGS="crawl 'http://big.test/*' --limit 5"
 make world-logs                               # what owc printed on each peer
 make world-requests                           # what the test server saw
+make world-diaries                            # every peer's diary, joined in time order
 make world-down
 make world-test                               # every world test, each in a world of its own
 make world-test TEST=crawl_behind_a_router KEEP=1
@@ -121,6 +122,7 @@ What a test can use:
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
 | `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
 | `requests()` | The test server's request log, one entry per request |
+| `diaries()` | Every line of every peer's [diary](../docs/architecture/peers.md), joined in time order, each with `on` set to the peer that wrote it |
 | `hosts()` | The test server's `GET /hosts`: its names, and the private addresses it knows |
 | `canary_visits()` | The visits each canary logged, by peer and router |
 | `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |
@@ -140,6 +142,7 @@ What keeps a world test giving the same answer every time:
 
 Every test must be able to catch a mistake that no faster test catches. The tests here:
 
+- **`test_diaries.py`** catches a diary that cannot be used to follow a crawl: two peers each crawl a site, and the collected diaries must hold every fetch of each crawl, in the order the test server saw them, with the crawl's id, on the peer that made them.
 - **`test_crawl_behind_a_router.py`** catches a program whose own name lookup or own connection only works with the stand-ins the Rust tests hand it.
 - **`test_refuses_private_addresses.py`** catches a program that reaches its own machine or its own router. It first shows that every canary can be reached, so it cannot pass because a canary was down.
 - **`test_open_peer.py`** exercises the shipped `owc` peer against real routers: opening a UPnP port, verifying reachability, accepting a second inbound peer, and removing the mapping on `owc peer stop`; catching CGNAT early with the carrier NAT status and hint; catching a working UPnP mapping whose inbound traffic is blocked; and refusing private UDP seed addresses with zero UDP canary hits.
@@ -150,7 +153,7 @@ Every test must be able to catch a mistake that no faster test catches. The test
 
 ## When a test fails
 
-- **What its world printed is kept** in `target/test-world/_failed/<the test's full name>/`: what `owc` printed on each peer, the test server's request log, and what each container printed. CI keeps that folder with the run. A world that fails to start leaves the same files in `target/test-world/<name>/`, and is taken down.
+- **What its world printed is kept** in `target/test-world/_failed/<the test's full name>/`: what `owc` printed on each peer, the test server's request log, every peer's diary joined in `diaries.jsonl`, and what each container printed. CI keeps that folder with the run. A world that fails to start leaves the same files in `target/test-world/<name>/`, and is taken down.
 - **With `KEEP=1` the world itself stays up.** The test prints the commands to look around in it, such as `make world-status WORLD=refuses-private-addresses`. Take it down when you are done. It is replaced when that test runs again.
 
 A world's name is its test class's name, in small letters with hyphens.

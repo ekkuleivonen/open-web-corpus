@@ -6,7 +6,7 @@ from testworld.world import World, WorldTest
 class Diaries(WorldTest):
     world = World(peers=2)
 
-    def test_the_collected_diaries_follow_each_crawl_request_by_request(self):
+    def test_the_collected_diaries_follow_each_crawl_fetch_by_fetch(self):
         crawls = {}
         for peer, host in [("laptop-1", "big.test"), ("laptop-2", "news.small.co.uk")]:
             printed = self.world.owc(peer, "crawl", f"http://{host}/*", "--limit", "4")
@@ -14,9 +14,9 @@ class Diaries(WorldTest):
         diaries = self.world.diaries()
         asked = self.world.requests()
         for crawl, (peer, host) in crawls.items():
-            requests = [line for line in diaries if line["what"] == "request" and line.get("crawl") == crawl]
-            self.assertEqual({line["on"] for line in requests}, {peer}, diaries)
+            fetches = [line for line in diaries if line["what"] == "fetch" and line.get("crawl") == crawl]
+            self.assertEqual({line["on"] for line in fetches}, {peer}, diaries)
             self.assertEqual(
-                [line["address"] for line in requests],
+                [line["address"] for line in fetches],
                 [f"http://{request['host']}{request['target']}" for request in asked if request["host"] == host],
             )

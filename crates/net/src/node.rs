@@ -606,7 +606,7 @@ impl NetClient {
         let started = Instant::now();
         let result = self.ask_callback(via.clone(), target).await;
         self.diary.write(diary::direct_try(
-            "callback",
+            "call_back",
             &target,
             &via,
             started.elapsed(),

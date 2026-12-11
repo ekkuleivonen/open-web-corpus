@@ -863,9 +863,9 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         .collect();
     assert_eq!(what.first(), Some(&"peer_started"));
     assert_eq!(what.last(), Some(&"peer_stopped"));
-    let requested = lines
+    let fetched = lines
         .iter()
-        .filter(|line| line["what"] == "request" && line["crawl"] == reports[0].crawl.as_str())
+        .filter(|line| line["what"] == "fetch" && line["crawl"] == reports[0].crawl.as_str())
         .count();
-    assert_eq!(requested, 2, "{diary}");
+    assert_eq!(fetched, 2, "{diary}");
 }

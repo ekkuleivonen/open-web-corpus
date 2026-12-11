@@ -420,8 +420,8 @@ impl Drop for Ended<'_> {
     }
 }
 
-fn request_line(crawl: &str, site: &str, capture: &Capture) -> Line {
-    let line = Line::new("request")
+fn fetch_line(crawl: &str, site: &str, capture: &Capture) -> Line {
+    let line = Line::new("fetch")
         .text("crawl", crawl)
         .text("site", site)
         .text("address", &capture.url);
@@ -546,7 +546,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             capture = fetcher.fetch(&item.address) => capture,
         };
         log(&capture);
-        let line = request_line(&file.id, &site, &capture);
+        let line = fetch_line(&file.id, &site, &capture);
         let parse_started = Instant::now();
         let record = record_of(&capture, &item, &file.id);
         let page = page_of(&record)?;
