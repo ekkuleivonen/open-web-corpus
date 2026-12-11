@@ -127,6 +127,9 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             role: None,
             network_record_version: None,
             peer_members: None,
+            neighbours: None,
+            announcements: None,
+            announcements_fingerprint: None,
         })
     );
 
