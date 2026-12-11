@@ -88,7 +88,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 ```
 $ owc sql "SHOW TABLES"
 hosts  pages  captures  documents  links  dom  json  csv
-peers  members  crawl_requests  removals  removed_captures
+peers  members  crawl_requests  leases  removals  removed_captures
 
 $ owc sql "DESCRIBE dom"
 column             type     meaning

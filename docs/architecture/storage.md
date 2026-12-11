@@ -1,7 +1,7 @@
 ---
 topic: storage
 summary: "Captures, text only, parts, segments, copies, repair, and what happens when the network is full."
-decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56, 57]
+decisions: [8, 11, 12, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 56, 57, 65]
 ---
 
 # Storage
@@ -17,7 +17,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Note | A signed statement made later: a crawl request, a removal, a change to the network record. |
 | Rows | What the parsers make of a document: `dom` and `links` for HTML and XML, `json` for JSON and for the JSON inside pages, `csv` for CSV and TSV. Each set of rows carries the version of the parsers that made it. |
 
-A **capture record** holds the address, the time, how it was fetched, what went wrong, if anything, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
+A **capture record** holds the address, the time, how long the answer took, how it was fetched, what went wrong, if anything, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
 
 **The capture record, version 1.** Each field has a fixed number, which is its key in the encoding. A field with no value is left out.
 
@@ -40,6 +40,7 @@ A **capture record** holds the address, the time, how it was fetched, what went 
 | 14 | `byte_length` | The size of the document, after compression is undone |
 | 15 | `fingerprint` | The SHA-256 of the document, when text was kept |
 | 16 | `peer` | The peer id of the peer that fetched it |
+| 17 | `response_time` | How long the answer took: whole milliseconds from sending the request to the end of the answer, if an answer came |
 
 The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed, the whole record goes, and the removal keeps the trace (see [removal](removal.md)).
 

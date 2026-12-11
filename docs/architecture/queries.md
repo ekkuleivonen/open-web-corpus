@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 26, 27, 31, 37, 45, 49, 53, 56, 57]
+decisions: [13, 19, 26, 27, 31, 37, 45, 49, 53, 56, 57, 65]
 ---
 
 # Queries
@@ -22,7 +22,7 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `dom` | Node of an HTML or XML page |
 | `json` | Value in a JSON response, or in a script of a page whose whole text is JSON |
 | `csv` | Record in a CSV or TSV response |
-| `peers`, `members`, `crawl_requests`, `removals`, `removed_captures` | The network's own state |
+| `peers`, `members`, `crawl_requests`, `leases`, `removals`, `removed_captures` | The network's own state |
 
 **What is kept, and what is worked out.** A peer keeps what was observed: the signed capture record and the document. A column that can be worked out from them, such as `host`, `path` or `flags`, is worked out when it is read, so changing a column changes no file. A column kept for speed is a copy that can be thrown away and built again from the records, marked with a version as parser rows are. *(Proposed)*
 
@@ -40,7 +40,7 @@ A query may use half of the memory its peer offers, take 2 minutes, and send 80 
 
 **The point is to work where the data is.** A query is split so that each peer holding the data does as much of the work as it can and sends back as little as it can: aggregates, summaries, shortlists. Rows can be exported too, in bulk. Only very large exports are refused, because the network is there to compute what you need, not to be copied down. *(Decided)*
 
-**Where the small tables come from.** Nothing is kept on every peer just in case. `hosts` is not kept anywhere: it is worked out from what the holders hold when a query asks for it, each holder counting its own parts and the asking peer adding them up, `links_to` included. So `hosts` shows the same captures as every other corpus table, and changes as captures arrive while a crawl runs (decision 56). A running crawl's progress is in `crawl_requests`, answered by that site's librarians. Any reliable peer also answers `members`, `peers`, `removals` and `removed_captures`. The site a query needs is worked out from its `site`, `host` or `url` conditions.
+**Where the small tables come from.** Nothing is kept on every peer just in case. `hosts` is not kept anywhere: it is worked out from what the holders hold when a query asks for it, each holder counting its own parts and the asking peer adding them up, `links_to` included. So `hosts` shows the same captures as every other corpus table, and changes as captures arrive while a crawl runs (decision 56). A running crawl's progress is in `crawl_requests` and its leases are in `leases`, both answered by that site's librarians from the catalogue (decision 65). Any reliable peer also answers `members`, `peers`, `removals` and `removed_captures`. The site a query needs is worked out from its `site`, `host` or `url` conditions.
 
 **What the holders do.** *(Decided: where the result stays exact.)*
 
