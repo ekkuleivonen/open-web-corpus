@@ -799,7 +799,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
     let server = TestServer::start().await;
     let dir = short_dir();
