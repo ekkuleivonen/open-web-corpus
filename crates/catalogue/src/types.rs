@@ -456,6 +456,18 @@ pub enum Answer {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Stuck {
+    #[n(0)]
+    No,
+    #[n(1)]
+    Ask,
+    #[n(2)]
+    Agree,
+    #[n(3)]
+    Call,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Talk {
     #[n(0)]
@@ -463,7 +475,7 @@ pub struct Talk {
     #[n(1)]
     pub to: ByteArray<32>,
     #[n(2)]
-    pub stuck: bool,
+    pub stuck: Stuck,
     #[n(3)]
     pub message: ByteVec,
 }

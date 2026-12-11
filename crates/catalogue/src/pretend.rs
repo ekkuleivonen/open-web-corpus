@@ -750,8 +750,13 @@ impl World {
             }
             _ => {
                 let mut talk: Talk = minicbor::decode(bytes).expect("our own talk decodes");
-                let mut message =
-                    Message::decode(talk.message.as_slice()).expect("our own message decodes");
+                let Ok(mut message) = Message::decode(talk.message.as_slice()) else {
+                    return (
+                        real,
+                        Node::Librarian(from),
+                        bytes[..bytes.len() / 2].to_vec(),
+                    );
+                };
                 if self.dice.chance(500) {
                     message.term = u64::MAX - self.dice.below(3);
                 } else {

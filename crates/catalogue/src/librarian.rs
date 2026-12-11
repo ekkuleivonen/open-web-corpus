@@ -11,7 +11,7 @@ use crate::raft::{Applies, Raft, Refused, Stopped, Timing, encode};
 use crate::rules::{self, Comer, SiteNow};
 use crate::types::{
     Answer, Ask, Change, CrawlRequest, Entry, Fetch, GiveBack, Input, LeaseGiven, LeaseId, Out,
-    Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why, Work,
+    Pace, PeerId, Posting, Settings, Stuck, Talk, Time, Watch, Why, Work,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +200,7 @@ struct Board {
 pub struct Counts {
     pub talks_sent: u64,
     pub refused: BTreeMap<String, u64>,
+    pub stuck_questions: u64,
     pub stuck_calls: u64,
     pub transfers: u64,
 }
@@ -216,7 +217,7 @@ pub struct Librarian<D: Disk> {
     leader_seen: Option<u64>,
     work_mark: Time,
     told_at: Option<Time>,
-    called_at: Option<Time>,
+    asked_at: Option<Time>,
     stuck_term: Option<u64>,
     board: Board,
     stopped: Option<Stopped>,
@@ -267,7 +268,7 @@ impl<D: Disk> Librarian<D> {
             leader_seen: None,
             work_mark: now,
             told_at: None,
-            called_at: None,
+            asked_at: None,
             stuck_term: None,
             board: Board::default(),
             stopped: None,
@@ -405,7 +406,7 @@ impl<D: Disk> Librarian<D> {
             }
         }
         if self.active.is_none() {
-            self.call_if_stuck(now);
+            self.call_if_stuck(now, outs);
         }
         if let Some(active) = self.active.as_mut() {
             let wait = self.settings.ask_wait;
@@ -436,21 +437,57 @@ impl<D: Disk> Librarian<D> {
             && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
     }
 
-    fn call_if_stuck(&mut self, now: Time) {
-        let told = self
-            .told_at
-            .is_some_and(|told| now.saturating_sub(told) < self.settings.stuck_wait);
+    fn told_recently(&self, now: Time) -> bool {
+        self.told_at
+            .is_some_and(|told| now.saturating_sub(told) < self.settings.stuck_wait)
+    }
+
+    fn call_if_stuck(&mut self, now: Time, outs: &mut Vec<Out>) {
         let rested = self
-            .called_at
-            .is_none_or(|called| now.saturating_sub(called) >= self.settings.stuck_wait);
-        if !(told && rested && self.judges_stuck(now)) {
+            .asked_at
+            .is_none_or(|asked| now.saturating_sub(asked) >= self.settings.stuck_wait);
+        if !(rested && self.told_recently(now) && self.judges_stuck(now)) {
             return;
         }
-        self.called_at = Some(now);
+        self.asked_at = Some(now);
+        self.counts.stuck_questions += 1;
+        let others: Vec<PeerId> = self
+            .line
+            .iter()
+            .copied()
+            .filter(|peer| *peer != self.me)
+            .collect();
+        for peer in others {
+            self.say(peer, Stuck::Ask, Vec::new(), outs);
+        }
+    }
+
+    fn call_vote(&mut self, now: Time) {
+        let asked = self
+            .asked_at
+            .is_some_and(|asked| now.saturating_sub(asked) < self.settings.stuck_wait);
+        if !(asked && self.active.is_none() && self.told_recently(now) && self.judges_stuck(now)) {
+            return;
+        }
+        self.told_at = None;
         if let Ok(Some(term)) = self.raft.campaign_forced() {
             self.stuck_term = Some(term);
             self.counts.stuck_calls += 1;
         }
+    }
+
+    fn say(&mut self, to: PeerId, stuck: Stuck, message: Vec<u8>, outs: &mut Vec<Out>) {
+        let talk = Talk {
+            from: self.me.into(),
+            to: to.into(),
+            stuck,
+            message: ByteVec::from(message),
+        };
+        self.counts.talks_sent += 1;
+        outs.push(Out::Talk {
+            to,
+            bytes: minicbor::to_vec(&talk).expect("a talk encodes"),
+        });
     }
 
     pub fn step_back(&mut self, now: Time) -> Vec<Out> {
@@ -494,12 +531,27 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("stranger");
             return;
         }
-        if talk.stuck {
-            let vote = Message::decode(talk.message.as_slice())
-                .is_ok_and(|message| message.msg_type == MessageType::MsgRequestVote as i32);
-            if vote && !self.judges_stuck(now) {
-                self.refuse_count("not stuck");
+        let agrees = self.active.is_none() && self.judges_stuck(now);
+        match talk.stuck {
+            Stuck::No => {}
+            Stuck::Ask => {
+                if agrees {
+                    self.say(from, Stuck::Agree, Vec::new(), outs);
+                } else {
+                    self.refuse_count("not stuck");
+                }
                 return;
+            }
+            Stuck::Agree => {
+                self.call_vote(now);
+                self.finish(now, outs);
+                return;
+            }
+            Stuck::Call => {
+                if !agrees {
+                    self.refuse_count("not stuck");
+                    return;
+                }
             }
         }
         match self.raft.receive(id, &talk.message, &self.held) {
@@ -983,19 +1035,14 @@ impl<D: Disk> Librarian<D> {
         else {
             return;
         };
-        let stuck = message.msg_type == MessageType::MsgRequestVote as i32
-            && Some(message.term) == self.stuck_term;
-        let talk = Talk {
-            from: self.me.into(),
-            to: to.into(),
-            stuck,
-            message: ByteVec::from(encode(&message)),
+        let stuck = if message.msg_type == MessageType::MsgRequestVote as i32
+            && Some(message.term) == self.stuck_term
+        {
+            Stuck::Call
+        } else {
+            Stuck::No
         };
-        self.counts.talks_sent += 1;
-        outs.push(Out::Talk {
-            to,
-            bytes: minicbor::to_vec(&talk).expect("a talk encodes"),
-        });
+        self.say(to, stuck, encode(&message), outs);
     }
 
     fn update_role(&mut self, now: Time, outs: &mut Vec<Out>) {
@@ -1443,4 +1490,267 @@ fn fetches(crawl: &crate::catalogue::Crawl, items: &[u32]) -> Vec<Fetch> {
             keep: item.keep,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::PretendDisk;
+    use crate::types::Outcome;
+
+    const ME: PeerId = [1; 32];
+    const MEMBER: PeerId = [7; 32];
+
+    struct One {
+        librarian: Librarian<PretendDisk>,
+        now: Time,
+    }
+
+    impl One {
+        fn new() -> One {
+            let mut librarian = Librarian::start(
+                ME,
+                &[ME],
+                Shelf::whole_row(),
+                Settings::default(),
+                PretendDisk::new(),
+                1,
+                0,
+            )
+            .expect("starts");
+            let mut now = 0;
+            while !librarian.is_active() {
+                now += 100;
+                librarian.tick(now);
+                assert!(now < 60_000, "one librarian becomes active alone");
+            }
+            One { librarian, now }
+        }
+
+        fn send(&mut self, from: PeerId, input: Input) -> Vec<Answer> {
+            self.now += 10;
+            let bytes = minicbor::to_vec(&input).expect("encodes");
+            self.librarian
+                .input(self.now, from, &bytes)
+                .into_iter()
+                .filter_map(|out| match out {
+                    Out::Answer { answer, .. } => Some(answer),
+                    Out::Talk { .. } => None,
+                })
+                .collect()
+        }
+
+        fn request(
+            &mut self,
+            id: &str,
+            member: u8,
+            edit: impl FnOnce(&mut CrawlRequest),
+        ) -> Answer {
+            let mut request = CrawlRequest {
+                id: id.to_owned(),
+                pattern: "example.com/*".to_owned(),
+                from: None,
+                limit: None,
+                member: [member; 32].into(),
+                requested_at: 0,
+            };
+            edit(&mut request);
+            let mut answers = self.send(MEMBER, Input::Request(request));
+            assert_eq!(answers.len(), 1, "{answers:?}");
+            answers.remove(0)
+        }
+
+        fn ask(&mut self, peer: u8, number: u64, minimum: u64) -> Vec<Answer> {
+            self.send(
+                [peer; 32],
+                Input::Ask(Ask {
+                    peer: [peer; 32].into(),
+                    member: [peer; 32].into(),
+                    minimum,
+                    most_pace: Pace::per_second(1),
+                    site: "example.com".to_owned(),
+                    number,
+                    none_from: None,
+                }),
+            )
+        }
+
+        fn give_back(&mut self, peer: u8, given: &LeaseGiven, links: usize) -> Vec<Answer> {
+            let outcomes = given
+                .fetches
+                .iter()
+                .map(|_| Outcome::Fetched {
+                    flagged: false,
+                    capture: None,
+                    links: (0..links)
+                        .map(|page| format!("https://example.com/{page}"))
+                        .collect(),
+                    jumps: Vec::new(),
+                })
+                .collect();
+            self.send(
+                [peer; 32],
+                Input::GiveBack(GiveBack {
+                    site: given.site.clone(),
+                    crawl: given.crawl.clone(),
+                    lease: given.lease,
+                    outcomes,
+                }),
+            )
+        }
+    }
+
+    fn why(answer: &Answer) -> Option<&Why> {
+        match answer {
+            Answer::Refused { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
+    fn lease(answers: &[Answer]) -> LeaseGiven {
+        answers
+            .iter()
+            .find_map(|answer| match answer {
+                Answer::Lease(given) => Some(given.clone()),
+                _ => None,
+            })
+            .expect("a lease")
+    }
+
+    #[test]
+    fn a_crawl_request_is_refused_for_what_cannot_be_crawled_and_joined_by_its_normal_form() {
+        let mut one = One::new();
+        let refusals = [
+            (
+                "ftp",
+                Some("ftp://example.com/"),
+                None,
+                Why::BadPattern(String::new()),
+            ),
+            (
+                "password",
+                Some("https://me:secret@example.com/"),
+                None,
+                Why::BadPattern(String::new()),
+            ),
+            (
+                "other site",
+                Some("https://other.test/"),
+                None,
+                Why::BadStart,
+            ),
+            ("no pages", None, Some(0), Why::BadLimit),
+        ];
+        for (id, from, limit, wanted) in refusals {
+            let answer = one.request(id, 7, |request| {
+                request.from = from.map(str::to_owned);
+                request.limit = limit;
+            });
+            let got = why(&answer).cloned().expect("refused");
+            assert_eq!(
+                std::mem::discriminant(&got),
+                std::mem::discriminant(&wanted),
+                "{id}"
+            );
+        }
+        let first = one.request("a", 7, |request| {
+            request.from = Some("https://example.com/".to_owned())
+        });
+        assert!(
+            matches!(first, Answer::Receipt { ref crawl, .. } if crawl == "a"),
+            "{first:?}"
+        );
+        let joined = one.request("b", 8, |request| {
+            request.from = Some("https://EXAMPLE.com:443/#top".to_owned());
+        });
+        assert!(
+            matches!(joined, Answer::Receipt { ref crawl, .. } if crawl == "a"),
+            "{joined:?}"
+        );
+        let again = one.request("a", 7, |_| {});
+        assert!(
+            matches!(again, Answer::Receipt { ref crawl, .. } if crawl == "a"),
+            "{again:?}"
+        );
+        assert_eq!(
+            one.librarian.catalogue().sites["example.com"].crawls.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn members_who_asked_count_after_their_crawl_ends_and_the_board_shows_them() {
+        let mut one = One::new();
+        one.request("a", 7, |request| request.limit = Some(1));
+        let version = one.librarian.board_version();
+        let given = lease(&one.ask(30, 1, 0));
+        one.give_back(30, &given, 0);
+        let site = &one.librarian.catalogue().sites["example.com"];
+        assert!(site.crawls.iter().all(|crawl| !crawl.is_running()));
+        assert!(one.librarian.board_version() != version);
+        one.request("b", 8, |_| {});
+        let postings = one.librarian.postings(one.now);
+        assert_eq!(postings.len(), 1);
+        assert_eq!(postings[0].members, 2);
+        let version = one.librarian.board_version();
+        one.request("c", 9, |request| {
+            request.pattern = "example.com/x/*".to_owned()
+        });
+        assert!(
+            one.librarian.board_version() != version,
+            "a third member changes the board"
+        );
+        let given = lease(&one.ask(31, 1, 3));
+        assert_eq!(given.site, "example.com");
+        let refused = one.ask(32, 1, 4);
+        assert_eq!(why(&refused[0]), Some(&Why::SiteMinimum));
+    }
+
+    #[test]
+    fn a_peer_that_asks_again_is_given_the_same_lease() {
+        let mut one = One::new();
+        one.request("a", 7, |_| {});
+        let first = lease(&one.ask(30, 1, 0));
+        one.give_back(30, &first, 30);
+        let given = lease(&one.ask(30, 2, 0));
+        let again = lease(&one.ask(30, 3, 0));
+        assert_eq!(again, given);
+        assert_eq!(again.ask, 2);
+    }
+
+    #[test]
+    fn a_site_whose_free_pace_is_less_than_one_peers_is_posted_and_leased() {
+        let mut one = One::new();
+        one.request("a", 7, |_| {});
+        let now = one.now;
+        one.librarian.set_rate(now, "example.com", Pace(500));
+        assert_eq!(one.librarian.postings(one.now).len(), 1);
+        let given = lease(&one.ask(30, 1, 0));
+        assert_eq!(given.pace, Pace(500));
+        assert!(one.librarian.postings(one.now).is_empty());
+    }
+
+    #[test]
+    fn only_a_shelfs_librarians_start_one_and_a_site_off_the_shelf_is_refused() {
+        let empty = Librarian::start(
+            ME,
+            &[],
+            Shelf::whole_row(),
+            Settings::default(),
+            PretendDisk::new(),
+            1,
+            0,
+        );
+        assert!(empty.is_err());
+        let shelf = Shelf {
+            from: "com.a".to_owned(),
+            to: Some("com.m".to_owned()),
+        };
+        assert!(shelf.holds("example.com") && shelf.holds("a.com"));
+        assert!(!shelf.holds("zebra.com") && !shelf.holds("example.org"));
+        let mut one = One::new();
+        one.librarian.shelf = shelf;
+        let answer = one.request("z", 7, |request| request.pattern = "zebra.com/*".to_owned());
+        assert_eq!(why(&answer), Some(&Why::OtherShelf));
+    }
 }
