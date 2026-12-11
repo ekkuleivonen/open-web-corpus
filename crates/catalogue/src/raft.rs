@@ -878,6 +878,53 @@ mod tests {
     }
 
     #[test]
+    fn a_standby_that_crashes_while_saving_a_new_term_with_its_entries_starts_again() {
+        let mut pair = Pair::new(3, 21);
+        let mut messages = Vec::new();
+        for _ in 0..100 {
+            pair.members[0].0.tick().expect("ticks");
+            messages = pair.ready(0);
+            if !messages.is_empty() {
+                break;
+            }
+        }
+        let mut to_third = Vec::new();
+        while !messages.is_empty() {
+            let (third, others): (Vec<Message>, Vec<Message>) =
+                messages.into_iter().partition(|m| m.to == 3);
+            to_third.extend(
+                third.into_iter().filter(|m| {
+                    m.msg_type == MessageType::MsgAppend as i32 && !m.entries.is_empty()
+                }),
+            );
+            messages = pair.deliver(others);
+        }
+        assert!(pair.members[0].0.is_active());
+        assert!(!to_third.is_empty());
+        let (third, book) = &mut pair.members[2];
+        assert_eq!(third.term(), 0);
+        third.disk.disk.fail_after(0);
+        third
+            .receive(1, &encode(&to_third[0]), false, book)
+            .expect("accepted");
+        assert!(third.ready(book).is_err());
+        for keep in [false, true] {
+            let mut disk = third.disk.disk.clone();
+            disk.crash(keep);
+            let mut book = Book {
+                entries: Vec::new(),
+                log: Rc::default(),
+            };
+            let recording = Recording {
+                disk,
+                log: Rc::default(),
+            };
+            let started = Raft::start(3, &[1, 2, 3], recording, timing(), 21, &mut book);
+            assert!(started.is_ok(), "kept the unit in doubt: {keep}");
+        }
+    }
+
+    #[test]
     fn a_disk_whose_term_is_older_than_its_last_entry_is_refused() {
         let mut disk = PretendDisk::new();
         let entry = |index: u64, term: u64| Entry {

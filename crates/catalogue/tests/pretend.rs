@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use owc_catalogue::pretend::{Fault, Report, Setup, World};
+use owc_catalogue::pretend::{CLOCK_SLACK, Fault, Report, Setup, World};
 use owc_catalogue::{Answer, Pace, Time};
 
 fn crawl(setup: Setup, faults: impl FnOnce(&mut World)) -> (World, Report) {
@@ -89,7 +89,7 @@ fn killing_the_active_librarian_after_any_step_loses_nothing() {
 }
 
 #[test]
-fn a_restart_that_lost_what_was_not_flushed_loses_nothing() {
+fn a_restart_that_lost_what_was_not_saved_loses_nothing() {
     let swept = sweep(small(12), |world| {
         let Some(active) = world.active() else {
             return false;
@@ -99,6 +99,33 @@ fn a_restart_that_lost_what_was_not_flushed_loses_nothing() {
         true
     });
     assert!(swept > 100, "{swept}");
+}
+
+#[test]
+fn a_sites_rate_is_measured_from_its_requests_on_real_time() {
+    let run = |speed: u64| {
+        let mut setup = Setup::new(6, 200, 10);
+        setup.peer_speeds = (speed, speed);
+        crawl(setup, |_| {})
+    };
+    let (world, at_the_bound) = run(1000 + CLOCK_SLACK);
+    assert_sound(&world, &at_the_bound, "peers 1% fast");
+    let most = at_the_bound.most_pace["site.test"];
+    assert!(most > 5_000 && most <= 5_050, "{most}");
+    let (_, beyond) = run(1000 + 2 * CLOCK_SLACK);
+    assert!(beyond.over_rate > 0, "peers 2% fast went unseen");
+}
+
+#[test]
+fn no_lease_handed_after_a_rate_is_lowered_takes_the_site_over_it() {
+    let mut setup = Setup::new(7, 400, 10);
+    setup.librarian_speeds = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);
+    setup.peer_speeds = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);
+    let (world, report) = crawl(setup, |world| {
+        world.fault(30_000, Fault::SetRate("site.test".to_owned(), Pace(1_500)));
+    });
+    assert_sound(&world, &report, "a rate lowered from 5 to 1.5 a second");
+    assert!(report.old_pace_lasted > 0 && report.old_pace_lasted <= 63_000);
 }
 
 #[test]
@@ -284,13 +311,13 @@ fn an_active_librarian_that_steps_back_hands_over_and_acts_no_more() {
 }
 
 #[test]
-fn clocks_that_run_at_different_speeds_never_let_two_peers_hold_one_address() {
+fn the_fastest_librarians_and_the_slowest_peers_never_let_two_peers_hold_one_address() {
     let mut ran_out = 0;
     let lossy = [((1, 5), 0), ((1, 300), 30)];
     for (seed, (delay, drop)) in (0..30).flat_map(|seed| lossy.map(|net| (seed, net))) {
         let mut setup = Setup::new(seed, 120, 6);
-        setup.librarian_speeds = (995, 1005);
-        setup.peer_speeds = (995, 1005);
+        setup.librarian_speeds = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);
+        setup.peer_speeds = (1000 - CLOCK_SLACK, 1000 - CLOCK_SLACK);
         setup.delay = delay;
         setup.drop_per_mille = drop;
         let (world, report) = crawl(setup, |world| {
