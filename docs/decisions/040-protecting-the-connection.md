@@ -3,7 +3,7 @@ id: 40
 title: "Protecting the connection a peer runs on"
 status: decided
 topics: [crawling, peers]
-summary: "The risks are said at joining, a member states hardware and bandwidth, the limit for one peer is counted per network address, and a peer slows down everywhere when its address is in trouble."
+summary: "The risks are said at joining, a member states hardware and bandwidth, each peer counts as its own visitor for now, and a peer slows down everywhere when its address is in trouble."
 ---
 
 # 40. Protecting the connection a peer runs on
@@ -18,6 +18,6 @@ A peer fetches over its member's own connection. A block or a "prove you are hum
 
 **One visitor's pace.** A peer sends one site what a single visitor might: one request a second, one at a time, until a network record sets another ceiling (decision 32). The ceiling does not rise because a network has many peers.
 
-**Counted per network address.** A site counts visitors by network address. Peers that share one, such as two of a member's machines at home, share one allowance for a site (decision 10). How peers find out that they share an address is not settled.
+**Each peer is its own visitor, for now.** A site counts visitors by network address, so peers that share one, such as two of a member's machines at home, or many members behind one university or provider address, look like one visitor sending more than one visitor's pace. For now each peer keeps its own pace, and the slowdown below catches a site that shows strain. This is named, not solved: the likely way, once it is seen to matter, is for peers at one address to find each other and split one allowance between them. The same holds for peers of different networks on one machine, since networks do not know about each other.
 
 **Slow down when in trouble.** A peer already slows down for a site that shows strain. When its own address is in trouble, with blocks or "prove you are human" checks from many sites at once, it slows down for every site. The rules for telling that are not settled.

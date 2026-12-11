@@ -86,7 +86,7 @@ Two of the three can also act together. Both waits are settings in the network r
 
 **Rate limits.** Two apply to every fetch. *(Decided)*
 
-- **Per peer, per site.** One peer never sends more than this to one site. It is counted per network address, because that is how a site counts visitors: peers that share an address, such as two of a member's machines at home, share one allowance (decision 40). How peers find out that they share an address, and how they split the allowance, is open.
+- **Per peer, per site.** One peer never sends more than this to one site. Each peer counts as its own visitor, even when it shares a network address with other peers (decision 40).
 - **Per network, per site.** All peers together never send more than this. The site's active bookkeeper enforces it, and each lease carries its pace, so the limit governs actual fetches and not only how fast work is handed out. Because a bookkeeper needs a quorum to hand out work, a split network cannot double the load.
 
 So adding peers does speed up one site, until the network's limit for that site is reached. After that, more peers only help other sites.
@@ -102,7 +102,7 @@ Below its ceiling, a peer slows down for a site by itself. A "too many requests"
 
 When a peer's own address is in trouble, with blocks or "prove you are human" checks from many sites at once, it slows down for every site, before the people who share its connection notice. The rules for telling that are open: they need the fixed rules for a response that is not the real page. *(Decided: the slowdown, see decision 40. Open: the rules.)*
 
-No setting turns the limits off. Separate networks do not know about each other, so their loads add up, and we say so.
+No setting turns the limits off. Separate networks do not know about each other, so their loads add up, even from peers on one machine, and we say so.
 
 **What the program always refuses.** Addresses that are not public `http` or `https`. Private, local and internal network addresses, checked at every redirect. Sending credentials, including a user name or password written in an address, filling in login forms or paying. Responses over the size limit. Pages and hosts on the network's blacklist (see [removal](removal.md)).
 
@@ -127,5 +127,6 @@ Named, and not built against until they are seen. *(Decided)*
 | A bookkeeper can lie: hold work back while reporting progress, or hand out work faster than the site's limit. It cannot forge a crawl request, a capture or a removal, because each is signed by someone else. | Have the standbys compare a sample of the books with what the holders have. Until then a lie shows in `captures`, to whoever looks, and an admin removes the bookkeeper's member. |
 | A peer's bandwidth offer is its own word, and nobody checks it. A member can claim more than they have, to keep more sites' books. | Check what peers deliver against what they offer. Until then the cap limits it, a peer that cannot keep up steps back or is replaced as stuck, and admins can see every offer in `peers`. |
 | A member can aim at a site: make peer keys until one ranks among the site's first three, and keep that peer online until it is reliable. It gets one seat of three. | Rank members instead of peers, by a fingerprint of the site name and the admin's signature on the member id, which nobody can know in advance. |
+| Peers that share a network address, such as a member's machines at home or many members behind one university or provider address, each keep one visitor's pace, so a site sees that address send more than one visitor would. The slowdown catches a site that shows strain. | Peers at one address find each other and split one allowance between them. |
 | Nothing limits how much a member requests. | Give each member a budget that grows with what their peers have contributed. |
 | A few members acting together can lift a site past a low site minimum, and someone who controls several sites can link to one from all of them. | Count only links from sites that themselves meet a minimum. |
