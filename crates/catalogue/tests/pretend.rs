@@ -211,3 +211,20 @@ fn a_stuck_active_librarian_is_replaced_and_one_that_steps_back_hands_over() {
     assert_eq!(report.pages, all_pages(&world));
     assert_eq!(handed_by(&world, 0, 10_000, u64::MAX), 0);
 }
+
+#[test]
+fn a_librarian_that_only_one_other_cannot_reach_is_neither_replaced_nor_replaces() {
+    for blocked in [(0, 1), (0, 2), (1, 2)] {
+        let mut setup = Setup::new(6, 300, 3);
+        setup.settings.missing_wait = 20_000;
+        setup.rate = Pace::per_second(2);
+        let first_line = World::new(setup.clone()).best().line();
+        let (world, report) = crawl(setup, |world| {
+            world.fault(3_000, Fault::Block(blocked.0, blocked.1));
+        });
+        let what = format!("blocked between {blocked:?}");
+        assert_sound(&report, &what);
+        assert_eq!(report.takeovers, 0, "{what}");
+        assert_eq!(world.best().line(), first_line, "{what}");
+    }
+}

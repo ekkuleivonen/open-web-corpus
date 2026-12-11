@@ -633,3 +633,169 @@ impl Catalogue {
         held.new_links = new_links;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(pattern: &str, limit: Option<u64>) -> CrawlRequest {
+        CrawlRequest {
+            id: "r".to_owned(),
+            pattern: pattern.to_owned(),
+            from: None,
+            limit,
+            member: [7; 32].into(),
+            requested_at: 0,
+        }
+    }
+
+    struct Log {
+        catalogue: Catalogue,
+        number: u64,
+    }
+
+    impl Log {
+        fn new(request: CrawlRequest) -> Log {
+            let mut log = Log {
+                catalogue: Catalogue::new("example.com", &[[1; 32]], 1_000_000),
+                number: 0,
+            };
+            log.apply(Change::CrawlStarted { request });
+            log
+        }
+
+        fn apply(&mut self, change: Change) -> LeaseId {
+            self.number += 1;
+            self.catalogue.apply(&Entry {
+                turn: 0,
+                number: self.number,
+                at: self.number,
+                change,
+            });
+            LeaseId {
+                turn: 0,
+                number: self.number,
+            }
+        }
+
+        fn crawl(&self) -> &Crawl {
+            &self.catalogue.crawls[0]
+        }
+
+        fn fetch_all(&mut self, found: impl Fn(&str) -> Outcome) -> Vec<String> {
+            let items: Vec<u32> = self.crawl().waiting.iter().copied().collect();
+            let addresses: Vec<String> = items
+                .iter()
+                .map(|index| self.crawl().items[*index as usize].address.clone())
+                .collect();
+            let lease = self.apply(Change::LeaseHanded {
+                crawl: "r".to_owned(),
+                peer: [2; 32].into(),
+                items,
+                pace: Pace::per_second(1),
+                due_at: 1_000_000,
+            });
+            let outcomes = addresses.iter().map(|address| found(address)).collect();
+            self.apply(Change::LeaseReturned { lease, outcomes });
+            addresses
+        }
+    }
+
+    fn links(links: &[&str], jumps: &[&str]) -> Outcome {
+        Outcome::Fetched {
+            flagged: false,
+            capture: Some([9; 32].into()),
+            links: links.iter().map(|link| link.to_string()).collect(),
+            jumps: jumps.iter().map(|jump| jump.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn links_skip_the_other_scheme_but_a_jump_to_it_is_followed_once() {
+        let mut log = Log::new(request("example.com/*", None));
+        log.fetch_all(|_| {
+            links(
+                &[
+                    "http://example.com/a",
+                    "https://example.com/a",
+                    "https://EXAMPLE.com:443/a#top",
+                    "http://example.com/b",
+                    "https://other.test/x",
+                ],
+                &["http://example.com/"],
+            )
+        });
+        let second = log.fetch_all(|address| match address {
+            "http://example.com/b" => links(&["https://example.com/b"], &["https://example.com/b"]),
+            _ => links(&[], &[]),
+        });
+        assert_eq!(second, ["http://example.com/a", "http://example.com/b", "http://example.com/"]);
+        let third = log.fetch_all(|_| links(&[], &[]));
+        assert_eq!(third, ["https://example.com/b"]);
+        assert_eq!(log.crawl().items[4].follows, Some([9; 32].into()));
+        assert_eq!(log.crawl().ended, Some((Ending::Finished, log.number)));
+    }
+
+    #[test]
+    fn a_capped_crawl_admits_no_more_than_its_limit_and_ends_capped() {
+        let mut log = Log::new(request("example.com/*", Some(3)));
+        log.fetch_all(|_| {
+            links(
+                &["https://example.com/a", "https://example.com/b", "https://example.com/c"],
+                &[],
+            )
+        });
+        log.fetch_all(|_| links(&["https://example.com/d"], &[]));
+        assert_eq!(log.crawl().captured, 3);
+        assert_eq!(log.crawl().ended, Some((Ending::Capped, log.number)));
+    }
+
+    #[test]
+    fn a_flagged_start_falls_back_to_the_front_page_only_for_a_pattern_with_a_wildcard() {
+        for (pattern, fallback) in [("example.com/docs/*", true), ("example.com/docs/1", false)] {
+            let mut log = Log::new(request(pattern, None));
+            log.fetch_all(|_| Outcome::Fetched {
+                flagged: true,
+                capture: None,
+                links: Vec::new(),
+                jumps: Vec::new(),
+            });
+            let next = log.fetch_all(|_| links(&["https://example.com/docs/2"], &[]));
+            let expected: &[&str] = if fallback { &["https://example.com/"] } else { &[] };
+            assert_eq!(next, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_whole_copy_carries_everything_a_catalogue_holds() {
+        let mut log = Log::new(request("example.com/*", Some(4)));
+        log.fetch_all(|_| {
+            links(
+                &[
+                    "https://example.com/a",
+                    "https://example.com/b",
+                    "https://example.com/c",
+                    "https://example.com/d",
+                ],
+                &[],
+            )
+        });
+        let items: Vec<u32> = log.crawl().waiting.iter().copied().take(2).collect();
+        let lease = log.apply(Change::LeaseHanded {
+            crawl: "r".to_owned(),
+            peer: [2; 32].into(),
+            items,
+            pace: Pace::per_second(1),
+            due_at: 99,
+        });
+        log.apply(Change::LeaseReturned {
+            lease,
+            outcomes: vec![links(&[], &[]), Outcome::NotFetched],
+        });
+        let bytes = minicbor::to_vec(&log.catalogue).unwrap();
+        let copy: Catalogue = minicbor::decode(&bytes).unwrap();
+        assert_eq!(copy, log.catalogue);
+        assert!(log.crawl().left_out);
+        assert_eq!(log.crawl().waiting.iter().copied().collect::<Vec<_>>(), [2, 3]);
+    }
+}

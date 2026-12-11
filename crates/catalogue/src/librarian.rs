@@ -1236,3 +1236,115 @@ impl Librarian {
         self.board.version != version
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: PeerId = [1; 32];
+
+    fn alone() -> Librarian {
+        Librarian::new(
+            ME,
+            "example.com",
+            vec![(ME, [11; 32])],
+            1,
+            Settings::default(),
+            Pace::per_second(5),
+            0,
+        )
+    }
+
+    fn request(id: &str) -> CrawlRequest {
+        CrawlRequest {
+            id: id.to_owned(),
+            pattern: "example.com/*".to_owned(),
+            from: None,
+            limit: None,
+            member: [7; 32].into(),
+            requested_at: 0,
+        }
+    }
+
+    fn ask(peer: u8) -> Ask {
+        Ask {
+            peer: [peer; 32].into(),
+            member: [peer; 32].into(),
+            minimum: 0,
+            most_pace: Pace::per_second(1),
+        }
+    }
+
+    fn leases(outs: &[Out]) -> Vec<LeaseGiven> {
+        outs.iter()
+            .filter_map(|out| match out {
+                Out::Answer {
+                    answer: Answer::Lease(given),
+                    ..
+                } => Some(given.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_repeated_crawl_request_is_one_crawl_and_a_peer_holds_one_lease() {
+        let mut librarian = alone();
+        librarian.take_request(1, [3; 32], request("a"));
+        let again = librarian.take_request(2, [3; 32], request("a"));
+        assert!(matches!(
+            &again[..],
+            [Out::Answer { answer: Answer::Receipt { crawl, .. }, .. }] if crawl == "a"
+        ));
+        assert_eq!(librarian.catalogue().crawls.len(), 1);
+        let given = leases(&librarian.ask(3, ask(4)));
+        assert_eq!(given.len(), 1);
+        let back = GiveBack {
+            crawl: "a".to_owned(),
+            lease: given[0].lease,
+            outcomes: vec![crate::types::Outcome::Fetched {
+                flagged: false,
+                capture: None,
+                links: (0..30).map(|page| format!("https://example.com/{page}")).collect(),
+                jumps: Vec::new(),
+            }],
+        };
+        librarian.give_back(4, [4; 32], back);
+        assert_eq!(leases(&librarian.ask(5, ask(4))).len(), 1);
+        assert!(matches!(
+            &librarian.ask(6, ask(4))[..],
+            [Out::Answer { answer: Answer::Refused { why: Why::HoldsLease, .. }, .. }]
+        ));
+    }
+
+    #[test]
+    fn a_peer_whose_site_minimum_is_not_met_gets_work_only_from_its_own_member() {
+        let mut librarian = alone();
+        librarian.take_request(1, [3; 32], request("a"));
+        let cautious = |member: u8| Ask {
+            member: [member; 32].into(),
+            minimum: 2,
+            ..ask(4)
+        };
+        assert!(matches!(
+            &librarian.ask(2, cautious(4))[..],
+            [Out::Answer { answer: Answer::Refused { why: Why::SiteMinimum, .. }, .. }]
+        ));
+        assert_eq!(leases(&librarian.ask(3, cautious(7))).len(), 1);
+    }
+
+    #[test]
+    fn the_board_changes_when_its_posting_does() {
+        let mut librarian = alone();
+        assert_eq!(librarian.posting(0), None);
+        let version = librarian.board_version();
+        librarian.take_request(1, [3; 32], request("a"));
+        assert!(librarian.board_changed_since(version));
+        let posting = librarian.posting(1).unwrap();
+        assert_eq!((posting.room, posting.left), (1, 1));
+        let version = librarian.board_version();
+        librarian.ask(2, ask(4));
+        assert!(librarian.board_changed_since(version));
+        assert_eq!(librarian.posting(2), None);
+    }
+}

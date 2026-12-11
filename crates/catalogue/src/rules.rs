@@ -96,3 +96,56 @@ pub fn lease_terms(
         pages,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn posting(site: &str, left: u64, waited: Time) -> Posting {
+        Posting {
+            site: site.to_owned(),
+            room: 1,
+            left,
+            waited,
+        }
+    }
+
+    #[test]
+    fn a_peer_takes_its_own_member_first_then_the_fewest_pages_left_it_can_work() {
+        let postings = [
+            posting("big.test", 900, 10),
+            posting("mine.test", 500, 0),
+            posting("small.test", 3, 0),
+            posting("busy.test", 1, 0),
+            posting("refused.test", 2, 0),
+            posting("older.test", 3, 50),
+        ];
+        let set = |sites: &[&str]| sites.iter().map(|site| site.to_string()).collect::<BTreeSet<_>>();
+        let (own, working, refused) = (set(&["mine.test"]), set(&["busy.test"]), set(&["refused.test"]));
+        let picker = Picker {
+            own_sites: &own,
+            working: &working,
+            refused: &refused,
+        };
+        assert_eq!(pick(&postings, &picker).unwrap().site, "mine.test");
+        let none = set(&[]);
+        let stranger = Picker {
+            own_sites: &none,
+            ..picker
+        };
+        assert_eq!(pick(&postings, &stranger).unwrap().site, "older.test");
+    }
+
+    #[test]
+    fn a_lease_fits_the_free_pace_and_shares_the_waiting_pages_among_the_peers_that_came() {
+        let settings = Settings::default();
+        let terms = |free, waiting, comers| {
+            lease_terms(free, Pace::per_second(9), waiting, comers, &settings)
+                .map(|terms| (terms.pace.thousandths(), terms.pages))
+        };
+        assert_eq!(terms(5_000, 100, 1), Some((1_000, 20)));
+        assert_eq!(terms(250, 100, 1), Some((250, 15)));
+        assert_eq!(terms(10, 100, 1), None);
+        assert_eq!(terms(5_000, 6, 4), Some((1_000, 2)));
+    }
+}

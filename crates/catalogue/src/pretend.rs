@@ -171,6 +171,7 @@ pub enum Fault {
     FreezePeer(usize, Time),
     SetRate(Pace),
     Stick(usize),
+    Block(usize, usize),
     StepBack(usize),
 }
 
@@ -309,6 +310,7 @@ pub struct World {
     peers: Vec<PeerNode>,
     site: PretendSite,
     groups: Option<Vec<u8>>,
+    blocked: BTreeSet<(usize, usize)>,
     requests: Vec<CrawlRequest>,
     receipts: BTreeSet<String>,
     live: BTreeMap<LeaseId, Live>,
@@ -347,6 +349,7 @@ impl World {
             peers: Vec::new(),
             site,
             groups: None,
+            blocked: BTreeSet::new(),
             requests: Vec::new(),
             receipts: BTreeSet::new(),
             live: BTreeMap::new(),
@@ -442,6 +445,9 @@ impl World {
     }
 
     fn cut_between(&self, a: usize, b: usize) -> bool {
+        if self.blocked.contains(&(a.min(b), a.max(b))) {
+            return true;
+        }
         match &self.groups {
             Some(groups) => groups.get(a) != groups.get(b),
             None => false,
@@ -651,6 +657,9 @@ impl World {
             }
             Fault::FreezePeer(index, until) => {
                 self.peers[index].frozen_until = until;
+            }
+            Fault::Block(a, b) => {
+                self.blocked.insert((a.min(b), a.max(b)));
             }
             Fault::Stick(index) => self.librarians[index].stuck = true,
             Fault::StepBack(index) => {
