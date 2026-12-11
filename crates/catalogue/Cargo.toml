@@ -1,0 +1,18 @@
+[package]
+name = "owc-catalogue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+minicbor = { version = "2", features = ["alloc", "derive"] }
+owc-address = { version = "0.1.0", path = "../address" }
+owc-crawl = { version = "0.1.0", path = "../crawl" }
+owc-parse = { version = "0.1.0", path = "../parse" }
+url = "2.5.9"
