@@ -1,5 +1,6 @@
 mod common;
 
+use libtest_mimic::{Arguments, Trial};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -135,11 +136,12 @@ fn main() {
         keep_crawling(Path::new(&arguments[2]), arguments[3].parse().unwrap());
         return;
     }
-    if arguments.iter().any(|argument| argument == "--ignored") {
-        return;
-    }
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let server = runtime.block_on(TestServer::start());
-    let data = tempfile::tempdir().unwrap();
-    kill_at_random_moments(data.path(), &server, &runtime);
+    let test = Trial::test("kill_at_random_moments", || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(TestServer::start());
+        let data = tempfile::tempdir().unwrap();
+        kill_at_random_moments(data.path(), &server, &runtime);
+        Ok(())
+    });
+    libtest_mimic::run(&Arguments::from_args(), vec![test]).exit();
 }

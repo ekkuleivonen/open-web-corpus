@@ -25,6 +25,7 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ hashFiles('desktop/src-tauri/Cargo.toml') }}
           workspaces: desktop/src-tauri
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: make desktop-lint

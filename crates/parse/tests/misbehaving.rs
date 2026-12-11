@@ -1,3 +1,4 @@
+use libtest_mimic::{Arguments, Trial};
 use std::alloc::System;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,17 +15,41 @@ static COUNTING: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const HEARTBEAT: &str = "heartbeat:";
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().collect();
-    match arguments.get(1).map(String::as_str) {
-        Some(PARSE_ARGUMENT) => misbehave(),
-        _ => {
-            both_outputs_are_read_at_once();
-            what_the_peer_keeps_is_bounded();
-            dropping_a_running_parse_stops_its_process();
-            #[cfg(unix)]
-            a_process_that_closed_its_outputs_is_still_held_to_its_time();
-        }
+    if std::env::args().nth(1).as_deref() == Some(PARSE_ARGUMENT) {
+        misbehave();
+        return;
     }
+    let tests: Vec<(&str, fn())> = vec![
+        (
+            "both_outputs_are_read_at_once",
+            both_outputs_are_read_at_once,
+        ),
+        (
+            "what_the_peer_keeps_is_bounded",
+            what_the_peer_keeps_is_bounded,
+        ),
+        (
+            "dropping_a_running_parse_stops_its_process",
+            dropping_a_running_parse_stops_its_process,
+        ),
+        #[cfg(unix)]
+        (
+            "a_process_that_closed_its_outputs_is_still_held_to_its_time",
+            a_process_that_closed_its_outputs_is_still_held_to_its_time,
+        ),
+    ];
+    let tests = tests
+        .into_iter()
+        .map(|(name, test)| {
+            Trial::test(name, move || {
+                test();
+                Ok(())
+            })
+        })
+        .collect();
+    let mut arguments = Arguments::from_args();
+    arguments.test_threads = Some(1);
+    libtest_mimic::run(&arguments, tests).exit();
 }
 
 fn misbehave() {

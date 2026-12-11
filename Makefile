@@ -12,7 +12,7 @@ run-test-server:
 	$(PYTHON) -m testserver
 
 test:
-	cargo test --workspace
+	cargo nextest run --workspace
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
 
 lint:
