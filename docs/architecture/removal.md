@@ -20,7 +20,7 @@ When content is removed, every peer that holds it deletes the captures, their te
 - **Lifting a removal.** Another admin can lift one, and the page or host can then be fetched again. Lifting brings nothing back: the content was deleted, and has to be crawled again. *(Decided)*
 - **Admins watch for patterns.** From the removals, admins can see whether one member's crawl requests keep leading to them, and may remove that member. They count removals, not captures: one removal of a whole host deletes thousands of captures, and a broad crawl request such as a whole hosting domain will be behind many removals without any ill intent. It is people acting on a query, with no mechanism built for it. *(Decided)*
 
-What a member can do without an admin is decide what their own peers are used for: each peer has site minimums, which say which sites it fetches and keeps (see [crawling](crawling.md)).
+What a member can do without an admin is decide what their own peers are used for: each peer has a site minimum, which says which sites it fetches and keeps (see [crawling](crawling.md)).
 
 ## Weaknesses accepted on purpose
 

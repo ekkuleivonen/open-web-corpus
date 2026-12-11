@@ -49,7 +49,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Reliable peers | Also the shared state: the network record, the member list, the list of reliable peers, what each peer announced, and the removals. And the books of the sites they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
 
-**What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as two site minimums (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer announces the change. *(Decided: see decisions 40 and 41.)*
+**What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer announces the change. *(Decided: see decisions 40 and 41.)*
 
 **No query without the minimum.** A peer answers queries only from a member who has a peer offering the network's minimum. The `peers` table names each peer's member, so any peer can check. Nothing checks, at first, that a peer delivers what it offers. *(Decided)*
 

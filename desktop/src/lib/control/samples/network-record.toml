@@ -28,7 +28,6 @@ cores = 4
 memory_gb = 8
 
 [site_minimums]
-linking_sites = 0
 asking_members = 0
 
 [copies]

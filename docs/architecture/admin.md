@@ -16,7 +16,7 @@ A network has a signed, numbered **network record**. It holds the network's conf
 - its **capabilities**: whether robots.txt is honoured, and later whether pages are rendered in a browser
 - its **limits**: the rate per site for one peer, the rate per site for the whole network, the most pages one crawl may capture, and the three limits on one document: its size, and the memory and the time of its parse
 - its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
-- its **default site minimums**, which setup proposes for a new peer (see [crawling](crawling.md))
+- its **default site minimum**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
 - its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, and how often the list of reliable peers is published (see [peers](peers.md))
 - how long a site's bookkeepers wait before they replace a stuck active one, and before they bring in a new third, and the most one peer's bandwidth offer may count for when bookkeepers are picked (see [crawling](crawling.md))
@@ -43,7 +43,7 @@ An owner is an admin who can do three things more. *(Decided: see decision 17.)*
 
 | | Member | Admin | Owner |
 |---|---|---|---|
-| Ask for crawls, query, set their own peers' site minimums | yes | yes | yes |
+| Ask for crawls, query, set their own peers' site minimum | yes | yes | yes |
 | Approve and remove members | | yes | yes |
 | Remove content | | yes | yes |
 | Change the network record's settings | | | yes |

@@ -44,16 +44,15 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 **Which sites a peer works on.** Any member can ask for a crawl of any site, and it is scheduled at once. No list says which sites may be crawled. What differs is which peers do the work. *(Decided: see decision 41.)*
 
-- Each peer has two **site minimums**: how many other sites must link to a site, and how many members must have asked for a crawl of it. The peer fetches and keeps a site only when the site meets both.
-- 0 means no minimum, and both are 0 by default, which is every site. The defaults are in the network record, `owc peer join` proposes them, and `owc peer offer` changes them. A cautious member sets higher numbers.
-- **A member's own peers always take the member's own crawl requests,** whatever their site minimums: they fetch for them and keep what was fetched. So a member can always bring in a new site.
+- Each peer has a **site minimum**: how many members must have asked for a crawl of a site. The peer fetches and keeps a site only when the site meets it.
+- 0 means no minimum, and it is 0 by default, which is every site. The default is in the network record, `owc peer join` proposes it, and `owc peer offer` changes it. A cautious member sets a higher number.
+- **A member's own peers always take the member's own crawl requests,** whatever their site minimum: they fetch for them and keep what was fetched. So a member can always bring in a new site.
 - **One member counts once,** however many peers they run and however often they ask. A member who wants a site crawled more widely asks for it too.
-- **Links that visitors posted do not count.** Pages mark them, with `rel="ugc"`, `"nofollow"` or `"sponsored"`. Otherwise posting links on a forum would raise a site's count.
-- A site few peers will work on is crawled more slowly and has fewer copies (see [storage](storage.md)). It gains helpers as more sites link to it and more members ask for it.
+- A site few peers will work on is crawled more slowly and has fewer copies (see [storage](storage.md)). It gains helpers as more members ask for it.
 - Keeping a site's books is not covered. A bookkeeper holds a site's list of addresses, never its pages.
-- A peer whose minimums are raised stops taking work for the sites that no longer meet them, and gives up each part it holds of them once another peer has it. *(Proposed)*
+- A peer whose minimum is raised stops taking work for the sites that no longer meet it, and gives up each part it holds of them once another peer has it. *(Proposed)*
 
-Both of a site's numbers can be read from the tables: the members who asked are in `crawl_requests`, and the sites that link to it are in `hosts.links_to`. Where the count of linking sites is kept without the links that visitors posted, so that every bookkeeper has it and any member can check it, is open. *(Open)*
+The members who asked for a site are in `crawl_requests`. How many sites link to a site is not a minimum: the count would have to be kept in step across the network, for every site (decision 41). *(Decided)*
 
 **Who does what.** Every member crawls. *(Decided)* How the work is handed out is proposed:
 
@@ -65,7 +64,7 @@ Both of a site's numbers can be read from the tables: the members who asked are 
 - Work is handed out as **leases**: short-lived permissions to fetch a few addresses, at a stated pace. A peer returns the links it found to the bookkeeper: only those that match the crawl's pattern, each one once per lease, and compressed, which leaves a small part of what the pages held *(Proposed)*. It returns its captures to the part's **sealing peer**: one holder of that part of the site, a reliable peer where one is willing to hold it. The sealing peer accepts captures only under a lease the bookkeeper confirms is current, and seals segments. It numbers each capture and passes it at once to the part's other holders, which write it to their own open files in that order, and it confirms the capture to the fetching peer only when a second holder has stored it. Until then the fetching peer keeps the capture. Where a part has only one willing holder, the sealing peer confirms once it has stored the capture itself (decision 42). Every holder seals the same segments from the same captures, so every copy is identical. A lease is done when both its captures and its links have been accepted.
 - A lease not returned in time goes to another peer. If the first peer returns late, its captures are dropped. So each page has one capture per crawl, but a site may occasionally see a page fetched twice.
 - Peers do not pass found links straight to each other, because two things need one place that sees everything: the list of pages already seen, so that nothing is fetched twice, and the rate at which the whole network is hitting the site.
-- Work goes only to peers whose site minimums the site meets, and to the peers of the members who asked for the site. Among those it goes by suitability: spare capacity, a connection not already fetching that site, and whether the peer already holds that site's data. A peer that fails its share of a site is probably not the right peer for it, and its work goes to another. *(Decided)*
+- Work goes only to peers whose site minimum the site meets, and to the peers of the members who asked for the site. Among those it goes by suitability: spare capacity, a connection not already fetching that site, and whether the peer already holds that site's data. A peer that fails its share of a site is probably not the right peer for it, and its work goes to another. *(Decided)*
 
 **Where the books are kept.** In a small database file on each bookkeeper's disk, the same embedded database every peer uses for its settings. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), the progress counts, which peers hold which part, and the list of segments in each part. The active bookkeeper sends every update to the standbys.
 
@@ -129,4 +128,4 @@ Named, and not built against until they are seen. *(Decided)*
 | A member can aim at a site: make peer keys until one ranks among the site's first three, and keep that peer online until it is reliable. It gets one seat of three. | Rank members instead of peers, by a fingerprint of the site name and the admin's signature on the member id, which nobody can know in advance. |
 | Peers that share a network address, such as a member's machines at home or many members behind one university or provider address, each keep one visitor's pace, so a site sees that address send more than one visitor would. The slowdown catches a site that shows strain. | Peers at one address find each other and split one allowance between them. |
 | Nothing limits how much a member requests. | Give each member a budget that grows with what their peers have contributed. |
-| A few members acting together can lift a site past a low site minimum, and someone who controls several sites can link to one from all of them. | Count only links from sites that themselves meet a minimum. |
+| A few members acting together can lift a site past a low site minimum. | Count only members whose peers have contributed. |

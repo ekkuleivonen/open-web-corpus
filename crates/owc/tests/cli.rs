@@ -386,7 +386,7 @@ async fn an_offer_keeps_what_was_stated_before_and_refuses_what_is_not_a_size() 
     let shown = String::from_utf8(offer(data_arg, &[]).await.stdout).unwrap();
     assert_eq!(
         shown,
-        "storage: not stated\nbandwidth: 50 GB per day\ncores: not stated\nmemory: 8 GB\nlinking sites: 0\nasking members: 3\n"
+        "storage: not stated\nbandwidth: 50 GB per day\ncores: not stated\nmemory: 8 GB\nasking members: 3\n"
     );
 }
 

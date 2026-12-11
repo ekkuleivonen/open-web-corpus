@@ -208,9 +208,6 @@ enum PeerCommand {
         /// Memory offered, such as 8GB.
         #[arg(long)]
         memory: Option<String>,
-        /// Minimum other sites linking to a site before this peer works on it.
-        #[arg(long)]
-        linking_sites: Option<u64>,
         /// Minimum members asking for a site before this peer works on it.
         #[arg(long)]
         asking_members: Option<u64>,
@@ -795,7 +792,6 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 bandwidth,
                 cores,
                 memory,
-                linking_sites,
                 asking_members,
             } => {
                 if peer.is_some() {
@@ -825,9 +821,6 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 }
                 if let Some(memory) = memory {
                     offer.memory_bytes = Some(parse_size(&memory)?);
-                }
-                if let Some(linking_sites) = linking_sites {
-                    offer.linking_sites = Some(linking_sites);
                 }
                 if let Some(asking_members) = asking_members {
                     offer.asking_members = Some(asking_members);

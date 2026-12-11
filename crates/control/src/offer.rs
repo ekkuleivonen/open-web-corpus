@@ -18,8 +18,6 @@ pub struct Offer {
     #[n(3)]
     pub memory_bytes: Option<u64>,
     #[n(4)]
-    pub linking_sites: Option<u64>,
-    #[n(5)]
     pub asking_members: Option<u64>,
 }
 
@@ -80,7 +78,6 @@ impl Offer {
             ),
             stated(self.cores.map(|cores| cores.to_string()), "cores"),
             stated(self.memory_bytes.map(size), "memory"),
-            format!("linking sites: {}", self.linking_sites.unwrap_or(0)),
             format!("asking members: {}", self.asking_members.unwrap_or(0)),
         ]
     }

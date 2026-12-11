@@ -246,8 +246,7 @@ One row per peer.
 | `reliable` | boolean | Whether it is on the current list of reliable peers |
 | `last_seen` | timestamp | When it was last online |
 | `has_browser` | boolean | Whether it has a browser it can use |
-| `min_linking_sites` | integer | Its first site minimum: how many other sites must link to a site before it works on it |
-| `min_asking_members` | integer | Its second site minimum: how many members must have asked for a site before it works on it |
+| `min_asking_members` | integer | Its site minimum: how many members must have asked for a site before it works on it |
 | `captures_made` | integer | Fetches it has made |
 
 ### `members`
