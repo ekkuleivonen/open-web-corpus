@@ -981,3 +981,36 @@ fn a_standby_that_takes_a_whole_copy_with_pages_waiting_counts_the_wait_from_the
     assert_eq!(hand.librarians[behind].counts().stuck_questions, 0);
     assert!(hand.librarians[active].is_active());
 }
+
+#[test]
+fn an_active_librarian_that_is_handing_over_answers_nothing_it_held() {
+    let mut hand = Hand::new(Settings::default());
+    let active = hand.elect();
+    hand.request(active, "crawl");
+    hand.deliver();
+    let receipts = |hand: &Hand| {
+        hand.answers
+            .iter()
+            .filter(|(from, _, answer)| *from == active && matches!(answer, Answer::Receipt { .. }))
+            .count()
+    };
+    assert_eq!(receipts(&hand), 1);
+    hand.request(active, "crawl");
+    let outs = hand.librarians[active].step_back(hand.now[active]);
+    hand.post(active, outs);
+    let call = hand.deliver_where(|mail| kind(&mail.bytes).0 == MessageType::MsgTimeoutNow);
+    assert_eq!(call.len(), 1);
+    assert!(hand.librarians[active].is_active());
+    assert_eq!(receipts(&hand), 1, "answered while handing over");
+    send_held(&mut hand, call);
+    assert!(!hand.librarians[active].is_active());
+    assert_eq!(receipts(&hand), 1);
+    assert!(hand.answers.iter().any(|(from, _, answer)| *from == active
+        && matches!(
+            answer,
+            Answer::Refused {
+                why: Why::NotActive { .. },
+                ..
+            }
+        )));
+}

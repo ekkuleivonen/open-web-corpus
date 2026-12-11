@@ -816,6 +816,9 @@ impl<D: Disk> Librarian<D> {
         }
         loop {
             let applied = self.raft.applied();
+            if self.stopped.is_some() || self.raft.is_transferring() {
+                return released;
+            }
             let Some(active) = self.active.as_mut() else {
                 return released;
             };
@@ -828,25 +831,24 @@ impl<D: Disk> Librarian<D> {
             if applied < index {
                 return released;
             }
-            released = true;
-            active.confirmed.pop_front();
-            let mut confirmed = Vec::new();
-            while active
+            if active
                 .waiting
                 .front()
-                .is_some_and(|waiting| waiting.context <= context)
+                .is_none_or(|waiting| waiting.context > context)
             {
-                let waiting = active.waiting.pop_front().expect("checked above");
-                active.waiting_bytes -= waiting.size;
-                confirmed.push(waiting);
+                active.confirmed.pop_front();
+                continue;
             }
-            for Waiting { from, input, .. } in confirmed {
-                match input {
-                    Input::Ask(ask) => self.ask(now, from, ask, outs),
-                    Input::GiveBack(back) => self.give_back(now, from, back, outs),
-                    Input::Request(request) => self.take_request(now, from, request, outs),
-                    Input::Watch(watch) => self.watch(now, from, watch, outs),
-                }
+            let Waiting {
+                from, input, size, ..
+            } = active.waiting.pop_front().expect("checked above");
+            active.waiting_bytes -= size;
+            released = true;
+            match input {
+                Input::Ask(ask) => self.ask(now, from, ask, outs),
+                Input::GiveBack(back) => self.give_back(now, from, back, outs),
+                Input::Request(request) => self.take_request(now, from, request, outs),
+                Input::Watch(watch) => self.watch(now, from, watch, outs),
             }
         }
     }
