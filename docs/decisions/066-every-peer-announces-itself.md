@@ -20,9 +20,11 @@ To take a lease, a peer has to reach a site's librarian. To work out who that is
 
 It signs a new one at once whenever how to reach it or what it offers changes, such as its network address. For the storage it is using alone, it signs a new one no more than once a shift. *(Proposed: once a shift.)*
 
-**Every peer holds every announcement.** A peer passes on each new announcement to the peers it is connected to, as it does the rest of the shared state, and keeps the newest one of every peer. So a peer that needs to reach another looks it up, and a changed address is known across the network within seconds. A librarian whose address changes is not missing for hours.
+**Every peer holds every announcement.** A peer passes on each new announcement to its neighbours, as it does the rest of what every peer holds, and keeps the newest one of every peer. So a peer that needs to reach another looks it up, and a changed address is known across the network within seconds. A librarian whose address changes is not missing for hours.
 
-**Every peer holds the watchers' notes too,** and works out the list of reliable peers from them ([decision 61](061-watchers-and-the-list.md)).
+**Every peer holds the watchers' notes too,** and works out the list of reliable peers from them ([decision 61](061-watchers-and-the-list.md)). **And the map of shelves** ([decision 67](067-sites-share-a-shelf.md)).
+
+**It is passed from neighbour to neighbour.** A peer does not connect to every other peer to hear the news ([decision 69](069-a-peer-keeps-a-few-neighbours.md)).
 
 **This narrows decision 24.** Nothing large is copied to every peer just in case: not the corpus, and not a site's catalogue. What every peer needs in order to find the others is small, and every peer holds it.
 

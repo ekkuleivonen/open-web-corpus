@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62, 64, 65, 66]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62, 64, 65, 66, 67, 69]
 ---
 
 # Peers
@@ -53,7 +53,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 
 | Who | Holds |
 |---|---|
-| Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the removed list, and the parts of the corpus placed on it. And what it takes to find the others: the newest announcement of every peer, the watchers' notes of the last few shifts, and the list of reliable peers it works out from them (decision 66). |
+| Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the removed list, and the parts of the corpus placed on it. And what it takes to find the others: the newest announcement of every peer, the watchers' notes of the last few shifts, the list of reliable peers it works out from them, and the map of shelves (decision 66). |
 | Reliable peers | Also the rest of the shared state: the network record, the member list and the removals. And the catalogues of the sites they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
 
@@ -76,7 +76,7 @@ What a peer writes today: *(Proposed)*
 | `work_handled` | A work request from another peer is answered or turned away, written once the answer was sent or could not be | `peer`; the `kind` and the ids it names, unless it was refused before they were read; how long it waited for its answer; and the `problem` if it was not answered or the answer did not reach the asker. Never the body |
 | `state_fetched`, `state_sync_failed` | Shared state came from another peer and was checked, or asking for it failed, or what came was not what was asked for or could not be verified | `peer`, which `part` of the shared state, how long it took, and the `problem` |
 
-**Every peer announces itself.** A peer signs a short **announcement** with its peer key: its peer id and member id, how to reach it (its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach), what it offers and how much storage it is using, and a number that goes up so the newest one wins. It signs a new one at once when any of this changes. Peers pass announcements on like the rest of the shared state, and every peer keeps the newest one of every peer. So a peer looks up how to reach another without asking, and a changed network address is known within seconds. An announcement is about half a kilobyte, so ten thousand peers come to about 5 MB on each peer. *(Decided: see decision 66.)*
+**Every peer announces itself.** A peer signs a short **announcement** with its peer key: its peer id and member id, how to reach it (its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach), what it offers and how much storage it is using, and a number that goes up so the newest one wins. It signs a new one at once when any of this changes. A peer passes announcements on to its neighbours (see [networking](networking.md)), and every peer keeps the newest one of every peer. So a peer looks up how to reach another without asking, and a changed network address is known within seconds. An announcement is about half a kilobyte, so ten thousand peers come to about 5 MB on each peer. *(Decided: see decision 66.)*
 
 **What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer signs a new announcement. *(Decided: see decisions 40 and 41.)*
 

@@ -12,12 +12,12 @@ The network will have more roles over time: librarians and watchers now, and lat
 
 **One method.** Who holds a role is worked out from three things: the role, what it is for, and the list of reliable peers in force.
 
-- A site's librarians: `librarian`, the site's name, and the list ([decision 26](026-librarian-quorum.md)).
+- A shelf's librarians: `librarian`, the shelf's name, and the list ([decision 26](026-librarian-quorum.md)). A site's librarians are those of its shelf ([decision 67](067-sites-share-a-shelf.md)).
 - A shift's watchers: `watcher`, the shift's number, and the list ([decision 61](061-watchers-and-the-list.md)).
 
-Every peer that holds the same list gets the same answer, so nobody is elected and nobody is appointed. A site that was never crawled has librarians the moment someone asks for it.
+Every peer that holds the same list gets the same answer, so nobody is elected and nobody is appointed. A site that was never crawled has librarians the moment someone asks for it: those of its shelf.
 
-**Between lists, a role can move by a signed note.** When one of a site's librarians is gone, the other two bring in the next peer in the same ranking, with a note that both sign (decision 26). The list still gives the three to ask first, any of them shows the note, and the next list that leaves the lost one out gives the same answer by itself.
+**Between lists, a role can move by a signed note.** When one of a shelf's librarians is gone, the other two bring in the next peer in the same ranking (decision 26). Which peers are a shelf's librarians at this moment is written in its catalogue. The list gives the three to ask first, any of them says who the three are now, and the active librarian moves them towards what a new list gives, one at a time.
 
 **The list names only the reliable peers,** each with its score, what it offers and whether it is open. It names no roles. So it stays small however many sites and roles a network has.
 

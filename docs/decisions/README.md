@@ -40,6 +40,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38)
 - [38. Peers connect directly](038-direct-connections.md)
+- [69. A peer keeps a few neighbours](069-a-peer-keeps-a-few-neighbours.md)
 - [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, librarians and rate limits
@@ -52,6 +53,8 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [63. A standby has it first](063-a-standby-has-it-first.md)
 - [64. Work is posted on boards, and peers come to it](064-work-is-posted-on-boards.md)
 - [65. What is written down as work happens](065-what-is-written-down.md)
+- [67. Sites share a shelf](067-sites-share-a-shelf.md)
+- [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)

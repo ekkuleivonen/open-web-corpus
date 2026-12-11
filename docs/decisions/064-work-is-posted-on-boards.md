@@ -14,9 +14,10 @@ A site's to-do list sits with its active librarian, and the peers with time to s
 
 **Fetching is not a role.** A role is how other peers find whoever holds it ([decision 62](062-every-role-is-worked-out.md)), and nobody needs to find a fetching peer: it comes to the work. The peers that could fetch change by the minute, so no list could name them. The lease is the short turn a fetching peer takes on a site, handed out by the one place that sees all of that site's work.
 
-**Boards.** Every reliable peer keeps a **board**: the sites it is the active librarian of that have room for more fetching peers, one **posting** for each. A posting says:
+**Boards.** Every reliable peer keeps a **board**: the sites of the shelves it is the active librarian of that have room for more fetching peers, one **posting** for each. A posting says:
 
 - the site
+- how many members asked for it, so that a peer can check its site minimum from the board
 - how many more fetching peers it has room for
 - how many pages are left
 - how long it has waited

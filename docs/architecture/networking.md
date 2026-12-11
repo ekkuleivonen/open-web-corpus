@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 64, 65, 66]
+decisions: [37, 38, 42, 64, 65, 66, 69]
 ---
 
 # Networking
@@ -47,7 +47,13 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 - The network layer hands each work request it takes to the part of the program that does crawl work, with the sender's peer id and member id, and sends back whatever answer comes. It never waits for that part: when nothing takes work requests, or too many are already waiting to be taken, it answers at once that the peer is busy. A work request that is dropped without an answer is also answered busy. That part is told when the asking peer is gone, so that it can drop the work request, and answering one that is gone costs nothing.
 - An answer may take up to a minute, so that a peer can ask and wait, as when it watches a board (decision 64). At most 8 work requests from one peer, and 256 in all, wait on a peer at once, and any more are answered busy. A peer has at most 8 work requests out to one peer, and 256 in all, and is told at once that it is busy when it asks for more. The asking peer gives its own time limit; when it is reached, or the asker stops waiting for any other reason, the work request ends there and then. A work request has 10 seconds to arrive in full, and a connection carries at most 16 at once, in both directions together.
 - **A connection stays open while work is under way.** A connection closes after a minute with nothing on it. A work request waiting for its answer is something on it, so a connection to a peer that is not open stays open while a work request waits on it, and for a minute after the last one. A peer that watches a board asks again as soon as it is answered, so its connection stays open for as long as it watches.
-- **Today no connection between two members' peers goes quiet.** Every 15 seconds a peer asks each peer it is connected to for a summary of the shared state, and that is something on the connection too. So a connection between two peers that both showed a valid membership pass stays open until one of them leaves or is removed, whether work is under way or not. Only a connection to a peer without a pass closes after a minute. *(Open: which peers a peer stays connected to, and for how long. It is settled together with how shared state is passed between peers.)*
+
+**A few neighbours.** A peer keeps a connection to a few peers, its **neighbours**, and what every peer holds is passed from neighbour to neighbour: announcements, watchers' notes and the map of shelves. In a network of ten thousand peers it reaches everyone in four or five steps, within seconds. Every other connection is made for a piece of work and closes about a minute after the last message on it. *(Decided: see decision 69.)*
+
+- A peer picks its neighbours at random from the announcements it holds, lets one go every few minutes and picks another, and replaces a lost one at once. So a network that was split comes together again: each side still holds the other side's announcements, and before long a pick lands across the old split.
+- An open peer keeps eight neighbours, and accepts a stated number. A peer that is not open keeps its open lines, and the open peers that hold them are its neighbours. *(Proposed)*
+- A peer passes news on as soon as it arrives, and now and then compares what it holds with a neighbour, so that a peer that was asleep catches up. *(Proposed)*
+- As the program stands, a peer asks every peer it is connected to for a summary of the shared state every 15 seconds, which keeps every such connection open for ever, and an open peer calls its starting peers again only when it has lost every connection. Both go when neighbours are built.
 
 **When two peers cannot connect,** whoever wanted the data gets it from another holder. *(Decided)* For that to work, one copy of every part sits on an open peer, where one is willing to hold it. A reliable peer is not always open, so this is a rule of its own for where copies go (see [storage](storage.md)). *(Decided: see decision 42.)*
 
