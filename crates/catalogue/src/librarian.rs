@@ -1049,7 +1049,8 @@ impl<D: Disk> Librarian<D> {
                 .active
                 .as_ref()
                 .is_some_and(|active| active.ending.contains(&id));
-            if !ending {
+            let older = site.lease(id).is_some_and(|lease| ask.number < lease.ask);
+            if !ending && !older {
                 self.send_held_lease(from, &ask.site, id, outs);
             }
             return;
@@ -1999,6 +2000,7 @@ mod tests {
         let again = lease(&one.ask(30, 3, 0));
         assert_eq!(again, given);
         assert_eq!(again.ask, 2);
+        assert_eq!(one.ask(30, 1, 0), Vec::new());
     }
 
     #[test]
