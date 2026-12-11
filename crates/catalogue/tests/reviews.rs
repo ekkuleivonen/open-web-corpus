@@ -1,8 +1,8 @@
 use owc_catalogue::disk::PretendDisk;
 use owc_catalogue::pretend::librarian_id;
 use owc_catalogue::{
-    Answer, Ask, CrawlRequest, Input, Librarian, Mark, Out, Pace, PeerId, Settings, Shelf, Talk,
-    Time, Why,
+    Answer, Ask, CrawlRequest, GiveBack, Input, LeaseGiven, Librarian, Mark, Out, Outcome, Pace,
+    PeerId, Settings, Shelf, Talk, Time, Why,
 };
 use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
@@ -21,7 +21,7 @@ struct Hand {
     librarians: Vec<Librarian<PretendDisk>>,
     now: Vec<Time>,
     mail: Vec<Mail>,
-    answers: Vec<(usize, Answer)>,
+    answers: Vec<(usize, PeerId, Answer)>,
     cut: Option<usize>,
 }
 
@@ -40,6 +40,11 @@ impl Hand {
     }
 
     fn with(count: usize, settings: Settings) -> Hand {
+        Hand::each(vec![settings; count])
+    }
+
+    fn each(settings: Vec<Settings>) -> Hand {
+        let count = settings.len();
         let line: Vec<PeerId> = (0..count).map(librarian_id).collect();
         let librarians = (0..count)
             .map(|index| {
@@ -47,7 +52,7 @@ impl Hand {
                     line[index],
                     &line,
                     Shelf::whole_row(),
-                    settings.clone(),
+                    settings[index].clone(),
                     PretendDisk::new(),
                     index as u64 + 1,
                     0,
@@ -73,7 +78,7 @@ impl Hand {
                         .expect("one of the shelf's librarians");
                     self.mail.push(Mail { from, to, bytes });
                 }
-                Out::Answer { answer, .. } => self.answers.push((from, answer)),
+                Out::Answer { to, answer } => self.answers.push((from, to, answer)),
             }
         }
     }
@@ -161,23 +166,55 @@ impl Hand {
     }
 
     fn ask(&mut self, index: usize, number: u64, none_from: Option<PeerId>) {
+        self.ask_as(index, PEER, number, none_from);
+    }
+
+    fn ask_as(&mut self, index: usize, peer: PeerId, number: u64, none_from: Option<PeerId>) {
         let ask = Ask {
-            peer: PEER.into(),
-            member: PEER.into(),
+            peer: peer.into(),
+            member: peer.into(),
             minimum: 0,
             most_pace: Pace::per_second(1),
             site: "example.com".to_owned(),
             number,
             none_from: none_from.map(Into::into),
         };
-        self.input(index, PEER, &Input::Ask(ask));
+        self.input(index, peer, &Input::Ask(ask));
+    }
+
+    fn give_back(&mut self, index: usize, peer: PeerId, given: &LeaseGiven, links: &[&str]) {
+        let outcomes = given
+            .fetches
+            .iter()
+            .map(|_| Outcome::Fetched {
+                flagged: false,
+                capture: None,
+                links: links.iter().map(|link| link.to_string()).collect(),
+                jumps: Vec::new(),
+            })
+            .collect();
+        let back = GiveBack {
+            site: given.site.clone(),
+            crawl: given.crawl.clone(),
+            lease: given.lease,
+            outcomes,
+        };
+        self.input(index, peer, &Input::GiveBack(back));
     }
 
     fn leases_from(&self, index: usize) -> usize {
+        self.leases_to(index, None).len()
+    }
+
+    fn leases_to(&self, index: usize, peer: Option<PeerId>) -> Vec<LeaseGiven> {
         self.answers
             .iter()
-            .filter(|(from, answer)| *from == index && matches!(answer, Answer::Lease(_)))
-            .count()
+            .filter(|(from, to, _)| *from == index && peer.is_none_or(|peer| peer == *to))
+            .filter_map(|(_, _, answer)| match answer {
+                Answer::Lease(given) => Some(given.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -274,7 +311,7 @@ fn a_librarian_that_voted_for_a_new_active_one_never_lets_the_old_one_act() {
     hand.tick_all(100);
     assert_eq!(hand.leases_from(old), 0, "the old one acted after the vote");
     assert!(!hand.librarians[old].is_active());
-    assert!(hand.answers.iter().any(|(from, answer)| *from == old
+    assert!(hand.answers.iter().any(|(from, _, answer)| *from == old
         && matches!(answer, Answer::Refused { work, why: Why::NotActive { .. } } if work.lease.is_some())));
     hand.ask(new, 2, None);
     hand.deliver();
@@ -536,4 +573,286 @@ fn two_standbys_that_call_at_once_end_in_an_ordinary_vote_and_lose_nothing() {
     hand.ask(active, 3, None);
     hand.deliver();
     assert_eq!(hand.leases_from(active), 1);
+}
+
+const FIRST: PeerId = [50; 32];
+const SECOND: PeerId = [51; 32];
+
+fn elect_among(hand: &mut Hand, voters: &[usize]) -> usize {
+    for _ in 0..1_000 {
+        for index in voters {
+            hand.tick(*index, 100);
+        }
+        hand.deliver();
+        if let Some(active) = voters
+            .iter()
+            .copied()
+            .find(|index| hand.librarians[*index].is_active())
+        {
+            return active;
+        }
+    }
+    panic!("none of {voters:?} became active");
+}
+
+fn others(hand: &Hand, gone: usize) -> Vec<usize> {
+    (0..hand.librarians.len())
+        .filter(|index| *index != gone)
+        .collect()
+}
+
+fn elect_holding_its_first_entry(
+    hand: &mut Hand,
+    voters: &[usize],
+    old_term: u64,
+) -> (usize, Vec<Mail>) {
+    let mut held = Vec::new();
+    for _ in 0..1_000 {
+        for index in voters {
+            hand.tick(*index, 100);
+        }
+        held.extend(hand.deliver_where(|mail| {
+            let (kind, message) = kind(&mail.bytes);
+            kind == MessageType::MsgAppend
+                && message.entries.iter().any(|entry| entry.term > old_term)
+        }));
+        if let Some(active) = voters
+            .iter()
+            .copied()
+            .find(|index| hand.librarians[*index].is_active())
+        {
+            return (active, held);
+        }
+    }
+    panic!("none of {voters:?} became active");
+}
+
+fn send_held(hand: &mut Hand, held: Vec<Mail>) {
+    for mail in held {
+        let outs =
+            hand.librarians[mail.to].talk(hand.now[mail.to], librarian_id(mail.from), &mail.bytes);
+        hand.post(mail.to, outs);
+    }
+    hand.deliver();
+}
+
+#[test]
+fn a_cut_off_librarian_sends_no_lease_that_the_others_ended_and_handed_on() {
+    let mut hand = Hand::new(Settings {
+        lease_length: 2_000,
+        ..Settings::default()
+    });
+    let old = elect_among(&mut hand, &[0, 1, 2]);
+    hand.request(old, "crawl");
+    hand.deliver();
+    hand.ask_as(old, FIRST, 1, None);
+    hand.deliver();
+    let first = hand.leases_to(old, Some(FIRST));
+    assert_eq!(first.len(), 1);
+    hand.cut = Some(old);
+    let rest = others(&hand, old);
+    let new = elect_among(&mut hand, &rest);
+    for _ in 0..40 {
+        for index in &rest {
+            hand.tick(*index, 100);
+        }
+        hand.deliver();
+    }
+    hand.ask_as(new, SECOND, 1, None);
+    hand.deliver();
+    let second = hand.leases_to(new, Some(SECOND));
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].fetches, first[0].fetches);
+    hand.ask_as(old, FIRST, 2, None);
+    hand.deliver();
+    assert!(hand.librarians[old].is_active(), "it still believes it is");
+    assert_eq!(
+        hand.leases_to(old, Some(FIRST)).len(),
+        1,
+        "the lease was sent again from a copy nobody confirmed"
+    );
+}
+
+#[test]
+fn a_new_active_librarian_answers_only_once_its_copy_has_caught_up() {
+    let mut hand = Hand::new(Settings::default());
+    let old = elect_among(&mut hand, &[0, 1, 2]);
+    hand.request(old, "crawl");
+    hand.deliver();
+    hand.ask_as(old, FIRST, 1, None);
+    hand.deliver();
+    let given = hand.leases_to(old, Some(FIRST)).remove(0);
+    let returned = hand.librarians[old].last_index() + 1;
+    hand.give_back(old, FIRST, &given, &["https://example.com/a"]);
+    hand.deliver_where(|mail| mail.from == old && kind(&mail.bytes).1.commit >= returned);
+    assert!(hand.answers.iter().any(|(from, to, answer)| *from == old
+        && *to == FIRST
+        && matches!(answer, Answer::Accepted { .. })));
+    let old_term = hand.librarians[old].term();
+    hand.cut = Some(old);
+    let rest = others(&hand, old);
+    let (new, held) = elect_holding_its_first_entry(&mut hand, &rest, old_term);
+    hand.ask_as(new, FIRST, 2, None);
+    hand.deliver();
+    assert!(
+        hand.leases_to(new, Some(FIRST)).is_empty(),
+        "answered before its first entry was confirmed"
+    );
+    send_held(&mut hand, held);
+    for _ in 0..20 {
+        for index in &rest {
+            hand.tick(*index, 100);
+        }
+        hand.deliver();
+    }
+    let leases = hand.leases_to(new, Some(FIRST));
+    assert_eq!(leases.len(), 1);
+    assert_ne!(leases[0].lease, given.lease, "a returned lease sent again");
+    assert_eq!(leases[0].fetches[0].address, "https://example.com/a");
+}
+
+#[test]
+fn a_peer_given_a_lease_in_the_term_before_is_sent_that_lease_and_nothing_more() {
+    let mut hand = Hand::new(Settings::default());
+    let old = elect_among(&mut hand, &[0, 1, 2]);
+    hand.request(old, "crawl");
+    hand.deliver();
+    let handed = hand.librarians[old].last_index() + 1;
+    hand.ask_as(old, FIRST, 1, None);
+    hand.deliver_where(|mail| {
+        let (kind, message) = kind(&mail.bytes);
+        mail.to == old && kind == MessageType::MsgAppendResponse && message.index >= handed
+    });
+    assert!(hand.leases_to(old, Some(FIRST)).is_empty());
+    let old_term = hand.librarians[old].term();
+    hand.cut = Some(old);
+    let rest = others(&hand, old);
+    let (new, held) = elect_holding_its_first_entry(&mut hand, &rest, old_term);
+    hand.ask_as(new, FIRST, 2, None);
+    hand.deliver();
+    send_held(&mut hand, held);
+    for _ in 0..50 {
+        for index in &rest {
+            hand.tick(*index, 100);
+        }
+        hand.deliver();
+    }
+    let leases = hand.leases_to(new, Some(FIRST));
+    assert_eq!(leases.len(), 1, "{leases:?}");
+    assert_eq!((leases[0].lease, leases[0].ask), (handed, 1));
+    assert!(
+        hand.librarians[new].last_index() <= handed + 1,
+        "more leases proposed for a peer that holds one: {}",
+        hand.librarians[new].last_index() - handed
+    );
+}
+
+#[test]
+fn a_lease_runs_out_by_the_length_it_was_handed_with() {
+    let short = Settings {
+        lease_length: 5_000,
+        ..Settings::default()
+    };
+    let mut hand = Hand::each(vec![Settings::default(), short.clone(), short]);
+    let old = elect_among(&mut hand, &[0]);
+    assert_eq!(old, 0);
+    hand.request(old, "crawl");
+    hand.deliver();
+    hand.ask_as(old, FIRST, 1, None);
+    hand.deliver();
+    let given = hand.leases_to(old, Some(FIRST)).remove(0);
+    assert_eq!(given.lasts, 60_000);
+    hand.cut = Some(old);
+    let rest = others(&hand, old);
+    let new = elect_among(&mut hand, &rest);
+    for _ in 0..200 {
+        for index in &rest {
+            hand.tick(*index, 100);
+        }
+        hand.deliver();
+    }
+    let site = &hand.librarians[new].catalogue().expect("running").sites["example.com"];
+    assert!(
+        site.out.contains_key(&given.lease),
+        "ran out by this librarian's own length"
+    );
+}
+
+#[test]
+fn an_ask_with_a_lower_number_than_the_one_waiting_is_ignored() {
+    let mut hand = Hand::with(1, Settings::default());
+    let only = elect_among(&mut hand, &[0]);
+    hand.request(only, "crawl");
+    hand.ask_as(only, FIRST, 1, None);
+    let first = hand.leases_to(only, Some(FIRST)).remove(0);
+    hand.ask_as(only, SECOND, 5, None);
+    hand.ask_as(only, SECOND, 3, None);
+    hand.give_back(only, FIRST, &first, &["https://example.com/a"]);
+    let second = hand.leases_to(only, Some(SECOND));
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].ask, 5);
+    assert!(!hand.answers.iter().any(|(_, _, answer)| matches!(
+        answer,
+        Answer::Refused {
+            why: Why::AskedAgain,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_crawl_request_that_meets_the_end_of_the_crawl_it_would_join_starts_a_new_one() {
+    let mut hand = Hand::new(Settings::default());
+    let active = hand.elect();
+    hand.request(active, "first");
+    hand.deliver();
+    hand.ask_as(active, FIRST, 1, None);
+    hand.deliver();
+    let given = hand.leases_to(active, Some(FIRST)).remove(0);
+    hand.give_back(active, FIRST, &given, &[]);
+    hand.request(active, "second");
+    hand.deliver();
+    let catalogue = hand.librarians[active].catalogue().expect("running");
+    let (_, crawl) = catalogue.crawl_of_request("second").expect("taken in");
+    assert_eq!(crawl.id, "second");
+    assert!(crawl.is_running());
+    assert!(hand.answers.iter().any(|(_, _, answer)| matches!(
+        answer,
+        Answer::Receipt { crawl_request, crawl } if crawl_request == "second" && crawl == "second"
+    )));
+}
+
+#[test]
+fn a_new_active_librarian_takes_a_return_only_once_its_copy_has_caught_up() {
+    let mut hand = Hand::new(Settings::default());
+    let old = elect_among(&mut hand, &[0, 1, 2]);
+    hand.request(old, "crawl");
+    hand.deliver();
+    let handed = hand.librarians[old].last_index() + 1;
+    hand.ask_as(old, FIRST, 1, None);
+    hand.deliver_where(|mail| mail.from == old && kind(&mail.bytes).1.commit >= handed);
+    let given = hand.leases_to(old, Some(FIRST)).remove(0);
+    let old_term = hand.librarians[old].term();
+    hand.cut = Some(old);
+    let rest = others(&hand, old);
+    let (new, held) = elect_holding_its_first_entry(&mut hand, &rest, old_term);
+    hand.give_back(new, FIRST, &given, &[]);
+    hand.deliver();
+    send_held(&mut hand, held);
+    for _ in 0..20 {
+        for index in &rest {
+            hand.tick(*index, 100);
+        }
+        hand.deliver();
+    }
+    let answers: Vec<&Answer> = hand
+        .answers
+        .iter()
+        .filter(|(from, to, _)| *from == new && *to == FIRST)
+        .map(|(_, _, answer)| answer)
+        .collect();
+    assert!(
+        matches!(answers[..], [Answer::Accepted { lease, .. }] if *lease == given.lease),
+        "{answers:?}"
+    );
 }

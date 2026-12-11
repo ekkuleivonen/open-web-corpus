@@ -155,6 +155,7 @@ struct Active {
     waiting: VecDeque<Waiting>,
     waiting_bytes: usize,
     confirmed: VecDeque<(u64, u64)>,
+    unconfirmed: Option<u64>,
 }
 
 impl Active {
@@ -173,6 +174,7 @@ impl Active {
             waiting: VecDeque::new(),
             waiting_bytes: 0,
             confirmed: VecDeque::new(),
+            unconfirmed: None,
         }
     }
 
@@ -783,13 +785,30 @@ impl<D: Disk> Librarian<D> {
             dropped += 1;
         }
         self.counts.inputs_dropped += dropped;
-        if let Err(stopped) = self.raft.confirm_active(context.to_be_bytes().to_vec()) {
-            self.fail(stopped, outs);
+        self.confirm(context, outs);
+    }
+
+    fn confirm(&mut self, context: u64, outs: &mut Vec<Out>) {
+        match self.raft.confirm_active(context.to_be_bytes().to_vec()) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Some(active) = self.active.as_mut() {
+                    active.unconfirmed = Some(context);
+                }
+            }
+            Err(stopped) => self.fail(stopped, outs),
         }
     }
 
     fn release(&mut self, now: Time, outs: &mut Vec<Out>) -> bool {
         let mut released = false;
+        if let Some(active) = self.active.as_mut()
+            && active.ready
+            && let Some(context) = active.unconfirmed.take()
+        {
+            self.confirm(context, outs);
+            released = true;
+        }
         loop {
             let applied = self.raft.applied();
             let Some(active) = self.active.as_mut() else {

@@ -564,8 +564,12 @@ impl<D: Disk> Raft<D> {
         self.too_large
     }
 
-    pub fn confirm_active(&mut self, context: Vec<u8>) -> Result<(), Stopped> {
-        self.guarded(|raw| raw.read_index(context))
+    pub fn confirm_active(&mut self, context: Vec<u8>) -> Result<bool, Stopped> {
+        self.guarded(|raw| {
+            let before = raw.raft.pending_read_count() + raw.raft.ready_read_count();
+            raw.read_index(context);
+            raw.raft.pending_read_count() + raw.raft.ready_read_count() > before
+        })
     }
 
     fn save(&mut self, unit: Vec<Write>) -> Result<(), Stopped> {
