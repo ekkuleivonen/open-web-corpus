@@ -2,7 +2,7 @@ pub mod catalogue;
 pub mod dice;
 pub mod disk;
 pub mod librarian;
-
+pub mod pretend;
 pub mod raft;
 pub mod rules;
 pub mod types;

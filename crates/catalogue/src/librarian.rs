@@ -223,6 +223,7 @@ pub struct Librarian<D: Disk> {
     stopped: Option<Stopped>,
     counts: Counts,
     acted: Vec<(u64, Answer)>,
+    recent: Vec<Applied>,
 }
 
 impl<D: Disk> Librarian<D> {
@@ -273,6 +274,7 @@ impl<D: Disk> Librarian<D> {
             stopped: None,
             counts: Counts::default(),
             acted: Vec::new(),
+            recent: Vec::new(),
         })
     }
 
@@ -321,7 +323,12 @@ impl<D: Disk> Librarian<D> {
     }
 
     pub fn take_applied(&mut self) -> Vec<Applied> {
-        std::mem::take(&mut self.held.applied)
+        std::mem::take(&mut self.recent)
+    }
+
+    fn begin(&mut self) {
+        self.recent.clear();
+        self.acted.clear();
     }
 
     pub fn take_acted(&mut self) -> Vec<(u64, Answer)> {
@@ -369,6 +376,7 @@ impl<D: Disk> Librarian<D> {
 
     pub fn tick(&mut self, now: Time) -> Vec<Out> {
         let mut outs = Vec::new();
+        self.begin();
         if self.stopped.is_some() {
             return outs;
         }
@@ -434,6 +442,7 @@ impl<D: Disk> Librarian<D> {
 
     pub fn step_back(&mut self, now: Time) -> Vec<Out> {
         let mut outs = Vec::new();
+        self.begin();
         if self.active.is_none() || self.line.len() < 2 {
             return outs;
         }
@@ -452,6 +461,7 @@ impl<D: Disk> Librarian<D> {
 
     pub fn talk(&mut self, now: Time, from: PeerId, bytes: &[u8]) -> Vec<Out> {
         let mut outs = Vec::new();
+        self.begin();
         if self.stopped.is_some() {
             return outs;
         }
@@ -498,6 +508,7 @@ impl<D: Disk> Librarian<D> {
 
     pub fn input(&mut self, now: Time, from: PeerId, bytes: &[u8]) -> Vec<Out> {
         let mut outs = Vec::new();
+        self.begin();
         if self.stopped.is_some() {
             return outs;
         }
@@ -524,6 +535,7 @@ impl<D: Disk> Librarian<D> {
 
     pub fn set_rate(&mut self, now: Time, site: &str, pace: Pace) -> Vec<Out> {
         let mut outs = Vec::new();
+        self.begin();
         if self.active.is_some() && pace.is_sound() {
             let change = Change::RateSet {
                 site: site.to_owned(),
@@ -1052,7 +1064,7 @@ impl<D: Disk> Librarian<D> {
                 None => {}
             }
         }
-        self.held.applied = applied;
+        self.recent.extend(applied);
         let applied_to = self.raft.applied();
         if let Some(active) = self.active.as_mut() {
             let skipped: Vec<u64> = active.pending.range(..=applied_to).map(|(index, _)| *index).collect();
