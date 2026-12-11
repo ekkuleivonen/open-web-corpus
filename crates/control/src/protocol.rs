@@ -384,6 +384,18 @@ pub struct NetworkRecordView {
     pub owners: Vec<String>,
     #[n(16)]
     pub signed_by: String,
+    #[n(17)]
+    pub shift_secs: u64,
+    #[n(18)]
+    pub watchers: u32,
+    #[n(19)]
+    pub reliable_one_in: u32,
+    #[n(20)]
+    pub long_period_secs: u64,
+    #[n(21)]
+    pub short_period_secs: u64,
+    #[n(22)]
+    pub bandwidth_cap: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -411,6 +423,18 @@ pub struct NetworkSettingsInput {
     pub max_parse_time_secs: u64,
     #[n(10)]
     pub copies: u32,
+    #[n(11)]
+    pub shift_secs: u64,
+    #[n(12)]
+    pub watchers: u32,
+    #[n(13)]
+    pub reliable_one_in: u32,
+    #[n(14)]
+    pub long_period_secs: u64,
+    #[n(15)]
+    pub short_period_secs: u64,
+    #[n(16)]
+    pub bandwidth_cap: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

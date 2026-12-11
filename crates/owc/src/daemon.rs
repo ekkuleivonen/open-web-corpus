@@ -19,7 +19,7 @@ use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_membership::{
-    AnnouncedOffer, NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange,
+    AnnouncedOffer, ListSettings, NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange,
     SignedAccessRequest, SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
 };
 use owc_net::{
@@ -1180,6 +1180,12 @@ fn record_view(record: &SignedNetworkRecord) -> NetworkRecordView {
             .collect(),
         owners: payload.owners.iter().map(|id| format_id(id)).collect(),
         signed_by: format_id(&payload.signed_by),
+        shift_secs: payload.settings.list.shift_secs,
+        watchers: payload.settings.list.watchers,
+        reliable_one_in: payload.settings.list.reliable_one_in,
+        long_period_secs: payload.settings.list.long_period_secs,
+        short_period_secs: payload.settings.list.short_period_secs,
+        bandwidth_cap: payload.settings.list.bandwidth_cap,
     }
 }
 
@@ -1226,6 +1232,14 @@ async fn handle_network_edit(
             max_parse_time_secs: input.max_parse_time_secs,
         },
         copies: input.copies,
+        list: ListSettings {
+            shift_secs: input.shift_secs,
+            watchers: input.watchers,
+            reliable_one_in: input.reliable_one_in,
+            long_period_secs: input.long_period_secs,
+            short_period_secs: input.short_period_secs,
+            bandwidth_cap: input.bandwidth_cap,
+        },
     };
     match net.update_settings(settings).await {
         Ok(record) => Response::network_record(record_view(&record)),

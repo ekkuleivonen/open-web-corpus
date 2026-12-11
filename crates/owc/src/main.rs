@@ -1079,6 +1079,12 @@ fn format_network_record(record: &NetworkRecordView) -> String {
         format!("max_parse_memory_bytes = {}", record.max_parse_memory_bytes),
         format!("max_parse_time_secs = {}", record.max_parse_time_secs),
         format!("copies = {}", record.copies),
+        format!("shift_secs = {}", record.shift_secs),
+        format!("watchers = {}", record.watchers),
+        format!("reliable_one_in = {}", record.reliable_one_in),
+        format!("long_period_secs = {}", record.long_period_secs),
+        format!("short_period_secs = {}", record.short_period_secs),
+        format!("bandwidth_cap = {}", record.bandwidth_cap),
         format!("owners = {}", record.owners.join(", ")),
         format!("admins = {}", record.admins.join(", ")),
     ];
@@ -1189,6 +1195,24 @@ fn settings_diff(current: &NetworkRecordView, updated: &NetworkSettingsInput) ->
     if current.copies != updated.copies {
         changes.push(format!("copies: {} -> {}", current.copies, updated.copies));
     }
+    if current.shift_secs != updated.shift_secs {
+        changes.push(format!("shift_secs: {} -> {}", current.shift_secs, updated.shift_secs));
+    }
+    if current.watchers != updated.watchers {
+        changes.push(format!("watchers: {} -> {}", current.watchers, updated.watchers));
+    }
+    if current.reliable_one_in != updated.reliable_one_in {
+        changes.push(format!("reliable_one_in: {} -> {}", current.reliable_one_in, updated.reliable_one_in));
+    }
+    if current.long_period_secs != updated.long_period_secs {
+        changes.push(format!("long_period_secs: {} -> {}", current.long_period_secs, updated.long_period_secs));
+    }
+    if current.short_period_secs != updated.short_period_secs {
+        changes.push(format!("short_period_secs: {} -> {}", current.short_period_secs, updated.short_period_secs));
+    }
+    if current.bandwidth_cap != updated.bandwidth_cap {
+        changes.push(format!("bandwidth_cap: {} -> {}", current.bandwidth_cap, updated.bandwidth_cap));
+    }
     changes
 }
 
@@ -1211,6 +1235,12 @@ fn format_editable_settings(record: &NetworkRecordView) -> String {
         format!("max_parse_memory_bytes = {}", record.max_parse_memory_bytes),
         format!("max_parse_time_secs = {}", record.max_parse_time_secs),
         format!("copies = {}", record.copies),
+        format!("shift_secs = {}", record.shift_secs),
+        format!("watchers = {}", record.watchers),
+        format!("reliable_one_in = {}", record.reliable_one_in),
+        format!("long_period_secs = {}", record.long_period_secs),
+        format!("short_period_secs = {}", record.short_period_secs),
+        format!("bandwidth_cap = {}", record.bandwidth_cap),
     ]
     .join("\n")
         + "\n"
@@ -1240,6 +1270,12 @@ fn parse_settings_overrides(
         max_parse_memory_bytes: current.max_parse_memory_bytes,
         max_parse_time_secs: current.max_parse_time_secs,
         copies: current.copies,
+        shift_secs: current.shift_secs,
+        watchers: current.watchers,
+        reliable_one_in: current.reliable_one_in,
+        long_period_secs: current.long_period_secs,
+        short_period_secs: current.short_period_secs,
+        bandwidth_cap: current.bandwidth_cap,
     };
     for (idx, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
@@ -1283,6 +1319,25 @@ fn parse_settings_overrides(
             "copies" => {
                 settings.copies = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
             }
+            "shift_secs" => {
+                settings.shift_secs = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "watchers" => {
+                settings.watchers = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "reliable_one_in" => {
+                settings.reliable_one_in = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "long_period_secs" => {
+                settings.long_period_secs = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "short_period_secs" => {
+                settings.short_period_secs = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+            "bandwidth_cap" => {
+                settings.bandwidth_cap = value.parse().map_err(|e| format!("invalid {key}: {e}"))?;
+            }
+
             other => return Err(format!("unknown network setting {other:?}")),
         }
     }
