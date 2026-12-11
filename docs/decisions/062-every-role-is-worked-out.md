@@ -13,14 +13,14 @@ The network will have more roles over time: librarians and watchers now, and lat
 **One method.** Who holds a role is worked out from three things: the role, what it is for, and the list of reliable peers in force.
 
 - A site's librarians: `librarian`, the site's name, and the list ([decision 26](026-librarian-quorum.md)).
-- A shift's watchers: `watcher`, the shift's number, and the list ([decision 61](061-watchers-and-the-vote.md)).
+- A shift's watchers: `watcher`, the shift's number, and the list ([decision 61](061-watchers-and-the-list.md)).
 
 Every peer that holds the same list gets the same answer, so nobody is elected and nobody is appointed. A site that was never crawled has librarians the moment someone asks for it.
 
 **Between lists, a role can move by a signed note.** When one of a site's librarians is gone, the other two bring in the next peer in the same ranking, with a note that both sign (decision 26). The list still gives the three to ask first, any of them shows the note, and the next list that leaves the lost one out gives the same answer by itself.
 
-**The list names only the reliable peers,** each with its score and what it offers. It names no roles. So it stays small however many sites and roles a network has.
+**The list names only the reliable peers,** each with its score, what it offers and whether it is open. It names no roles. So it stays small however many sites and roles a network has.
 
-**A new role is one new rule.** It says what the role is for, what it costs a peer, how many peers hold it, and whether they must belong to different members. A role that costs bandwidth favours the peers that offer more of it, as the librarians' ranking does, and what each reliable peer offers is on the list. The watchers, the vote and the list do not change.
+**A new role is one new rule.** It says what the role is for, what it costs a peer, what it needs of a peer, how many peers hold it, and whether they must belong to different members. A librarian has to be reached by every peer that fetches its site, so open peers come first for it. A role that costs bandwidth favours the peers that offer more of it, as the librarians' ranking does, and what each reliable peer offers is on the list. The watchers, their notes and the list do not change.
 
 **What is not a role.** Which peers hold which part of a site cannot be worked out, because it depends on which peers are willing and have room, and that changes faster than any list. A site's librarians write it in the site's catalogue. And the work every peer does, fetching pages and answering queries, needs no list.

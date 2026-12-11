@@ -230,7 +230,7 @@ One row per record in a CSV or TSV response. No header row is assumed, no types 
 
 ### `peers`
 
-One row per peer.
+One row per peer: what its newest announcement says, with what the watchers measured beside it.
 
 | Column | Type | Meaning |
 |---|---|---|

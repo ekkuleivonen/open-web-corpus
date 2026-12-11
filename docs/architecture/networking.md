@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 65]
+decisions: [37, 38, 42, 65, 66]
 ---
 
 # Networking
@@ -58,7 +58,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 - **Two-observer classification.** When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections in the same observation generation, deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
 - **Address-restricted filtering caveat.** Dialing back from a fresh ephemeral port defeats port-restricted NAT conntrack entries, but does not defeat an address-restricted firewall that allows unsolicited packets from any port on an observer IP the peer already contacted. Stronger verification would require a third-party verifier IP the peer has never contacted, which is deferred until seen in real networks. Likewise, distinct observer IPs provide measurement diversity rather than protection against a dishonest operator.
 - **Periodic re-checks and silent router reboot recovery.** Verified addresses are re-checked periodically across rotating observers. A single unreachable result triggers a fast confirmation retry; two consecutive unreachable results withdraw the external address (while inconclusive outcomes such as observer disconnect, path mismatch or overload never demote `open`). When an open peer loses `open`, it notifies any peer whose line it held so those peers fail over at once. If a router reboots silently and drops its UPnP mapping, withdrawing the mapped IPv4 candidate triggers serialized, generation-tagged UPnP rediscovery and remapping (even if IPv6 remains `open`), and `owc peer stop` removes the recovered mapping cleanly. Failed candidates are also re-checked periodically so manual port forwarding or a newly opened firewall promotes a peer to `open`.
-- **Announcing reach.** A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Open peers are directly callable and will publish their reach in the `peers` table once shared state is built (Parts 15–16).
+- **Announcing reach.** A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Every peer also puts how to reach it in its announcement, which every peer holds (decision 66): its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach.
 
 **A changed address.** Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
 
