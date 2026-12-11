@@ -3475,6 +3475,7 @@ name = "owc"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libtest-mimic",
  "minicbor",
  "owc-control",
  "owc-crawl",

@@ -1,14 +1,17 @@
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
-use owc_store::{CaptureRecord, Part, Readable, Store, first_header, header, readable};
-use tokio::sync::{oneshot, watch};
+use owc_store::{
+    CaptureRecord, Part, PartSnapshot, Readable, ReaderGuard, Readers, Store, first_header, header,
+    readable,
+};
+use tokio::sync::{mpsc, oneshot, watch};
 use url::Url;
 
 use crate::file::{CrawlFile, State};
@@ -130,34 +133,135 @@ impl Crawl<'_> {
         }
     }
 
-    fn carry_on(
+    async fn carry_on(
         &mut self,
-        store: &Store,
-        part: &Part,
+        snapshot: Option<PartSnapshot>,
         crawl_id: &str,
         program: &ParseProgram,
-    ) -> io::Result<()> {
+        cancel: &mut Option<watch::Receiver<bool>>,
+    ) -> io::Result<bool> {
         let start_address = normal_form(&self.start);
         let mut start_flagged = None;
-        if store.parts().contains(part) {
-            store.each_record(part, |stored| {
-                if stored.record.crawl == crawl_id {
-                    self.kept += 1;
-                    if stored.record.url == start_address.as_str() {
-                        start_flagged = Some(stored.record.flag.is_some());
+        if let Some(snapshot) = snapshot {
+            let records_snapshot = snapshot.clone();
+            let records_crawl = crawl_id.to_owned();
+            let records_start = start_address.to_string();
+            let records_cancel = cancel.clone();
+            let summary = tokio::task::spawn_blocking(move || {
+                let mut kept = 0u64;
+                let mut start_flagged = None;
+                let mut seen = HashSet::new();
+                let mut checked = 0u64;
+                let mut stopped = false;
+                let result = records_snapshot.each_record(|stored| {
+                    if checked.is_multiple_of(64) && is_cancelled(&records_cancel) {
+                        stopped = true;
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
                     }
-                    self.seen.insert(stored.record.url);
+                    checked += 1;
+                    if stored.record.crawl == records_crawl {
+                        kept += 1;
+                        if stored.record.url == records_start {
+                            start_flagged = Some(stored.record.flag.is_some());
+                        }
+                        seen.insert(stored.record.url);
+                    }
+                    Ok(())
+                });
+                match result {
+                    Ok(_) => Ok(Some((kept, start_flagged, seen))),
+                    Err(_) if stopped => Ok(None),
+                    Err(error) => Err(error),
                 }
-                Ok(())
-            })?;
-            store.each_capture(part, |stored| {
-                if stored.record.crawl == crawl_id {
-                    let page = page_of(&stored.record)?;
-                    let rows = rows_now(program, &stored.record, stored.document.as_deref(), &page);
+            })
+            .await
+            .map_err(io::Error::other)??;
+            let Some((kept, flagged, seen)) = summary else {
+                return Ok(false);
+            };
+            self.kept += kept;
+            start_flagged = flagged;
+            self.seen.extend(seen);
+            if kept > 0 {
+                if is_cancelled(cancel) {
+                    return Ok(false);
+                }
+                let (tx, mut rx) = mpsc::channel(8);
+                let captures_crawl = crawl_id.to_owned();
+                let captures_cancel = cancel.clone();
+                let reader = tokio::task::spawn_blocking(move || {
+                    let mut checked = 0u64;
+                    let mut stopped = false;
+                    let result = snapshot.each_capture(|stored| {
+                        if checked.is_multiple_of(16) && is_cancelled(&captures_cancel) {
+                            stopped = true;
+                            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                        }
+                        checked += 1;
+                        if stored.record.crawl == captures_crawl
+                            && tx.blocking_send(Ok(stored)).is_err()
+                        {
+                            stopped = true;
+                            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                        }
+                        Ok(())
+                    });
+                    if let Err(error) = result
+                        && !stopped
+                    {
+                        let _ = tx.blocking_send(Err(error));
+                    }
+                });
+                let mut outcome = Ok(true);
+                loop {
+                    let next = tokio::select! {
+                        biased;
+                        _ = wait_cancelled(cancel) => {
+                            outcome = Ok(false);
+                            break;
+                        }
+                        next = rx.recv() => next,
+                    };
+                    let Some(stored) = next else {
+                        break;
+                    };
+                    let stored = match stored {
+                        Ok(stored) => stored,
+                        Err(error) => {
+                            outcome = Err(error);
+                            break;
+                        }
+                    };
+                    let page = match page_of(&stored.record) {
+                        Ok(page) => page,
+                        Err(error) => {
+                            outcome = Err(error);
+                            break;
+                        }
+                    };
+                    let rows = match parse_page(
+                        program,
+                        &stored.record,
+                        stored.document.as_deref(),
+                        &page,
+                        cancel,
+                    )
+                    .await
+                    {
+                        Parsed::Rows(rows) => rows,
+                        Parsed::Cancelled => {
+                            outcome = Ok(false);
+                            break;
+                        }
+                    };
                     self.queue_found(found(&stored.record, &page, rows), Some(stored.capture_id));
                 }
-                Ok(())
-            })?;
+                drop(rx);
+                let _ = reader.await;
+                if !outcome? {
+                    return Ok(false);
+                }
+            }
         }
         match start_flagged {
             Some(false) => {}
@@ -165,7 +269,7 @@ impl Crawl<'_> {
             Some(true) => {}
             None => self.queue_start(),
         }
-        Ok(())
+        Ok(true)
     }
 
     fn queue_front_page(&mut self) {
@@ -241,22 +345,36 @@ fn page_readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Opti
         .filter(|readable| matches!(readable.format, Format::Html | Format::Xml))
 }
 
-fn rows_now(
+enum Parsed {
+    Rows(Option<Rows>),
+    Cancelled,
+}
+
+async fn parse_page(
     program: &ParseProgram,
     record: &CaptureRecord,
     document: Option<&[u8]>,
     page: &Url,
-) -> Option<Rows> {
-    let readable = page_readable(record, document)?;
-    program
-        .parse(
-            readable.document,
-            readable.format,
-            readable.content_type.as_deref(),
-            page,
-        )
-        .ok()
-        .and_then(Result::ok)
+    cancel: &mut Option<watch::Receiver<bool>>,
+) -> Parsed {
+    let Some(readable) = page_readable(record, document) else {
+        return Parsed::Rows(None);
+    };
+    let (sender, parsed) = oneshot::channel();
+    let _running = program.start(
+        readable.document,
+        readable.format,
+        readable.content_type.as_deref(),
+        page,
+        move |rows| {
+            let _ = sender.send(rows);
+        },
+    );
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => Parsed::Cancelled,
+        parsed = parsed => Parsed::Rows(parsed.ok().and_then(Result::ok).and_then(Result::ok)),
+    }
 }
 
 fn page_of(record: &CaptureRecord) -> io::Result<Url> {
@@ -302,10 +420,11 @@ struct SharedState {
 pub struct CrawlStore {
     inner: Mutex<SharedState>,
     program: ParseProgram,
+    readers: Arc<Readers>,
 }
 
 impl CrawlStore {
-    pub fn new(store: Store, program: ParseProgram) -> CrawlStore {
+    pub fn new(store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
         CrawlStore {
             inner: Mutex::new(SharedState {
                 store,
@@ -313,6 +432,7 @@ impl CrawlStore {
                 last_id: 0,
             }),
             program,
+            readers,
         }
     }
 
@@ -337,6 +457,7 @@ trait StoreLock {
         action: impl FnOnce(&mut Store, &mut HashSet<String>, &mut u64) -> R,
     ) -> R;
     fn mark_active(&mut self, id: String);
+    fn enter_reader(&self) -> Option<Arc<ReaderGuard>>;
 }
 
 struct ExclusiveLock<'a> {
@@ -355,6 +476,10 @@ impl StoreLock for ExclusiveLock<'_> {
 
     fn mark_active(&mut self, id: String) {
         self.active.insert(id);
+    }
+
+    fn enter_reader(&self) -> Option<Arc<ReaderGuard>> {
+        None
     }
 }
 
@@ -387,6 +512,10 @@ impl StoreLock for SharedLock<'_> {
 
     fn mark_active(&mut self, id: String) {
         self.active_id = Some(id);
+    }
+
+    fn enter_reader(&self) -> Option<Arc<ReaderGuard>> {
+        Some(self.store.readers.enter())
     }
 }
 
@@ -475,42 +604,44 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         kept: 0,
         left_out: false,
     };
-    let (mut file, carried_on) = store.with_state(|store, active, last_id| -> io::Result<_> {
-        if store.is_broken() {
-            return Err(io::Error::other(
-                "an earlier write failed: the store must be opened again",
-            ));
-        }
-        let unfinished = CrawlFile::all(data)?.into_iter().find(|file| {
-            file.state == State::Running
-                && !active.contains(&file.id)
-                && file.pattern == wanted.pattern
-                && file.from == wanted.from
-                && file.limit == wanted.limit
-        });
-        let carried_on = unfinished.is_some();
-        let file = match unfinished {
-            Some(file) => file,
-            None => {
-                let now = nanoseconds(SystemTime::now()).max(0) as u64;
-                let started = now.max(last_id.saturating_add(1));
-                *last_id = started;
-                let file = CrawlFile {
-                    id: format!("{started:x}p{}", std::process::id()),
-                    ..wanted
-                };
-                file.write(data)?;
-                file
+    let reader_guard = store.enter_reader();
+    let (mut file, carried_on, snapshot) =
+        store.with_state(|store, active, last_id| -> io::Result<_> {
+            if store.is_broken() {
+                return Err(io::Error::other(
+                    "an earlier write failed: the store must be opened again",
+                ));
             }
-        };
-        if carried_on {
-            crawl.carry_on(store, &part, &file.id, program)?;
-        } else {
-            crawl.queue_start();
-        }
-        active.insert(file.id.clone());
-        Ok((file, carried_on))
-    })?;
+            let unfinished = CrawlFile::all(data)?.into_iter().find(|file| {
+                file.state == State::Running
+                    && !active.contains(&file.id)
+                    && file.pattern == wanted.pattern
+                    && file.from == wanted.from
+                    && file.limit == wanted.limit
+            });
+            let carried_on = unfinished.is_some();
+            let file = match unfinished {
+                Some(file) => file,
+                None => {
+                    let now = nanoseconds(SystemTime::now()).max(0) as u64;
+                    let started = now.max(last_id.saturating_add(1));
+                    *last_id = started;
+                    let file = CrawlFile {
+                        id: format!("{started:x}p{}", std::process::id()),
+                        ..wanted
+                    };
+                    file.write(data)?;
+                    file
+                }
+            };
+            let snapshot = if carried_on {
+                store.part_snapshot(&part)?
+            } else {
+                None
+            };
+            active.insert(file.id.clone());
+            Ok((file, carried_on, snapshot))
+        })?;
     store.mark_active(file.id.clone());
     let started = Line::new(if carried_on {
         "crawl_carried_on"
@@ -529,8 +660,21 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         crawl: file.id.clone(),
         started: Instant::now(),
         ending: "stopped",
-        captured: crawl.kept,
+        captured: 0,
     };
+    if carried_on {
+        let ready = crawl
+            .carry_on(snapshot, &file.id, program, &mut cancel)
+            .await?;
+        drop(reader_guard);
+        ended.captured = crawl.kept;
+        if !ready {
+            return Ok(CrawlOutcome::Cancelled);
+        }
+    } else {
+        drop(reader_guard);
+        crawl.queue_start();
+    }
     let ending = loop {
         if is_cancelled(&cancel) {
             return Ok(CrawlOutcome::Cancelled);
@@ -556,25 +700,17 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         let parse_started = Instant::now();
         let record = record_of(&capture, &item, &file.id);
         let page = page_of(&record)?;
-        let rows = match page_readable(&record, capture.document.as_deref()) {
-            Some(readable) => {
-                let (sender, parsed) = oneshot::channel();
-                let _running = program.start(
-                    readable.document,
-                    readable.format,
-                    readable.content_type.as_deref(),
-                    &page,
-                    move |rows| {
-                        let _ = sender.send(rows);
-                    },
-                );
-                tokio::select! {
-                    biased;
-                    _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
-                    parsed = parsed => parsed.ok().and_then(Result::ok).and_then(Result::ok),
-                }
-            }
-            None => None,
+        let rows = match parse_page(
+            program,
+            &record,
+            capture.document.as_deref(),
+            &page,
+            &mut cancel,
+        )
+        .await
+        {
+            Parsed::Rows(rows) => rows,
+            Parsed::Cancelled => return Ok(CrawlOutcome::Cancelled),
         };
         diary.write(line.millis("parse_ms", parse_started.elapsed()));
         let found = found(&record, &page, rows);
@@ -704,8 +840,8 @@ mod tests {
         assert_eq!(crawl.queue.len(), 2);
     }
 
-    #[test]
-    fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
+    #[tokio::test]
+    async fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
         let data = tempfile::tempdir().unwrap();
         let mut store = Store::open(data.path()).unwrap();
         let part = Part::whole_site("example.com");
@@ -727,9 +863,18 @@ mod tests {
             limit: 10,
         };
         let mut crawl = crawl_of(&request, "http://example.com/a");
-        crawl
-            .carry_on(&store, &part, "c", &parse_program(ParseLimits::default()))
-            .unwrap();
+        let snapshot = store.part_snapshot(&part).unwrap();
+        assert!(
+            crawl
+                .carry_on(
+                    snapshot,
+                    "c",
+                    &parse_program(ParseLimits::default()),
+                    &mut None,
+                )
+                .await
+                .unwrap()
+        );
         crawl.queue_link(Url::parse("http://example.com/b").unwrap());
         crawl.queue_jump(Url::parse("http://example.com/c").unwrap(), None);
         let queued: Vec<&str> = crawl
@@ -747,35 +892,49 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_page_whose_parse_is_stopped_gives_no_links_but_its_redirect_and_refresh_are_followed() {
+    #[tokio::test]
+    async fn a_page_whose_parse_is_stopped_gives_no_links_but_its_redirect_and_refresh_are_followed()
+     {
         let program = parse_program(ParseLimits {
             memory: 16 << 20,
             ..ParseLimits::default()
         });
         let found = |breaks: usize| {
-            let mut record = CaptureRecord::new("https://example.com/", 1, "c");
-            record.format = Some(Format::Html.as_str().to_owned());
-            record.redirect_url = Some("https://example.com/moved".to_owned());
-            record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
-            let document = format!("{}<a href='/linked'>x</a>", "<br>".repeat(breaks));
-            let page = page_of(&record).unwrap();
-            let rows = rows_now(&program, &record, Some(document.as_bytes()), &page);
-            let found = found(&record, &page, rows);
-            let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
-            (strings(found.links), strings(found.jumps))
+            let program = program.clone();
+            async move {
+                let mut record = CaptureRecord::new("https://example.com/", 1, "c");
+                record.format = Some(Format::Html.as_str().to_owned());
+                record.redirect_url = Some("https://example.com/moved".to_owned());
+                record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
+                let document = format!("{}<a href='/linked'>x</a>", "<br>".repeat(breaks));
+                let page = page_of(&record).unwrap();
+                let Parsed::Rows(rows) = parse_page(
+                    &program,
+                    &record,
+                    Some(document.as_bytes()),
+                    &page,
+                    &mut None,
+                )
+                .await
+                else {
+                    panic!("parse was not cancelled");
+                };
+                let found = found(&record, &page, rows);
+                let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
+                (strings(found.links), strings(found.jumps))
+            }
         };
         let jumps = [
             "https://example.com/moved".to_owned(),
             "https://example.com/refreshed".to_owned(),
         ];
         assert_eq!(
-            found(10),
+            found(10).await,
             (
                 vec!["https://example.com/linked".to_owned()],
                 jumps.to_vec()
             )
         );
-        assert_eq!(found(300_000), (Vec::new(), jumps.to_vec()));
+        assert_eq!(found(300_000).await, (Vec::new(), jumps.to_vec()));
     }
 }

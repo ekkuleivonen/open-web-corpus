@@ -418,7 +418,11 @@ async fn an_answer_too_large_after_its_status_keeps_its_response_time() {
 async fn the_diary_gives_both_the_status_and_the_problem_of_a_fetch() {
     let server = TestServer::start().await;
     let Peer { data, store } = Peer::new();
-    let store = CrawlStore::new(store, parse_program(ParseLimits::default()));
+    let store = CrawlStore::new(
+        store,
+        parse_program(ParseLimits::default()),
+        owc_store::Readers::new(),
+    );
     let diary = Diary::open(data.path());
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("size.test/over-limit/stated")).unwrap(),

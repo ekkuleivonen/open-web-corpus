@@ -19,4 +19,6 @@ pub use rows_folder::{
     documents_schema, first_header, read_rows_batches, readable, rows_folder,
 };
 pub use snapshot::{Open, OpenRecords, PartFiles, Piece, Sealed, SealedRows, snapshot};
-pub use store::{Kept, SEGMENT_DOCUMENT_BYTES, Store, Stored, sealed_records, sealed_segments};
+pub use store::{
+    Kept, PartSnapshot, SEGMENT_DOCUMENT_BYTES, Store, Stored, sealed_records, sealed_segments,
+};
