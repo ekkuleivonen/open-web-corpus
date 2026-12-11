@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,8 +20,8 @@ pub struct Diary {
 }
 
 struct Writer {
-    lines: Option<SyncSender<String>>,
-    thread: Option<JoinHandle<()>>,
+    lines: Mutex<Option<SyncSender<String>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Diary {
@@ -39,20 +39,47 @@ impl Diary {
         Diary {
             writer: thread.map(|thread| {
                 Arc::new(Writer {
-                    lines: Some(lines),
-                    thread: Some(thread),
+                    lines: Mutex::new(Some(lines)),
+                    thread: Mutex::new(Some(thread)),
                 })
             }),
         }
     }
 
     pub fn write(&self, line: Line) {
-        if let Some(sender) = self
-            .writer
-            .as_ref()
-            .and_then(|writer| writer.lines.as_ref())
+        if let Some(writer) = &self.writer
+            && let Some(sender) = writer
+                .lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
         {
             let _ = sender.try_send(line.finish());
+        }
+    }
+
+    pub fn close(&self) {
+        if let Some(writer) = &self.writer {
+            writer.close();
+        }
+    }
+}
+
+impl Writer {
+    fn close(&self) {
+        drop(
+            self.lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
         }
     }
 }
@@ -65,10 +92,7 @@ impl fmt::Debug for Diary {
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.lines = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.close();
     }
 }
 
@@ -298,6 +322,27 @@ mod tests {
         }
         drop(diary);
         assert_eq!((mode(NEWEST), mode(OLDER)), (0o600, 0o600));
+    }
+
+    #[test]
+    fn closing_one_copy_writes_every_waiting_line_and_ends_the_others() {
+        let folder = tempfile::tempdir().unwrap();
+        let diary = Diary::open_with(folder.path(), 1 << 20);
+        let copy = diary.clone();
+        for number in 0..100 {
+            copy.write(Line::new("counted").number("number", number));
+        }
+        diary.close();
+        let count = || {
+            fs::read_to_string(folder.path().join(NEWEST))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(count(), 100);
+        copy.write(Line::new("late"));
+        drop(copy);
+        assert_eq!(count(), 100);
     }
 
     #[test]
