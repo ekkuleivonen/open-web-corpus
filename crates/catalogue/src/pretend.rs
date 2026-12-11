@@ -308,7 +308,7 @@ struct PretendPeer {
     board: u64,
     working: BTreeSet<String>,
     number: u64,
-    asks: BTreeMap<u64, (Time, Time)>,
+    asked: Option<(u64, Time, Time)>,
     none_from: Option<PeerId>,
 }
 
@@ -330,6 +330,7 @@ pub struct Report {
     pub refused_late: u64,
     pub fetches: u64,
     pub fetched_twice: u64,
+    pub leases_done_twice: u64,
     pub two_captures: u64,
     pub lost_acted: u64,
     pub most_pace: BTreeMap<String, u64>,
@@ -379,6 +380,17 @@ impl Report {
                 "{} times the leases hitting a site were over its rate",
                 self.over_rate
             ),
+        );
+        check(
+            self.fetched_twice > 0,
+            format!(
+                "{} pages fetched twice, not counting fetches under leases that ran out",
+                self.fetched_twice
+            ),
+        );
+        check(
+            self.leases_done_twice > 0,
+            format!("{} leases carried out twice", self.leases_done_twice),
         );
         check(
             self.leased_twice > 0,
@@ -463,7 +475,8 @@ pub struct World {
     told: BTreeSet<LeaseId>,
     lost_with_librarian: BTreeSet<LeaseId>,
     committed: BTreeMap<u64, (u64, Option<crate::types::Entry>)>,
-    fetch_log: BTreeMap<(String, String), u64>,
+    fetch_log: BTreeMap<(String, String, String), Vec<LeaseId>>,
+    started: BTreeMap<LeaseId, u64>,
     report: Report,
     finished_at: Option<Time>,
     pub steps: u64,
@@ -529,7 +542,7 @@ impl World {
                 board: 0,
                 working: BTreeSet::new(),
                 number: 0,
-                asks: BTreeMap::new(),
+                asked: None,
                 none_from: None,
             });
         }
@@ -560,6 +573,7 @@ impl World {
             lost_with_librarian: BTreeSet::new(),
             committed: BTreeMap::new(),
             fetch_log: BTreeMap::new(),
+            started: BTreeMap::new(),
             report: Report::default(),
             finished_at: None,
             steps: 0,
@@ -1233,10 +1247,7 @@ impl World {
         let peer = &mut self.peers[index];
         if !again {
             peer.number += 1;
-            peer.asks.insert(peer.number, (local, self.now));
-            while peer.asks.len() > 8 {
-                peer.asks.pop_first();
-            }
+            peer.asked = Some((peer.number, local, self.now));
         }
         let ask = Ask {
             peer: peer.id.into(),
@@ -1288,14 +1299,15 @@ impl World {
                     let fetch = &lease.fetches[done.len()];
                     let outcome = self.sites[&lease.site].fetch(&fetch.address);
                     let key = (
-                        format!("{}/{}", lease.site, lease.crawl),
+                        lease.site.clone(),
+                        lease.crawl.clone(),
                         path_of(&fetch.address),
                     );
                     let gap = lease.pace.gap();
                     let (id, site) = (lease.lease, lease.site.clone());
                     done.push(outcome);
                     self.report.fetches += 1;
-                    *self.fetch_log.entry(key).or_default() += 1;
+                    self.fetch_log.entry(key).or_default().push(id);
                     if let Some(before) = self.last_fetch.insert(id, self.now) {
                         self.gaps
                             .entry(site)
@@ -1327,10 +1339,13 @@ impl World {
     }
 
     fn receive_lease(&mut self, index: usize, given: LeaseGiven) {
-        self.peers[index].none_from = None;
-        let Some((asked, asked_real)) = self.peers[index].asks.get(&given.ask).copied() else {
+        let Some((_, asked, asked_real)) = self.peers[index]
+            .asked
+            .take_if(|(number, ..)| *number == given.ask)
+        else {
             return;
         };
+        self.peers[index].none_from = None;
         let stop = asked + given.lasts;
         let local = self.peers[index].clock.local(self.now);
         let until = self.now
@@ -1342,6 +1357,7 @@ impl World {
             .iter()
             .map(|fetch| path_of(&fetch.address))
             .collect();
+        *self.started.entry(given.lease).or_default() += 1;
         let now = self.now;
         self.running.retain(|_, (running, _)| running.until > now);
         for (other, (running, _)) in &self.running {
@@ -1696,7 +1712,21 @@ impl World {
             }
         }
         report.two_captures = captures.values().filter(|count| **count > 1).count() as u64;
-        report.fetched_twice = self.fetch_log.values().filter(|count| **count > 1).count() as u64;
+        let ran_out = |site: &str, id: LeaseId| {
+            catalogue
+                .site(site)
+                .and_then(|known| known.lease(id))
+                .and_then(|lease| lease.ended)
+                .is_some_and(|end| matches!(end.how, How::RanOut | How::RefusedLate))
+        };
+        report.fetched_twice = self
+            .fetch_log
+            .iter()
+            .filter(|((site, ..), leases)| {
+                leases.iter().filter(|id| !ran_out(site, **id)).count() > 1
+            })
+            .count() as u64;
+        report.leases_done_twice = self.started.values().filter(|count| **count > 1).count() as u64;
         report.lost_acted = self
             .acted
             .iter()

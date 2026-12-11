@@ -358,3 +358,14 @@ fn every_rule_holds_across_many_more_seeds() {
         assert_sound(&world, &report, &format!("seed {seed}"));
     }
 }
+
+#[test]
+fn a_peer_takes_a_lease_only_for_the_ask_it_waits_on() {
+    for seed in 0..20 {
+        let mut setup = Setup::new(seed, 40, 2);
+        setup.delay = (5, 3_000);
+        setup.twice_per_mille = 1_000;
+        let (world, report) = crawl(setup, |_| {});
+        assert_sound(&world, &report, &format!("seed {seed}"));
+    }
+}
