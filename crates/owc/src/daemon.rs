@@ -154,7 +154,7 @@ where
         },
     );
     store.tell_when_changed(rows_builder.waker());
-    let crawl_store = Arc::new(CrawlStore::new(store, program));
+    let crawl_store = Arc::new(CrawlStore::new(store, program, Arc::clone(&readers)));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
@@ -1378,7 +1378,7 @@ mod tests {
             .unwrap();
         let store = Store::open(dir.path()).unwrap();
         let program = ParseProgram::new("owc", Default::default());
-        let crawl_store = Arc::new(CrawlStore::new(store, program));
+        let crawl_store = Arc::new(CrawlStore::new(store, program, Readers::new()));
         let fetcher = Arc::new(Fetcher::with(
             NoLookup,
             RefuseAll,

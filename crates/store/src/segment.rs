@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
@@ -95,6 +95,39 @@ pub fn default_compression() -> Compression {
     Compression::ZSTD(ZstdLevel::try_new(3).expect("3 is a valid zstd level"))
 }
 
+pub fn segment_reader(
+    path: &Path,
+    with_documents: bool,
+    batch_size: usize,
+) -> io::Result<ParquetRecordBatchReader> {
+    std::panic::catch_unwind(|| open_segment_reader(path, with_documents, batch_size))
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} is too damaged to read", path.display()),
+            ))
+        })
+}
+
+fn open_segment_reader(
+    path: &Path,
+    with_documents: bool,
+    batch_size: usize,
+) -> io::Result<ParquetRecordBatchReader> {
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(io::Error::other)?;
+    let builder = if with_documents {
+        builder
+    } else {
+        let mask = ProjectionMask::roots(builder.parquet_schema(), WITHOUT_DOCUMENT);
+        builder.with_projection(mask)
+    };
+    builder
+        .with_batch_size(batch_size.max(1))
+        .build()
+        .map_err(io::Error::other)
+}
+
 pub fn read_segment(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
     std::panic::catch_unwind(|| read_segment_rows(path, with_documents)).unwrap_or_else(|_| {
         Err(io::Error::new(
@@ -105,16 +138,8 @@ pub fn read_segment(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
 }
 
 fn read_segment_rows(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
-    let builder =
-        ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(io::Error::other)?;
-    let builder = if with_documents {
-        builder
-    } else {
-        let mask = ProjectionMask::roots(builder.parquet_schema(), WITHOUT_DOCUMENT);
-        builder.with_projection(mask)
-    };
     let mut rows = Vec::new();
-    for batch in builder.build().map_err(io::Error::other)? {
+    for batch in open_segment_reader(path, with_documents, 1024)? {
         let batch = batch.map_err(io::Error::other)?;
         rows.extend(
             from_batch(&batch).ok_or_else(|| io::Error::other("a segment row is malformed"))?,

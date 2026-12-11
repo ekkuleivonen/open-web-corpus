@@ -57,6 +57,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     carry_on_with_limit(data.path(), one_more.limit);
     let before = memory("VmRSS");
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let carry_on_started = Instant::now();
     let read_back = crawl(
         &fetcher,
         &mut store,
@@ -67,6 +68,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     )
     .await
     .unwrap();
+    let carry_on_took = carry_on_started.elapsed();
     let grew = memory("VmHWM").saturating_sub(before);
     assert!(read_back.carried_on);
     assert_eq!(read_back.captured, one_more.limit);
@@ -130,7 +132,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let verified = store.verify().unwrap();
     assert_eq!(verified, urls.len() as u64);
     println!(
-        "large site: {} pages captured once each, every fingerprint and signature checked, in {took:.0?}; carrying on after 60,000 pages ({document_bytes} bytes) grew memory by {grew} bytes",
+        "large site: {} pages captured once each, every fingerprint and signature checked, in {took:.0?}; carrying on after 60,000 pages ({document_bytes} bytes) took {carry_on_took:.1?} and grew memory by {grew} bytes",
         urls.len()
     );
 }

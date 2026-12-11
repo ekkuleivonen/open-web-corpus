@@ -1,19 +1,21 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
+use sha2::{Digest, Sha256};
 
 use crate::disk::{make_dirs, sync_dir};
 use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
-use crate::rows::{Row, RowRef};
+use crate::rows::{Row, RowRef, from_batch};
 use crate::segment::{
-    SegmentName, default_compression, hex, read_segment, segments_in, write_segment,
+    SegmentName, default_compression, hex, read_segment, segment_reader, segments_in, write_segment,
 };
 use crate::snapshot::OpenRecords;
 use owc_membership::{PeerKey, signature_holds};
@@ -32,6 +34,115 @@ pub struct Stored {
     pub capture_id: [u8; 32],
     pub record: CaptureRecord,
     pub document: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PartSnapshot {
+    part: Part,
+    segments: Vec<(SegmentName, PathBuf)>,
+    open: Vec<(PathBuf, u64)>,
+}
+
+const STREAM_RECORD_BATCH: usize = 1024;
+const STREAM_CAPTURE_BATCH: usize = 16;
+
+fn stream_segment(
+    path: &Path,
+    name: &SegmentName,
+    part: &Part,
+    with_documents: bool,
+    accept: &mut impl FnMut(Stored) -> io::Result<()>,
+) -> io::Result<()> {
+    let batch_size = if with_documents {
+        STREAM_CAPTURE_BATCH
+    } else {
+        STREAM_RECORD_BATCH
+    };
+    let mut reader = segment_reader(path, with_documents, batch_size)?;
+    let mut sequence = name.first;
+    let mut hasher = Sha256::new();
+    loop {
+        let next = catch_unwind(AssertUnwindSafe(|| reader.next()))
+            .map_err(|_| corrupt(format!("{} is too damaged to read", path.display())))?;
+        let Some(batch) = next else {
+            break;
+        };
+        let batch = batch.map_err(io::Error::other)?;
+        let rows = from_batch(&batch)
+            .ok_or_else(|| corrupt(format!("{} is malformed", path.display())))?;
+        for row in rows {
+            let record = check_row(&row, part, sequence, with_documents).map_err(corrupt)?;
+            hasher.update(row.capture_id);
+            sequence += 1;
+            accept(Stored {
+                sequence: row.sequence,
+                capture_id: row.capture_id,
+                record,
+                document: row.document,
+            })?;
+        }
+    }
+    if sequence.checked_sub(1) != Some(name.last)
+        || hasher.finalize().as_slice() != name.id.as_slice()
+    {
+        return Err(corrupt(format!(
+            "{} does not hold the captures its name says",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+impl PartSnapshot {
+    pub fn each_record(&self, take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<u64> {
+        self.each_stored(false, take)
+    }
+
+    pub fn each_capture(&self, take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<u64> {
+        self.each_stored(true, take)
+    }
+
+    fn each_stored(
+        &self,
+        with_documents: bool,
+        mut take: impl FnMut(Stored) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        let mut seen = HashSet::new();
+        let mut count = 0;
+        let mut accept = |stored: Stored| {
+            count += 1;
+            if stored.sequence != count {
+                return Err(corrupt(format!(
+                    "{} holds capture {} where {count} belongs",
+                    self.part, stored.sequence
+                )));
+            }
+            if !seen.insert(stored.capture_id) {
+                return Err(corrupt(format!(
+                    "{} holds capture {} twice",
+                    self.part,
+                    hex(&stored.capture_id)
+                )));
+            }
+            take(stored)
+        };
+        for (name, path) in &self.segments {
+            stream_segment(path, name, &self.part, with_documents, &mut accept)?;
+        }
+        for (path, length) in &self.open {
+            let mut records = OpenRecords::open(&self.part, path, Some(*length), with_documents)?;
+            while let Some(message) = records.next_message()? {
+                message.into_iter().try_for_each(&mut accept)?;
+            }
+            if !records.is_whole() {
+                return Err(corrupt(format!(
+                    "{} does not read back whole",
+                    path.display()
+                )));
+            }
+        }
+        Ok(count)
+    }
 }
 
 struct PartState {
@@ -585,64 +696,37 @@ impl Store {
         Ok(Some(name.file_name()))
     }
 
+    fn part_snapshot_existing(&self, part: &Part) -> io::Result<PartSnapshot> {
+        let dir = self.part_dir(part);
+        let segments = segments_in(&dir)?;
+        let sealed_through = segments.last().map_or(0, |(name, _)| name.last);
+        let mut open = Vec::new();
+        for path in live_open_files(&dir, sealed_through)? {
+            let length = fs::metadata(&path)?.len();
+            open.push((path, length));
+        }
+        Ok(PartSnapshot {
+            part: part.clone(),
+            segments,
+            open,
+        })
+    }
+
+    pub fn part_snapshot(&self, part: &Part) -> io::Result<Option<PartSnapshot>> {
+        if !self.parts.contains_key(part) {
+            return Ok(None);
+        }
+        self.part_snapshot_existing(part).map(Some)
+    }
+
     fn each_stored(
         &self,
         part: &Part,
         with_documents: bool,
-        mut take: impl FnMut(Stored) -> io::Result<()>,
+        take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let mut seen = HashSet::new();
-        let mut count = 0;
-        let mut accept = |stored: Stored| {
-            count += 1;
-            if stored.sequence != count {
-                return Err(corrupt(format!(
-                    "{part} holds capture {} where {count} belongs",
-                    stored.sequence
-                )));
-            }
-            if !seen.insert(stored.capture_id) {
-                return Err(corrupt(format!(
-                    "{part} holds capture {} twice",
-                    hex(&stored.capture_id)
-                )));
-            }
-            take(stored)
-        };
-        let dir = self.part_dir(part);
-        let segments = segments_in(&dir)?;
-        let sealed_through = segments.last().map_or(0, |(name, _)| name.last);
-        for (name, path) in segments {
-            let sealed = read_segment(&path, with_documents)?;
-            if SegmentName::of(&sealed).as_ref() != Some(&name) {
-                return Err(corrupt(format!(
-                    "{} does not hold the captures its name says",
-                    path.display()
-                )));
-            }
-            for (row, sequence) in sealed.into_iter().zip(name.first..) {
-                let record = check_row(&row, part, sequence, with_documents).map_err(corrupt)?;
-                accept(Stored {
-                    sequence: row.sequence,
-                    capture_id: row.capture_id,
-                    record,
-                    document: row.document,
-                })?;
-            }
-        }
-        for path in live_open_files(&dir, sealed_through)? {
-            let mut records = OpenRecords::open(part, &path, None, with_documents)?;
-            while let Some(message) = records.next_message()? {
-                message.into_iter().try_for_each(&mut accept)?;
-            }
-            if !records.is_whole() {
-                return Err(corrupt(format!(
-                    "{} does not read back whole",
-                    path.display()
-                )));
-            }
-        }
-        Ok(count)
+        self.part_snapshot_existing(part)?
+            .each_stored(with_documents, take)
     }
 
     pub fn each_record(
