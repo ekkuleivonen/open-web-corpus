@@ -42,7 +42,7 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 
 ## Bot blocker
 
-What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, with the error `blocked`.
+What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, and the flagger flags it `blocked`.
 
 - **Use instead of:** bot wall, challenge page, captcha page, anti-bot.
 
@@ -62,17 +62,10 @@ Something a network does when fetching, set in its network record for all member
 
 ## Capture
 
-One fetch of one page at one moment: the time, how it was requested, what came back and which peer fetched it. It is complete, or it carries an error saying why not.
+One fetch of one page at one moment: the time, how it was requested, what came back and which peer fetched it. It may carry flags saying why it is not the real page.
 
 - **It is not** a page. A page is an address, and it has many captures over time. A failed fetch is a capture too.
 - **Use instead of:** snapshot, crawl result, observation, fetch record.
-
-## Complete
-
-Said of a capture that came back whole and was read fully. `pages` points only at complete captures.
-
-- **It is not** a promise that the server sent the real page. A bot blocker's page is not complete: it carries the error `blocked`. Recognising one by fixed rules is an open question, and until then such a page counts as complete.
-- **Use instead of:** successful, ok, valid.
 
 ## Contribution
 
@@ -140,6 +133,20 @@ A short value computed from some bytes, which changes if they change. OWC uses S
 
 - **It is not** a way to recognise a browser or a person.
 - **Use instead of:** hash, checksum, digest.
+
+## Flag
+
+One reason a capture is not the real page. A capture carries a list of them, empty for the real page, and `pages` never points at a flagged capture. The fetch records what went wrong: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. The flagger adds what came back instead of the page: `blocked` for a bot blocker, `login_wall`, `paywall`, and `empty_shell` for a page whose content its scripts would fill in later.
+
+- **It is not** kept for the flagger's flags. They are worked out each time a capture is read, so a better flagger judges old captures again.
+- **Use instead of:** error, tag, incomplete. A capture with no flags is unflagged, never complete, successful or valid.
+
+## Flagger
+
+The list of fixed rules that flags a capture that is not the real page. Each rule gives one flag when all its conditions hold: the status is one of some codes, a header is present or has a value, and the text contains a phrase. It has a version number, raised whenever any capture's flags could come out different.
+
+- **It is not** a score or a model, and it is not the parsers. It adds flags and never changes rows.
+- **Use instead of:** classifier, detector, rules engine, filter.
 
 ## Format
 
@@ -303,9 +310,9 @@ An admin who can also change the settings in the network record, take the admin 
 
 ## Page
 
-One address on the web with at least one complete capture, whose latest complete capture is not a redirect. Its row in `pages` points at that capture, and each crawl that reaches it adds a capture.
+One address on the web with at least one unflagged capture, whose latest unflagged capture is not a redirect. Its row in `pages` points at that capture, and each crawl that reaches it adds a capture.
 
-- **It is not** a capture, and it is not a site. An address that has only ever failed, or that now redirects, has captures and no page.
+- **It is not** a capture, and it is not a site. An address whose every capture is flagged, or that now redirects, has captures and no page.
 - **Use instead of:** resource, entry, URL record.
 
 ## Parser version

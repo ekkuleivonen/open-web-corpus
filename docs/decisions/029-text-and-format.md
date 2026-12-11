@@ -8,7 +8,7 @@ summary: "A body is text if it has no control bytes. Its format is proven from t
 
 # 29. What counts as text, and how it is read
 
-**The text check.** A response is kept if its document has no control bytes: `0x00–0x08`, `0x0B`, `0x0E–0x1A` and `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard. The whole document is checked, not only its start. An empty document is text. Anything else is captured with the error `not_text`, its media type and its size, and no body. The media type never decides what is kept.
+**The text check.** A response is kept if its document has no control bytes: `0x00–0x08`, `0x0B`, `0x0E–0x1A` and `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard. The whole document is checked, not only its start. An empty document is text. Anything else is captured with the flag `not_text`, its media type and its size, and no body. The media type never decides what is kept.
 
 **The format.** How a kept document is read is decided once, at capture, in this order:
 

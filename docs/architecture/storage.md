@@ -17,7 +17,7 @@ What is kept of each fetch, and how it is spread over peers so that it survives 
 | Note | A signed statement made later: a crawl request, a removal, a change to the network record. |
 | Rows | What the parsers make of a document: `dom` and `links` for HTML and XML, `json` for JSON and for the JSON inside pages, `csv` for CSV and TSV. Each set of rows carries the version of the parsers that made it. |
 
-A **capture record** holds the address, the time, how it was fetched, whether it is complete or what went wrong, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
+A **capture record** holds the address, the time, how it was fetched, what went wrong, if anything, the request and response headers, the fingerprint and size of the document, the capture it follows from if it was a redirect, the crawl it was made in, and the id of the peer that fetched it. The peer signs it. The record has a version number from the start, and room for later fields such as the fetch method of a rendered page, so it can grow without breaking older captures. Its encoding, its id and its signature are set out in decision 34. *(Decided)*
 
 **The capture record, version 1.** Each field has a fixed number, which is its key in the encoding. A field with no value is left out.
 
@@ -30,7 +30,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 | 4 | `crawl` | The crawl it was fetched in |
 | 5 | `fetch_method` | How it was fetched: `http` |
 | 6 | `http_status` | The status, if an answer came |
-| 7 | `error` | `http_error`, `network_error`, `document_too_large`, `not_text`, `refused` or `blocked`, if it is not complete |
+| 7 | `flag` | `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`, if the fetch went wrong |
 | 8 | `request_headers` | The headers sent: a list of name and value byte strings, in order |
 | 9 | `response_headers` | The headers received, the same way |
 | 10 | `redirect_url` | Where a redirect pointed |
@@ -43,7 +43,7 @@ A **capture record** holds the address, the time, how it was fetched, whether it
 
 The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed, the whole record goes, and the removal keeps the trace (see [removal](removal.md)).
 
-**Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. The bytes decide, never the media type the server declared, because servers often declare the wrong one. A document is text if it has no control bytes (`0x00–0x08`, `0x0B`, `0x0E–0x1A`, `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard) anywhere in it. An empty document is text. For anything else, the capture is recorded with the error `not_text`, its media type and its size, and the body is not kept. No character decoding is needed for the check: UTF-8 and the older encodings never use those bytes for text. *(Decided)*
+**Text only.** A response is kept only if it is text: HTML, CSV, JSON, plain text and the like. The bytes decide, never the media type the server declared, because servers often declare the wrong one. A document is text if it has no control bytes (`0x00–0x08`, `0x0B`, `0x0E–0x1A`, `0x1C–0x1F`, the "binary data bytes" of the WHATWG MIME Sniffing Standard) anywhere in it. An empty document is text. For anything else, the capture is recorded with the flag `not_text`, its media type and its size, and the body is not kept. No character decoding is needed for the check: UTF-8 and the older encodings never use those bytes for text. *(Decided)*
 
 **The format.** How a kept document is read is decided at capture, and recorded in `format` beside the media type. *(Decided)*
 
@@ -57,7 +57,7 @@ This matters at capture and not only for the tables: the fetching peer finds lin
 
 Accepted for now: a text document with one stray control byte is not kept, nor is UTF-16, which uses zero bytes. CSV and TSV sent with the wrong media type from an address that does not end in `.csv` or `.tsv`, and other text sent with the wrong media type, are read as `unparsed`.
 
-**Complete, or an error.** A capture is complete, or it carries an error that says why not: `http_error`, `network_error`, `document_too_large`, `not_text`, `refused` (a rule of the network forbade the fetch), or `blocked` (a bot blocker's page came back, not the real page; decision 53). A redirect is a complete capture of its own address, recorded with where it pointed. The crawl fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a bot blocker's page is captured exactly as served. How a bot blocker's page is recognised by fixed rules is open.
+**Flags.** A capture carries a list of flags, each one a reason it is not the real page. The fetch records at most one: `refused` (a rule of the network forbade the fetch), `network_error`, `document_too_large`, `not_text` or `http_error`. The flagger adds `blocked`, `login_wall`, `paywall` and `empty_shell` each time the capture is read, by fixed rules on its status, its headers and phrases in its text, so a better flagger judges old captures again. A flagged capture keeps its document like any other. *(Decided: see decision 59.)* A redirect is an unflagged capture of its own address, recorded with where it pointed. The crawl fetches that address as a capture of its own, so each hop belongs to its own address, and an address whose latest capture is a redirect is not a page. A site that answers with an error or a bot blocker's page is captured exactly as served.
 
 **Time** comes from the observing peer's clock. A peer whose operating system reports an unsynchronized clock does not crawl.
 
