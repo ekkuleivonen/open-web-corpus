@@ -403,7 +403,7 @@ impl Report {
         );
         check(
             !self.stopped.is_empty(),
-            format!("groups stopped: {:?}", self.stopped),
+            format!("librarians stopped: {:?}", self.stopped),
         );
         problems
     }
@@ -417,7 +417,7 @@ pub struct World {
     pub setup: Setup,
     dice: Dice,
     pub now: Time,
-    queue: BinaryHeap<Reverse<Scheduled>>,
+    events: BinaryHeap<Reverse<Scheduled>>,
     seq: u64,
     line: Vec<PeerId>,
     librarians: Vec<PretendLibrarian>,
@@ -425,7 +425,7 @@ pub struct World {
     sites: BTreeMap<String, PretendSite>,
     rates: BTreeMap<String, Vec<(Time, u64)>>,
     wanted_rates: BTreeMap<String, Pace>,
-    groups: Option<Vec<u8>>,
+    sides: Option<Vec<u8>>,
     blocked: BTreeSet<(Who, Who)>,
     cut_peers_from: BTreeSet<usize>,
     requests: Vec<CrawlRequest>,
@@ -522,7 +522,7 @@ impl World {
         let mut world = World {
             dice,
             now: 0,
-            queue: BinaryHeap::new(),
+            events: BinaryHeap::new(),
             seq: 0,
             line,
             librarians,
@@ -530,7 +530,7 @@ impl World {
             sites,
             rates,
             wanted_rates: BTreeMap::new(),
-            groups: None,
+            sides: None,
             blocked: BTreeSet::new(),
             cut_peers_from: BTreeSet::new(),
             requests: Vec::new(),
@@ -626,7 +626,7 @@ impl World {
 
     fn schedule(&mut self, at: Time, event: Event) {
         self.seq += 1;
-        self.queue.push(Reverse(Scheduled {
+        self.events.push(Reverse(Scheduled {
             at,
             seq: self.seq,
             event,
@@ -681,9 +681,9 @@ impl World {
         }
         match (from, to) {
             (Who::Librarian(a), Who::Librarian(b)) => self
-                .groups
+                .sides
                 .as_ref()
-                .is_some_and(|groups| groups.get(a) != groups.get(b)),
+                .is_some_and(|sides| sides.get(a) != sides.get(b)),
             (Who::Peer(_), Who::Librarian(l)) | (Who::Librarian(l), Who::Peer(_)) => {
                 self.cut_peers_from.contains(&l)
             }
@@ -956,7 +956,7 @@ impl World {
     }
 
     pub fn step(&mut self) -> bool {
-        let Some(Reverse(next)) = self.queue.pop() else {
+        let Some(Reverse(next)) = self.events.pop() else {
             return false;
         };
         self.now = next.at;
@@ -1081,7 +1081,7 @@ impl World {
     pub fn crash_librarian(&mut self, index: usize) {
         self.kill_librarian(index);
         let from = Who::Librarian(index);
-        self.queue
+        self.events
             .retain(|Reverse(scheduled)| !matches!(scheduled.event, Event::Talk { from: sender, .. } if sender == from));
     }
 
@@ -1123,9 +1123,9 @@ impl World {
                     librarian.disk_mut().break_next_flush();
                 }
             }
-            Fault::Cut(groups) => self.groups = Some(groups),
+            Fault::Cut(sides) => self.sides = Some(sides),
             Fault::Heal => {
-                self.groups = None;
+                self.sides = None;
                 self.cut_peers_from.clear();
             }
             Fault::Block(from, to) => {
@@ -1617,8 +1617,8 @@ impl World {
                     self.fault(back, Fault::ReviveLibrarian(index));
                 }
                 2 if librarians > 1 => {
-                    let groups = (0..librarians).map(|_| self.dice.below(3) as u8).collect();
-                    self.fault(at, Fault::Cut(groups));
+                    let sides = (0..librarians).map(|_| self.dice.below(3) as u8).collect();
+                    self.fault(at, Fault::Cut(sides));
                     self.fault(back, Fault::Heal);
                 }
                 3 if librarians > 1 => {

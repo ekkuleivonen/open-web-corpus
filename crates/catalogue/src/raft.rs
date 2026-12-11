@@ -253,7 +253,7 @@ impl<D: Disk> Raft<D> {
         let raw = self
             .raw
             .as_mut()
-            .expect("a running group has its raft-rs member");
+            .expect("a running librarian has its raft-rs member");
         match catch_unwind(AssertUnwindSafe(|| work(raw))) {
             Ok(value) => {
                 self.settle_wait();
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_flush_stops_the_group_before_any_message_that_needs_it_goes_out() {
+    fn a_failed_flush_stops_the_librarian_before_any_message_that_needs_it_goes_out() {
         let mut pair = Pair::new(2, 3);
         pair.elect_first();
         let append = pair.propose(b"entry");
@@ -815,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_in_raft_stops_only_that_group() {
+    fn a_panic_in_raft_stops_only_that_librarian() {
         let mut pair = standby_after_one_entry();
         let (raft, _) = &mut pair.members[1];
         let mut heartbeat = Message::default();

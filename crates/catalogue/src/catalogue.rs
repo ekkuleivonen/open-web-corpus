@@ -46,7 +46,7 @@ pub struct Item {
     #[n(5)]
     pub state: ItemState,
     #[cbor(skip)]
-    ticket: u32,
+    generation: u32,
 }
 
 impl PartialEq for Item {
@@ -105,7 +105,7 @@ pub struct Crawl {
     pub start: Url,
     pub limit: u64,
     pub items: Vec<Item>,
-    queue: VecDeque<(u32, u32)>,
+    to_do: VecDeque<(u32, u32)>,
     waiting: u64,
     pub admitted: u64,
     pub captured: u64,
@@ -180,7 +180,7 @@ impl Crawl {
             start,
             limit,
             items: Vec::new(),
-            queue: VecDeque::new(),
+            to_do: VecDeque::new(),
             waiting: 0,
             admitted: 0,
             captured: 0,
@@ -190,7 +190,7 @@ impl Crawl {
             ended: None,
             seen: HashSet::new(),
         };
-        crawl.queue_start();
+        crawl.list_start();
         Some(crawl)
     }
 
@@ -222,10 +222,10 @@ impl Crawl {
         if stored.items.len() > u32::MAX as usize {
             return None;
         }
-        let mut queued = BTreeSet::new();
+        let mut listed = BTreeSet::new();
         for index in &stored.waiting {
             let item = stored.items.get(*index as usize)?;
-            if item.state != ItemState::Waiting || !queued.insert(*index) {
+            if item.state != ItemState::Waiting || !listed.insert(*index) {
                 return None;
             }
         }
@@ -234,7 +234,7 @@ impl Crawl {
             .iter()
             .filter(|item| item.state == ItemState::Waiting)
             .count();
-        if waiting_items != queued.len() {
+        if waiting_items != listed.len() {
             return None;
         }
         let count = |wanted: fn(&Item) -> bool| stored.items.iter().filter(|i| wanted(i)).count();
@@ -251,7 +251,7 @@ impl Crawl {
             admitted: count(|item| item.keep) as u64,
             captured: count(|item| item.keep && item.state == ItemState::Done) as u64,
             leased: count(|item| matches!(item.state, ItemState::Leased(_))) as u64,
-            queue: stored.waiting.iter().map(|index| (*index, 0)).collect(),
+            to_do: stored.waiting.iter().map(|index| (*index, 0)).collect(),
             waiting: stored.waiting.len() as u64,
             requests: stored.requests,
             limit: stored.limit,
@@ -275,38 +275,38 @@ impl Crawl {
         self.waiting + self.leased
     }
 
-    fn is_queued(&self, (index, ticket): (u32, u32)) -> bool {
+    fn is_listed(&self, (index, generation): (u32, u32)) -> bool {
         self.items
             .get(index as usize)
-            .is_some_and(|item| item.state == ItemState::Waiting && item.ticket == ticket)
+            .is_some_and(|item| item.state == ItemState::Waiting && item.generation == generation)
     }
 
     pub fn waiting_items(&self) -> impl Iterator<Item = u32> + '_ {
-        self.queue
+        self.to_do
             .iter()
-            .filter(|entry| self.is_queued(**entry))
+            .filter(|entry| self.is_listed(**entry))
             .map(|(index, _)| *index)
     }
 
-    fn enqueue(&mut self, index: u32, front: bool) {
+    fn put_on_list(&mut self, index: u32, front: bool) {
         let item = &mut self.items[index as usize];
         item.state = ItemState::Waiting;
-        item.ticket = item.ticket.wrapping_add(1);
-        let entry = (index, item.ticket);
+        item.generation = item.generation.wrapping_add(1);
+        let entry = (index, item.generation);
         if front {
-            self.queue.push_front(entry);
+            self.to_do.push_front(entry);
         } else {
-            self.queue.push_back(entry);
+            self.to_do.push_back(entry);
         }
         self.waiting += 1;
     }
 
     fn drop_stale_front(&mut self) {
-        while let Some(front) = self.queue.front() {
-            if self.is_queued(*front) {
+        while let Some(front) = self.to_do.front() {
+            if self.is_listed(*front) {
                 return;
             }
-            self.queue.pop_front();
+            self.to_do.pop_front();
         }
     }
 
@@ -340,9 +340,9 @@ impl Crawl {
             keep,
             role,
             state: ItemState::Done,
-            ticket: 0,
+            generation: 0,
         });
-        self.enqueue(index, front);
+        self.put_on_list(index, front);
     }
 
     fn admit(&mut self, address: Url, linked: String, follows: Option<ByteArray<32>>) -> bool {
@@ -357,7 +357,7 @@ impl Crawl {
         true
     }
 
-    fn queue_link(&mut self, linked: &str) -> bool {
+    fn list_link(&mut self, linked: &str) -> bool {
         let Ok(linked) = Url::parse(linked) else {
             return false;
         };
@@ -365,7 +365,7 @@ impl Crawl {
         !self.known(&address) && self.admit(address, linked.to_string(), None)
     }
 
-    fn queue_jump(&mut self, target: &str, follows: Option<ByteArray<32>>) -> bool {
+    fn list_jump(&mut self, target: &str, follows: Option<ByteArray<32>>) -> bool {
         let Ok(target) = Url::parse(target) else {
             return false;
         };
@@ -373,14 +373,14 @@ impl Crawl {
         !self.seen.contains(address.as_str()) && self.admit(address, target.to_string(), follows)
     }
 
-    fn queue_start(&mut self) {
+    fn list_start(&mut self) {
         let address = normal_form(&self.start);
         let keep = self.pattern.matches(&address);
         let linked = self.start.to_string();
         self.push(address, linked, None, keep, Role::Start, true);
     }
 
-    fn queue_front_page(&mut self) {
+    fn list_front_page(&mut self) {
         let mut front = self.start.clone();
         front.set_path("/");
         front.set_query(None);
@@ -744,7 +744,7 @@ impl Site {
         if let Some(running) = self.crawl_mut(&crawl) {
             for index in items.iter().rev() {
                 if running.take_back(*index, id) {
-                    running.enqueue(*index, true);
+                    running.put_on_list(*index, true);
                 }
             }
             running.end_if_empty(at);
@@ -786,19 +786,19 @@ impl Site {
                     }
                     let follows = if keep { *capture } else { None };
                     for link in links {
-                        running.queue_link(link);
+                        running.list_link(link);
                     }
                     for jump in jumps {
-                        running.queue_jump(jump, follows);
+                        running.list_jump(jump, follows);
                     }
                     if role == Role::Start && *flagged && running.pattern.has_wildcard() {
-                        running.queue_front_page();
+                        running.list_front_page();
                     }
                 }
             }
         }
         for index in back.iter().rev() {
-            running.enqueue(*index, true);
+            running.put_on_list(*index, true);
         }
         let new_links = running.admitted - admitted_before;
         running.end_if_empty(at);
