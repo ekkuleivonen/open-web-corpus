@@ -5783,3 +5783,63 @@ async fn two_admins_holding_different_access_requests_of_the_same_number_both_co
     }
     assert_eq!(held, (2, 2));
 }
+
+#[tokio::test]
+async fn a_peer_that_does_not_know_yet_whether_it_is_open_says_not_yet_and_accepts_nobody() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0x6E, Vec::new());
+    config.neighbours = 0;
+    let unsure = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(0x6F, Vec::new());
+    config.neighbours = 0;
+    let asker = start_with_policy(config, policy).await.unwrap();
+    asker
+        .dial(unsure.status().listen_addresses[0].parse().unwrap())
+        .await
+        .unwrap();
+    wait_until_connected(&asker, 1).await;
+    let answer = asker
+        .send_raw_state(wire_id_for_byte(0x6E), StateRequest::neighbour())
+        .await
+        .unwrap();
+    let status = unsure.status();
+    for handle in [asker, unsure] {
+        handle.shutdown().await.unwrap();
+    }
+    assert_eq!(status.reach, Reach::Unknown);
+    assert_eq!(answer.kind, STATE_RESP_ERROR);
+    assert_eq!(answer.error_code, Some(STATE_ERR_OVERLOADED));
+    assert!(status.neighbours.is_empty());
+}
+
+#[tokio::test]
+async fn a_peer_announces_a_change_of_its_storage_alone_only_once_a_shift() {
+    let mut config = neighbour_config(0x7D, Vec::new());
+    config.shift = Duration::from_secs(2);
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let mut first = None;
+    while first.is_none() {
+        first = number_held(&peer, 0x7D).await;
+        sleep(Duration::from_millis(20)).await;
+    }
+    peer.client().set_offer(AnnouncedOffer::default(), 100);
+    sleep(Duration::from_millis(500)).await;
+    let within_the_shift = number_held(&peer, 0x7D).await;
+    sleep(Duration::from_secs(2)).await;
+    let after_the_shift = number_held(&peer, 0x7D).await;
+    peer.client().set_offer(
+        AnnouncedOffer {
+            cores: Some(2),
+            ..AnnouncedOffer::default()
+        },
+        200,
+    );
+    sleep(Duration::from_millis(500)).await;
+    let changed_offer = number_held(&peer, 0x7D).await;
+    peer.shutdown().await.unwrap();
+    assert_eq!(within_the_shift, first);
+    assert!(after_the_shift > first);
+    assert!(changed_offer > after_the_shift);
+}
