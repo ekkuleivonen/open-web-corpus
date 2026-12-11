@@ -242,7 +242,7 @@ asking_members
 (1 row, 0.1 s)
 ```
 
-*Guesses: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimum, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's bookkeeper looks for more holders on a regular round, and finds them as more members ask for it.*
+*Guesses: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimum, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's librarian looks for more holders on a regular round, and finds them as more members ask for it.*
 
 ## 11. Which sites this computer works on
 

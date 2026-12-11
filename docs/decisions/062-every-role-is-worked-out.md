@@ -1,0 +1,24 @@
+---
+id: 62
+title: "Every role is worked out from the list"
+status: decided
+topics: [peers, crawling]
+summary: "Who does a chore is never chosen or written down. Any peer works it out from the role, what it is for, and the list of reliable peers, and every peer gets the same answer. The list names only the reliable peers."
+---
+
+# 62. Every role is worked out from the list
+
+The network will have more roles over time: librarians and watchers now, and later whatever keeps an index or measures something. They all work one way.
+
+**One method.** Who holds a role is worked out from three things: the role, what it is for, and the list of reliable peers in force.
+
+- A site's librarians: `librarian`, the site's name, and the list ([decision 26](026-librarian-quorum.md)).
+- A shift's watchers: `watcher`, the shift's number, and the list ([decision 61](061-watchers-and-the-vote.md)).
+
+Every peer that holds the same list gets the same answer, so nobody is elected and nobody is appointed. A site that was never crawled has librarians the moment someone asks for it.
+
+**The list names only the reliable peers,** each with its score and what it offers. It names no roles. So it stays small however many sites and roles a network has.
+
+**A new role is one new rule.** It says what the role is for, what it costs a peer, how many peers hold it, and whether they must belong to different members. A role that costs bandwidth favours the peers that offer more of it, as the librarians' ranking does, and what each reliable peer offers is on the list. The watchers, the vote and the list do not change.
+
+**What is not a role.** Which peers hold which part of a site cannot be worked out, because it depends on which peers are willing and have room, and that changes faster than any list. A site's librarians write it in the site's catalogue. And the work every peer does, fetching pages and answering queries, needs no list.

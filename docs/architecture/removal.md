@@ -10,7 +10,7 @@ Only a network's admins remove content. This is the only way content leaves a co
 
 - **A removal.** An admin removes one capture, a page (every capture of that address), or a whole host, with a signed note of their own. It can carry a short text saying why, up to 280 characters.
 - **One admin acts alone, and at once.** No second admin has to agree, and nobody is asked. The admin has to look at the content to judge it. No AI is involved.
-- **How it travels.** The admin's peer sends the removal to the bookkeepers of the site. The active bookkeeper tells the peers holding the content to delete it, and publishes the removal to the reliable peers. It does this only while it has a quorum. *(Proposed)*
+- **How it travels.** The admin's peer sends the removal to the librarians of the site. The active librarian tells the peers holding the content to delete it, and publishes the removal to the reliable peers. It does this only while it has a quorum. *(Proposed)*
 - **What a member can do.** Nothing in the program. A member who finds something that should go reaches an admin outside it. A member who wants a say works toward becoming an admin (see [admin](admin.md)).
 
 When content is removed, every peer that holds it deletes the captures, their text and their rows. A peer that was away checks for removals before it serves anything. *(Decided)*

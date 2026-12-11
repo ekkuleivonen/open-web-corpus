@@ -1,7 +1,7 @@
 ---
 topic: admin
 summary: "A network's configuration, its admins and owners, and how members join and are removed."
-decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53, 55]
+decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53, 55, 61]
 ---
 
 # Admin
@@ -18,8 +18,8 @@ A network has a signed, numbered **network record**. It holds the network's conf
 - its **resource minimums and defaults**: for storage, bandwidth, cores and memory, the least a peer must offer, and the amount that setup proposes. Setup shows the defaults and does not print the minimums. An offer below a minimum is refused with a message saying so
 - its **default site minimum**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
-- its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, and how often the list of reliable peers is published (see [peers](peers.md))
-- how long a site's bookkeepers wait before they replace a stuck active one, and before they bring in a new third, and the most one peer's bandwidth offer may count for when bookkeepers are picked (see [crawling](crawling.md))
+- its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, how long a shift lasts, and how many watchers a shift has (see [peers](peers.md))
+- how long a site's librarians wait before they replace a stuck active one, and before they bring in a new third, and the most one peer's bandwidth offer may count for when librarians are picked (see [crawling](crawling.md))
 - its other settings: how much storage is kept free, how much computing a peer needs per amount of data, and the limits on queries
 - its **admins** and its **owners**
 
@@ -39,7 +39,7 @@ What admins do. *(Decided: see decisions 17, 37 and 52.)*
 
 ## Owners
 
-An owner is an admin who can do three things more. *(Decided: see decision 17.)*
+An owner is an admin who can do four things more. *(Decided: see decision 17.)*
 
 | | Member | Admin | Owner |
 |---|---|---|---|
@@ -50,10 +50,12 @@ An owner is an admin who can do three things more. *(Decided: see decision 17.)*
 | Make a member an admin | | yes | yes |
 | Take the admin role away | | | yes |
 | Make an admin an owner | | | yes |
+| Restart the list of reliable peers | | | yes |
 
 - The lists of admins and owners are in the network record. Peers accept a change to either list only when it is signed by someone the table allows.
 - **Nobody can remove an owner. An owner can only step down, and at least one owner must remain.** The last owner cannot step down until they make another admin an owner. So a network can have many owners, can never lock itself with zero owners, and can outlive its first, who makes others owners and steps down.
 - An owner who steps down is still an admin. *(Proposed)*
+- **Admins and owners have no part in who does the network's chores.** Watchers measure which peers are online, and fixed rules pick every role from that (see [peers](peers.md)). The one exception is the restart: when most of the reliable peers are lost at once, the network cannot recover by itself, and an owner signs a new first list of reliable peers. *(Decided: see decision 61.)*
 
 ## Weaknesses accepted on purpose
 
@@ -63,5 +65,6 @@ Named, and not built against until they are seen. *(Decided)*
 |---|---|
 | Admins, and whoever holds an admin's key, control membership and what is removed. A former admin's key can still sign passes that check out. | None. Members who see it leave and start another. |
 | An owner who turns bad, or whose key is stolen, stays an owner for good. | None. Members who see it leave and start another. |
+| An owner can restart the list of reliable peers when no disaster has happened, and so name the reliable peers. | None. Every peer sees that it happened. |
 | A removed person can make a new member key and ask to join again. | None beyond the admins' care in approving. |
 | A removal takes a moment to reach every peer. Until then a peer still accepts the removed member's peers. | None. |

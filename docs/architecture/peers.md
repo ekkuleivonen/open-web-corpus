@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62]
 ---
 
 # Peers
@@ -17,7 +17,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Query engine | Runs SQL over local tables and asks other peers for the rest. Proposed: Apache DataFusion. |
 | Network module | Finds peers, moves data and notes, takes and hands out work. Proposed: libp2p, an existing peer-to-peer library that also connects machines behind home routers. |
 | Command line | SQL and every other action. |
-| Local catalog | A small embedded database (SQLite) for settings, work in progress and notes. |
+| Local database | A small embedded database (SQLite) for settings, work in progress and notes. |
 
 **Identity.** Every peer creates an Ed25519 key pair on first run. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**, the peer's identity. Captures and the peer's other work are signed with the peer key, each under a label that says what is signed. *(Decided: see decision 34.)*
 
@@ -26,27 +26,34 @@ A peer is one running copy of OWC. It is a single program with these parts.
 - **The first peer.** It creates the member key, and with it the member id. [Admin](admin.md) says how it is approved.
 - **Another peer.** It is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved. *(Decided)*
 - **Every peer holds the member key.** So a member can ask for a crawl and query from any of their machines, and each one is a backup of the key. Keeping the machines safe is the member's own responsibility: whoever holds one of them is that member. *(Decided)*
-- **One member's peers are one person's.** They are not treated as independent of each other. They do not hold every copy of a part or keep the same site's books together, and a peer whose work is checked is checked by another member's peer. Where only one member's peers are willing to hold a site, they hold every copy of it (see [storage](storage.md)). *(Proposed)*
+- **One member's peers are one person's.** They are not treated as independent of each other. They do not hold every copy of a part or keep the same site's catalogue together, and a peer whose work is checked is checked by another member's peer. Where only one member's peers are willing to hold a site, they hold every copy of it (see [storage](storage.md)). *(Proposed)*
 
 **A peer belongs to one network.** A machine can run separate peers for different networks at the same time, each in its own folder under `<data>/networks/<name>/` with its own peer key, member key and process. Leaving a network keeps that network's data behind in its own folder. *(Decided: see decisions 3, 37 and 51.)*
 
-**Two kinds of peer, and no more.** Laptops that sleep and machines that never do must both work. Each peer's time online is measured and published, and a peer is either reliable or not. There are no other tiers. A bookkeeper is not a third kind: every reliable peer keeps the books for some sites, as one of its chores. The chores that need staying power go to reliable peers: keeping sites' books, holding the shared state, and holding the copies that must always be reachable. A peer that stops being reliable loses them automatically. Reliable is about being online, not about being called: a reliable peer that is not an open peer does its chores over its open lines (see [networking](networking.md)). A laptop crawls, computes and holds extra copies while it is awake. *(Decided: all kinds must work, two kinds only. Proposed: the rest.)*
+**Two kinds of peer, and no more.** Laptops that sleep and machines that never do must both work. Each peer's time online is measured and published, and a peer is either reliable or not. There are no other tiers. A librarian is not a third kind: every reliable peer keeps the catalogue of some sites, as one of its chores. The chores that need staying power go to reliable peers: keeping sites' catalogues, watching which peers are online, holding the shared state, and holding the copies that must always be reachable. A peer that stops being reliable loses them automatically. Reliable is about being online, not about being called: a reliable peer that is not an open peer does its chores over its open lines (see [networking](networking.md)). A laptop crawls, computes and holds extra copies while it is awake. *(Decided: all kinds must work, two kinds only. Proposed: the rest.)*
 
-**Which peers are reliable.** The top of a ranking, not the peers that pass a fixed bar. A bar such as "online 95% of the time" fails where a whole network is unreliable: nobody passes it, and the network has no bookkeepers. *(Decided: see decision 43.)*
+**Which peers are reliable.** The top of a ranking, not the peers that pass a fixed bar. A bar such as "online 95% of the time" fails where a whole network is unreliable: nobody passes it, and the network has no librarians. *(Decided: see decision 43.)*
 
 - **The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. The score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly.
 - **The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top third are the reliable peers, and never fewer than three where there are three.
-- **Who measures.** A few reliable peers ask each peer whether it is there, at random moments, and sign what they saw. A peer never reports its own time online, and anyone can add up the same reports.
-- **The list.** The reliable peers are named in a numbered, signed **list of reliable peers**, published every 6 hours. It carries the bandwidth each of them offers, which decides how many sites' books a peer keeps (see [crawling](crawling.md)). Every message about a site's books names the number of the list it was worked out from, and a peer with an older list fetches the newer one before it acts. So two peers never work from different lists without noticing.
-- **Who publishes it.** An admin's peer, by itself, with no person involved. If every admin's peer is off, the last list keeps working and does not change. *(Proposed)*
-- The two periods, the share and how often the list is published are settings in the network record. `owc stats` shows where the line falls, so a network's admins can see when its reliable peers are weak.
+- **Who measures.** Time is cut into numbered **shifts** of 6 hours. Each shift has up to seven **watchers**, reliable peers from different members. Each of them asks every peer whether it is there, at random moments, and at the end of the shift signs one note of what it saw. A peer's time online in a shift is the middle value of what the notes say, so one watcher that lies changes nothing. A peer never reports its own time online.
+- **The list.** The reliable peers are named in a numbered **list of reliable peers**, one for each shift, each with its score and what it offers. Nobody writes it. A fixed rule works it out from the watchers' notes, and anyone holding the notes gets the same list. Every message about a site's catalogue names the number and the fingerprint of the list it was worked out from, and a peer with an older list fetches the newer one before it acts. So two peers never work from different lists without noticing.
+- **The vote.** Each watcher works out the next list and signs it. A list counts once at least two-thirds of the shift's watchers have signed the same one: two of three, five of seven. Watchers that hold different notes swap them and sign again.
+- **When a vote fails,** the list in force stays for another shift. The next shift has other watchers, and they try again. So a network that loses some of its reliable peers recovers by itself, and meanwhile every site with two of its three librarians carries on.
+- **A restart.** If most of the reliable peers are lost at once, no shift draws enough watchers that are there, and the peers that are left cannot tell that from being cut off themselves. An owner then signs a new first list (see [admin](admin.md)). The catalogues and the data stay as they are.
+- **Day 0.** The peer that creates a network is its only reliable peer, its only watcher and every site's librarian. As peers arrive, the same rules spread the roles out.
+- The two periods, the share, how long a shift lasts and how many watchers it has are settings in the network record. `owc stats` shows where the line falls, so a network's members can see when its reliable peers are weak.
+
+*(Decided: see decision 61. Proposed: how the watchers are drawn, what a list names, and how a peer that was away catches up.)*
+
+**Every role is worked out.** Who holds a role is never chosen or written down. Any peer works it out from the role, what it is for, and the list in force: a site's librarians from the site's name, a shift's watchers from the shift's number. Every peer with the same list gets the same answer. A role added later is one more rule of the same kind, and the list still names only the reliable peers. Which peers hold which part of a site is not a role: it depends on who is willing and has room, so a site's librarians write it in the site's catalogue. *(Decided: see decision 62.)*
 
 **Who holds what.** Things are fetched when needed, not copied to everyone. Everything shared is signed, by an admin or by the member or the peer it belongs to, so it can be fetched from any peer and checked. *(Decided: fetch when needed. Proposed: the split.)*
 
 | Who | Holds |
 |---|---|
 | Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the removed list, a few open peers to start from, and the parts of the corpus placed on it. |
-| Reliable peers | Also the shared state: the network record, the member list, the list of reliable peers, what each peer announced, and the removals. And the books of the sites they keep (see [crawling](crawling.md)). |
+| Reliable peers | Also the shared state: the network record, the member list, the list of reliable peers and the watchers' notes, what each peer announced, and the removals. And the catalogues of the sites they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
 
 **What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer announces the change. *(Decided: see decisions 40 and 41.)*
@@ -59,6 +66,7 @@ Named, and not built against until they are seen. *(Decided)*
 
 | Weakness | What we would do if it is misused |
 |---|---|
-| In a network of machines that come and go, the reliable peers are only the best of those. Bookkeepers vanish more often and crawls pause more. | None. `owc stats` shows where the line falls, and the admins bring in better machines. |
-| One member with many machines that are always on can take many of the places among the reliable peers. | None. A site's bookkeepers and a part's copies belong to different members. |
+| In a network of machines that come and go, the reliable peers are only the best of those. Librarians vanish more often and crawls pause more. | None. `owc stats` shows where the line falls, and the admins bring in better machines. |
+| A third of a shift's watchers can make its vote fail, by staying silent or signing something else. | None. The list in force stays, and the next shift has other watchers, which they cannot choose. |
+| One member with many machines that are always on can take many of the places among the reliable peers. | None. A site's librarians and a part's copies belong to different members. |
 | Whoever gets hold of one of a member's machines has the member key, and is that member: crawl requests and queries in their name, and for an admin, approvals and removals. That includes a company the member rents a server from. | None. The member asks an admin to remove the old member id and approve a new one. For an admin, an owner takes the admin role away first. A stolen owner's key cannot be undone (see [admin](admin.md)). |

@@ -46,13 +46,6 @@ What a site puts between a fetch and its page to keep programs out, such as a "p
 
 - **Use instead of:** bot wall, challenge page, captcha page, anti-bot.
 
-## Bookkeeper
-
-A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. A peer that offers more bandwidth comes up more often, and so keeps more sites' books. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
-
-- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimum: it holds a site's list of addresses, never its pages. It has no say over content or membership.
-- **Use instead of:** coordinator, leader, tracker, scheduler, master.
-
 ## Capability
 
 Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, and rendering pages in a browser.
@@ -67,9 +60,16 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 - **It is not** a page. A page is an address, and it has many captures over time. A failed fetch is a capture too.
 - **Use instead of:** snapshot, crawl result, observation, fetch record.
 
+## Catalogue
+
+What a site's three librarians keep about it, each in a copy of their own: the crawl requests being served, the to-do list of each crawl, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a standby has written it down too.
+
+- **It is not** the corpus: it holds a site's addresses, never its pages. It is not shared state either: only that site's librarians hold it.
+- **Use instead of:** books, ledger, index, site state.
+
 ## Contribution
 
-The work a member's peers have done for the network: crawling, storing, answering queries, and for reliable peers also keeping books and holding the shared state. Every peer names its member, so it can be added up per member, and may later limit what a member can request.
+The work a member's peers have done for the network: crawling, storing, answering queries, and for reliable peers also keeping catalogues and holding the shared state. Every peer names its member, so it can be added up per member, and may later limit what a member can request.
 
 - **It is not** money.
 - **Use instead of:** credit, reputation, score, karma, stake.
@@ -164,7 +164,7 @@ A member id that used to be on a network's admin list. Former admins stay in the
 
 ## Frontier
 
-For one site and one crawl, the pages found and not yet fetched: the bookkeepers' to-do list.
+For one site and one crawl, the pages found and not yet fetched: the librarians' to-do list.
 
 - **It is not** a table. Its size is the `pending` column of `crawl_requests`.
 - **Use instead of:** queue, backlog, crawl list.
@@ -183,11 +183,18 @@ A short-lived permission to fetch a few pages of one site, at a set pace.
 - **It is not** a standing assignment. A lease not returned in time goes to another peer.
 - **Use instead of:** ticket, task, assignment, work order.
 
+## Librarian
+
+A reliable peer doing a chore for one site: keeping its catalogue. That means keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. A peer that offers more bandwidth comes up more often, and so keeps more sites' catalogues. The active one acts on a change only once a standby has written it down, and two of the three can replace it or bring in a new third.
+
+- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a librarian for some sites, whatever its site minimum: it holds a site's list of addresses, never its pages. It has no say over content or membership.
+- **Use instead of:** bookkeeper, coordinator, leader, tracker, scheduler, master.
+
 ## List of reliable peers
 
-The numbered, signed list that names a network's reliable peers. It is published every few hours, 6 to start with, from what peers measured of each other. It carries the bandwidth each reliable peer offers. Every peer works out each site's bookkeepers from it, and every message about a site's books names the number of the list it was worked out from.
+The numbered list that names a network's reliable peers, each with its score and what it offers. There is one for each shift. Nobody writes it: a fixed rule works it out from the watchers' notes, and it counts once at least two-thirds of the shift's watchers have signed it. Every peer works out who holds each role from it, such as a site's librarians, and every message about a site's catalogue names the number and the fingerprint of the list it was worked out from. If most of the reliable peers are lost at once, an owner restarts it by signing a new first list.
 
-- **It is not** the member list, which names everyone an admin approved. It is not part of the network record either.
+- **It is not** the member list, which names everyone an admin approved. It is not part of the network record either, and it names no roles: those are worked out from it.
 - **Use instead of:** core list, validator set, roster.
 
 ## Main network
@@ -264,7 +271,7 @@ The fingerprint of version 1 of a network's signed network record. Every later v
 
 The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimum, the number of copies, the settings for the reliable peers, admins and owners. Its owners change the settings.
 
-- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which is published by itself every few hours.
+- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which the watchers vote on every shift.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
 
 ## Node
@@ -282,7 +289,7 @@ The one spelling an address is given before a crawl checks whether it has seen i
 
 ## Note
 
-A signed statement other than a capture: a crawl request, a removal, a change to the network record. A note goes straight to the peers that need it and can be fetched from them by anyone.
+A signed statement other than a capture: a crawl request, a removal, a change to the network record, a watcher's count of which peers were online. A note goes straight to the peers that need it and can be fetched from them by anyone.
 
 - **It is not** either of two short texts that share the word: the text an admin may attach to a removal, always called "the removal's note", or the text a person may send with their access request, always called "the request's note".
 - **Use instead of:** message, event, transaction.
@@ -303,7 +310,7 @@ A peer that other peers can call. The program tries to make every peer one witho
 
 ## Owner
 
-An admin who can also change the settings in the network record, take the admin role away from an admin, and make an admin an owner. Whoever starts a network is its first owner, and a network can have many.
+An admin who can also change the settings in the network record, take the admin role away from an admin, make an admin an owner, and restart the list of reliable peers after most of them were lost at once. Whoever starts a network is its first owner, and a network can have many.
 
 - **It is not** a role anyone can take away. An owner can only step down. An owner does not own the corpus either.
 - **Use instead of:** founder, superadmin, root.
@@ -366,9 +373,9 @@ A rows folder for a few captures of an open file, up to 64, written by the rows 
 
 ## Quorum
 
-More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active bookkeeper, or to bring in a new third. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
+More than half. A site's active librarian needs one of the other two to write each change down, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so a split network never has two librarians acting for one site.
 
-- **It is not** about members. It concerns only a site's bookkeepers. Saying which peers hold a site needs no quorum: any one of the three answers.
+- **It is not** about members. It concerns only a site's librarians. Saying which peers hold a site needs no quorum: any one of the three answers. It is not the vote on the list of reliable peers either, which takes two-thirds of a shift's watchers.
 - **Use instead of:** majority, consensus.
 
 ## Rate limit
@@ -393,9 +400,9 @@ The part of a host name that its owner registered, such as `example.com` for `sh
 
 ## Reliable peer
 
-A peer in the top share of its network's ranking by time online, counted over the last 30 and the last 7 days. The share is a third to start with. Reliable peers keep sites' books, hold the shared state, and hold the copies that must survive.
+A peer in the top share of its network's ranking by time online, counted over the last 30 and the last 7 days. The share is a third to start with. Reliable peers keep sites' catalogues, take their turn as watchers, hold the shared state, and hold the copies that must survive.
 
-- **It is not** a peer that passed a fixed bar: in a network of machines that come and go, the reliable peers are the best of those. It is not a rank that admins hand out either. It is measured by other peers, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
+- **It is not** a peer that passed a fixed bar: in a network of machines that come and go, the reliable peers are the best of those. It is not a rank that admins hand out either. It is measured by the watchers, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
 - **Use instead of:** server, supernode, full node, core peer, validator.
 
 ## Removal
@@ -423,7 +430,7 @@ The folder beside a segment that holds the rows its holder built from it, merged
 
 The one holder of a part that numbers incoming captures and passes each on to the other holders at once, a reliable peer where one is willing to hold the site. Every holder writes them to its own open file in that order and seals the same segments, so all copies are identical.
 
-- **It is not** a bookkeeper, and it holds no more of the data than the other holders do.
+- **It is not** a librarian, and it holds no more of the data than the other holders do.
 - **Use instead of:** writer, primary, packer.
 
 ## Segment
@@ -442,10 +449,17 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers, what each peer announced, and the removals.
+What the reliable peers hold for everyone: the network record, the member list, the list of reliable peers and the watchers' notes it was worked out from, what each peer announced, and the removals.
 
 - **It is not** the corpus, and it is not copied to every peer. An ordinary peer fetches what it needs from it.
 - **Use instead of:** metadata, control plane, ledger, global state.
+
+## Shift
+
+The stretch of time one list of reliable peers is in force, 6 hours to start with. Shifts are numbered. Each has its own watchers, and at its end they vote on the list for the next one.
+
+- **It is not** a lease, which is a few seconds of one peer's work on one site.
+- **Use instead of:** term, epoch, round, period.
 
 ## Simultaneous dial
 
@@ -480,3 +494,10 @@ The rule that decides whether a response is kept: its document must have no cont
 
 - **It is not** the format, which is decided only for documents that pass.
 - **Use instead of:** binary check, text detection.
+
+## Watcher
+
+A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, from different members, worked out from the shift's number and the list of reliable peers. At the end of the shift each one works out the next list from the notes and signs it, and the list counts once at least two-thirds of them have signed the same one.
+
+- **It is not** someone who chooses. A fixed rule turns the notes into the list, and anyone can work it out again. It is not an admin's role either: admins have no part in it.
+- **Use instead of:** recruiter, monitor, validator, witness, prober.

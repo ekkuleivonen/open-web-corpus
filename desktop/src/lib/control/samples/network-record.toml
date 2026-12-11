@@ -36,9 +36,10 @@ kept = 3
 [reliable_peers]
 share = 0.33
 periods_days = [30, 7]
-published_every_hours = 6
+shift_hours = 6
+watchers = 7
 
-[bookkeeping]
+[librarians]
 replace_stuck_active_after_seconds = 60
 bring_in_new_third_after_seconds = 600
 max_bandwidth_weight = 10

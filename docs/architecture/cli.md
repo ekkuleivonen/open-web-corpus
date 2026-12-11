@@ -47,6 +47,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 | `owc network use <name>` | Selects an existing network on this machine for commands that omit `-n`. |
 | `owc network create <name>` | Starts a new network of one, making you its first owner, and starts its peer automatically (`--no-start` skips starting it). |
 | `owc network show` | Prints the current network record. |
+| `owc network restart` | Signs a new first list of reliable peers, for when most of them were lost at once and the network cannot recover by itself (owners). *(Proposed)* |
 | `owc network edit` | Opens the network record in an editor, shows the change, and publishes a new version after confirmation (owners). Accepts `--file <path>` and `--yes` for scripts and AI agents. |
 
 ## For admins and owners (`owc member` and `owc remove`)
