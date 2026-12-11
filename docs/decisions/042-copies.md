@@ -10,7 +10,7 @@ summary: "A capture is safe once two peers hold it. A part gets as many copies a
 
 A network record says how many copies of each part are kept, three to start with. That is the aim, not a condition for crawling.
 
-**Safe at two.** The peer that fetched a page keeps its capture until two peers have stored it. The sealing peer passes each capture to a second holder at once, and confirms only when both have it. A third holder copies the sealed segment afterwards.
+**Safe at two.** The peer that fetched a page keeps its capture until two peers have stored it. The sealing peer numbers each capture and passes it at once to every other holder of the part, which write it to their own open files in that order and seal the same segments (decision 33). It confirms the capture to the fetching peer once a second holder has it. A holder that was away, or that joins the part later, copies the segments it lacks and asks the sealing peer for the captures of the open file it missed.
 
 **Fewer when it must be.** A part is held only by peers whose site minimums the site meets, and by the peers of the members who asked for the site (decision 41). When only two are willing it has two copies. When only the asking member's own peer is willing it has one, and that peer confirms a capture once it has stored it itself. The crawl runs all the same, and `owc status` says how many copies there are. A peer that leaves the network while it holds the only copy of a part takes that part with it, and is told so first. This is what lets a member bring in a site nobody else has asked for.
 

@@ -282,7 +282,7 @@ A signed statement other than a capture: a crawl request, a removal, a change to
 
 ## Open file
 
-The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there. Queries do not read it: a capture can be queried once its open file is sealed.
+The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there, and can be queried from then on.
 
 - **It is not** a segment: it grows, and a segment never changes.
 - **Use instead of:** log, journal, write-ahead log, buffer.
@@ -400,21 +400,21 @@ The short signed list of member ids that admins have removed from a network.
 
 ## Rows folder
 
-The folder beside a segment that holds the rows its holder built from it: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. Each holder builds its own.
+The folder beside a segment that holds the rows its holder built from it, as each capture was written to the open file or when the segment arrived: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. Each holder builds its own.
 
 - **It is not** part of the segment. It is never copied or signed, and it can always be built again from the segment.
 - **Use instead of:** index, sidecar, derived file.
 
 ## Sealing peer
 
-The one holder of a part that packs incoming captures into segments, a reliable peer where one is willing to hold the site. The other holders copy what it seals, so all copies are identical.
+The one holder of a part that numbers incoming captures and passes each on to the other holders at once, a reliable peer where one is willing to hold the site. Every holder writes them to its own open file in that order and seals the same segments, so all copies are identical.
 
 - **It is not** a bookkeeper, and it holds no more of the data than the other holders do.
 - **Use instead of:** writer, primary, packer.
 
 ## Segment
 
-A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. It is the unit that is copied between peers. Each holder builds the rows from the text itself. Once sealed it never changes, except when a removal takes something out of it.
+A sealed batch of capture records and their text, within one part of a site, named by the fingerprint of its capture ids in order. A holder that was away, or joins a part later, copies the segments it lacks; the others seal the same segments themselves. Each holder builds the rows from the text itself. Once sealed it never changes, except when a removal takes something out of it.
 
 - **It is not** a part. A part is a series of segments.
 - **Use instead of:** chunk, block, file, batch.
