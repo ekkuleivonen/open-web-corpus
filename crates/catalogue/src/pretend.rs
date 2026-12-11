@@ -343,6 +343,7 @@ pub struct Report {
     pub terms: u64,
     pub refused: BTreeMap<String, u64>,
     pub stuck_calls: u64,
+    pub stuck_questions: u64,
     pub disk_failures: u64,
 }
 
@@ -421,6 +422,7 @@ pub struct World {
     peers: Vec<PeerNode>,
     sites: BTreeMap<String, PretendSite>,
     rates: BTreeMap<String, Vec<(Time, u64)>>,
+    wanted_rates: BTreeMap<String, Pace>,
     groups: Option<Vec<u8>>,
     blocked: BTreeSet<(Node, Node)>,
     cut_peers_from: BTreeSet<usize>,
@@ -525,6 +527,7 @@ impl World {
             peers,
             sites,
             rates,
+            wanted_rates: BTreeMap::new(),
             groups: None,
             blocked: BTreeSet::new(),
             cut_peers_from: BTreeSet::new(),
@@ -659,6 +662,14 @@ impl World {
 
     pub fn acted(&self) -> &[Answer] {
         &self.acted
+    }
+
+    pub fn acting(&self) -> &BTreeMap<u64, BTreeSet<usize>> {
+        &self.acting
+    }
+
+    pub fn run_to(&mut self, time: Time) {
+        while self.now < time && self.step() {}
     }
 
     fn cut(&self, from: Node, to: Node) -> bool {
@@ -945,6 +956,7 @@ impl World {
                     let outs = librarian.tick(now);
                     self.dispatch(index, outs);
                 }
+                self.ask_for_rates(index);
             }
             Event::Talk {
                 to,
@@ -1026,6 +1038,32 @@ impl World {
         true
     }
 
+    fn ask_for_rates(&mut self, index: usize) {
+        let now = self.librarians[index].clock.local(self.now);
+        let Some(librarian) = self.librarians[index].running.as_mut() else {
+            return;
+        };
+        if !librarian.is_active() {
+            return;
+        }
+        let differ: Vec<(String, Pace)> = self
+            .wanted_rates
+            .iter()
+            .filter(|(site, pace)| {
+                librarian
+                    .catalogue()
+                    .site(site)
+                    .is_none_or(|known| known.rate != **pace)
+            })
+            .map(|(site, pace)| (site.clone(), *pace))
+            .collect();
+        let mut outs = Vec::new();
+        for (site, pace) in differ {
+            outs.extend(librarian.set_rate(now, &site, pace));
+        }
+        self.dispatch(index, outs);
+    }
+
     pub fn kill_librarian(&mut self, index: usize) {
         let Some(librarian) = self.librarians[index].running.take() else {
             return;
@@ -1091,13 +1129,7 @@ impl World {
             }
             Fault::FreezePeer(index, until) => self.peers[index].frozen_until = until,
             Fault::SetRate(site, pace) => {
-                for index in 0..self.librarians.len() {
-                    let now = self.librarians[index].clock.local(self.now);
-                    if let Some(librarian) = self.librarians[index].running.as_mut() {
-                        let outs = librarian.set_rate(now, &site, pace);
-                        self.dispatch(index, outs);
-                    }
-                }
+                self.wanted_rates.insert(site, pace);
             }
             Fault::Stick(index) => self.librarians[index].stuck = true,
             Fault::StepBack(index) => {
@@ -1139,6 +1171,7 @@ impl World {
         let watch = Watch {
             peer: peer.id.into(),
             version: peer.board,
+            none_from: peer.none_from.map(Into::into),
         };
         self.peer_send(index, Input::Watch(watch));
     }
@@ -1235,6 +1268,7 @@ impl World {
     }
 
     fn receive_lease(&mut self, index: usize, given: LeaseGiven) {
+        self.peers[index].none_from = None;
         let Some((asked, asked_real)) = self.peers[index].asks.get(&given.ask).copied() else {
             return;
         };
@@ -1324,6 +1358,7 @@ impl World {
         match (&self.peers[index].state, answer) {
             (PeerState::Watching, Answer::Board { version, postings }) => {
                 self.peers[index].board = version;
+                self.peers[index].none_from = None;
                 self.peers[index].guess = from;
                 self.choose_site(index, &postings);
             }
@@ -1478,6 +1513,7 @@ impl World {
             if let Some(librarian) = &node.running {
                 report.terms = report.terms.max(librarian.term());
                 report.stuck_calls += librarian.counts().stuck_calls;
+                report.stuck_questions += librarian.counts().stuck_questions;
                 for (why, count) in &librarian.counts().refused {
                     *report.refused.entry(why.clone()).or_default() += count;
                 }

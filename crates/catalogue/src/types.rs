@@ -301,6 +301,8 @@ pub struct Watch {
     pub peer: ByteArray<32>,
     #[n(1)]
     pub version: u64,
+    #[n(2)]
+    pub none_from: Option<ByteArray<32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

@@ -1,32 +1,307 @@
-use owc_catalogue::pretend::{Setup, World};
+use std::collections::BTreeSet;
+
+use owc_catalogue::pretend::{Fault, Report, Setup, World};
+use owc_catalogue::{Answer, Pace, Time};
+
+fn crawl(setup: Setup, faults: impl FnOnce(&mut World)) -> (World, Report) {
+    let mut world = World::new(setup);
+    world.request_every_site(0);
+    faults(&mut world);
+    let report = world.run();
+    (world, report)
+}
+
+fn assert_sound(world: &World, report: &Report, what: &str) {
+    assert!(report.finished, "{what}: the crawl did not finish: {report:?}");
+    assert_eq!(report.problems(), Vec::<String>::new(), "{what}");
+    for (site, pages) in &report.pages {
+        assert_eq!(*pages, world.site(site).all_pages(), "{what}: {site}");
+    }
+}
+
+fn small(seed: u64) -> Setup {
+    let mut setup = Setup::new(seed, 12, 2);
+    setup.settings.election_ticks = 10;
+    setup.settings.heartbeat_ticks = 2;
+    setup
+}
+
+fn sweep(setup: Setup, mut at_step: impl FnMut(&mut World) -> bool) -> u64 {
+    let (_, baseline) = crawl(setup.clone(), |_| {});
+    let mut swept = 0;
+    for step in 1..baseline.steps {
+        let mut world = World::new(setup.clone());
+        world.request_every_site(0);
+        world.run_until(step);
+        if !at_step(&mut world) {
+            continue;
+        }
+        swept += 1;
+        let report = world.run();
+        assert_sound(&world, &report, &format!("after step {step}"));
+        assert_eq!(report.pages, baseline.pages, "after step {step}");
+    }
+    swept
+}
 
 #[test]
-fn explore() {
-    let mut bad = 0;
-    for seed in 0..200 {
+fn every_rule_holds_across_seeds_with_every_fault() {
+    let mut total = Report::default();
+    for seed in 0..120 {
         let mut setup = Setup::sites(seed, &[40, 25, 10], 6).harsh();
         setup.max_steps = 2_000_000;
-        let mut world = World::new(setup);
-        world.request_every_site(0);
-        world.chaos(150_000, 10);
-        let report = world.run();
-        let complete = report
-            .pages
-            .iter()
-            .all(|(site, pages)| world.site(site).all_pages() == *pages);
-        let problems = report.problems();
-        if !report.finished || !problems.is_empty() || !complete {
-            bad += 1;
-            println!(
-                "seed {seed}: finished {} complete {complete} took {} steps {} terms {} problems {problems:?} refused {:?} disk {}",
-                report.finished,
-                report.took,
-                report.steps,
-                report.terms,
-                report.refused,
-                report.disk_failures
-            );
+        let (world, report) = crawl(setup, |world| world.chaos(150_000, 10));
+        assert_sound(&world, &report, &format!("seed {seed}"));
+        total.terms += report.terms;
+        total.ran_out += report.ran_out;
+        total.refused_late += report.refused_late;
+        total.disk_failures += report.disk_failures;
+        for (why, count) in report.refused {
+            *total.refused.entry(why).or_default() += count;
         }
     }
-    assert_eq!(bad, 0);
+    assert!(total.terms > 200, "votes happened: {}", total.terms);
+    assert!(total.ran_out > 0 && total.refused_late > 0);
+    assert!(total.disk_failures > 0);
+    for why in ["stranger", "unreadable", "Numbers"] {
+        assert!(total.refused.contains_key(why), "{why}: {:?}", total.refused);
+    }
+}
+
+#[test]
+fn killing_the_active_librarian_after_any_step_loses_nothing() {
+    let swept = sweep(small(11), |world| {
+        let Some(active) = world.active() else {
+            return false;
+        };
+        world.kill_librarian(active);
+        world.fault(world.now + 2_000, Fault::ReviveLibrarian(active));
+        true
+    });
+    assert!(swept > 100, "{swept}");
+}
+
+#[test]
+fn a_restart_that_lost_what_was_not_flushed_loses_nothing() {
+    let swept = sweep(small(12), |world| {
+        let Some(active) = world.active() else {
+            return false;
+        };
+        world.fault(world.now, Fault::FailFlush(active));
+        world.fault(world.now + 2_000, Fault::ReviveLibrarian(active));
+        true
+    });
+    assert!(swept > 100, "{swept}");
+}
+
+#[test]
+fn killing_a_librarian_at_any_step_of_a_vote_loses_nothing() {
+    let setup = small(13);
+    let (_, baseline) = crawl(setup.clone(), |_| {});
+    let first_kill = baseline.steps / 2;
+    let start = |world: &mut World| -> usize {
+        world.run_until(first_kill);
+        let active = world.active().expect("an active librarian mid-crawl");
+        world.kill_librarian(active);
+        world.fault(world.now + 20_000, Fault::ReviveLibrarian(active));
+        active
+    };
+    let mut probe = World::new(setup.clone());
+    probe.request_every_site(0);
+    let gone = start(&mut probe);
+    let mut vote = 0;
+    while probe.active().is_none_or(|active| active == gone) {
+        assert!(probe.step());
+        vote += 1;
+    }
+    assert!(vote > 10, "{vote}");
+    for during in 0..=vote {
+        for other in 0..3 {
+            let mut world = World::new(setup.clone());
+            world.request_every_site(0);
+            let gone = start(&mut world);
+            if other == gone {
+                continue;
+            }
+            world.run_until(first_kill + during);
+            world.kill_librarian(other);
+            world.fault(world.now + 5_000, Fault::ReviveLibrarian(other));
+            let report = world.run();
+            let what = format!("librarian {other} killed {during} steps into the vote");
+            assert_sound(&world, &report, &what);
+            assert_eq!(report.pages, baseline.pages, "{what}");
+        }
+    }
+}
+
+fn leases_acted(world: &World) -> usize {
+    world
+        .acted()
+        .iter()
+        .filter(|answer| matches!(answer, Answer::Lease(_)))
+        .count()
+}
+
+#[test]
+fn one_librarian_works_alone_and_two_need_each_other() {
+    let mut alone = Setup::new(4, 60, 3);
+    alone.librarians = 1;
+    let (world, report) = crawl(alone, |_| {});
+    assert_sound(&world, &report, "one librarian");
+
+    let mut two = Setup::new(4, 150, 3);
+    two.librarians = 2;
+    two.settings.site_pace = Pace::per_second(2);
+    let mut world = World::new(two);
+    world.request_every_site(0);
+    world.run_to(20_000);
+    let survivor = 1 - world.active().expect("one is active");
+    world.kill_librarian(1 - survivor);
+    let before = leases_acted(&world);
+    world.run_to(80_000);
+    assert_eq!(leases_acted(&world), before, "one of two handed out work alone");
+    world.fault(world.now, Fault::ReviveLibrarian(1 - survivor));
+    let report = world.run();
+    assert_sound(&world, &report, "two librarians, one killed for a minute");
+
+    let (world, report) = crawl(Setup::new(4, 150, 3), |world| {
+        world.fault(20_000, Fault::KillLibrarian(0));
+        world.fault(20_000, Fault::KillLibrarian(1));
+        world.fault(90_000, Fault::ReviveLibrarian(0));
+    });
+    assert_sound(&world, &report, "three librarians, two killed for a while");
+}
+
+#[test]
+fn ten_peers_and_one_peer_capture_the_same_pages() {
+    for seed in [1, 2] {
+        for (pattern, from, limit) in [
+            ("site.test/p/1*", Some("https://site.test/"), None),
+            ("site.test/*", None, Some(37)),
+        ] {
+            let pages = |peers| {
+                let mut world = World::new(Setup::new(seed, 300, peers));
+                world.request(0, pattern, from, limit);
+                let report = world.run();
+                assert!(report.finished, "seed {seed}, {peers} peers, {pattern}");
+                assert_eq!(report.problems(), Vec::<String>::new());
+                report.all_pages()
+            };
+            let (one, ten) = (pages(1), pages(10));
+            match limit {
+                None => {
+                    assert!(!one.contains("site.test/"), "the start does not match");
+                    assert!(one.len() > 10, "{one:?}");
+                    assert_eq!(one, ten, "seed {seed}, {pattern}");
+                }
+                Some(limit) => {
+                    assert_eq!(one.len() as u64, limit);
+                    assert_eq!(ten.len() as u64, limit);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn several_sites_on_one_shelf_each_keep_their_own_rate() {
+    let mut setup = Setup::sites(3, &[200, 200, 30], 8);
+    setup.settings.site_pace = Pace::per_second(3);
+    let mut world = World::new(setup);
+    world.fault(0, Fault::SetRate("s1.test".to_owned(), Pace::per_second(1)));
+    world.request_every_site(20_000);
+    let report = world.run();
+    assert_sound(&world, &report, "three sites");
+    assert_eq!(report.most_pace["s0.test"], 3_000);
+    assert_eq!(report.most_pace["s1.test"], 1_000);
+    let sites: BTreeSet<&String> = report.pages.keys().collect();
+    assert_eq!(sites.len(), 3);
+}
+
+#[test]
+fn a_stuck_active_librarian_is_replaced_only_on_a_peers_word() {
+    let mut setup = Setup::new(9, 200, 3);
+    setup.settings.stuck_wait = 30_000;
+    setup.settings.site_pace = Pace::per_second(2);
+    let mut world = World::new(setup.clone());
+    world.request_every_site(0);
+    world.run_to(15_000);
+    let stuck = world.active().expect("an active librarian");
+    world.fault(world.now, Fault::Stick(stuck));
+    let report = world.run();
+    assert_sound(&world, &report, "stuck");
+    assert!(report.stuck_calls >= 1, "{report:?}");
+    assert_ne!(world.active(), Some(stuck));
+
+    let mut world = World::new(setup);
+    world.request_every_site(0);
+    for peer in 0..3 {
+        world.fault(15_000, Fault::FreezePeer(peer, 200_000));
+    }
+    world.run_to(15_000);
+    let terms = world.report().terms;
+    world.run_to(190_000);
+    let report = world.report();
+    assert_eq!(report.stuck_questions, 0, "pages wait only because no peer is free");
+    assert_eq!(report.terms, terms);
+}
+
+#[test]
+fn an_active_librarian_that_steps_back_hands_over_and_acts_no_more() {
+    let mut setup = Setup::new(9, 200, 3);
+    setup.settings.site_pace = Pace::per_second(2);
+    let mut world = World::new(setup);
+    world.request_every_site(0);
+    world.run_to(15_000);
+    let first = world.active().expect("an active librarian");
+    world.fault(world.now, Fault::StepBack(first));
+    world.run_to(world.now + 5_000);
+    let next = world.active().expect("another took over");
+    assert_ne!(next, first);
+    let report = world.run();
+    assert_sound(&world, &report, "stepped back");
+    let last_term_of_first = world
+        .acting()
+        .iter()
+        .filter(|(_, acting)| acting.contains(&first))
+        .map(|(term, _)| *term)
+        .max();
+    assert!(last_term_of_first < world.acting().keys().max().copied());
+}
+
+#[test]
+fn clocks_that_run_at_different_speeds_never_let_two_peers_hold_one_address() {
+    let mut ran_out = 0;
+    let lossy = [((1, 5), 0), ((1, 300), 30)];
+    for (seed, (delay, drop)) in (0..30).flat_map(|seed| lossy.map(|net| (seed, net))) {
+        let mut setup = Setup::new(seed, 120, 6);
+        setup.clock_spread_per_mille = 5;
+        setup.stop_early = 0;
+        setup.delay = delay;
+        setup.drop_per_mille = drop;
+        let (world, report) = crawl(setup, |world| {
+            for peer in 0..6 {
+                let at: Time = 5_000 + peer as Time * 7_000;
+                world.fault(at, Fault::FreezePeer(peer, at + 61_500));
+            }
+        });
+        assert_sound(&world, &report, &format!("seed {seed}, delay {delay:?}"));
+        ran_out += report.ran_out;
+    }
+    assert!(ran_out > 40, "{ran_out}");
+}
+
+#[test]
+fn a_panic_stops_one_librarian_and_the_others_carry_on() {
+    let mut world = World::new(Setup::new(5, 100, 3));
+    world.request_every_site(0);
+    world.run_to(15_000);
+    let broken = world.active().expect("an active librarian");
+    world.fault(world.now, Fault::BreakDisk(broken));
+    world.fault(world.now + 30_000, Fault::ReviveLibrarian(broken));
+    let report = world.run();
+    assert!(report.finished);
+    assert_eq!(report.stopped.len(), 1, "{:?}", report.stopped);
+    assert!(report.stopped[0].contains("the disk broke"));
+    assert_eq!(report.all_pages(), world.site("site.test").all_pages());
 }

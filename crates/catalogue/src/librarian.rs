@@ -437,6 +437,12 @@ impl<D: Disk> Librarian<D> {
             && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
     }
 
+    fn hear(&mut self, now: Time, none_from: Option<ByteArray<32>>) {
+        if none_from.is_some_and(|active| Some(*active) == self.active_peer()) {
+            self.told_at = Some(now);
+        }
+    }
+
     fn told_recently(&self, now: Time) -> bool {
         self.told_at
             .is_some_and(|told| now.saturating_sub(told) < self.settings.stuck_wait)
@@ -978,6 +984,7 @@ impl<D: Disk> Librarian<D> {
             return;
         }
         if self.active.is_none() {
+            self.hear(now, watch.none_from);
             outs.push(Out::Answer {
                 to: from,
                 answer: self.not_active(Work::default()),
