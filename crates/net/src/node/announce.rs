@@ -153,7 +153,8 @@ pub(super) fn refresh(
     config.diary.write(
         Line::new("announcement_signed")
             .number("number", number)
-            .text("reach", &signed.payload().reach),
+            .text("reach", &signed.payload().reach)
+            .text("addresses", signed.payload().addrs.join(" ")),
     );
     push_state_to_peers(
         swarm,

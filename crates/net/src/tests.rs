@@ -4703,7 +4703,7 @@ fn many_announcements(range: std::ops::Range<u32>) -> Vec<SignedEnvelope> {
                 holders: Vec::new(),
                 offer: AnnouncedOffer::default(),
                 storage_used: 0,
-                pass: PeerPass::sign(&approval, peer.public(), &owner).unwrap(),
+                pass: PeerPass::sign(approval, peer.public(), &owner).unwrap(),
             };
             SignedAnnouncement::sign(payload, &peer)
                 .unwrap()
