@@ -257,10 +257,11 @@ impl Crawl<'_> {
                     self.queue_found(found(&stored.record, &page, rows), Some(stored.capture_id));
                 }
                 drop(rx);
-                let _ = reader.await;
+                let reader_ended = reader.await;
                 if !outcome? {
                     return Ok(false);
                 }
+                reader_ended.map_err(io::Error::other)?;
             }
         }
         match start_flagged {
@@ -665,10 +666,10 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     if carried_on {
         let ready = crawl
             .carry_on(snapshot, &file.id, program, &mut cancel)
-            .await?;
+            .await;
         drop(reader_guard);
         ended.captured = crawl.kept;
-        if !ready {
+        if !ready? {
             return Ok(CrawlOutcome::Cancelled);
         }
     } else {
