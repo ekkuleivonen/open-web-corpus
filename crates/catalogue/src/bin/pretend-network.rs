@@ -27,12 +27,16 @@ fn main() -> ExitCode {
         Ok(read) => read,
         Err(problem) => {
             eprintln!("{problem}");
-            eprintln!("usage: pretend-network [--pages N] [--peers N] [--seed N] [--rate N]");
+            eprintln!(
+                "usage: make pretend-network ARGS='[--pages N] [--peers N] [--seed N] [--rate N]'"
+            );
             return ExitCode::FAILURE;
         }
     };
     let mut setup = Setup::new(seed, pages, peers as usize);
     setup.rate = owc_catalogue::Pace::per_second(rate);
+    setup.deadline = 3_600_000 * 24 * 30;
+    setup.max_steps = 50_000_000;
     let mut world = World::new(setup);
     world.request(0, &format!("{SITE}/*"), None, None);
     let report = world.run();

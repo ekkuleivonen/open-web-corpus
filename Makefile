@@ -2,7 +2,7 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-diaries world-test
 
-.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints flags query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: run-test-server test lint slow-test pretend-network fingerprint-test fingerprints flags query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 
@@ -21,6 +21,9 @@ lint:
 
 slow-test:
 	CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
+
+pretend-network:
+	CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo run --release -q -p owc-catalogue --bin pretend-network -- $(ARGS)
 
 fingerprint-test:
 	cargo test -p owc-parse --test fingerprints --test process --test misbehaving
