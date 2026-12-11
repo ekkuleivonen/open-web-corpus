@@ -439,10 +439,11 @@ class World:
     def cut(self, side, other_side=None, without_server=()):
         side = [self.known(peer) for peer in side]
         other_side = [self.known(peer) for peer in other_side or []] or [peer for peer in self.peers if peer not in side]
-        for peer in without_server:
-            self.known(peer)
         if not side or not other_side or set(side) & set(other_side):
             raise Missing(f"A cut needs two sides with no peer in both. Got {', '.join(side)} and {', '.join(other_side)}.")
+        for peer in without_server:
+            if peer not in side + other_side:
+                raise Missing(f"{peer} is on neither side of the cut, so it cannot be cut from the test server.")
         marks = {**{peer: SIDE_MARKS for peer in side}, **{peer: SIDE_MARKS[::-1] for peer in other_side}}
         for peer in self.peers:
             if peer not in marks:
