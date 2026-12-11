@@ -582,3 +582,19 @@ fn a_kept_open_file_is_counted_once_and_a_newer_one_still_counted() {
     );
     assert_eq!(store.verify().unwrap(), 3);
 }
+
+#[test]
+fn carried_captures_are_written_one_to_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
+    drop(store);
+    drop(Store::open(dir.path()).unwrap());
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let mut records = OpenRecords::open(&part(), &open, None, false).unwrap();
+    let mut sizes = Vec::new();
+    while let Some(message) = records.next_message().unwrap() {
+        sizes.push(message.len());
+    }
+    assert_eq!(sizes, [1, 1, 1]);
+}
