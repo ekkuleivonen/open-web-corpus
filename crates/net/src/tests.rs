@@ -40,8 +40,8 @@ use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
 use crate::state_proto::{
-    MAX_PUSH_ITEMS, News, STATE_ERR_OVERLOADED, STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR,
-    StateRequest,
+    MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_OVERLOADED,
+    STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, STATE_RESP_ITEMS, StateRequest,
 };
 use crate::work::{
     IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
@@ -5021,11 +5021,20 @@ struct Pair {
 }
 
 async fn start_pair(bytes: [u8; 2], compare_interval: Duration) -> Pair {
+    start_pair_with(bytes, compare_interval, |_, _| {}).await
+}
+
+async fn start_pair_with(
+    bytes: [u8; 2],
+    compare_interval: Duration,
+    prepare: impl Fn(usize, &mut NetConfig),
+) -> Pair {
     let policy = AllowIps::of(&["127.0.0.1"]);
     let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let mut config = neighbour_config(bytes[0], Vec::new());
     config.compare_interval = compare_interval;
     config.diary = owc_diary::Diary::open(folders[0].path());
+    prepare(0, &mut config);
     let first = start_with_policy(config, policy.clone()).await.unwrap();
     let mut config = neighbour_config(
         bytes[1],
@@ -5033,6 +5042,7 @@ async fn start_pair(bytes: [u8; 2], compare_interval: Duration) -> Pair {
     );
     config.compare_interval = compare_interval;
     config.diary = owc_diary::Diary::open(folders[1].path());
+    prepare(1, &mut config);
     let second = start_with_policy(config, policy).await.unwrap();
     for handle in [&first, &second] {
         wait_status(
@@ -5078,6 +5088,20 @@ async fn a_let_go_is_taken_and_a_neighbour_is_told_whether_it_counts_over_the_li
         neighbour: true,
         ..StateRequest::summary()
     };
+    let answer = pair.handles[from]
+        .send_raw_state(
+            target,
+            StateRequest {
+                neighbour: true,
+                ..StateRequest::records(1, MAX_RECORDS_PAGE as u32)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (answer.kind, answer.neighbour),
+        (STATE_RESP_ITEMS, Some(true))
+    );
     let mut refused = false;
     for _ in 0..40 {
         let answer = pair.handles[from]
@@ -5113,6 +5137,56 @@ async fn a_let_go_is_taken_and_a_neighbour_is_told_whether_it_counts_over_the_li
         compare.saturating_mul(3),
     )
     .await;
+    for handle in pair.handles {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_sync_of_many_pages_longer_than_the_silence_time_keeps_the_tie_on_both_sides() {
+    let compare = Duration::from_millis(20);
+    let members = 16 * MAX_ITEMS_PAGE;
+    let pair = start_pair_with([0x5D, 0xA6], compare, |index, config| {
+        if index == 0 {
+            let owner = MemberKey::from_secret([0xA5; 32]);
+            let state = &mut config.membership.state;
+            let network_id = state.network_id();
+            for member in 0..members {
+                let mut member_id = [0x77; 32];
+                member_id[..8].copy_from_slice(&(member as u64).to_be_bytes());
+                state
+                    .add_approval(SignedMemberApproval::sign(network_id, member_id, 1, &owner))
+                    .unwrap();
+            }
+        }
+    })
+    .await;
+    assert_eq!(pair.picker, 1);
+    let started = Instant::now();
+    loop {
+        let held = pair.handles[1].client().member_list().await.unwrap().len();
+        if held > members {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the picker holds {held} members"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    sleep(compare.saturating_mul(8)).await;
+    for (index, handle) in pair.handles.iter().enumerate() {
+        let status = handle.status();
+        assert_eq!(status.neighbours.len(), 1, "{index}: {status:?}");
+        assert_eq!(
+            diary_count(
+                pair._folders[index].path(),
+                "neighbour_lost",
+                &owc_id_for_byte(pair.bytes[1 - index]),
+            ),
+            0
+        );
+    }
     for handle in pair.handles {
         handle.shutdown().await.unwrap();
     }

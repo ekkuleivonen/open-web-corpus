@@ -7083,24 +7083,22 @@ fn handle_inbound_state_request(
         .neighbour
         .then(|| neighbours::heard_from(state, peer));
     if !state.membership.allow_state_request(peer, Instant::now()) {
-        let _ = swarm.behaviour_mut().state.send_response(
+        answer_state(
+            swarm,
             channel,
-            StateResponse {
-                neighbour: counts,
-                ..StateResponse::error(STATE_ERR_OVERLOADED, "state request rate limit exceeded")
-            },
+            counts,
+            StateResponse::error(STATE_ERR_OVERLOADED, "state request rate limit exceeded"),
         );
         return;
     }
 
     match request.kind {
         STATE_REQ_SUMMARY => {
-            let _ = swarm.behaviour_mut().state.send_response(
+            answer_state(
+                swarm,
                 channel,
-                StateResponse {
-                    neighbour: counts,
-                    ..StateResponse::summary(state.membership.summary())
-                },
+                counts,
+                StateResponse::summary(state.membership.summary()),
             );
             if let Some(asker) = request.asker {
                 neighbours::compare_back(swarm, state, peer, &asker);
@@ -7116,27 +7114,31 @@ fn handle_inbound_state_request(
             let answer = announce::numbers_answer(state, after);
             #[cfg(test)]
             let answer = out_of_order_if_asked(config, answer);
-            let _ = swarm.behaviour_mut().state.send_response(channel, answer);
+            answer_state(swarm, channel, counts, answer);
         }
         STATE_REQ_ANNOUNCEMENTS => {
             if request.peers.len() > MAX_PUSH_ITEMS {
-                let _ = swarm.behaviour_mut().state.send_response(
+                answer_state(
+                    swarm,
                     channel,
+                    counts,
                     StateResponse::error(STATE_ERR_INVALID, "asked for too many announcements"),
                 );
                 return;
             }
             let answer = announce::fetch_answer(state, &request.peers);
-            let _ = swarm.behaviour_mut().state.send_response(channel, answer);
+            answer_state(swarm, channel, counts, answer);
         }
         STATE_REQ_RECORDS => {
             let from = request.from_version.unwrap_or(1).max(1);
             let limit = request.limit.unwrap_or(MAX_RECORDS_PAGE as u32);
             let (items, has_more) = state.membership.page_records(from, limit);
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::items(items, has_more));
+            answer_state(
+                swarm,
+                channel,
+                counts,
+                StateResponse::items(items, has_more),
+            );
         }
         STATE_REQ_REMOVALS => {
             let after = request.after_member.map(|id| *id);
@@ -7145,10 +7147,12 @@ fn handle_inbound_state_request(
                 MembershipRuntime::page_map(state.membership.state.removals(), after, limit, |r| {
                     r.envelope().clone()
                 });
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::items(items, has_more));
+            answer_state(
+                swarm,
+                channel,
+                counts,
+                StateResponse::items(items, has_more),
+            );
         }
         STATE_REQ_MEMBERS => {
             let after = request.after_member.map(|id| *id);
@@ -7159,10 +7163,12 @@ fn handle_inbound_state_request(
                 limit,
                 |a| a.envelope().clone(),
             );
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::items(items, has_more));
+            answer_state(
+                swarm,
+                channel,
+                counts,
+                StateResponse::items(items, has_more),
+            );
         }
         STATE_REQ_REQUESTS => {
             let caller_is_admin = state
@@ -7171,8 +7177,10 @@ fn handle_inbound_state_request(
                 .get(&peer)
                 .is_some_and(|auth| state.membership.is_member_admin(&auth.member_id));
             if !caller_is_admin {
-                let _ = swarm.behaviour_mut().state.send_response(
+                answer_state(
+                    swarm,
                     channel,
+                    counts,
                     StateResponse::error(
                         STATE_ERR_UNAUTHORIZED,
                         "only admins may fetch access requests",
@@ -7188,10 +7196,12 @@ fn handle_inbound_state_request(
                 limit,
                 |r| r.envelope().clone(),
             );
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::items(items, has_more));
+            answer_state(
+                swarm,
+                channel,
+                counts,
+                StateResponse::items(items, has_more),
+            );
         }
         STATE_REQ_PUSH => {
             if request.records.len() > MAX_PUSH_ITEMS
@@ -7200,8 +7210,10 @@ fn handle_inbound_state_request(
                 || request.access_requests.len() > MAX_PUSH_ITEMS
                 || request.announcements.len() > MAX_PUSH_ITEMS
             {
-                let _ = swarm.behaviour_mut().state.send_response(
+                answer_state(
+                    swarm,
                     channel,
+                    counts,
                     StateResponse::error(STATE_ERR_INVALID, "push batch exceeds limit"),
                 );
                 return;
@@ -7273,10 +7285,7 @@ fn handle_inbound_state_request(
             if !added_requests.is_empty() {
                 changed = true;
             }
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::accepted());
+            answer_state(swarm, channel, counts, StateResponse::accepted());
             if !added_removals.is_empty() {
                 changed = true;
                 let now = Instant::now();
@@ -7322,12 +7331,29 @@ fn handle_inbound_state_request(
             state.emit_status(status_tx);
         }
         _ => {
-            let _ = swarm.behaviour_mut().state.send_response(
+            answer_state(
+                swarm,
                 channel,
+                counts,
                 StateResponse::error(STATE_ERR_INVALID, "unknown state request kind"),
             );
         }
     }
+}
+
+fn answer_state(
+    swarm: &mut Swarm<Behaviour>,
+    channel: ResponseChannel<StateResponse>,
+    counts: Option<bool>,
+    response: StateResponse,
+) {
+    let _ = swarm.behaviour_mut().state.send_response(
+        channel,
+        StateResponse {
+            neighbour: counts,
+            ..response
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
