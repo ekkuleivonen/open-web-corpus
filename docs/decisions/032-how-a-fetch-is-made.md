@@ -20,4 +20,4 @@ summary: "An honest User-Agent with a contact address, gzip only, no credentials
 - 10 seconds to connect, and 30 seconds for the whole response.
 - At most 1 request a second to one site, and one at a time.
 
-They are ceilings, and the rate limits slow down below them when a site shows strain. Peers that share a network address share the last one (decision 40). The network's own limit for a site is separate, so a network of many peers can crawl a site faster, up to that limit. No setting turns any of these off.
+They are ceilings, and the rate limits slow down below them when a site shows strain. Each peer counts as its own visitor, even when it shares a network address with other peers (decision 40). The network's own limit for a site is separate, so a network of many peers can crawl a site faster, up to that limit. No setting turns any of these off.

@@ -65,7 +65,7 @@ One row per host name in the corpus.
 | `last_observed_at` | timestamp | The newest capture |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links. `{}`, not empty, when they link to no other site |
 
-`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). A crawl's progress, page by page, is in `crawl_requests`.
+`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). A crawl's progress is in `crawl_requests`.
 
 ### `pages`
 

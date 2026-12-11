@@ -373,7 +373,7 @@ More than half. A site's active bookkeeper must be able to reach at least one of
 
 ## Rate limit
 
-The most requests per second sent to one site, by one peer and by the whole network. Peers that share a network address share the first. Both are ceilings, and the network slows below them when a site shows strain.
+The most requests per second sent to one site, by one peer and by the whole network. Each peer counts as its own visitor, even when it shares a network address with other peers (decision 40). Both are ceilings, and the network slows below them when a site shows strain.
 
 - **It is not** a limit on members. Nothing limits how much a member requests or queries yet.
 - **Use instead of:** throttle, politeness delay, crawl delay.
