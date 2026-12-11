@@ -350,6 +350,7 @@ pub struct Report {
     pub old_pace_lasted: Time,
     pub copies_differ: u64,
     pub copies_behind: u64,
+    pub miscounted: u64,
     pub whole_copies_too_large: u64,
 }
 
@@ -417,6 +418,13 @@ impl Report {
             ),
         );
         check(
+            self.miscounted > 0,
+            format!(
+                "{} returned leases whose captures the catalogue counts wrong",
+                self.miscounted
+            ),
+        );
+        check(
             self.copies_behind > 0,
             "the librarians never came to hold the same entries".to_owned(),
         );
@@ -441,7 +449,7 @@ pub struct World {
     rate_sets: BTreeMap<String, BTreeMap<u64, u64>>,
     last_fetch: BTreeMap<LeaseId, Time>,
     gaps: BTreeMap<String, Vec<(Time, Time, LeaseId)>>,
-    returns: BTreeMap<LeaseId, Vec<(String, String, bool, bool)>>,
+    fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
     troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
     sides: Option<Vec<u8>>,
@@ -537,7 +545,7 @@ impl World {
             rate_sets: BTreeMap::new(),
             last_fetch: BTreeMap::new(),
             gaps: BTreeMap::new(),
-            returns: BTreeMap::new(),
+            fetches_told: BTreeMap::new(),
             troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
             sides: None,
@@ -940,6 +948,14 @@ impl World {
                     ..
                 } => {
                     self.told.insert(given.lease);
+                    let fetches = given
+                        .fetches
+                        .iter()
+                        .map(|fetch| (path_of(&fetch.address), fetch.keep))
+                        .collect();
+                    self.fetches_told
+                        .entry(given.lease)
+                        .or_insert((given.crawl.clone(), fetches));
                 }
                 Out::Answer { .. } => {}
             }
@@ -1297,20 +1313,6 @@ impl World {
                         outcomes,
                     };
                     let id = lease.lease;
-                    let record = lease
-                        .fetches
-                        .iter()
-                        .zip(&back.outcomes)
-                        .map(|(fetch, outcome)| {
-                            (
-                                lease.crawl.clone(),
-                                path_of(&fetch.address),
-                                fetch.keep,
-                                matches!(outcome, Outcome::Fetched { .. }),
-                            )
-                        })
-                        .collect();
-                    self.returns.entry(id).or_insert(record);
                     self.stop_running(id);
                     self.peers[index].state = PeerState::Returning { back: back.clone() };
                     self.peer_send(index, Input::GiveBack(back));
@@ -1644,6 +1646,19 @@ impl World {
         };
         self.check_rates(&mut report);
         let mut captures: BTreeMap<(String, String), u64> = BTreeMap::new();
+        let mut returned: BTreeMap<LeaseId, &Vec<Outcome>> = BTreeMap::new();
+        for (_, entry) in self.committed.values() {
+            if let Some(crate::types::Entry {
+                change:
+                    Change::LeaseReturned {
+                        lease, outcomes, ..
+                    },
+                ..
+            }) = entry
+            {
+                returned.entry(*lease).or_insert(outcomes);
+            }
+        }
         for (name, site) in &catalogue.sites {
             let pages = report.pages.entry(name.clone()).or_default();
             for (id, lease) in site.out.iter().chain(&site.ended) {
@@ -1661,19 +1676,22 @@ impl World {
                 if lease.ended.map(|end| end.how) != Some(How::Returned) {
                     continue;
                 }
-                let Some(record) = self.returns.get(id) else {
+                let (Some((crawl, fetches)), Some(outcomes)) =
+                    (self.fetches_told.get(id), returned.get(id))
+                else {
+                    report.miscounted += 1;
                     continue;
                 };
                 let mut captured = 0;
-                for (crawl, path, keep, fetched) in record {
-                    if *keep && *fetched {
+                for ((path, keep), outcome) in fetches.iter().zip(outcomes.iter()) {
+                    if *keep && matches!(outcome, Outcome::Fetched { .. }) {
                         captured += 1;
                         pages.insert(path.clone());
                         *captures.entry((crawl.clone(), path.clone())).or_default() += 1;
                     }
                 }
                 if captured != lease.captured {
-                    report.lost_acted += 1;
+                    report.miscounted += 1;
                 }
             }
         }
