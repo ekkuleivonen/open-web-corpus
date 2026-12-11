@@ -87,12 +87,6 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
 
     pub async fn fetch(&self, url: &Url) -> Capture {
         let asked = Instant::now();
-        let mut capture = self.fetch_in_turn(url, asked).await;
-        capture.took = asked.elapsed().saturating_sub(capture.waited);
-        capture
-    }
-
-    async fn fetch_in_turn(&self, url: &Url, asked: Instant) -> Capture {
         let mut capture = Capture::new(url, request_headers());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return capture.flagged(Flag::Refused);
@@ -153,13 +147,22 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             .get(capture.url.clone())
             .headers(capture.request_headers.clone());
         let Ok(response) = request.send().await else {
+            capture.took = sent.elapsed();
             return (capture.flagged(Flag::NetworkError), None);
         };
         let answered_after = sent.elapsed();
-        (self.read(capture, response).await, Some(answered_after))
+        (
+            self.read(capture, response, sent).await,
+            Some(answered_after),
+        )
     }
 
-    async fn read(&self, mut capture: Capture, response: reqwest::Response) -> Capture {
+    async fn read(
+        &self,
+        mut capture: Capture,
+        response: reqwest::Response,
+        sent: Instant,
+    ) -> Capture {
         let status = response.status();
         capture.http_status = Some(status.as_u16());
         capture.response_headers = response.headers().clone();
@@ -174,9 +177,12 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 .content_length()
                 .is_some_and(|length| length > self.limits.max_document_bytes)
         {
+            capture.took = sent.elapsed();
             return capture.flagged(Flag::DocumentTooLarge);
         }
-        let document = match self.read_document(response, encoding).await {
+        let document = self.read_document(response, encoding).await;
+        capture.took = sent.elapsed();
+        let document = match document {
             Ok(Some(document)) => document,
             Ok(None) => return capture.flagged(Flag::DocumentTooLarge),
             Err(_) => return capture.flagged(Flag::NetworkError),
