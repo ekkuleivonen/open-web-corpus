@@ -58,6 +58,59 @@ pub fn parse_crawl_request(args: &CrawlArgs) -> Result<CrawlRequest, String> {
     })
 }
 
+pub const MOST_PATTERNS: usize = 10_000;
+
+pub fn crawl_requests(args: Option<Vec<CrawlArgs>>) -> Result<Vec<(String, CrawlRequest)>, String> {
+    let args = args.ok_or_else(|| "missing crawl arguments".to_owned())?;
+    if args.is_empty() {
+        return Err("no patterns to crawl".to_owned());
+    }
+    if args.len() > MOST_PATTERNS {
+        return Err(format!(
+            "{} patterns, more than the {MOST_PATTERNS} one request may hold",
+            args.len()
+        ));
+    }
+    args.into_iter()
+        .map(|args| parse_crawl_request(&args).map(|request| (args.pattern, request)))
+        .collect()
+}
+
+pub fn crawl_file(text: &str) -> Result<Vec<CrawlArgs>, String> {
+    let mut crawls = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let mut words = line.split_whitespace();
+        let Some(pattern) = words.next() else {
+            continue;
+        };
+        let mut args = CrawlArgs {
+            pattern: pattern.to_owned(),
+            from: None,
+            limit: None,
+        };
+        let said = |error: String| format!("line {}: {error}", index + 1);
+        while let Some(option) = words.next() {
+            let value = words
+                .next()
+                .ok_or_else(|| said(format!("{option} needs a value")))?;
+            match option {
+                "--limit" => {
+                    let limit = value
+                        .parse()
+                        .map_err(|_| said(format!("--limit {value} is not a number")))?;
+                    args.limit = Some(limit);
+                }
+                "--from" => args.from = Some(value.to_owned()),
+                other => return Err(said(format!("{other} is not --limit or --from"))),
+            }
+        }
+        parse_crawl_request(&args).map_err(said)?;
+        crawls.push(args);
+    }
+    crawl_requests(Some(crawls.clone()))?;
+    Ok(crawls)
+}
+
 pub fn utc(time: SystemTime) -> String {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     utc_millis(since.as_millis() as u64)
@@ -130,8 +183,8 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
         "pages"
     };
     format!(
-        "crawl {}: {how}, {} {pages} captured{carried}",
-        report.crawl, report.captured
+        "crawl {} of {}: {how}, {} {pages} captured{carried}",
+        report.crawl, report.pattern, report.captured
     )
 }
 
@@ -228,6 +281,46 @@ mod tests {
             "http://example.com/a?next=https://other"
         );
         assert!(start("ftp://example.com/", &pattern).is_err());
+    }
+
+    #[test]
+    fn a_crawl_file_reads_each_lines_options_and_names_the_line_it_refuses() {
+        let read = crawl_file(
+            "example.com/hello/* --limit 100\n\n   \nexample.org/* --from example.org/start --limit 2\nexample.net/\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read,
+            vec![
+                CrawlArgs {
+                    pattern: "example.com/hello/*".to_owned(),
+                    from: None,
+                    limit: Some(100),
+                },
+                CrawlArgs {
+                    pattern: "example.org/*".to_owned(),
+                    from: Some("example.org/start".to_owned()),
+                    limit: Some(2),
+                },
+                CrawlArgs {
+                    pattern: "example.net/".to_owned(),
+                    from: None,
+                    limit: None,
+                },
+            ]
+        );
+        for (file, line) in [
+            ("example.com/*\n\nftp://example.com/*\n", "line 3:"),
+            ("example.com/*\nexample.org/* --limit\n", "line 2:"),
+            ("example.com/* --limit 0\n", "line 1:"),
+            ("example.com/* --depth 3\n", "line 1:"),
+        ] {
+            let refusal = crawl_file(file).unwrap_err();
+            assert!(refusal.starts_with(line), "{file:?}: {refusal}");
+        }
+        assert!(crawl_file("\n\n").is_err());
+        assert!(crawl_file(&"example.com/*\n".repeat(MOST_PATTERNS)).is_ok());
+        assert!(crawl_file(&"example.com/*\n".repeat(MOST_PATTERNS + 1)).is_err());
     }
 
     #[test]

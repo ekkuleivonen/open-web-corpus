@@ -33,7 +33,7 @@ Nothing else is limited: not rows, not text, not how deep a tree goes. Limits of
 | `parse_crashed` | The parser failed, which is a fault of ours to find |
 | `document_malformed` | The parser read it and cannot make rows of it: XML that is not well formed, or CSV with broken quoting |
 
-A document over the fetch limit is not kept at all, so it has no row in `documents`. Its capture says why, with the error `document_too_large`.
+A document over the fetch limit is not kept at all, so it has no row in `documents`. Its capture says why, with the flag `document_too_large`.
 
 **Where the numbers come from.** The smallest peer we plan for has 1 processor and 2 GiB of memory, and one parse may have half of that. We went looking for the largest real documents on the web and measured 192 of them. All 178 that are at most 24 MiB parse in at most 542 MiB, and in at most 0.6 seconds on a fast processor. What 24 MiB leaves out is whole law codes, the largest single-page specifications and package indexes, and large data files. Four of the documents that fit, chosen to mark these edges, are kept as saved responses in [batch 002](../../testdata/README.md#batch-002), so the tests parse them under the limits every time.
 

@@ -15,7 +15,7 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | Table | One row per |
 |---|---|
 | `hosts` | Host name in the corpus |
-| `pages` | Address, pointing at its latest complete capture |
+| `pages` | Address, pointing at its latest unflagged capture |
 | `captures` | Fetch, failed ones included |
 | `documents` | Kept capture, with its whole text |
 | `links` | Link to an `http` or `https` address, found in a page, a sitemap or a feed |
@@ -24,17 +24,17 @@ The [schema](../schema.md) lists every table and column. In short: *(Decided: an
 | `csv` | Record in a CSV or TSV response |
 | `peers`, `members`, `crawl_requests`, `removals`, `removed_captures` | The network's own state |
 
-**What is kept, and what is worked out.** A peer keeps what was observed: the signed capture record and the document. A column that can be worked out from them, such as `host`, `path` or `is_complete`, is worked out when it is read, so changing a column changes no file. A column kept for speed is a copy that can be thrown away and built again from the records, marked with a version as parser rows are. *(Proposed)*
+**What is kept, and what is worked out.** A peer keeps what was observed: the signed capture record and the document. A column that can be worked out from them, such as `host`, `path` or `flags`, is worked out when it is read, so changing a column changes no file. A column kept for speed is a copy that can be thrown away and built again from the records, marked with a version as parser rows are. *(Proposed)*
 
 `documents`, `links`, `dom`, `json` and `csv` are keyed by capture and hold every capture. A query about the present joins them to `pages`, and a query about history joins them to `captures`. That join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
-A bot blocker's page is captured with the error `blocked`, so it is not complete (decision 53). Recognising one by fixed rules is open.
+A capture that is not the real page, such as a bot blocker's page, a login wall, a paywall or an empty shell, is flagged, and `pages` never points at it. The flagger's flags are worked out by fixed rules each time a capture is read. *(Decided: see decisions 53 and 59.)*
 
 **Helper functions are deferred.** Reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search will be useful, and none is in the first version. *(Decided)*
 
 **Coverage and verification are questions, not attachments.** "How much of this host do we have, and how fresh?" is a query on `hosts`, `pages` or `captures`. "Which peer fetched this page, and did another fetch the same?" is a query on `captures`, where each row names its peer. A member who does not ask gets rows and nothing more. *(Decided)*
 
-Queries have memory, time and output limits and can be cancelled. They can read these tables and nothing else: no files, no network, no extensions.
+A query may use half of the memory its peer offers, take 2 minutes, and send 80 MiB of answer, and it can be cancelled. One that reaches a limit stops and says which, and nothing spills to disk *(Decided: see decision 58)*. Queries can read these tables and nothing else: no files, no network, no extensions.
 
 ## How a query runs
 
@@ -56,7 +56,7 @@ Queries have memory, time and output limits and can be cancelled. They can read 
 
 **Finding the holders.** Any one of a site's three bookkeepers answers, active or not, because all three keep the same list (decision 26). Your peer remembers the answer and goes straight to the holders next time, and asks a bookkeeper again only when a remembered holder does not answer. So a query needs a bookkeeper only the first time it touches a site. What must never be out of date is the list of a site's parts: a part your peer does not know of would be left out without a word. How that is ruled out is open. *(Decided: any of the three, and remembering. Open: the list of parts.)*
 
-**When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. *(Decided)*
+**When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. *(Decided. On one peer, the limit is the 80 MiB of answer of decision 58.)*
 
 **Exact answers only.** Counting distinct values is exact, by merging the values each holder sends. When there are too many distinct values for that, the query reaches its limit and says so. Approximate functions are not offered until a real need appears. *(Decided)*
 

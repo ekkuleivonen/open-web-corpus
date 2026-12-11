@@ -5,7 +5,7 @@
 Three words used throughout:
 
 - A **site** is a registered domain, such as `example.com`. Each host name under it, such as `shop.example.com`, is a **host**.
-- A **page** is one address on a host that has at least one complete capture, whose latest complete capture is not a redirect.
+- A **page** is one address on a host that has at least one unflagged capture, whose latest unflagged capture is not a redirect.
 - A **capture** is one fetch of one page. A page has many captures over time.
 
 ## 1. Install and ask to join
@@ -110,7 +110,7 @@ text_start         integer  where its text begins in the page's text
 text_end           integer  where its text ends
 ```
 
-*Guesses: `documents`, `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest complete version of each page.*
+*Guesses: `documents`, `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest unflagged version of each page.*
 
 ## 5. A real question
 
@@ -143,11 +143,12 @@ Nothing was returned. Try again later.
 Nothing was attached to the answer, so you ask.
 
 ```
-$ owc sql "SELECT is_complete, error, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY is_complete, error"
-is_complete  error        count
-true                      2,430
-false        http_error     122
-(2 rows, 0.4 s)
+$ owc sql "SELECT flags, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY flags"
+flags                      count
+[]                         2,430
+["http_error"]               104
+["http_error","blocked"]      18
+(3 rows, 0.4 s)
 
 $ owc sql "SELECT peer, count(*) FROM captures WHERE host = 'shop.example.com' GROUP BY peer"
 peer              count
@@ -155,15 +156,15 @@ peer-19bd…77a0    1,830
 peer-e402…1c9f      722
 (2 rows, 0.6 s)
 
-$ owc sql "SELECT observed_at, is_complete, byte_length FROM captures WHERE url = 'https://shop.example.com/pricing' ORDER BY observed_at"
-observed_at       is_complete  byte_length
-2026-10-02 08:14  true              41,203
-2026-11-03 19:40  true              41,977
-2026-12-06 11:58  true              44,510
+$ owc sql "SELECT observed_at, flagged, byte_length FROM captures WHERE url = 'https://shop.example.com/pricing' ORDER BY observed_at"
+observed_at       flagged  byte_length
+2026-10-02 08:14  false         41,203
+2026-11-03 19:40  false         41,977
+2026-12-06 11:58  false         44,510
 (3 rows, 0.3 s)
 ```
 
-*Guesses: coverage is read from `captures`: what was fetched, and whether each fetch was complete. Each capture names the peer that fetched it. The third query shows one page with three captures, one per crawl. The host's 812 pages come from a crawl that is far from all of the site, and `crawl_requests` shows whether one is still running.*
+*Guesses: coverage is read from `captures`: what was fetched, and whether each fetch was flagged. Eighteen answers were a bot blocker's page rather than the shop. Each capture names the peer that fetched it. The third query shows one page with three captures, one per crawl. The host's 812 pages come from a crawl that is far from all of the site, and `crawl_requests` shows whether one is still running.*
 
 ## 7. Ask for a site
 
@@ -195,7 +196,7 @@ pattern           requested_by       state    captured  pending
 (1 row, 0.3 s)
 ```
 
-*Guesses: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
+*Guesses: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line, each with its own `--limit` or `--from` if wanted. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
 
 ## 8. Why is it waiting?
 

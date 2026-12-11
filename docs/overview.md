@@ -69,7 +69,7 @@ Zero rows describes the corpus, not the web. Checking coverage is one query away
 
 1. History begins when a site is first crawled, and grows only as often as members request it again.
 2. Pages are read as the server sends them, so a page that a browser assembles with JavaScript may arrive nearly empty. Browser rendering is planned.
-3. A page behind a bot blocker, such as a "prove you are human" check, is captured as it came back and is never got past. It is marked so, once fixed rules can recognise it.
+3. A page behind a bot blocker, such as a "prove you are human" check, is captured as it came back and is never got past. The flagger flags it `blocked` (decision 59).
 4. Every crawl request is queued with all the others. It is scheduled at once, and how soon it comes back depends on how busy the network is. How long that takes is something the first networks will teach us.
 
 ## 4. Who it is for

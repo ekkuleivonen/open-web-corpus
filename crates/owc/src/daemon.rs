@@ -12,8 +12,8 @@ use owc_control::{
     COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE,
     COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode,
     InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, NetworkRecordView,
-    NetworkSettingsInput, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value,
-    read_frame_with_limit, write_frame,
+    NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo,
+    Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -26,14 +26,15 @@ use owc_net::{
     parse_peer_id,
 };
 use owc_parse::ParseProgram;
+use owc_query::QueryLimits;
 use owc_store::{RowsBuilder, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::format::{capture_event, hex, parse_crawl_request};
+use crate::format::{capture_event, crawl_requests, hex};
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -75,10 +76,11 @@ struct ConnectionContext {
 }
 
 struct CrawlSubmission {
+    pattern: String,
     request: CrawlRequest,
     progress: mpsc::Sender<CaptureEvent>,
-    done: oneshot::Sender<Result<CrawlReport, ControlError>>,
-    drop_subscriber: watch::Sender<bool>,
+    done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
+    drop_subscriber: Arc<watch::Sender<bool>>,
 }
 
 struct ActiveCounter(Arc<AtomicU32>);
@@ -367,6 +369,7 @@ async fn run_crawl_worker<L, C>(
                     captured: report.captured,
                     capped: report.ending == Ending::Capped,
                     carried_on: report.carried_on,
+                    pattern: submission.pattern,
                 }));
             }
         }
@@ -570,17 +573,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             }
         }
         COMMAND_CRAWL => {
-            let Some(args) = request.crawl else {
-                let _ = write_bounded(
-                    &mut stream,
-                    &Response::error(ErrorCode::InvalidRequest, "missing crawl arguments"),
-                    write_timeout,
-                )
-                .await;
-                return;
-            };
-            let crawl_request = match parse_crawl_request(&args) {
-                Ok(crawl_request) => crawl_request,
+            let crawls = match crawl_requests(request.crawls) {
+                Ok(crawls) => crawls,
                 Err(error) => {
                     let _ = write_bounded(
                         &mut stream,
@@ -592,25 +586,29 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 }
             };
             let (progress_tx, mut progress_rx) = mpsc::channel(progress_capacity.max(1));
-            let (done_tx, done_rx) = oneshot::channel();
+            let (done_tx, mut done_rx) = mpsc::unbounded_channel();
             let (drop_tx, mut drop_rx) = watch::channel(false);
-            if crawl_req_tx
-                .send(CrawlSubmission {
+            let drop_tx = Arc::new(drop_tx);
+            for (pattern, crawl_request) in crawls {
+                let submitted = crawl_req_tx.send(CrawlSubmission {
+                    pattern,
                     request: crawl_request,
-                    progress: progress_tx,
-                    done: done_tx,
-                    drop_subscriber: drop_tx,
-                })
-                .is_err()
-            {
-                let _ = write_bounded(
-                    &mut stream,
-                    &Response::error(ErrorCode::Cancelled, "peer is stopping"),
-                    write_timeout,
-                )
-                .await;
-                return;
+                    progress: progress_tx.clone(),
+                    done: done_tx.clone(),
+                    drop_subscriber: Arc::clone(&drop_tx),
+                });
+                if submitted.is_err() {
+                    let _ = write_bounded(
+                        &mut stream,
+                        &Response::error(ErrorCode::Cancelled, "peer is stopping"),
+                        write_timeout,
+                    )
+                    .await;
+                    return;
+                }
             }
+            drop(progress_tx);
+            drop(done_tx);
 
             let mut drop_closed = false;
             loop {
@@ -645,12 +643,14 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 }
             }
 
-            if let Ok(result) = done_rx.await {
+            while let Some(result) = done_rx.recv().await {
                 let response = match result {
                     Ok(report) => Response::crawl_done(report),
                     Err(error) => Response::error(error.error_code(), error.message),
                 };
-                let _ = write_bounded(&mut stream, &response, write_timeout).await;
+                if !write_bounded(&mut stream, &response, write_timeout).await {
+                    return;
+                }
             }
         }
         other => {
@@ -707,8 +707,9 @@ async fn send_rows(
     sql: Option<String>,
 ) -> Result<(), Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
-    let mut answer = owc_query::ask(data, &sql).await?;
-    let mut framer = Framer::new(answer.columns.clone())?;
+    let limits = QueryLimits::offering(Offer::load(data)?.memory_bytes)?;
+    let mut answer = owc_query::ask(data, &sql, limits).await?;
+    let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {
         for row in rows? {
             if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
@@ -763,10 +764,12 @@ struct Framer {
     rows: Vec<Vec<Value>>,
     rows_len: usize,
     sent_any: bool,
+    limits: QueryLimits,
+    answered: usize,
 }
 
 impl Framer {
-    fn new(columns: Vec<String>) -> Result<Framer, String> {
+    fn new(columns: Vec<String>, limits: QueryLimits) -> Result<Framer, String> {
         let empty = encoded_len(&answer_frame(&columns, Vec::new()));
         if empty > MAX_FRAME_BYTES {
             return Err(format!(
@@ -779,6 +782,8 @@ impl Framer {
             rows: Vec::new(),
             rows_len: 0,
             sent_any: false,
+            limits,
+            answered: 0,
         })
     }
 
@@ -788,6 +793,10 @@ impl Framer {
 
     fn push(&mut self, row: Vec<Value>) -> Result<Option<Response>, String> {
         let size = encoded_len(&row);
+        self.answered += size;
+        if self.answered > self.limits.output {
+            return Err(self.limits.output_exceeded());
+        }
         let alone = self.frame_len(1, size);
         if alone > MAX_FRAME_BYTES {
             return Err(format!(
@@ -1209,7 +1218,7 @@ mod tests {
     #[tokio::test]
     async fn a_query_is_dropped_when_its_client_hangs_up() {
         let (mut peer_side, client_side) = UnixStream::pair().unwrap();
-        let (running, dropped) = oneshot::channel::<()>();
+        let (running, dropped) = tokio::sync::oneshot::channel::<()>();
         let query = async move {
             let _running = running;
             std::future::pending::<()>().await
@@ -1224,7 +1233,7 @@ mod tests {
     }
 
     fn framed(columns: &[String], rows: Vec<Vec<Value>>) -> Result<Vec<Response>, String> {
-        let mut framer = Framer::new(columns.to_vec())?;
+        let mut framer = Framer::new(columns.to_vec(), QueryLimits::of_this_machine().unwrap())?;
         let mut frames = Vec::new();
         for row in rows {
             frames.extend(framer.push(row)?);
@@ -1291,7 +1300,21 @@ mod tests {
         );
 
         let wide = vec!["c".repeat(MAX_FRAME_BYTES)];
-        assert!(Framer::new(wide).is_err());
+        assert!(Framer::new(wide, QueryLimits::of_this_machine().unwrap()).is_err());
+    }
+
+    #[test]
+    fn an_answer_stops_once_it_is_more_than_the_output_limit() {
+        let row = vec![Value::Text("x".repeat(1000))];
+        let limits = QueryLimits {
+            output: 3 * encoded_len(&row),
+            ..QueryLimits::of_this_machine().unwrap()
+        };
+        let mut framer = Framer::new(vec!["x".to_owned()], limits).unwrap();
+        for _ in 0..3 {
+            assert!(framer.push(row.clone()).is_ok());
+        }
+        assert_eq!(framer.push(row), Err(limits.output_exceeded()));
     }
 
     #[tokio::test]
@@ -1316,7 +1339,7 @@ mod tests {
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
         let (progress_tx, mut progress_rx) = mpsc::channel(1);
-        let (done_tx, done_rx) = oneshot::channel();
+        let (done_tx, mut done_rx) = mpsc::unbounded_channel();
         let (drop_tx, drop_rx) = watch::channel(false);
         let request = CrawlRequest {
             pattern: Pattern::parse("http://example.test/a/*").unwrap(),
@@ -1332,10 +1355,11 @@ mod tests {
             cancel_rx,
             fatal_tx,
             CrawlSubmission {
+                pattern: "http://example.test/a/*".to_owned(),
                 request,
                 progress: progress_tx,
                 done: done_tx,
-                drop_subscriber: drop_tx,
+                drop_subscriber: Arc::new(drop_tx),
             },
         )
         .await;
@@ -1344,7 +1368,7 @@ mod tests {
         assert!(fatal_rx.try_recv().is_err());
         assert!(progress_rx.recv().await.is_some());
         assert!(progress_rx.recv().await.is_none());
-        assert!(done_rx.await.is_err());
+        assert!(done_rx.recv().await.is_none());
         assert!(*drop_rx.borrow());
 
         let files = owc_crawl::file::CrawlFile::all(dir.path()).unwrap();

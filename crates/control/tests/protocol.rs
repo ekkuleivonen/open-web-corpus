@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x04, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x05, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -34,7 +34,7 @@ async fn wire_fixtures_decode_as_specified() {
     encoder.map(3).unwrap();
     encoder.u32(0).unwrap().u32(PROTOCOL_VERSION).unwrap();
     encoder.u32(1).unwrap().u32(COMMAND_CRAWL).unwrap();
-    encoder.u32(2).unwrap().map(3).unwrap();
+    encoder.u32(2).unwrap().array(1).unwrap().map(3).unwrap();
     encoder
         .u32(0)
         .unwrap()

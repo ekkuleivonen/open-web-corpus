@@ -14,4 +14,4 @@ A capture record has exactly one encoding: deterministic CBOR, a map with small 
 
 The **capture id** is the SHA-256 of that encoding. The peer signs the label `owc:capture:v1` followed by the encoding, so a signature on a capture cannot be passed off as a signature on anything else the key signs. Signatures are checked strictly.
 
-The store keeps the encoding and the signature exactly as they were made. The columns of the `captures` table are built from them, so the tables can be rebuilt and the evidence never changes.
+The store keeps the encoding and the signature exactly as they were made. The columns of the `captures` table are built from them, so the tables can be rebuilt and the evidence never changes. `flags` and `flagged` also read the kept document, through the flagger the peer runs (decision 59).

@@ -8,12 +8,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
-use owc::format::{answer_table, crawl_summary, log_line, parse_crawl_request, start_command_hint};
+use owc::format::{
+    answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
+};
 use owc_control::{
-    Client, ClientError, CrawlArgs, NetworkRecordView, NetworkSettingsInput, PeerReach,
-    QueryAnswer, StatusInfo, check_legacy_layout, list_networks, network_dir, prepare_run_dir,
-    resolve_data_dir, resolve_network, selected_network, set_selected_network,
-    validate_network_name,
+    Client, ClientError, CrawlArgs, NetworkRecordView, NetworkSettingsInput, Offer, PeerReach,
+    QueryAnswer, StatusInfo, check_legacy_layout, list_networks, network_dir, parse_bandwidth,
+    parse_size, prepare_run_dir, resolve_data_dir, resolve_network, selected_network,
+    set_selected_network, validate_network_name,
 };
 use owc_fetcher::Fetcher;
 use owc_membership::{
@@ -76,9 +78,9 @@ enum Command {
         #[arg(long, conflicts_with = "file")]
         from: Option<String>,
         /// The most pages to capture, up to 1,000,000.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "file")]
         limit: Option<u64>,
-        /// A file of patterns, one per line.
+        /// A file of up to 10,000 patterns, one per line, each with its own --limit or --from if wanted.
         #[arg(long)]
         file: Option<PathBuf>,
     },
@@ -605,7 +607,12 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             .map_err(|error| {
                 format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
             })?;
-            Ok(Some(format_status(&network, &status)))
+            let offer = Offer::load(&peer_dir)?;
+            Ok(Some(format!(
+                "{}\n{}",
+                format_status(&network, &status),
+                offer.summary()
+            )))
         }
         Command::Sql { query, file } => {
             let sql = match (query, file) {
@@ -642,30 +649,43 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             limit,
             file,
         } => {
-            if file.is_some() {
-                return not_built("owc crawl --file");
-            }
-            let pattern = pattern.expect("clap requires pattern or --file");
-            let args = CrawlArgs {
-                pattern,
-                from,
-                limit,
+            let crawls = match (pattern, file) {
+                (_, Some(path)) => crawl_file(
+                    &fs::read_to_string(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                )
+                .map_err(|error| format!("{}: {error}", path.display()))?,
+                (Some(pattern), None) => {
+                    let args = CrawlArgs {
+                        pattern,
+                        from,
+                        limit,
+                    };
+                    parse_crawl_request(&args)?;
+                    vec![args]
+                }
+                (None, None) => unreachable!("clap requires a pattern or --file"),
             };
-            parse_crawl_request(&args)?;
             let network = resolve_network(&data, network_flag.as_deref())?;
             let peer_dir = network_dir(&data, &network);
-            let report = Client::connect(&peer_dir)
+            Client::connect(&peer_dir)
                 .await
                 .map_err(|error| {
                     format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
                 })?
-                .crawl(args, |event| eprintln!("{}", log_line(&event)))
+                .crawls(
+                    crawls,
+                    |event| eprintln!("{}", log_line(&event)),
+                    |report| {
+                        let _ = std::io::stderr().flush();
+                        println!("{}", crawl_summary(&report));
+                    },
+                )
                 .await
                 .map_err(|error| {
                     format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
                 })?;
-            let _ = std::io::stderr().flush();
-            Ok(Some(crawl_summary(&report)))
+            Ok(None)
         }
         Command::Stats { .. } => not_built("owc stats"),
         Command::Remove { .. } => not_built("owc remove"),
@@ -769,7 +789,54 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             }
             PeerCommand::Add => not_built("owc peer add"),
             PeerCommand::List => not_built("owc peer list"),
-            PeerCommand::Offer { .. } => not_built("owc peer offer"),
+            PeerCommand::Offer {
+                peer,
+                storage,
+                bandwidth,
+                cores,
+                memory,
+                linking_sites,
+                asking_members,
+            } => {
+                if peer.is_some() {
+                    return not_built("remote peer control (--peer)");
+                }
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                if !peer_dir.is_dir() {
+                    return Err(format!(
+                        "network {network} has no peer on this machine; start one with `{}`",
+                        start_command_hint(data_flag.as_deref(), network_flag.as_deref())
+                    ));
+                }
+                let mut offer = Offer::load(&peer_dir)?;
+                let before = offer.clone();
+                if let Some(storage) = storage {
+                    offer.storage_bytes = Some(parse_size(&storage)?);
+                }
+                if let Some(bandwidth) = bandwidth {
+                    offer.bandwidth_bytes_per_day = Some(parse_bandwidth(&bandwidth)?);
+                }
+                if let Some(cores) = cores {
+                    if cores == 0 {
+                        return Err("--cores must be at least 1".to_owned());
+                    }
+                    offer.cores = Some(cores);
+                }
+                if let Some(memory) = memory {
+                    offer.memory_bytes = Some(parse_size(&memory)?);
+                }
+                if let Some(linking_sites) = linking_sites {
+                    offer.linking_sites = Some(linking_sites);
+                }
+                if let Some(asking_members) = asking_members {
+                    offer.asking_members = Some(asking_members);
+                }
+                if offer != before {
+                    offer.save(&peer_dir)?;
+                }
+                Ok(Some(offer.lines().join("\n")))
+            }
             PeerCommand::Leave { .. } => not_built("owc peer leave"),
         },
         Command::Network { command } => match command {

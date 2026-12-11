@@ -77,6 +77,8 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [27. Eight corpus tables](027-corpus-tables.md)
 - [45. The whole text of every kept capture is in documents](045-the-whole-text-is-always-there.md)
 - [56. `hosts` is worked out when asked](056-hosts-is-worked-out-when-asked.md)
+- [58. Three limits on a query](058-query-limits.md)
+- [59. Flags, and the flagger](059-the-flagger.md)
 
 **[removal](../architecture/removal.md)**: how content is removed
 

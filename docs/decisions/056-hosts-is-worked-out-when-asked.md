@@ -8,7 +8,7 @@ summary: "hosts is not kept anywhere: it is worked out from what the holders hol
 
 # 56. `hosts` is worked out when asked
 
-`hosts` is not kept anywhere. A query that reads it works it out from what the holders hold, the same captures `pages` and `captures` read, open files included (decision 33). During a long crawl, its counts change as captures arrive, as `pages` and `captures` do. A host's `pages` count is the number of rows `pages` has for that host, so an address whose latest complete capture is a redirect is not counted (decision 31), and the count can go down when a page starts to redirect.
+`hosts` is not kept anywhere. A query that reads it works it out from what the holders hold, the same captures `pages` and `captures` read, open files included (decision 33). During a long crawl, its counts change as captures arrive, as `pages` and `captures` do. A host's `pages` count is the number of rows `pages` has for that host, so an address whose latest unflagged capture is a redirect is not counted (decision 31), and the count can go down when a page starts to redirect.
 
 **Why.** One rule for every table is easier to understand than an exception for `hosts`. Before, `hosts` changed only when a crawl finished, so during a crawl it disagreed with `pages` and `captures`, and its page count also took in addresses that now redirect. Keeping it up to date instead, by sending every site's counts to every reliable peer each time a part changes, would add a chore and traffic that grow with how much the whole network crawls, before anyone has seen a `hosts` query be slow.
 

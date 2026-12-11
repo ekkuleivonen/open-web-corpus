@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -241,6 +241,8 @@ pub struct CrawlReport {
     pub capped: bool,
     #[n(3)]
     pub carried_on: bool,
+    #[n(4)]
+    pub pattern: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -423,7 +425,7 @@ pub struct Request {
     #[n(1)]
     pub command: u32,
     #[n(2)]
-    pub crawl: Option<CrawlArgs>,
+    pub crawls: Option<Vec<CrawlArgs>>,
     #[n(3)]
     pub line_query: Option<LineQueryArgs>,
     #[n(4)]
@@ -441,7 +443,7 @@ impl Request {
         Request {
             version: PROTOCOL_VERSION,
             command,
-            crawl: None,
+            crawls: None,
             line_query: None,
             message: None,
             sql: None,
@@ -455,8 +457,12 @@ impl Request {
     }
 
     pub fn crawl(args: CrawlArgs) -> Request {
+        Request::crawls(vec![args])
+    }
+
+    pub fn crawls(args: Vec<CrawlArgs>) -> Request {
         let mut req = Request::base(COMMAND_CRAWL);
-        req.crawl = Some(args);
+        req.crawls = Some(args);
         req
     }
 
