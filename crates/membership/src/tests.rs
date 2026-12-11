@@ -851,7 +851,9 @@ fn the_fingerprint_kept_up_to_date_is_the_one_of_the_same_announcements_held_fro
             .keep(signer.sign(peer, number), &signer.state)
             .unwrap();
     }
+    let before = changed.fingerprint();
     changed.forget(&second.public());
+    assert_ne!(changed.fingerprint(), before);
 
     let mut fresh = Announcements::new(16);
     for (peer, number) in [(&third, 4), (&first, 7)] {
@@ -1012,6 +1014,38 @@ fn the_log_is_rewritten_with_only_what_checked_out_at_most_once_a_while_and_not_
     let mut expected = vec![(first.public(), 1), (busy.public(), 9)];
     expected.sort();
     assert_eq!(loaded_numbers(dir.path()), expected);
+}
+
+#[test]
+fn the_fingerprint_of_the_announcements_is_not_a_sum_of_one_part_for_each() {
+    let signer = Signer::new();
+    let [first, second] = [0x49, 0x4A].map(|byte| PeerKey::from_secret([byte; 32]));
+    let fingerprint_of = |held: &[(&PeerKey, u64)]| {
+        let mut announcements = Announcements::new(16);
+        for (peer, number) in held {
+            announcements
+                .keep(signer.sign(peer, *number), &signer.state)
+                .unwrap();
+        }
+        announcements.fingerprint()
+    };
+    let add = |left: [u8; 32], right: [u8; 32]| {
+        let mut sum = [0u8; 32];
+        let mut carry = 0u16;
+        for index in (0..32).rev() {
+            let total = u16::from(left[index]) + u16::from(right[index]) + carry;
+            sum[index] = total as u8;
+            carry = total >> 8;
+        }
+        sum
+    };
+    let both = fingerprint_of(&[(&first, 1), (&second, 1)]);
+    let parts = [
+        fingerprint_of(&[]),
+        fingerprint_of(&[(&first, 1)]),
+        fingerprint_of(&[(&second, 1)]),
+    ];
+    assert_ne!(add(both, parts[0]), add(parts[1], parts[2]));
 }
 
 #[test]

@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
@@ -216,43 +218,32 @@ pub enum Change {
     Forgot([u8; 32]),
 }
 
+const FINGERPRINT_BUCKETS: usize = 1024;
+const BUCKET_SHIFT: u32 = 16 - FINGERPRINT_BUCKETS.trailing_zeros();
+
+#[derive(Debug)]
+struct Fingerprint {
+    buckets: Vec<[u8; 32]>,
+    stale: BTreeSet<usize>,
+    whole: Option<[u8; 32]>,
+}
+
+fn bucket_of(peer_id: &[u8; 32]) -> usize {
+    usize::from(u16::from_be_bytes([peer_id[0], peer_id[1]]) >> BUCKET_SHIFT)
+}
+
+fn first_of_bucket(bucket: usize) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[..2].copy_from_slice(&((bucket as u16) << BUCKET_SHIFT).to_be_bytes());
+    key
+}
+
 #[derive(Debug)]
 pub struct Announcements {
     by_peer: BTreeMap<[u8; 32], SignedAnnouncement>,
     limit: usize,
-    sum: [u64; 4],
+    fingerprint: RefCell<Fingerprint>,
     changes: Vec<Change>,
-}
-
-fn part_of_fingerprint(peer_id: &[u8; 32], number: u64) -> [u64; 4] {
-    let mut bytes = [0u8; 40];
-    bytes[..32].copy_from_slice(peer_id);
-    bytes[32..].copy_from_slice(&number.to_be_bytes());
-    let hash = sha256(&bytes);
-    std::array::from_fn(|limb| {
-        let start = 24 - limb * 8;
-        u64::from_be_bytes(hash[start..start + 8].try_into().unwrap())
-    })
-}
-
-fn add(sum: &mut [u64; 4], part: [u64; 4]) {
-    let mut carry = false;
-    for (limb, value) in sum.iter_mut().zip(part) {
-        let (first, over_first) = limb.overflowing_add(value);
-        let (second, over_second) = first.overflowing_add(u64::from(carry));
-        *limb = second;
-        carry = over_first || over_second;
-    }
-}
-
-fn subtract(sum: &mut [u64; 4], part: [u64; 4]) {
-    let mut borrow = false;
-    for (limb, value) in sum.iter_mut().zip(part) {
-        let (first, under_first) = limb.overflowing_sub(value);
-        let (second, under_second) = first.overflowing_sub(u64::from(borrow));
-        *limb = second;
-        borrow = under_first || under_second;
-    }
 }
 
 impl Announcements {
@@ -260,7 +251,11 @@ impl Announcements {
         Announcements {
             by_peer: BTreeMap::new(),
             limit,
-            sum: [0; 4],
+            fingerprint: RefCell::new(Fingerprint {
+                buckets: vec![[0; 32]; FINGERPRINT_BUCKETS],
+                stale: BTreeSet::new(),
+                whole: None,
+            }),
             changes: Vec::new(),
         }
     }
@@ -279,6 +274,12 @@ impl Announcements {
 
     pub fn iter(&self) -> impl Iterator<Item = &SignedAnnouncement> {
         self.by_peer.values()
+    }
+
+    fn changed(&mut self, peer_id: &[u8; 32]) {
+        let fingerprint = self.fingerprint.get_mut();
+        fingerprint.stale.insert(bucket_of(peer_id));
+        fingerprint.whole = None;
     }
 
     pub fn keep(
@@ -302,27 +303,22 @@ impl Announcements {
             ));
         }
         announcement.check(state)?;
-        add(
-            &mut self.sum,
-            part_of_fingerprint(&peer_id, announcement.number()),
-        );
         self.changes.push(Change::Kept {
             peer: peer_id,
             number: announcement.number(),
             envelope: announcement.envelope().clone(),
         });
-        if let Some(old) = self.by_peer.insert(peer_id, announcement) {
-            subtract(&mut self.sum, part_of_fingerprint(&peer_id, old.number()));
-        }
+        self.by_peer.insert(peer_id, announcement);
+        self.changed(&peer_id);
         Ok(Kept::Newer)
     }
 
     pub fn forget(&mut self, peer_id: &[u8; 32]) -> bool {
         self.changes.push(Change::Forgot(*peer_id));
-        let Some(old) = self.by_peer.remove(peer_id) else {
+        if self.by_peer.remove(peer_id).is_none() {
             return false;
-        };
-        subtract(&mut self.sum, part_of_fingerprint(peer_id, old.number()));
+        }
+        self.changed(peer_id);
         true
     }
 
@@ -359,13 +355,35 @@ impl Announcements {
         std::mem::take(&mut self.changes)
     }
 
-    pub fn fingerprint(&self) -> [u8; 32] {
-        let mut bytes = [0u8; 32];
-        for (limb, value) in self.sum.iter().enumerate() {
-            let start = 24 - limb * 8;
-            bytes[start..start + 8].copy_from_slice(&value.to_be_bytes());
+    fn bucket_hash(&self, bucket: usize) -> [u8; 32] {
+        let start = Bound::Included(first_of_bucket(bucket));
+        let end = if bucket + 1 < FINGERPRINT_BUCKETS {
+            Bound::Excluded(first_of_bucket(bucket + 1))
+        } else {
+            Bound::Unbounded
+        };
+        let mut bytes = Vec::new();
+        for (peer_id, announcement) in self.by_peer.range((start, end)) {
+            bytes.extend_from_slice(peer_id);
+            bytes.extend_from_slice(&announcement.number().to_be_bytes());
         }
-        bytes
+        if bytes.is_empty() {
+            return [0; 32];
+        }
+        sha256(&bytes)
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut fingerprint = self.fingerprint.borrow_mut();
+        if let Some(whole) = fingerprint.whole {
+            return whole;
+        }
+        for bucket in std::mem::take(&mut fingerprint.stale) {
+            fingerprint.buckets[bucket] = self.bucket_hash(bucket);
+        }
+        let whole = sha256(fingerprint.buckets.as_flattened());
+        fingerprint.whole = Some(whole);
+        whole
     }
 
     pub fn numbers_after(
