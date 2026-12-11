@@ -37,12 +37,14 @@ const DIALS_PER_ADDRESS: usize = 8;
 const DIAL_WINDOW: Duration = Duration::from_secs(60);
 const PICK_FROM_ALL_BELOW: usize = 256;
 const DRAWS_PER_PICK: usize = 8;
+const SILENT_ROUNDS: u32 = 4;
 
 pub(super) type Dialable = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
 pub(super) struct Neighbours {
     picked: BTreeSet<PeerId>,
     accepted: BTreeSet<PeerId>,
+    heard: HashMap<PeerId, Instant>,
     asking: HashMap<PeerId, Asking>,
     resting: HashMap<PeerId, Instant>,
     next_swap: Option<Instant>,
@@ -104,6 +106,7 @@ pub(super) struct Limits {
     swap_interval: Duration,
     dial_cooldown: Duration,
     seed_retry_interval: Duration,
+    compare_interval: Duration,
 }
 
 impl Limits {
@@ -114,6 +117,7 @@ impl Limits {
             swap_interval: config.swap_interval,
             dial_cooldown: config.dial_cooldown,
             seed_retry_interval: config.seed_retry_interval,
+            compare_interval: config.compare_interval,
         }
     }
 }
@@ -141,6 +145,7 @@ impl Neighbours {
         Neighbours {
             picked: BTreeSet::new(),
             accepted: BTreeSet::new(),
+            heard: HashMap::new(),
             asking: HashMap::new(),
             resting: HashMap::new(),
             next_swap: None,
@@ -254,6 +259,7 @@ impl Neighbours {
     pub(super) fn clear(&mut self) {
         self.picked.clear();
         self.accepted.clear();
+        self.heard.clear();
         self.asking.clear();
     }
 
@@ -273,7 +279,11 @@ impl Neighbours {
             .collect()
     }
 
-    fn is_tied(&self, peer: &PeerId) -> bool {
+    fn ties(&self) -> (BTreeSet<PeerId>, BTreeSet<PeerId>) {
+        (self.picked.clone(), self.accepted.clone())
+    }
+
+    pub(super) fn is_tied(&self, peer: &PeerId) -> bool {
         self.picked.contains(peer) || self.accepted.contains(peer)
     }
 
@@ -291,18 +301,50 @@ impl Neighbours {
             .saturating_sub(self.picked.len() + self.asking.len())
     }
 
-    fn untie(
+    fn untie(&mut self, env: &mut impl Env, peer: PeerId, what: &str, until: Instant) {
+        self.picked.remove(&peer);
+        self.accepted.remove(&peer);
+        self.heard.remove(&peer);
+        self.resting.insert(peer, until);
+        env.let_go(peer, what);
+    }
+
+    pub(super) fn heard_from(&mut self, peer: PeerId, now: Instant) -> bool {
+        if !self.is_tied(&peer) {
+            return false;
+        }
+        self.heard.insert(peer, now);
+        true
+    }
+
+    fn told(
         &mut self,
         env: &mut impl Env,
         limits: &Limits,
         peer: PeerId,
-        what: &str,
+        counts: bool,
         now: Instant,
     ) {
-        self.picked.remove(&peer);
-        self.accepted.remove(&peer);
-        self.resting.insert(peer, now + limits.swap_interval);
-        env.let_go(peer, what);
+        if counts {
+            self.heard_from(peer, now);
+        } else if self.is_tied(&peer) {
+            self.untie(env, peer, "neighbour_lost", now + limits.swap_interval);
+        }
+    }
+
+    fn end_silent_ties(&mut self, env: &mut impl Env, limits: &Limits, now: Instant) {
+        self.heard
+            .retain(|peer, _| self.picked.contains(peer) || self.accepted.contains(peer));
+        let silence = limits.compare_interval.saturating_mul(SILENT_ROUNDS);
+        let silent: Vec<PeerId> = self
+            .heard
+            .iter()
+            .filter(|(_, heard)| now >= **heard + silence)
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in silent {
+            self.untie(env, peer, "neighbour_lost", now + limits.swap_interval);
+        }
     }
 
     fn tend(&mut self, env: &mut impl Env, limits: &Limits, now: Instant) {
@@ -311,11 +353,13 @@ impl Neighbours {
         if !env.keeps_neighbours() {
             return;
         }
+        self.end_silent_ties(env, limits, now);
         let reach = env.reach();
         if reach.is_not_open() {
             let tied: Vec<PeerId> = self.picked.union(&self.accepted).copied().collect();
             self.picked.clear();
             self.accepted.clear();
+            self.heard.clear();
             for peer in tied {
                 env.let_go(peer, "neighbour_let_go");
             }
@@ -347,7 +391,7 @@ impl Neighbours {
             if swap_due && free == 0 && !candidates.is_empty() {
                 let picked: Vec<PeerId> = self.picked.iter().copied().collect();
                 if let Some(&peer) = picked.choose(env.rng()) {
-                    self.untie(env, limits, peer, "neighbour_swapped", now);
+                    self.untie(env, peer, "neighbour_swapped", now + limits.swap_interval);
                 }
             }
             for (peer, addrs) in candidates {
@@ -482,7 +526,7 @@ impl Neighbours {
                 && connected
                 && !self.picked.contains(&peer)
             {
-                self.untie(env, limits, peer, "neighbour_let_go", now);
+                self.untie(env, peer, "neighbour_let_go", now + limits.swap_interval);
             }
             return;
         }
@@ -492,11 +536,12 @@ impl Neighbours {
                     return;
                 }
                 if self.picked.len() >= limits.neighbours {
-                    self.untie(env, limits, peer, "neighbour_let_go", now);
+                    self.untie(env, peer, "neighbour_let_go", now + limits.swap_interval);
                     return;
                 }
                 self.accepted.remove(&peer);
                 self.picked.insert(peer);
+                self.heard.insert(peer, now);
                 env.picked(peer);
             }
             Answer::Full => {
@@ -505,7 +550,7 @@ impl Neighbours {
                 self.tend(env, limits, now);
             }
             Answer::Failed if connected => {
-                self.untie(env, limits, peer, "neighbour_let_go", now);
+                self.untie(env, peer, "neighbour_let_go", now + limits.swap_interval);
                 self.tend(env, limits, now);
             }
             Answer::Accepted | Answer::Refused | Answer::Failed => {
@@ -515,20 +560,21 @@ impl Neighbours {
         }
     }
 
-    fn asked_by(&mut self, reach: Reach, limits: &Limits, peer: PeerId) -> Reply {
+    fn asked_by(&mut self, reach: Reach, limits: &Limits, peer: PeerId, now: Instant) -> Reply {
         if reach.is_not_open() {
             return Reply::Full;
         }
         if reach != Reach::Open {
             return Reply::NotYet;
         }
-        if self.is_tied(&peer) {
+        if self.heard_from(peer, now) {
             return Reply::Accepted;
         }
         if self.accepted.len() >= limits.accepted {
             return Reply::Full;
         }
         self.accepted.insert(peer);
+        self.heard.insert(peer, now);
         Reply::Accepted
     }
 
@@ -874,10 +920,12 @@ pub(super) fn tend(
     state: &mut LoopState,
     config: &NetConfig,
     now: Instant,
-) {
+) -> bool {
     with_real(swarm, state, config, |neighbours, real, limits| {
+        let before = neighbours.ties();
         neighbours.tend(real, limits, now);
-    });
+        neighbours.ties() != before
+    })
 }
 
 pub(super) fn on_authenticated(
@@ -914,7 +962,7 @@ pub(super) fn answered(
 pub(super) fn asked_by(state: &mut LoopState, config: &NetConfig, peer: PeerId) -> StateResponse {
     match state
         .neighbours
-        .asked_by(state.reach, &Limits::of(config), peer)
+        .asked_by(state.reach, &Limits::of(config), peer, Instant::now())
     {
         Reply::Accepted => StateResponse::accepted(),
         Reply::Full => StateResponse::full(),
@@ -934,6 +982,24 @@ pub(super) fn let_go_by(
     with_real(swarm, state, config, |neighbours, real, limits| {
         neighbours.let_go_by(real, limits, peer, Instant::now());
     });
+}
+
+pub(super) fn heard_from(state: &mut LoopState, peer: PeerId) -> bool {
+    state.neighbours.heard_from(peer, Instant::now())
+}
+
+pub(super) fn told(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    config: &NetConfig,
+    peer: PeerId,
+    counts: bool,
+) -> bool {
+    with_real(swarm, state, config, |neighbours, real, limits| {
+        let tied = neighbours.is_tied(&peer);
+        neighbours.told(real, limits, peer, counts, Instant::now());
+        neighbours.is_tied(&peer) != tied
+    })
 }
 
 pub(super) fn on_disconnected(

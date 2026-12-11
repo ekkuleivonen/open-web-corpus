@@ -17,12 +17,15 @@ const RUNS: u64 = 60;
 const BUSY_STEPS: usize = 2_500;
 const QUIET_STEPS: usize = 300;
 const LONG_STEPS: usize = 450;
+const LONGEST_DELAY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy)]
 enum Body {
     Ask(u64),
     Answer(u64, Reply),
     LetGo,
+    Compare(u64, bool),
+    Told(u64, Option<bool>),
 }
 
 struct Message {
@@ -37,6 +40,7 @@ struct Request {
     from: usize,
     to: usize,
     until: Instant,
+    compare: bool,
 }
 
 struct Call {
@@ -56,8 +60,9 @@ struct World {
     links: BTreeSet<(usize, usize)>,
     calls: Vec<Call>,
     messages: Vec<Message>,
-    last_at: BTreeMap<(usize, usize), Instant>,
     requests: BTreeMap<u64, Request>,
+    next_compare: Vec<Instant>,
+    split_since: BTreeMap<(usize, usize), Instant>,
     next: u64,
     rngs: Vec<StdRng>,
     rng: StdRng,
@@ -103,16 +108,19 @@ impl World {
             Body::Ask(id) => format!("sends ask {id}"),
             Body::Answer(id, reply) => format!("sends answer {id} {}", reply_name(reply)),
             Body::LetGo => "sends let go".to_owned(),
+            Body::Compare(id, tied) => format!("sends compare {id}, tied {tied}"),
+            Body::Told(id, counts) => format!("sends told {id}, counts {counts:?}"),
         };
         self.log(from, to, what);
         let delay = if self.busy && self.rng.random_bool(0.1) {
-            Duration::from_millis(self.rng.random_range(5_000..15_000))
+            Duration::from_millis(
+                self.rng
+                    .random_range(5_000..LONGEST_DELAY.as_millis() as u64),
+            )
         } else {
             Duration::from_millis(self.rng.random_range(0..2_000))
         };
-        let last = self.last_at.get(&(from, to)).copied().unwrap_or(self.now);
-        let at = (self.now + delay).max(last);
-        self.last_at.insert((from, to), at);
+        let at = self.now + delay;
         self.next += 1;
         self.messages.push(Message {
             at,
@@ -121,6 +129,25 @@ impl World {
             to,
             body,
         });
+    }
+
+    fn request(&mut self, from: usize, to: usize, compare: bool) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.requests.insert(
+            id,
+            Request {
+                from,
+                to,
+                until: self.now + STATE_REQUEST_TIMEOUT,
+                compare,
+            },
+        );
+        id
+    }
+
+    fn lost(&mut self) -> bool {
+        self.busy && self.rng.random_bool(0.05)
     }
 
     fn call(&mut self, from: usize, to: usize) -> Dialled {
@@ -201,24 +228,20 @@ impl Env for Sim<'_> {
 
     fn ask(&mut self, peer: PeerId) {
         let to = self.world.index(&peer);
-        self.world.next += 1;
-        let id = self.world.next;
-        self.world.requests.insert(
-            id,
-            Request {
-                from: self.me,
-                to,
-                until: self.world.now + STATE_REQUEST_TIMEOUT,
-            },
-        );
+        let id = self.world.request(self.me, to, false);
         self.world.send(self.me, to, Body::Ask(id));
     }
 
     fn let_go(&mut self, peer: PeerId, _what: &str) {
         let to = self.world.index(&peer);
-        if self.world.linked(self.me, to) {
-            self.world.send(self.me, to, Body::LetGo);
+        if !self.world.linked(self.me, to) {
+            return;
         }
+        if self.world.busy && self.world.rng.random_bool(0.1) {
+            self.world.log(self.me, to, "let go lost".to_owned());
+            return;
+        }
+        self.world.send(self.me, to, Body::LetGo);
     }
 
     fn picked(&mut self, _peer: PeerId) {}
@@ -256,6 +279,7 @@ impl Run {
             swap_interval: Duration::from_secs(180),
             dial_cooldown: Duration::from_secs(2),
             seed_retry_interval: Duration::from_secs(2),
+            compare_interval: Duration::from_secs(15),
         };
         let ids: Vec<PeerId> = (0..PEERS)
             .map(|index| {
@@ -268,8 +292,12 @@ impl Run {
         let seeds = (0..PEERS)
             .map(|index| (index > 0).then(|| rng.random_range(0..index)))
             .collect();
+        let now = Instant::now();
+        let next_compare = (0..PEERS)
+            .map(|_| now + Duration::from_millis(rng.random_range(0..15_000)))
+            .collect();
         let world = World {
-            now: Instant::now(),
+            now,
             ids,
             reach: vec![Reach::Unknown; PEERS],
             removed: vec![false; PEERS],
@@ -278,8 +306,9 @@ impl Run {
             links: BTreeSet::new(),
             calls: Vec::new(),
             messages: Vec::new(),
-            last_at: BTreeMap::new(),
             requests: BTreeMap::new(),
+            next_compare,
+            split_since: BTreeMap::new(),
             next: 0,
             rngs: (0..PEERS)
                 .map(|index| StdRng::seed_from_u64(seed * 100 + index as u64))
@@ -366,10 +395,13 @@ impl Run {
         let Some(request) = self.world.requests.remove(&id) else {
             return;
         };
+        self.world
+            .log(request.from, request.to, format!("request {id} failed"));
+        if request.compare {
+            return;
+        }
         let now = self.world.now;
         let to = self.world.ids[request.to];
-        self.world
-            .log(request.from, request.to, format!("ask {id} failed"));
         self.with(request.from, |peer, sim, limits| {
             peer.answered(sim, limits, to, Answer::Failed, now)
         });
@@ -439,8 +471,8 @@ impl Run {
             Body::Ask(id) => {
                 let reach = self.world.reach[message.to];
                 let limits = self.limits.clone();
-                let reply = self.peers[message.to].asked_by(reach, &limits, from);
-                if !(self.world.busy && self.world.rng.random_bool(0.03)) {
+                let reply = self.peers[message.to].asked_by(reach, &limits, from, now);
+                if !self.world.lost() {
                     self.world
                         .send(message.to, message.from, Body::Answer(id, reply));
                 }
@@ -463,6 +495,63 @@ impl Run {
                     peer.let_go_by(sim, limits, from, now)
                 });
             }
+            Body::Compare(id, tied) => {
+                let counts = tied.then(|| self.peers[message.to].heard_from(from, now));
+                if !self.world.lost() {
+                    self.world
+                        .send(message.to, message.from, Body::Told(id, counts));
+                }
+            }
+            Body::Told(id, counts) => {
+                if self.world.requests.remove(&id).is_none() {
+                    return;
+                }
+                if let Some(counts) = counts {
+                    self.with(message.to, |peer, sim, limits| {
+                        peer.told(sim, limits, from, counts, now)
+                    });
+                }
+            }
+        }
+    }
+
+    fn compare(&mut self) {
+        let now = self.world.now;
+        for me in 0..PEERS {
+            if self.world.next_compare[me] > now {
+                continue;
+            }
+            self.world.next_compare[me] += self.limits.compare_interval;
+            if self.world.removed[me] {
+                continue;
+            }
+            let picked: Vec<PeerId> = self.peers[me].picked.iter().copied().collect();
+            for peer in picked {
+                let to = self.world.index(&peer);
+                if !self.world.linked(me, to) {
+                    continue;
+                }
+                let tied = self.peers[me].is_tied(&peer);
+                let id = self.world.request(me, to, true);
+                if !self.world.lost() {
+                    self.world.send(me, to, Body::Compare(id, tied));
+                }
+            }
+        }
+    }
+
+    fn next_event(&self) -> Option<Instant> {
+        let calls = self.world.calls.iter().map(|call| call.at);
+        let messages = self.world.messages.iter().map(|message| message.at);
+        let requests = self.world.requests.values().map(|request| request.until);
+        let compares = self.world.next_compare.iter().copied();
+        calls.chain(messages).chain(requests).chain(compares).min()
+    }
+
+    fn tend_all(&mut self) {
+        let now = self.world.now;
+        for me in 0..PEERS {
+            self.with(me, |peer, sim, limits| peer.tend(sim, limits, now));
         }
     }
 
@@ -579,15 +668,22 @@ impl Run {
             .world
             .rng
             .random_range(Duration::from_millis(50)..longest);
-        self.world.now += pause;
-        self.deliver();
+        let until = self.world.now + pause;
+        loop {
+            let next = self.next_event().filter(|at| *at < until).unwrap_or(until);
+            self.world.now = self.world.now.max(next);
+            self.deliver();
+            self.compare();
+            if self.world.now >= until {
+                break;
+            }
+            self.tend_all();
+            self.check();
+        }
         if self.world.busy && self.world.rng.random_bool(0.3) {
             self.happen();
         }
-        let now = self.world.now;
-        for me in 0..PEERS {
-            self.with(me, |peer, sim, limits| peer.tend(sim, limits, now));
-        }
+        self.tend_all();
         self.check();
     }
 
@@ -607,23 +703,7 @@ impl Run {
         );
     }
 
-    fn quiet(&self, a: usize, b: usize) -> bool {
-        self.world.linked(a, b)
-            && !self
-                .world
-                .messages
-                .iter()
-                .any(|message| pair(message.from, message.to) == pair(a, b))
-            && !self
-                .world
-                .requests
-                .values()
-                .any(|request| pair(request.from, request.to) == pair(a, b))
-            && !self.peers[a].asking.contains_key(&self.world.ids[b])
-            && !self.peers[b].asking.contains_key(&self.world.ids[a])
-    }
-
-    fn check(&self) {
+    fn check(&mut self) {
         let now = self.world.now;
         for me in 0..PEERS {
             let peer = &self.peers[me];
@@ -700,9 +780,20 @@ impl Run {
                 if (a_ties || b_ties) && !self.world.linked(a, b) {
                     self.fail_check(format!("{a} and {b} are tied without a connection"));
                 }
-                if self.quiet(a, b) && a_ties != b_ties {
+                if a_ties == b_ties {
+                    self.world.split_since.remove(&(a, b));
+                    continue;
+                }
+                let since = *self.world.split_since.entry((a, b)).or_insert(now);
+                let bound = self
+                    .limits
+                    .compare_interval
+                    .saturating_mul(super::SILENT_ROUNDS)
+                    + LONGEST_DELAY
+                    + Duration::from_secs(5);
+                if now - since > bound {
                     self.fail_check(format!(
-                        "{a} ties {b}: {a_ties}, {b} ties {a}: {b_ties}, with nothing on its way"
+                        "{a} ties {b}: {a_ties}, {b} ties {a}: {b_ties}, since {since:?}"
                     ));
                 }
             }
@@ -782,6 +873,7 @@ fn a_peer_told_yes_with_its_picked_places_full_ends_the_tie_on_both_sides() {
             from: 0,
             to: 1,
             until: run.world.now + STATE_REQUEST_TIMEOUT,
+            compare: false,
         },
     );
     run.world.send(1, 0, Body::Answer(id, Reply::Accepted));

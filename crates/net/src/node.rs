@@ -2905,8 +2905,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
             _ = line_maintain_tick.tick() => {
                 let now = Instant::now();
                 maintain_open_lines(&mut swarm, &mut state, &config, now);
-                if state.igd_done {
-                    neighbours::tend(&mut swarm, &mut state, &config, now);
+                if state.igd_done && neighbours::tend(&mut swarm, &mut state, &config, now) {
+                    state.emit_status(&status_tx);
                 }
             }
             _ = line_renew_tick.tick(), if !state.active_lines.is_empty() => {
@@ -6813,10 +6813,11 @@ fn send_state_request(
     op: PendingStateOp,
     retries: u8,
 ) {
-    let id = swarm
-        .behaviour_mut()
-        .state
-        .send_request(&peer, request.clone());
+    let sent = StateRequest {
+        neighbour: state.neighbours.is_tied(&peer),
+        ..request.clone()
+    };
+    let id = swarm.behaviour_mut().state.send_request(&peer, sent);
     state.membership.pending_state_ops.insert(
         id,
         PendingStateRequest {
@@ -7024,20 +7025,38 @@ fn handle_inbound_state_request(
         );
         return;
     }
+    if request.kind == STATE_REQ_LET_GO {
+        neighbours::let_go_by(swarm, state, config, peer);
+        let _ = swarm
+            .behaviour_mut()
+            .state
+            .send_response(channel, StateResponse::accepted());
+        state.emit_status(status_tx);
+        return;
+    }
+    let counts = request
+        .neighbour
+        .then(|| neighbours::heard_from(state, peer));
     if !state.membership.allow_state_request(peer, Instant::now()) {
         let _ = swarm.behaviour_mut().state.send_response(
             channel,
-            StateResponse::error(STATE_ERR_OVERLOADED, "state request rate limit exceeded"),
+            StateResponse {
+                neighbour: counts,
+                ..StateResponse::error(STATE_ERR_OVERLOADED, "state request rate limit exceeded")
+            },
         );
         return;
     }
 
     match request.kind {
         STATE_REQ_SUMMARY => {
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::summary(state.membership.summary()));
+            let _ = swarm.behaviour_mut().state.send_response(
+                channel,
+                StateResponse {
+                    neighbour: counts,
+                    ..StateResponse::summary(state.membership.summary())
+                },
+            );
             if let Some(asker) = request.asker {
                 neighbours::compare_back(swarm, state, peer, &asker);
             }
@@ -7045,14 +7064,6 @@ fn handle_inbound_state_request(
         STATE_REQ_NEIGHBOUR => {
             let answer = neighbours::asked_by(state, config, peer);
             let _ = swarm.behaviour_mut().state.send_response(channel, answer);
-            state.emit_status(status_tx);
-        }
-        STATE_REQ_LET_GO => {
-            neighbours::let_go_by(swarm, state, config, peer);
-            let _ = swarm
-                .behaviour_mut()
-                .state
-                .send_response(channel, StateResponse::accepted());
             state.emit_status(status_tx);
         }
         STATE_REQ_ANNOUNCEMENT_NUMBERS => {
@@ -7303,6 +7314,11 @@ fn handle_outbound_state_response(
         }
     };
     let op = pending.op;
+    if let (Some(peer), Some(counts)) = (op.peer(), response.neighbour)
+        && neighbours::told(swarm, state, config, peer, counts)
+    {
+        state.emit_status(status_tx);
+    }
     if let PendingStateOp::Neighbour { peer } = op {
         let answer = if response.version == STATE_VERSION {
             neighbours::Answer::of(&response)

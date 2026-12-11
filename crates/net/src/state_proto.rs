@@ -67,6 +67,8 @@ pub(crate) struct StateRequest {
     pub(crate) peers: Vec<ByteArray<32>>,
     #[n(11)]
     pub(crate) asker: Option<StateSummary>,
+    #[n(12)]
+    pub(crate) neighbour: bool,
 }
 
 impl StateRequest {
@@ -84,6 +86,7 @@ impl StateRequest {
             announcements: Vec::new(),
             peers: Vec::new(),
             asker: None,
+            neighbour: false,
         }
     }
 
@@ -231,6 +234,8 @@ pub(crate) struct StateResponse {
     pub(crate) error_message: Option<String>,
     #[n(7)]
     pub(crate) numbers: Vec<AnnouncementNumber>,
+    #[n(8)]
+    pub(crate) neighbour: Option<bool>,
 }
 
 impl StateResponse {
@@ -244,6 +249,7 @@ impl StateResponse {
             error_code: None,
             error_message: None,
             numbers: Vec::new(),
+            neighbour: None,
         }
     }
 
@@ -257,6 +263,7 @@ impl StateResponse {
             error_code: None,
             error_message: None,
             numbers: Vec::new(),
+            neighbour: None,
         }
     }
 
@@ -292,6 +299,7 @@ impl StateResponse {
             error_code: None,
             error_message: None,
             numbers: Vec::new(),
+            neighbour: None,
         }
     }
 
@@ -305,6 +313,7 @@ impl StateResponse {
             error_code: Some(code),
             error_message: Some(message.into()),
             numbers: Vec::new(),
+            neighbour: None,
         }
     }
 }

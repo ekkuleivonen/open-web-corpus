@@ -4995,6 +4995,145 @@ async fn two_peers_that_find_each_other_are_one_pair_and_one_let_go_does_not_pic
     }
 }
 
+struct Pair {
+    handles: [NetHandle; 2],
+    bytes: [u8; 2],
+    picker: usize,
+    _folders: [tempfile::TempDir; 2],
+}
+
+async fn start_pair(bytes: [u8; 2], compare_interval: Duration) -> Pair {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut config = neighbour_config(bytes[0], Vec::new());
+    config.compare_interval = compare_interval;
+    config.diary = owc_diary::Diary::open(folders[0].path());
+    let first = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(
+        bytes[1],
+        vec![first.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.compare_interval = compare_interval;
+    config.diary = owc_diary::Diary::open(folders[1].path());
+    let second = start_with_policy(config, policy).await.unwrap();
+    for handle in [&first, &second] {
+        wait_status(
+            handle,
+            |status| status.neighbours.len() == 1,
+            "the two are neighbours",
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let picker = loop {
+        let picked = [0, 1].map(|index| {
+            diary_count(
+                folders[index].path(),
+                "neighbour_picked",
+                &owc_id_for_byte(bytes[1 - index]),
+            )
+        });
+        match picked {
+            [1, 0] => break 0,
+            [0, 1] => break 1,
+            _ if Instant::now() < deadline => sleep(Duration::from_millis(50)).await,
+            _ => panic!("picked {picked:?}"),
+        }
+    };
+    Pair {
+        handles: [first, second],
+        bytes,
+        picker,
+        _folders: folders,
+    }
+}
+
+#[tokio::test]
+async fn a_let_go_is_taken_and_a_neighbour_is_told_whether_it_counts_over_the_limit_on_questions() {
+    let compare = Duration::from_secs(1);
+    let pair = start_pair([0x5C, 0xA7], compare).await;
+    let from = pair.picker;
+    let to = 1 - from;
+    let target = wire_id_for_byte(pair.bytes[to]);
+    let marked = StateRequest {
+        neighbour: true,
+        ..StateRequest::summary()
+    };
+    let mut refused = false;
+    for _ in 0..40 {
+        let answer = pair.handles[from]
+            .send_raw_state(target, StateRequest::summary())
+            .await
+            .unwrap();
+        refused |= answer.error_code == Some(STATE_ERR_OVERLOADED);
+    }
+    assert!(refused);
+    let answer = pair.handles[from]
+        .send_raw_state(target, marked.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        (answer.error_code, answer.neighbour),
+        (Some(STATE_ERR_OVERLOADED), Some(true))
+    );
+    let answer = pair.handles[from]
+        .send_raw_state(target, StateRequest::let_go())
+        .await
+        .unwrap();
+    assert_ne!(answer.kind, STATE_RESP_ERROR);
+    let answer = pair.handles[from]
+        .send_raw_state(target, marked)
+        .await
+        .unwrap();
+    assert_eq!(answer.neighbour, Some(false));
+    assert!(pair.handles[to].status().neighbours.is_empty());
+    wait_status(
+        &pair.handles[from],
+        |status| status.neighbours.is_empty(),
+        "the picker hears it is not counted and lets go",
+        compare.saturating_mul(3),
+    )
+    .await;
+    for handle in pair.handles {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_accepted_a_neighbour_that_no_longer_counts_it_lets_it_go_once_it_hears_nothing()
+ {
+    let compare = Duration::from_millis(200);
+    let pair = start_pair([0xA9, 0xA8], compare).await;
+    let accepter = 1 - pair.picker;
+    let answer = pair.handles[accepter]
+        .send_raw_state(
+            wire_id_for_byte(pair.bytes[pair.picker]),
+            StateRequest::let_go(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(answer.kind, STATE_RESP_ERROR);
+    wait_status(
+        &pair.handles[pair.picker],
+        |status| status.neighbours.is_empty(),
+        "the picker lets go",
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(pair.handles[accepter].status().neighbours.len(), 1);
+    wait_status(
+        &pair.handles[accepter],
+        |status| status.neighbours.is_empty(),
+        "the peer that accepted lets go once it hears nothing",
+        compare.saturating_mul(10),
+    )
+    .await;
+    for handle in pair.handles {
+        handle.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_peer_that_answers_full_is_left_alone_until_the_next_swap_and_another_is_picked() {
     let policy = AllowIps::of(&["127.0.0.1"]);
