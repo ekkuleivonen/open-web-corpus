@@ -26,6 +26,9 @@ use crate::state_proto::{
     StateSummary,
 };
 
+#[cfg(test)]
+mod random_run;
+
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const ANSWER_TIMEOUT: Duration = STATE_REQUEST_TIMEOUT.saturating_mul(2);
 const FIRST_REST_IN_COOLDOWNS: u32 = 15;
@@ -81,6 +84,7 @@ impl Answer {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Reply {
     Accepted,
     Full,
@@ -438,7 +442,7 @@ impl Neighbours {
             self.asking.remove(&peer);
             self.resting.insert(peer, now + limits.dial_cooldown);
         }
-        let Some(number) = number else {
+        let Some(number) = number.filter(|_| self.open.contains_key(&peer)) else {
             return;
         };
         let failures = match self.tried.get(&peer) {
@@ -500,7 +504,7 @@ impl Neighbours {
                 env.write("neighbour_refused", &peer);
                 self.tend(env, limits, now);
             }
-            Answer::Failed if connected && !self.is_tied(&peer) => {
+            Answer::Failed if connected => {
                 self.untie(env, limits, peer, "neighbour_let_go", now);
                 self.tend(env, limits, now);
             }
