@@ -370,7 +370,8 @@ class World:
 
     def start_peer(self, peer, *extra_args):
         container = self.container(self.known(peer))
-        (self.folder / f"{peer}.start.json").write_text(json.dumps(list(extra_args)))
+        if not self.wait_until_owc_is_gone(peer):
+            raise Missing(f"owc is still running on {peer}. Stop it or kill it first.")
         cmd = shlex.join(["owc", "peer", "run", *extra_args])
         run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} >> {PEER_LOG} 2>&1")
         deadline = time.monotonic() + PEER_READY_SECONDS
@@ -389,6 +390,7 @@ class World:
                 last_output = f"owc status timed out after {PEER_PROBE_SECONDS:.0f}s"
             else:
                 if done.returncode == 0:
+                    (self.folder / f"{peer}.start.json").write_text(json.dumps(list(extra_args)))
                     return
                 last_output = (done.stdout or "").strip()
             time.sleep(0.1)
@@ -416,19 +418,21 @@ class World:
         return True
 
     def kill_peer(self, peer):
-        try:
-            run("docker", "exec", self.container(self.known(peer)), "sh", "-c", "kill -KILL $(pidof owc)")
-        except CommandFailed:
+        container = self.container(self.known(peer))
+        if not self.owc_running(peer):
             raise Missing(f"owc is not running on {peer}, so there is nothing to kill.")
-        if not self.wait_until_owc_is_gone(peer):
-            raise Missing(f"owc on {peer} was killed, but is still there after {GONE_SECONDS:.0f}s.")
+        deadline = time.monotonic() + GONE_SECONDS
+        while self.owc_running(peer):
+            if time.monotonic() > deadline:
+                raise Missing(f"owc on {peer} was killed, but is still there after {GONE_SECONDS:.0f}s.")
+            subprocess.run(["docker", "exec", container, "sh", "-c", "kill -KILL $(pidof owc)"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.1)
 
     def start_again(self, peer):
         started = self.folder / f"{self.known(peer)}.start.json"
         if not started.exists():
             raise Missing(f"{peer} was never started, so it cannot be started again.")
-        if not self.wait_until_owc_is_gone(peer):
-            raise Missing(f"owc is still running on {peer}. Stop it or kill it first.")
         self.start_peer(peer, *json.loads(started.read_text()))
 
     def set_rules(self, peer, rules):
