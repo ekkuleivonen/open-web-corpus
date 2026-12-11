@@ -1093,3 +1093,45 @@ fn a_lease_proposed_before_a_handover_and_held_during_it_is_answered_and_kept_by
     assert_eq!(again.len(), 1, "the next does not hold the lease");
     assert_eq!(again[0].lease, handed);
 }
+
+#[test]
+fn a_peer_in_line_stays_there_while_its_librarian_is_handing_over() {
+    let mut hand = Hand::new(Settings::default());
+    let active = hand.elect();
+    hand.request(active, "crawl");
+    hand.deliver();
+    hand.ask_as(active, FIRST, 1, None);
+    hand.deliver();
+    let first = hand.leases_to(active, Some(FIRST)).remove(0);
+    hand.ask_as(active, SECOND, 1, None);
+    hand.deliver();
+    assert!(hand.leases_to(active, Some(SECOND)).is_empty());
+    let returned = hand.librarians[active].last_index() + 1;
+    hand.give_back(active, FIRST, &first, &["https://example.com/a"]);
+    let held = hand.deliver_where(|mail| {
+        let (kind, message) = kind(&mail.bytes);
+        mail.to == active && kind == MessageType::MsgAppendResponse && message.index >= returned
+    });
+    let outs = hand.librarians[active].step_back(hand.now[active]);
+    hand.post(active, outs);
+    for mail in held {
+        let outs =
+            hand.librarians[mail.to].talk(hand.now[mail.to], librarian_id(mail.from), &mail.bytes);
+        hand.post(mail.to, outs);
+    }
+    let call = hand.deliver_where(|mail| kind(&mail.bytes).0 == MessageType::MsgTimeoutNow);
+    assert_eq!(call.len(), 1);
+    assert!(hand.librarians[active].is_active(), "still handing over");
+    assert!(
+        hand.librarians[active]
+            .catalogue()
+            .is_some_and(|catalogue| catalogue.has_waiting_with_room()),
+        "the return was committed during the handover"
+    );
+    assert!(
+        !hand.answers.iter().any(|(from, to, answer)| *from == active
+            && *to == SECOND
+            && matches!(answer, Answer::Refused { .. })),
+        "a peer in line was sent away while the handover could still be called off"
+    );
+}

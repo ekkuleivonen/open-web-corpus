@@ -1551,6 +1551,9 @@ impl<D: Disk> Librarian<D> {
                 }
             }
         }
+        if self.raft.is_transferring() {
+            return proposed;
+        }
         let sites: Vec<String> = self
             .active
             .as_ref()
