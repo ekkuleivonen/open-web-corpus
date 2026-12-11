@@ -111,23 +111,39 @@ mod tests {
         record.byte_length = Some(5);
         record.fingerprint = Some(ByteArray::from(sha256(b"hello")));
         record.peer = ByteArray::from([9; 32]);
+        record
+    }
+
+    fn timed_sample() -> CaptureRecord {
+        let mut record = sample();
         record.response_time = Some(250);
         record
     }
 
-    #[test]
-    fn the_encoding_of_version_1_never_changes() {
-        let hex: String = sample()
+    fn hex(record: &CaptureRecord) -> String {
+        record
             .encode()
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(hex, include_str!("record_v1.hex").trim());
+            .collect()
+    }
+
+    #[test]
+    fn the_encoding_of_version_1_never_changes() {
+        assert_eq!(hex(&sample()), include_str!("record_v1.hex").trim());
+    }
+
+    #[test]
+    fn the_encoding_of_a_response_time_never_changes() {
+        assert_eq!(
+            hex(&timed_sample()),
+            include_str!("record_v1_response_time.hex").trim()
+        );
     }
 
     #[test]
     fn repeated_and_raw_headers_survive_in_order() {
-        let record = sample();
+        let record = timed_sample();
         let decoded = CaptureRecord::decode(&record.encode()).unwrap();
         assert_eq!(decoded, record);
         assert_eq!(decoded.response_headers.len(), 3);
