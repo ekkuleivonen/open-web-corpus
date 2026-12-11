@@ -909,3 +909,73 @@ fn a_failed_call_counts_against_the_announcement_it_was_made_for_only() {
     assert!(run.peers[0].tried.is_empty());
     assert!(run.peers[0].pickable.contains(&id));
 }
+
+fn two_open_peers_that_hold_each_other() -> Run {
+    let mut run = Run::new(0);
+    run.world.busy = false;
+    run.limits.neighbours = 1;
+    run.world.reach[..2].fill(Reach::Open);
+    run.world.held[0].insert(1, (1, true));
+    run.world.held[1].insert(0, (1, true));
+    run.note(0, 1);
+    run.note(1, 0);
+    run.connect(0, 1);
+    run
+}
+
+fn tied_both_ways(run: &Run) -> bool {
+    let ids = &run.world.ids;
+    run.peers[0].is_tied(&ids[1]) && run.peers[1].is_tied(&ids[0])
+}
+
+fn crossing(run: &Run) -> bool {
+    let asks = |from: usize| {
+        run.world
+            .requests
+            .values()
+            .any(|request| !request.compare && request.from == from)
+    };
+    asks(0) && asks(1)
+}
+
+#[test]
+fn two_peers_whose_crossing_asks_lose_an_answer_are_neighbours_again_within_seconds() {
+    let mut run = two_open_peers_that_hold_each_other();
+    let started = run.world.now;
+    run.tend_all();
+    assert!(crossing(&run));
+    while run.world.now < started + Duration::from_secs(30) {
+        run.world.now += Duration::from_millis(100);
+        if run.world.now < started + STATE_REQUEST_TIMEOUT {
+            run.world
+                .messages
+                .retain(|message| !matches!(message.body, Body::Answer(..)) || message.to != 1);
+        }
+        run.deliver();
+        run.compare();
+        run.tend_all();
+    }
+    assert!(tied_both_ways(&run));
+}
+
+#[test]
+fn two_peers_whose_crossing_asks_lose_every_answer_do_not_keep_asking_at_the_same_moment() {
+    let mut run = two_open_peers_that_hold_each_other();
+    let started = run.world.now;
+    while run.world.now < started + Duration::from_secs(120) {
+        run.world.now += Duration::from_millis(100);
+        if crossing(&run) {
+            run.world
+                .messages
+                .retain(|message| !matches!(message.body, Body::Answer(..)));
+        }
+        let now = run.world.now;
+        for message in &mut run.world.messages {
+            message.at = message.at.min(now);
+        }
+        run.deliver();
+        run.compare();
+        run.tend_all();
+    }
+    assert!(tied_both_ways(&run));
+}

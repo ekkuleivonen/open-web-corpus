@@ -9,6 +9,7 @@ use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::{Multiaddr, PeerId};
 use owc_diary::Line;
 use owc_membership::{AnnouncedHolder, Change, SignedAnnouncement};
+use rand::RngExt;
 use rand::rngs::StdRng;
 use rand::seq::{IndexedRandom, SliceRandom};
 use tokio::time::Instant;
@@ -573,7 +574,11 @@ impl Neighbours {
                 self.tend(env, limits, now);
             }
             Answer::Failed if connected => {
-                self.untie(env, peer, "neighbour_let_go", now + limits.swap_interval);
+                let jitter = env
+                    .rng()
+                    .random_range(Duration::ZERO..=limits.dial_cooldown);
+                let until = now + limits.dial_cooldown + jitter;
+                self.untie(env, peer, "neighbour_let_go", until);
                 self.tend(env, limits, now);
             }
             Answer::Accepted | Answer::Refused | Answer::Failed => {
