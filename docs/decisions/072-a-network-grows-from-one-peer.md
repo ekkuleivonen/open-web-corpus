@@ -10,7 +10,7 @@ summary: "A network of one peer is a whole network: that peer holds every role a
 
 A network can have one peer ([decision 3](003-one-product-the-network.md)). This says what follows from that for everything else.
 
-**One peer is a whole network.** It is the only reliable peer, the only watcher, the librarian of the only shelf and the holder of every part, and it has no neighbours. Everything works: it crawls, stores and answers queries. Nothing in the design is switched off, waiting for more peers.
+**One peer is a whole network.** It is the only reliable peer, the only watcher, the librarian of every shelf and the holder of every part, and it has no neighbours. It starts with one shelf. Everything works: it crawls, stores and answers queries. Nothing in the design is switched off, waiting for more peers.
 
 **The same rules spread things out.** When peers join, the network learns of them and starts to share out what the first peer did alone. No person decides when, and no rule in the program switches to another at some size.
 
