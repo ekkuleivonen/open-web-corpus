@@ -65,9 +65,9 @@ What a peer writes today: *(Proposed)*
 
 | `what` | When | Besides the time |
 |---|---|---|
-| `peer_started`, `peer_stopped` | The peer starts or stops | `peer`; on stopping, how long it ran, and the `problem` if it stopped because of one |
+| `peer_started`, `peer_stopped` | The peer starts or stops | `peer`; on stopping, how long it ran, and the `problem` if it stopped because of one or could not start |
 | `crawl_started`, `crawl_carried_on`, `crawl_ended` | A crawl starts, carries on after a stop, or ends | `crawl`, `pattern`, `from` and `limit`; at the end how it ended (`finished`, `capped`, or `stopped` when the peer stopped or the store failed), how many captures it kept, and how long it ran |
-| `fetch` | A crawl fetched a page and parsed what came back | `crawl`, `site`, `address`, the HTTP `status` or the `problem` (the capture's flag), `waited_ms` for its turn under the site's pace, `took_ms` from sending the request to the end of the answer, as in the capture's `response_time`, and `parse_ms` for parsing what came back |
+| `fetch` | A crawl fetched a page and parsed what came back | `crawl`, `site`, `address`, the HTTP `status` if one came back, the `problem` (the capture's flag) if there is one, so a fetch cut off after its status has both, `waited_ms` for its turn under the site's pace, `took_ms` from sending the request to the end of the answer, or to where the fetcher stopped reading it, as in the capture's `response_time`, and `parse_ms` for parsing what came back |
 | `connected`, `disconnected`, `connect_failed` | A connection to another peer is made, lost, or could not be made | `peer`, `address`, `direction` (`in` or `out`), how long it took to make, and the `problem` |
 | `call_back`, `simultaneous_dial` | A try to reach a peer that is not open, asked for through one of its open lines | `peer`, `via`, how long it took, and the `problem` if it failed |
 | `line_made`, `line_lost`, `held_line_made`, `held_line_lost` | One of this peer's open lines, or one it holds for another peer, starts or ends | `holder`, or `for` |
