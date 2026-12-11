@@ -506,17 +506,18 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         Ok((file, carried_on))
     })?;
     store.mark_active(file.id.clone());
-    diary.write(
-        Line::new(if carried_on {
-            "crawl_carried_on"
-        } else {
-            "crawl_started"
-        })
-        .text("crawl", &file.id)
-        .text("pattern", &file.pattern)
-        .text("from", file.from.as_deref().unwrap_or(""))
-        .number("limit", file.limit),
-    );
+    let started = Line::new(if carried_on {
+        "crawl_carried_on"
+    } else {
+        "crawl_started"
+    })
+    .text("crawl", &file.id)
+    .text("pattern", &file.pattern)
+    .number("limit", file.limit);
+    diary.write(match &file.from {
+        Some(from) => started.text("from", from),
+        None => started,
+    });
     let mut ended = Ended {
         diary,
         crawl: file.id.clone(),

@@ -28,6 +28,7 @@ CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
+DIARIES = 'cd "$HOME/.local/share/owc/networks" 2>/dev/null && cat */diary.older.jsonl */diary.jsonl 2>/dev/null; true'
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
@@ -592,6 +593,14 @@ class World:
             visits[service] = [line for line in printed.splitlines() if line.startswith("VISIT ")]
         return visits
 
+    def diaries(self):
+        lines = []
+        for peer in self.peers:
+            for text in run("docker", "exec", self.container(peer), "sh", "-c", DIARIES).splitlines():
+                with contextlib.suppress(json.JSONDecodeError):
+                    lines.append({"on": peer, **json.loads(text)})
+        return sorted(lines, key=lambda line: line["time"])
+
     def logs(self, peer):
         if peer not in self.peers:
             raise Missing(f"This world has no peer named {peer!r}. Its peers: {', '.join(self.peers)}")
@@ -627,6 +636,8 @@ class World:
         for service in ["server", *self.router_services(), *self.peers]:
             with contextlib.suppress(CommandFailed):
                 (self.folder / f"{service}.container.log").write_text(run("docker", "logs", self.container(service)))
+        with contextlib.suppress(CommandFailed):
+            (self.folder / "diaries.jsonl").write_text("".join(json.dumps(line) + "\n" for line in self.diaries()))
         for peer in self.peers:
             with contextlib.suppress(CommandFailed):
                 (self.folder / f"{peer}.peer.log").write_text(

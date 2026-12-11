@@ -61,6 +61,13 @@ def requests():
     print("in a test: self.world.requests()", file=sys.stderr)
 
 
+def diaries():
+    for line in the_world().must_be_up().diaries():
+        rest = " ".join(f"{key}={value}" for key, value in line.items() if key not in ("time", "on", "what"))
+        print(f"{line['time']} {line['on']:<10} {line['what']} {rest}".rstrip())
+    print("in a test: self.world.diaries()", file=sys.stderr)
+
+
 def test():
     arguments = ["testworld", "discover", "--start-directory", str(ROOT / "testworld" / "tests"),
                  "--top-level-directory", str(ROOT), "--buffer", "--verbose"]
@@ -69,7 +76,8 @@ def test():
     unittest.main(module=None, argv=arguments)
 
 
-COMMANDS = {"up": up, "down": down, "status": status, "owc": owc, "logs": logs, "requests": requests, "test": test}
+COMMANDS = {"up": up, "down": down, "status": status, "owc": owc, "logs": logs, "requests": requests,
+            "diaries": diaries, "test": test}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
