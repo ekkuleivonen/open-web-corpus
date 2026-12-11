@@ -103,7 +103,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let unique: BTreeSet<String> = urls.iter().map(|url| (*url).to_owned()).collect();
     assert_eq!(unique.len(), urls.len(), "a page was captured twice");
     assert_eq!(unique, addresses(&expected));
-    assert!(captures.iter().all(|stored| stored.record.error.is_none()));
+    assert!(captures.iter().all(|stored| stored.record.flag.is_none()));
     let fingerprints: BTreeMap<&str, &str> = expected["addresses"]
         .as_array()
         .unwrap()

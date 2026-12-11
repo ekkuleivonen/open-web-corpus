@@ -14,7 +14,7 @@ use tokio_util::io::StreamReader;
 use url::{Host, Url};
 
 use crate::address::{AddressCheck, PublicOnly, refuse_url};
-use crate::capture::{Capture, CaptureError};
+use crate::capture::{Capture, Flag};
 use crate::lookup::{Lookup, SystemLookup};
 use crate::rate::{Outcome, Pace, Sites, retry_after};
 use crate::site::site;
@@ -88,18 +88,18 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     pub async fn fetch(&self, url: &Url) -> Capture {
         let capture = Capture::new(url, request_headers());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
-            return capture.failed(CaptureError::Refused);
+            return capture.flagged(Flag::Refused);
         };
         let slot = self.sites.slot(&site).await;
         let addresses = match self.addresses(url).await {
             Ok(addresses) => addresses,
             Err(Unreachable::Refused) => {
                 slot.unused();
-                return capture.failed(CaptureError::Refused);
+                return capture.flagged(Flag::Refused);
             }
             Err(Unreachable::NotFound) => {
                 slot.finish(Outcome::Strained(None));
-                return capture.failed(CaptureError::NetworkError);
+                return capture.flagged(Flag::NetworkError);
             }
         };
         let (capture, answered_after) = self.exchange(capture, &addresses).await;
@@ -136,7 +136,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         addresses: &[SocketAddr],
     ) -> (Capture, Option<Duration>) {
         let Ok(client) = self.client(&capture.url, addresses) else {
-            return (capture.failed(CaptureError::NetworkError), None);
+            return (capture.flagged(Flag::NetworkError), None);
         };
         let mut capture = capture;
         capture.observed_at = SystemTime::now();
@@ -145,7 +145,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             .get(capture.url.clone())
             .headers(capture.request_headers.clone());
         let Ok(response) = request.send().await else {
-            return (capture.failed(CaptureError::NetworkError), None);
+            return (capture.flagged(Flag::NetworkError), None);
         };
         let answered_after = sent.elapsed();
         (self.read(capture, response).await, Some(answered_after))
@@ -166,22 +166,22 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 .content_length()
                 .is_some_and(|length| length > self.limits.max_document_bytes)
         {
-            return capture.failed(CaptureError::DocumentTooLarge);
+            return capture.flagged(Flag::DocumentTooLarge);
         }
         let document = match self.read_document(response, encoding).await {
             Ok(Some(document)) => document,
-            Ok(None) => return capture.failed(CaptureError::DocumentTooLarge),
-            Err(_) => return capture.failed(CaptureError::NetworkError),
+            Ok(None) => return capture.flagged(Flag::DocumentTooLarge),
+            Err(_) => return capture.flagged(Flag::NetworkError),
         };
         capture.byte_length = Some(document.len() as u64);
         if !is_text(&document) {
-            return capture.failed(CaptureError::NotText);
+            return capture.flagged(Flag::NotText);
         }
         let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
         capture.format = Some(format(&document, content_type.as_deref(), &capture.url));
         capture.document = Some(Bytes::from(document));
         if status.is_client_error() || status.is_server_error() {
-            return capture.failed(CaptureError::HttpError);
+            return capture.flagged(Flag::HttpError);
         }
         capture
     }
@@ -245,8 +245,8 @@ fn trusted_tls() -> Option<rustls::ClientConfig> {
 }
 
 fn outcome(capture: &Capture, answered_after: Option<Duration>) -> Outcome {
-    match (capture.error, capture.http_status, answered_after) {
-        (Some(CaptureError::NetworkError), _, _) | (_, _, None) => Outcome::Strained(None),
+    match (capture.flag, capture.http_status, answered_after) {
+        (Some(Flag::NetworkError), _, _) | (_, _, None) => Outcome::Strained(None),
         (_, Some(status), _) if status == 429 || status >= 500 => {
             Outcome::Strained(retry_after(&capture.response_headers, SystemTime::now()))
         }
@@ -360,7 +360,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         for _ in 0..3 {
             let capture = fetcher.fetch(&url("http://example.com/")).await;
-            assert_eq!(capture.error, Some(CaptureError::NetworkError));
+            assert_eq!(capture.flag, Some(Flag::NetworkError));
         }
         assert_eq!(start.elapsed(), Duration::from_secs(2 + 4));
     }
@@ -371,7 +371,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         for _ in 0..3 {
             let capture = fetcher.fetch(&url("http://example.com/")).await;
-            assert_eq!(capture.error, Some(CaptureError::Refused));
+            assert_eq!(capture.flag, Some(Flag::Refused));
         }
         assert_eq!(start.elapsed(), Duration::ZERO);
     }

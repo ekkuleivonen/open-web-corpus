@@ -137,13 +137,13 @@ impl Crawl<'_> {
         program: &ParseProgram,
     ) -> io::Result<()> {
         let start_address = normal_form(&self.start);
-        let mut start_complete = None;
+        let mut start_flagged = None;
         if store.parts().contains(part) {
             store.each_record(part, |stored| {
                 if stored.record.crawl == crawl_id {
                     self.kept += 1;
                     if stored.record.url == start_address.as_str() {
-                        start_complete = Some(stored.record.error.is_none());
+                        start_flagged = Some(stored.record.flag.is_some());
                     }
                     self.seen.insert(stored.record.url);
                 }
@@ -158,10 +158,10 @@ impl Crawl<'_> {
                 Ok(())
             })?;
         }
-        match start_complete {
-            Some(true) => {}
-            Some(false) if self.request.pattern.has_wildcard() => self.queue_front_page(),
+        match start_flagged {
             Some(false) => {}
+            Some(true) if self.request.pattern.has_wildcard() => self.queue_front_page(),
+            Some(true) => {}
             None => self.queue_start(),
         }
         Ok(())
@@ -213,7 +213,7 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     );
     record.requested_url = item.linked.to_string();
     record.http_status = capture.http_status;
-    record.error = capture.error.map(|error| error.as_str().to_owned());
+    record.flag = capture.flag.map(|flag| flag.as_str().to_owned());
     record.request_headers = capture
         .request_headers
         .iter()
@@ -524,7 +524,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             None
         };
         crawl.queue_found(found, capture_id);
-        if item.role == Role::Start && !capture.is_complete() && request.pattern.has_wildcard() {
+        if item.role == Role::Start && capture.is_flagged() && request.pattern.has_wildcard() {
             crawl.queue_front_page();
         }
     };

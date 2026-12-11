@@ -6,7 +6,7 @@ WITH attempts AS (
     row_number() OVER (PARTITION BY url ORDER BY observed_at DESC, capture_id) AS newest
   FROM captures
 ),
-complete AS (
+unflagged AS (
   SELECT
     url,
     host,
@@ -16,16 +16,16 @@ complete AS (
     redirect_url,
     row_number() OVER (PARTITION BY url ORDER BY observed_at DESC, capture_id) AS newest
   FROM captures
-  WHERE is_complete
+  WHERE NOT flagged
 )
 SELECT
-  complete.url,
-  complete.host,
-  complete.site,
-  complete.capture_id,
-  complete.observed_at,
+  unflagged.url,
+  unflagged.host,
+  unflagged.site,
+  unflagged.capture_id,
+  unflagged.observed_at,
   attempts.last_attempt_at,
   attempts.last_attempt_http_status
-FROM complete
-JOIN attempts ON attempts.url = complete.url AND attempts.newest = 1
-WHERE complete.newest = 1 AND complete.redirect_url IS NULL
+FROM unflagged
+JOIN attempts ON attempts.url = unflagged.url AND attempts.newest = 1
+WHERE unflagged.newest = 1 AND unflagged.redirect_url IS NULL

@@ -24,7 +24,7 @@ pub struct CaptureRecord {
     #[n(6)]
     pub http_status: Option<u16>,
     #[n(7)]
-    pub error: Option<String>,
+    pub flag: Option<String>,
     #[n(8)]
     pub request_headers: Vec<Header>,
     #[n(9)]
@@ -55,7 +55,7 @@ impl CaptureRecord {
             crawl: crawl.to_owned(),
             fetch_method: "http".to_owned(),
             http_status: None,
-            error: None,
+            flag: None,
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             redirect_url: None,

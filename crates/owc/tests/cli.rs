@@ -89,7 +89,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
 fn store_with_failed_fetches(peer_dir: &Path) {
     let mut store = Store::open(peer_dir).unwrap();
     let part = Part::whole_site("example.com");
-    for (url, status, error) in [
+    for (url, status, flag) in [
         ("https://example.com/", Some(200), None),
         (
             "https://shop.example.com/pricing",
@@ -100,7 +100,7 @@ fn store_with_failed_fetches(peer_dir: &Path) {
     ] {
         let mut record = CaptureRecord::new(url, 1_780_000_000_000_000_000, "crawl-1");
         record.http_status = status;
-        record.error = error.map(str::to_owned);
+        record.flag = flag.map(str::to_owned);
         store.record(&part, record, None).unwrap();
     }
     store.seal(&part).unwrap();
@@ -124,7 +124,7 @@ async fn cli_sql_answers_from_the_running_peers_store() {
         "--data",
         data_arg,
         "sql",
-        "SELECT url, error FROM captures WHERE host = 'shop.example.com' AND NOT is_complete ORDER BY url",
+        "SELECT url, flags FROM captures WHERE host = 'shop.example.com' AND flagged ORDER BY url",
     ])
     .await;
     assert!(failed.status.success(), "{failed:?}");
@@ -133,9 +133,9 @@ async fn cli_sql_answers_from_the_running_peers_store() {
     assert_eq!(
         lines[..3],
         [
-            "url                               error",
-            "https://shop.example.com/cart     network_error",
-            "https://shop.example.com/pricing  http_error",
+            "url                               flags",
+            "https://shop.example.com/cart     [\"network_error\"]",
+            "https://shop.example.com/pricing  [\"http_error\"]",
         ]
     );
     assert!(lines[3].starts_with("(2 rows, "), "{table}");

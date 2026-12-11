@@ -1,3 +1,4 @@
+use owc_flagger::flags;
 use owc_store::{Part, Stored};
 use url::Url;
 
@@ -7,12 +8,19 @@ pub struct Capture {
     part: Part,
     stored: Stored,
     url: Option<Url>,
+    flags: Vec<String>,
 }
 
 impl Capture {
     pub fn new(part: Part, stored: Stored) -> Capture {
         let url = Url::parse(&stored.record.url).ok();
-        Capture { part, stored, url }
+        let flags = flags(&stored.record);
+        Capture {
+            part,
+            stored,
+            url,
+            flags,
+        }
     }
 }
 
@@ -35,8 +43,8 @@ pub const CAPTURES: &[Column<Capture>] = &[
     Column::Integer("http_status", |c| {
         c.stored.record.http_status.map(i64::from)
     }),
-    Column::Boolean("is_complete", |c| Some(c.stored.record.error.is_none())),
-    Column::Text("error", |c| c.stored.record.error.clone()),
+    Column::Boolean("flagged", |c| Some(!c.flags.is_empty())),
+    Column::TextList("flags", |c| c.flags.clone()),
     Column::Boolean("has_body", |c| Some(c.stored.record.fingerprint.is_some())),
     Column::Text("media_type", |c| c.stored.record.media_type.clone()),
     Column::Text("format", |c| c.stored.record.format.clone()),

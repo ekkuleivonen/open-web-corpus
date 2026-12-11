@@ -7,7 +7,7 @@ use url::Url;
 use owc_parse::Format;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureError {
+pub enum Flag {
     Refused,
     NetworkError,
     DocumentTooLarge,
@@ -15,14 +15,14 @@ pub enum CaptureError {
     HttpError,
 }
 
-impl CaptureError {
+impl Flag {
     pub fn as_str(self) -> &'static str {
         match self {
-            CaptureError::Refused => "refused",
-            CaptureError::NetworkError => "network_error",
-            CaptureError::DocumentTooLarge => "document_too_large",
-            CaptureError::NotText => "not_text",
-            CaptureError::HttpError => "http_error",
+            Flag::Refused => "refused",
+            Flag::NetworkError => "network_error",
+            Flag::DocumentTooLarge => "document_too_large",
+            Flag::NotText => "not_text",
+            Flag::HttpError => "http_error",
         }
     }
 }
@@ -35,7 +35,7 @@ pub struct Capture {
     pub http_status: Option<u16>,
     pub response_headers: HeaderMap,
     pub redirect_url: Option<Url>,
-    pub error: Option<CaptureError>,
+    pub flag: Option<Flag>,
     pub media_type: Option<String>,
     pub format: Option<Format>,
     pub byte_length: Option<u64>,
@@ -51,7 +51,7 @@ impl Capture {
             http_status: None,
             response_headers: HeaderMap::new(),
             redirect_url: None,
-            error: None,
+            flag: None,
             media_type: None,
             format: None,
             byte_length: None,
@@ -59,12 +59,12 @@ impl Capture {
         }
     }
 
-    pub(crate) fn failed(mut self, error: CaptureError) -> Capture {
-        self.error = Some(error);
+    pub(crate) fn flagged(mut self, flag: Flag) -> Capture {
+        self.flag = Some(flag);
         self
     }
 
-    pub fn is_complete(&self) -> bool {
-        self.error.is_none()
+    pub fn is_flagged(&self) -> bool {
+        self.flag.is_some()
     }
 }

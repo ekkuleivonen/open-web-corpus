@@ -99,7 +99,7 @@ async fn server_errors_and_failed_connections_double_the_wait() {
             captures.push(fetcher.fetch(&url).await);
         }
         assert!(
-            captures.iter().all(|capture| !capture.is_complete()),
+            captures.iter().all(|capture| capture.is_flagged()),
             "{path}"
         );
         assert!(gap(&captures[0], &captures[1]) >= interval * 2, "{path}");

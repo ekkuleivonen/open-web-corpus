@@ -9,6 +9,8 @@ use url::Url;
 pub struct Saved {
     pub id: String,
     pub url: String,
+    pub status: Option<u16>,
+    pub response_headers: Vec<(String, String)>,
     pub actual: Option<String>,
     pub declared: Option<String>,
     pub content_type: Option<String>,
@@ -87,22 +89,27 @@ fn read_batch(batch: &Path) -> Vec<Saved> {
         .map(|line| {
             let entry: Value = serde_json::from_str(line).unwrap();
             let text = |field: &str| entry[field].as_str().map(str::to_owned);
+            let response_headers: Vec<(String, String)> = entry["response_headers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|header| {
+                    (
+                        header[0].as_str().unwrap().to_owned(),
+                        header[1].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
             Saved {
                 id: format!("{name}/{}", text("id").unwrap()),
                 url: text("requested_url").unwrap(),
+                status: entry["status"].as_u64().map(|status| status as u16),
                 actual: text("actual_format"),
                 declared: text("declared_media_type"),
-                content_type: entry["response_headers"]
-                    .as_array()
-                    .unwrap()
+                content_type: response_headers
                     .iter()
-                    .find(|header| {
-                        header[0]
-                            .as_str()
-                            .unwrap()
-                            .eq_ignore_ascii_case("content-type")
-                    })
-                    .map(|header| header[1].as_str().unwrap().to_owned()),
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, value)| value.clone()),
                 charset: text("charset_actual"),
                 tags: entry["tags"]
                     .as_array()
@@ -113,6 +120,7 @@ fn read_batch(batch: &Path) -> Vec<Saved> {
                 body: text("body_file")
                     .map(|file| std::fs::read(batch.join(file)).unwrap())
                     .unwrap_or_default(),
+                response_headers,
             }
         })
         .collect()

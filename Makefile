@@ -2,7 +2,7 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-test
 
-.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints flags query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 
@@ -27,6 +27,9 @@ fingerprint-test:
 
 fingerprints:
 	OWC_WRITE_FINGERPRINTS=1 cargo test -p owc-parse --test fingerprints
+
+flags:
+	OWC_WRITE_FLAGS=1 cargo test -p owc-flagger --test flags
 
 query-answers:
 	cargo build -p owc-parse

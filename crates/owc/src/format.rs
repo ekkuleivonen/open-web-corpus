@@ -151,16 +151,16 @@ pub fn capture_event(capture: &Capture) -> CaptureEvent {
     CaptureEvent {
         observed_at_millis,
         http_status: capture.http_status,
-        error: capture.error.map(|error| error.as_str().to_owned()),
+        flag: capture.flag.map(|flag| flag.as_str().to_owned()),
         url: capture.url.to_string(),
     }
 }
 
 pub fn log_line(event: &CaptureEvent) -> String {
-    let outcome = match (event.http_status, event.error.as_deref()) {
-        (Some(status), Some(error)) => format!("{status} {error}"),
+    let outcome = match (event.http_status, event.flag.as_deref()) {
+        (Some(status), Some(flag)) => format!("{status} {flag}"),
         (Some(status), None) => status.to_string(),
-        (None, Some(error)) => error.to_owned(),
+        (None, Some(flag)) => flag.to_owned(),
         (None, None) => "-".to_owned(),
     };
     format!(
