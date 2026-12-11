@@ -1409,15 +1409,8 @@ impl<D: Disk> Librarian<D> {
                 came_at,
                 ..
             } => {
-                let holds = self
-                    .held
-                    .catalogue
-                    .site(&site)
-                    .and_then(|known| known.lease_of(&ask.peer));
                 if took {
                     answer(*ask.peer, Answer::Lease(*given), &mut self.acted, outs);
-                } else if let Some(id) = holds {
-                    self.send_held_lease(*ask.peer, &site, id, outs);
                 } else if let Some(active) = self.active.as_mut() {
                     let comers = active.comers.entry(site).or_default();
                     if !comers.iter().any(|comer| *comer.ask.peer == *ask.peer) {
@@ -1547,16 +1540,6 @@ impl<D: Disk> Librarian<D> {
         let Some(site) = self.held.catalogue.site(name) else {
             return false;
         };
-        let peer = *comers[chosen].ask.peer;
-        if let Some(id) = site.lease_of(&peer) {
-            if let Some(active) = self.active.as_mut()
-                && let Some(comers) = active.comers.get_mut(name)
-            {
-                comers.remove(chosen);
-            }
-            self.send_held_lease(peer, name, id, outs);
-            return true;
-        }
         let empty = BTreeSet::new();
         let taking = active.taking.get(name).unwrap_or(&empty);
         let free = active.free_pace(name, site);

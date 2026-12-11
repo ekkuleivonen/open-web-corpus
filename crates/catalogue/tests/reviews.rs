@@ -717,6 +717,15 @@ fn a_peer_given_a_lease_in_the_term_before_is_sent_that_lease_and_nothing_more()
     let old = elect_among(&mut hand, &[0, 1, 2]);
     hand.request(old, "crawl");
     hand.deliver();
+    hand.ask_as(old, SECOND, 1, None);
+    hand.deliver();
+    let start = hand.leases_to(old, Some(SECOND)).remove(0);
+    let found: Vec<String> = (0..30)
+        .map(|page| format!("https://example.com/{page}"))
+        .collect();
+    let found: Vec<&str> = found.iter().map(String::as_str).collect();
+    hand.give_back(old, SECOND, &start, &found);
+    hand.deliver();
     let handed = hand.librarians[old].last_index() + 1;
     hand.ask_as(old, FIRST, 1, None);
     hand.deliver_where(|mail| {
