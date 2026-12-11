@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use common::{OnlyThis, TestLookup, TestServer, fast_pace, short_limits};
-use owc_fetcher::{Fetcher, Flag, Format, Limits, Lookup, USER_AGENT};
+use owc_fetcher::{Fetcher, Flag, Format, Limits, Lookup, Pace, USER_AGENT};
 
 #[tokio::test]
 async fn each_format_is_kept_and_read_as_decision_29_says() {
@@ -258,4 +258,20 @@ async fn how_long_an_answer_took_counts_its_slow_body_and_not_the_name_lookup() 
         (Duration::from_millis(400)..Duration::from_millis(1_400)).contains(&took),
         "{took:?}"
     );
+}
+
+#[tokio::test]
+async fn how_long_an_answer_took_leaves_out_the_wait_for_its_turn() {
+    let server = TestServer::start().await;
+    let fetcher = Fetcher::with(
+        TestLookup::new(),
+        OnlyThis(server.address()),
+        Limits::default(),
+        Pace::default(),
+    );
+    let url = server.url("big.test", "/");
+    fetcher.fetch(&url).await;
+    let second = fetcher.fetch(&url).await;
+    assert!(second.waited > Duration::from_millis(500), "{second:?}");
+    assert!(second.took < Duration::from_millis(400), "{second:?}");
 }
