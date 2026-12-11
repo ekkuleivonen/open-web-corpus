@@ -918,3 +918,44 @@ fn an_active_librarian_that_steps_back_hands_over_to_the_other_when_the_next_is_
         assert!(!hand.librarians[active].is_active());
     }
 }
+
+#[test]
+fn a_standby_that_takes_a_whole_copy_with_pages_waiting_counts_the_wait_from_then() {
+    let stuck_wait = 20_000;
+    let mut hand = Hand::new(Settings {
+        stuck_wait,
+        compact_after: 2,
+        ..Settings::default()
+    });
+    let active = hand.elect();
+    let (behind, third) = ((active + 1) % 3, (active + 2) % 3);
+    let starve = |hand: &mut Hand, length: Time| {
+        for _ in 0..length / 100 {
+            for index in 0..3 {
+                hand.tick(index, 100);
+            }
+            hand.deliver_where(|mail| {
+                mail.to == behind && kind(&mail.bytes).0 == MessageType::MsgAppend
+            });
+        }
+    };
+    starve(&mut hand, stuck_wait);
+    for number in 0..4 {
+        hand.request(active, &format!("crawl-{number}"));
+        hand.deliver_where(|mail| {
+            mail.to == behind && kind(&mail.bytes).0 == MessageType::MsgAppend
+        });
+    }
+    starve(&mut hand, stuck_wait + 1_000);
+    assert!(hand.librarians[behind].applied() < hand.librarians[third].applied());
+    pass(&mut hand, 1_000);
+    assert_eq!(
+        hand.librarians[behind].catalogue(),
+        hand.librarians[third].catalogue(),
+        "caught up by a whole copy"
+    );
+    hand.ask(behind, 1, Some(librarian_id(active)));
+    pass(&mut hand, 1_000);
+    assert_eq!(hand.librarians[behind].counts().stuck_questions, 0);
+    assert!(hand.librarians[active].is_active());
+}
