@@ -3593,8 +3593,10 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     let holder = start_with_policy(holder_cfg, policy.clone()).await.unwrap();
     let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
 
+    let neighbour_folder = tempfile::tempdir().unwrap();
     let mut neighbour_cfg = neighbour_config(0xED, vec![holder_addr.clone()]);
     quiet(&mut neighbour_cfg);
+    neighbour_cfg.diary = owc_diary::Diary::open(neighbour_folder.path());
     let neighbour = start_with_policy(neighbour_cfg, policy.clone())
         .await
         .unwrap();
@@ -3637,6 +3639,17 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     asker.shutdown().await.unwrap();
     neighbour.shutdown().await.unwrap();
     holder.shutdown().await.unwrap();
+    assert_eq!(
+        diary_lines(neighbour_folder.path(), "neighbour_picked", 1)
+            .await
+            .len(),
+        1
+    );
+    assert!(
+        diary_lines(neighbour_folder.path(), "neighbour_lost", 0)
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
