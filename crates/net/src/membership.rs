@@ -577,7 +577,7 @@ impl MembershipRuntime {
             removed_list_digest: ByteArray::from(self.state.removed_list_digest()),
             member_count: self.state.approvals().len() as u64,
             removed_count: self.state.removals().len() as u64,
-            request_count: self.state.access_requests().len() as u64,
+            request_digest: ByteArray::from(self.state.access_request_digest()),
             latest_record_fingerprint: self.latest_record_fingerprint().map(ByteArray::from),
             announcement_fingerprint: ByteArray::from(self.announcements.fingerprint()),
             announcement_count: self.announcements.len() as u64,
@@ -796,6 +796,18 @@ impl MembershipRuntime {
             }
         }
         (added, rejected)
+    }
+
+    pub(crate) fn is_admins_peer(&self, peer: &PeerId) -> bool {
+        self.authenticated_peers
+            .get(peer)
+            .is_some_and(|auth| self.is_member_admin(&auth.member_id))
+    }
+
+    pub(crate) fn requests_differ(&self, theirs: &StateSummary, peer: &PeerId) -> bool {
+        self.is_local_admin()
+            && self.is_admins_peer(peer)
+            && theirs.request_digest[..] != self.state.access_request_digest()
     }
 
     pub(crate) fn keep_announcements(

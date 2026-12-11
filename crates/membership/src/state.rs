@@ -324,6 +324,15 @@ impl NetworkState {
         sha256(&bytes)
     }
 
+    pub fn access_request_digest(&self) -> [u8; 32] {
+        let mut bytes = Vec::with_capacity(self.access_requests.len() * 64);
+        for (member_id, request) in &self.access_requests {
+            bytes.extend_from_slice(member_id);
+            bytes.extend_from_slice(&request.fingerprint());
+        }
+        sha256(&bytes)
+    }
+
     pub fn member_list_digest(&self) -> [u8; 32] {
         let mut bytes = Vec::with_capacity(self.approvals.len() * 64);
         for (member_id, approval) in &self.approvals {

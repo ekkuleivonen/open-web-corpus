@@ -7363,7 +7363,7 @@ fn handle_outbound_state_response(
                             0,
                         );
                     }
-                    if state.membership.is_local_admin() && summary.request_count > 0 {
+                    if state.membership.requests_differ(&summary, &peer) {
                         send_state_request(
                             swarm,
                             state,

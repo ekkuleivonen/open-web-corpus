@@ -801,8 +801,7 @@ pub(super) fn compare_back(
     let ours = state.membership.summary();
     let members_differ =
         state.membership.fetch_full_state && theirs.member_list_digest != ours.member_list_digest;
-    let requests_differ =
-        state.membership.is_local_admin() && theirs.request_count != ours.request_count;
+    let requests_differ = state.membership.requests_differ(theirs, &peer);
     let same = theirs.latest_record_version == ours.latest_record_version
         && theirs.latest_record_fingerprint == ours.latest_record_fingerprint
         && theirs.removed_list_digest == ours.removed_list_digest

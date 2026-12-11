@@ -5743,3 +5743,43 @@ async fn a_peer_started_again_announces_nothing_worse_before_its_first_check_of_
     assert_eq!(status.reach, Reach::Unknown);
     assert_eq!(held, Some(1));
 }
+
+#[tokio::test]
+async fn two_admins_holding_different_access_requests_of_the_same_number_both_come_to_hold_both() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let holding = |byte: u8, newcomer: u8, seeds: Vec<Multiaddr>| {
+        let mut config = neighbour_config(byte, seeds);
+        let state = &mut config.membership.state;
+        let request = SignedAccessRequest::sign(
+            state.network_id(),
+            300,
+            None,
+            &MemberKey::from_secret([newcomer; 32]),
+        )
+        .unwrap();
+        state.add_access_request(request).unwrap();
+        config
+    };
+    let mut config = holding(0x6A, 0x6C, Vec::new());
+    config.neighbours = 0;
+    let accepting = start_with_policy(config, policy.clone()).await.unwrap();
+    let config = holding(
+        0x6B,
+        0x6D,
+        vec![accepting.status().listen_addresses[0].parse().unwrap()],
+    );
+    let picking = start_with_policy(config, policy).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut held = (0, 0);
+    while held != (2, 2) && Instant::now() < deadline {
+        held = (
+            accepting.client().access_requests().await.unwrap().len(),
+            picking.client().access_requests().await.unwrap().len(),
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+    for handle in [picking, accepting] {
+        handle.shutdown().await.unwrap();
+    }
+    assert_eq!(held, (2, 2));
+}

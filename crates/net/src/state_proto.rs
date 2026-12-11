@@ -203,7 +203,7 @@ pub(crate) struct StateSummary {
     #[n(4)]
     pub(crate) removed_count: u64,
     #[n(5)]
-    pub(crate) request_count: u64,
+    pub(crate) request_digest: ByteArray<32>,
     #[n(6)]
     pub(crate) latest_record_fingerprint: Option<ByteArray<32>>,
     #[n(7)]
