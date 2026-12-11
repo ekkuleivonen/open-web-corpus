@@ -626,11 +626,16 @@ impl Run {
             80..98 => {
                 if let Some(&peer) = self.peers[me].pickable.choose(&mut self.world.rng) {
                     let to = self.world.index(&peer);
-                    if let Dialled::Failed = self.world.call(me, to) {
-                        let number = self.world.held[me].get(&to).map(|(number, _)| *number);
-                        let now = self.world.now;
-                        let limits = self.limits.clone();
-                        self.peers[me].dial_failed(&limits, peer, number, now);
+                    let number = self.world.held[me].get(&to).map(|(number, _)| *number);
+                    match self.world.call(me, to) {
+                        Dialled::Started => self.peers[me].calling(peer, number),
+                        Dialled::UnderWay => {}
+                        Dialled::Failed => {
+                            self.peers[me].calling(peer, number);
+                            let now = self.world.now;
+                            let limits = self.limits.clone();
+                            self.peers[me].dial_failed(&limits, peer, number, now);
+                        }
                     }
                 }
             }
@@ -883,4 +888,24 @@ fn a_peer_told_yes_with_its_picked_places_full_ends_the_tie_on_both_sides() {
     }
     assert!(!run.peers[0].is_tied(&ids[1]));
     assert!(!run.peers[1].is_tied(&ids[0]));
+}
+
+#[test]
+fn a_failed_call_counts_against_the_announcement_it_was_made_for_only() {
+    let mut run = Run::new(0);
+    run.world.busy = false;
+    run.world.reach[0] = Reach::Open;
+    run.world.held[0].insert(1, (1, true));
+    run.note(0, 1);
+    let now = run.world.now;
+    run.with(0, |peer, sim, limits| peer.tend(sim, limits, now));
+    assert_eq!(run.world.calls.len(), 1);
+    run.world.calls[0].works = false;
+    run.world.held[0].insert(1, (2, true));
+    run.note(0, 1);
+    run.world.now = run.world.calls[0].at;
+    run.deliver();
+    let id = run.world.ids[1];
+    assert!(run.peers[0].tried.is_empty());
+    assert!(run.peers[0].pickable.contains(&id));
 }

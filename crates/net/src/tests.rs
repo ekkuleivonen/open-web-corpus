@@ -5675,6 +5675,45 @@ async fn reaching_an_open_peer_by_its_peer_id_keeps_the_rest_after_a_failed_call
     assert_eq!(calls, 1);
 }
 
+#[tokio::test]
+async fn a_peer_that_is_not_open_rests_an_announced_open_peer_after_a_failed_call_for_a_line() {
+    let folder = tempfile::tempdir().unwrap();
+    let holder = start_with_policy(
+        test_config(0xAB, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new()),
+        AllowIps::of(&["127.0.0.1"]),
+    )
+    .await
+    .unwrap();
+    let dead = [0xAC; 32];
+    let mut config = test_config(
+        0xAD,
+        "/ip4/127.0.0.2/udp/0/quic-v1",
+        vec![holder.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.target_open_lines = 2;
+    config.line_maintain_interval = Duration::from_millis(100);
+    config.diary = owc_diary::Diary::open(folder.path());
+    hold_from_start(
+        &mut config,
+        &folder.path().join("data"),
+        vec![open_at(dead, 1, vec![unused_quic_addr()])],
+    );
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let dead = PeerKey::from_secret(dead).public();
+    let started = Instant::now();
+    while diary_count(folder.path(), "connect_failed", &dead) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(20)).await;
+    }
+    sleep(Duration::from_secs(5)).await;
+    let calls = diary_count(folder.path(), "connect_failed", &dead);
+    peer.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
+    assert_eq!(calls, 1);
+}
+
 fn reached_through(secret: [u8; 32], holders: Vec<(PeerKey, String)>) -> SignedEnvelope {
     let owner = MemberKey::from_secret([0xA5; 32]);
     let peer = PeerKey::from_secret(secret);

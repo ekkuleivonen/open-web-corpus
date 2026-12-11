@@ -2282,6 +2282,9 @@ fn maintain_open_lines(
         };
         let connection_id = opts.connection_id();
         if swarm.dial(opts).is_ok() {
+            if let Some(peer) = embedded_p2p(&candidate) {
+                neighbours::calling(state, peer);
+            }
             state.in_flight_line_dials.insert(connection_id, candidate);
             needed -= 1;
         } else {
@@ -3466,7 +3469,11 @@ async fn run_loop<P: DialPolicy + Unpin>(
                                         .condition(PeerCondition::DisconnectedAndNotDialing)
                                         .build();
                                     match swarm.dial(opts) {
-                                        Ok(()) | Err(libp2p::swarm::DialError::DialPeerConditionFalse(_)) => {
+                                        Ok(()) => {
+                                            neighbours::calling(&mut state, peer);
+                                            state.peer_dials.entry(peer).or_default().push(reply);
+                                        }
+                                        Err(libp2p::swarm::DialError::DialPeerConditionFalse(_)) => {
                                             state.peer_dials.entry(peer).or_default().push(reply);
                                         }
                                         Err(error) => {

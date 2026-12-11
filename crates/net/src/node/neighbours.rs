@@ -50,6 +50,7 @@ pub(super) struct Neighbours {
     next_swap: Option<Instant>,
     seeds_dialled_at: Option<Instant>,
     tried: HashMap<PeerId, Tried>,
+    called: HashMap<PeerId, u64>,
     dials: HashMap<IpAddr, RateWindow>,
     dialable: Dialable,
     open: HashMap<PeerId, Vec<Multiaddr>>,
@@ -151,6 +152,7 @@ impl Neighbours {
             next_swap: None,
             seeds_dialled_at: None,
             tried: HashMap::new(),
+            called: HashMap::new(),
             dials: HashMap::new(),
             dialable,
             open: HashMap::new(),
@@ -198,6 +200,7 @@ impl Neighbours {
             self.forget_failures(&peer);
         }
         let Some((_, addrs)) = open_at else {
+            self.called.remove(&peer);
             self.open.remove(&peer);
             self.unpickable(&peer);
             return;
@@ -461,13 +464,30 @@ impl Neighbours {
                 asked: false,
             },
         );
-        if let Dialled::Failed = env.dial(peer, addrs) {
-            let number = env.number(&peer);
-            self.dial_failed(limits, peer, number, now);
+        let number = env.number(&peer);
+        match env.dial(peer, addrs) {
+            Dialled::Started => self.calling(peer, number),
+            Dialled::UnderWay => {}
+            Dialled::Failed => {
+                self.calling(peer, number);
+                self.dial_failed(limits, peer, number, now);
+            }
+        }
+    }
+
+    pub(super) fn calling(&mut self, peer: PeerId, number: Option<u64>) {
+        match number {
+            Some(number) if self.open.contains_key(&peer) => {
+                self.called.insert(peer, number);
+            }
+            _ => {
+                self.called.remove(&peer);
+            }
         }
     }
 
     fn on_authenticated(&mut self, env: &mut impl Env, peer: PeerId, now: Instant) {
+        self.called.remove(&peer);
         self.forget_failures(&peer);
         self.make_pickable(peer);
         let Some(asking) = self.asking.get_mut(&peer) else {
@@ -481,12 +501,15 @@ impl Neighbours {
         env.ask(peer);
     }
 
-    fn dial_failed(&mut self, limits: &Limits, peer: PeerId, number: Option<u64>, now: Instant) {
+    fn dial_failed(&mut self, limits: &Limits, peer: PeerId, held: Option<u64>, now: Instant) {
         if self.asking.get(&peer).is_some_and(|asking| !asking.asked) {
             self.asking.remove(&peer);
             self.resting.insert(peer, now + limits.dial_cooldown);
         }
-        let Some(number) = number.filter(|_| self.open.contains_key(&peer)) else {
+        let called = self.called.remove(&peer);
+        let Some(number) =
+            called.filter(|called| held == Some(*called) && self.open.contains_key(&peer))
+        else {
             return;
         };
         let failures = match self.tried.get(&peer) {
@@ -938,6 +961,11 @@ pub(super) fn on_authenticated(
     with_real(swarm, state, config, |neighbours, real, _| {
         neighbours.on_authenticated(real, peer, Instant::now());
     });
+}
+
+pub(super) fn calling(state: &mut LoopState, peer: PeerId) {
+    let number = number_of(state, &peer);
+    state.neighbours.calling(peer, number);
 }
 
 pub(super) fn dial_failed(state: &mut LoopState, config: &NetConfig, peer: PeerId, now: Instant) {
