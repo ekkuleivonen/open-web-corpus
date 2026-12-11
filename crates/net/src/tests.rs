@@ -5520,9 +5520,16 @@ async fn reaching_an_open_peer_by_its_peer_id_keeps_the_rest_after_a_failed_call
     )
     .await;
     let target = PeerKey::from_secret(target).public();
-    for _ in 0..3 {
+    assert!(peer.client().reach_peer(target).await.is_err());
+    let started = Instant::now();
+    while diary_count(folder.path(), "connect_failed", &target) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(20)).await;
+    }
+    for _ in 0..2 {
         assert!(peer.client().reach_peer(target).await.is_err());
     }
+    sleep(Duration::from_millis(500)).await;
     let calls = diary_count(folder.path(), "connect_failed", &target);
     peer.shutdown().await.unwrap();
     observer.shutdown().await.unwrap();
