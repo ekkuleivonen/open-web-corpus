@@ -367,7 +367,12 @@ async fn a_capture_says_how_long_its_whole_answer_took() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();
     server
-        .crawl(&mut peer, "slow.test/trickle?bytes=5&interval=0.1", None, CEILING)
+        .crawl(
+            &mut peer,
+            "slow.test/trickle?bytes=5&interval=0.1",
+            None,
+            CEILING,
+        )
         .await
         .unwrap();
     let captures = peer.stored("slow.test");
