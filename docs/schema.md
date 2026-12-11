@@ -98,7 +98,7 @@ One row per fetch.
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
 | `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
-| `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer. Empty when no answer came. |
+| `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
 | `http_status` | integer | The status the server returned |
 | `flagged` | boolean | True when it has any flags, so it is not the real page |
 | `flags` | array of text | Why it is not the real page, empty when it is. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the [flagger](glossary.md#flagger), worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` ([decision 59](decisions/059-the-flagger.md)) |

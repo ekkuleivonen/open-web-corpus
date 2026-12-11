@@ -40,7 +40,7 @@ A **capture record** holds the address, the time, how long the answer took, how 
 | 14 | `byte_length` | The size of the document, after compression is undone |
 | 15 | `fingerprint` | The SHA-256 of the document, when text was kept |
 | 16 | `peer` | The peer id of the peer that fetched it |
-| 17 | `response_time` | How long the answer took: whole milliseconds from sending the request to the end of the answer, if an answer came |
+| 17 | `response_time` | How long the answer took: whole milliseconds from sending the request to the end of the answer, or to where the fetcher stopped reading it, if an answer came |
 
 The part and the sequence number are not in the record: they are kept beside it (decision 33). When a capture is removed, the whole record goes, and the removal keeps the trace (see [removal](removal.md)).
 

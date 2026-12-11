@@ -15,6 +15,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc"] }
 owc-control = { version = "0.1.0", path = "../control" }
 owc-crawl = { version = "0.1.0", path = "../crawl" }
+owc-diary = { version = "0.1.0", path = "../diary" }
 owc-fetcher = { version = "0.1.0", path = "../fetcher" }
 owc-membership = { version = "0.1.0", path = "../membership" }
 owc-net = { version = "0.1.0", path = "../net" }
@@ -26,6 +27,7 @@ url = "2.5.9"
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
+owc-diary = { version = "0.1.0", path = "../diary" }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "signal", "sync", "time"] }

@@ -377,6 +377,7 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
         record.requested_url = requested.to_owned();
     }
     record.http_status = fetch.status;
+    record.response_time = fetch.status.map(|_| 40 + fetch.second.unsigned_abs());
     record.flag = fetch.flag.map(str::to_owned);
     record.response_headers = fetch
         .headers

@@ -2,9 +2,10 @@ use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use minicbor::bytes::ByteArray;
+use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
 use owc_store::{CaptureRecord, Part, Readable, Store, first_header, header, readable};
 use tokio::sync::{oneshot, watch};
@@ -229,6 +230,9 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record.media_type = capture.media_type.clone();
     record.format = capture.format.map(|format| format.as_str().to_owned());
     record.byte_length = capture.byte_length;
+    record.response_time = capture
+        .http_status
+        .map(|_| u64::try_from(capture.took.as_millis()).unwrap_or(u64::MAX));
     record
 }
 
@@ -399,6 +403,43 @@ async fn wait_cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
     }
 }
 
+struct Ended<'a> {
+    diary: &'a Diary,
+    crawl: String,
+    started: Instant,
+    ending: &'static str,
+    captured: u64,
+}
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.diary.write(
+            Line::new("crawl_ended")
+                .text("crawl", &self.crawl)
+                .text("ending", self.ending)
+                .number("captured", self.captured)
+                .took(self.started.elapsed()),
+        );
+    }
+}
+
+fn fetch_line(crawl: &str, site: &str, capture: &Capture) -> Line {
+    let line = Line::new("fetch")
+        .text("crawl", crawl)
+        .text("site", site)
+        .text("address", &capture.url);
+    let line = match capture.http_status {
+        Some(status) => line.number("status", u64::from(status)),
+        None => line,
+    };
+    let line = match capture.flag {
+        Some(flag) => line.text("problem", flag.as_str()),
+        None => line,
+    };
+    line.millis("waited_ms", capture.waited).took(capture.took)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     fetcher: &Fetcher<L, C>,
     store: &mut S,
@@ -406,6 +447,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     request: &CrawlRequest,
     program: &ParseProgram,
     mut cancel: Option<watch::Receiver<bool>>,
+    diary: &Diary,
     mut log: impl FnMut(&Capture),
 ) -> io::Result<CrawlOutcome> {
     if is_cancelled(&cancel) {
@@ -470,6 +512,25 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         Ok((file, carried_on))
     })?;
     store.mark_active(file.id.clone());
+    let started = Line::new(if carried_on {
+        "crawl_carried_on"
+    } else {
+        "crawl_started"
+    })
+    .text("crawl", &file.id)
+    .text("pattern", &file.pattern)
+    .number("limit", file.limit);
+    diary.write(match &file.from {
+        Some(from) => started.text("from", from),
+        None => started,
+    });
+    let mut ended = Ended {
+        diary,
+        crawl: file.id.clone(),
+        started: Instant::now(),
+        ending: "stopped",
+        captured: crawl.kept,
+    };
     let ending = loop {
         if is_cancelled(&cancel) {
             return Ok(CrawlOutcome::Cancelled);
@@ -491,6 +552,8 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             capture = fetcher.fetch(&item.address) => capture,
         };
         log(&capture);
+        let line = fetch_line(&file.id, &site, &capture);
+        let parse_started = Instant::now();
         let record = record_of(&capture, &item, &file.id);
         let page = page_of(&record)?;
         let rows = match page_readable(&record, capture.document.as_deref()) {
@@ -513,12 +576,14 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             }
             None => None,
         };
+        diary.write(line.millis("parse_ms", parse_started.elapsed()));
         let found = found(&record, &page, rows);
         let capture_id = if item.keep {
             let kept = store.with_state(|store, _, _| {
                 store.record(&part, record, capture.document.as_deref())
             })?;
             crawl.kept += 1;
+            ended.captured = crawl.kept;
             Some(kept.capture_id)
         } else {
             None
@@ -536,6 +601,11 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         };
         file.write(data)
     })?;
+    ended.ending = match ending {
+        Ending::Finished => "finished",
+        Ending::Capped => "capped",
+    };
+    drop(ended);
     Ok(CrawlOutcome::Finished(Report {
         crawl: file.id,
         captured: crawl.kept,
@@ -557,7 +627,18 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         active: HashSet::new(),
         last_id: 0,
     };
-    match crawl_with(fetcher, &mut lock, data, request, program, None, log).await? {
+    match crawl_with(
+        fetcher,
+        &mut lock,
+        data,
+        request,
+        program,
+        None,
+        &Diary::default(),
+        log,
+    )
+    .await?
+    {
         CrawlOutcome::Finished(report) => Ok(report),
         CrawlOutcome::Cancelled => unreachable!(),
     }
@@ -569,6 +650,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
     data: &Path,
     request: &CrawlRequest,
     cancel: watch::Receiver<bool>,
+    diary: &Diary,
     log: impl FnMut(&Capture),
 ) -> io::Result<CrawlOutcome> {
     let mut lock = SharedLock {
@@ -582,6 +664,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
         request,
         &store.program,
         Some(cancel),
+        diary,
         log,
     )
     .await

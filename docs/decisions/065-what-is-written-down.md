@@ -14,7 +14,7 @@ To find out why something was slow, or to tune how work is handed out, we need t
 
 **What is true for everyone goes in the tables,** where any member can ask in SQL.
 
-- A capture already says which peer fetched which page, in which crawl, when, and what came back. It also says **how long the answer took**.
+- A capture already says which peer fetched which page, in which crawl, when, and what came back. It also says **how long the answer took**: from sending the request to the end of the answer, or to where the fetcher stopped reading it.
 - **`leases` is a table,** with one row for each lease: the crawl, the site, the peer, when it was handed out, when and how it ended, and what came back. It is answered by the site's librarians from the catalogue, like `crawl_requests`. A lease's row is kept for 30 days after its crawl ends.
 - `crawl_requests` says when a crawl finished.
 

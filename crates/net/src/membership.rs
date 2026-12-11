@@ -93,6 +93,7 @@ pub(crate) enum PendingPassOp {
 }
 
 pub(crate) struct PendingStateRequest {
+    pub(crate) sent: tokio::time::Instant,
     pub(crate) op: PendingStateOp,
     pub(crate) request: crate::state_proto::StateRequest,
     pub(crate) retries: u8,
@@ -542,49 +543,61 @@ impl MembershipRuntime {
     pub(crate) fn apply_approval_envelopes(
         &mut self,
         envelopes: &[SignedEnvelope],
-    ) -> Vec<SignedMemberApproval> {
+    ) -> (Vec<SignedMemberApproval>, usize) {
         let mut added = Vec::new();
+        let mut rejected = 0;
         for env in envelopes {
-            if let Ok(approval) = SignedMemberApproval::from_envelope(env.clone())
-                && self.state.add_approval(approval.clone()).unwrap_or(false)
-            {
-                added.push(approval);
+            let Ok(approval) = SignedMemberApproval::from_envelope(env.clone()) else {
+                rejected += 1;
+                continue;
+            };
+            match self.state.add_approval(approval.clone()) {
+                Ok(true) => added.push(approval),
+                Ok(false) => {}
+                Err(_) => rejected += 1,
             }
         }
-        added
+        (added, rejected)
     }
 
     pub(crate) fn apply_removal_envelopes(
         &mut self,
         envelopes: &[SignedEnvelope],
-    ) -> Vec<SignedRemovedMember> {
+    ) -> (Vec<SignedRemovedMember>, usize) {
         let mut added = Vec::new();
+        let mut rejected = 0;
         for env in envelopes {
-            if let Ok(removal) = SignedRemovedMember::from_envelope(env.clone())
-                && self.state.add_removal(removal.clone()).unwrap_or(false)
-            {
-                added.push(removal);
+            let Ok(removal) = SignedRemovedMember::from_envelope(env.clone()) else {
+                rejected += 1;
+                continue;
+            };
+            match self.state.add_removal(removal.clone()) {
+                Ok(true) => added.push(removal),
+                Ok(false) => {}
+                Err(_) => rejected += 1,
             }
         }
-        added
+        (added, rejected)
     }
 
     pub(crate) fn apply_request_envelopes(
         &mut self,
         envelopes: &[SignedEnvelope],
-    ) -> Vec<SignedAccessRequest> {
+    ) -> (Vec<SignedAccessRequest>, usize) {
         let mut added = Vec::new();
+        let mut rejected = 0;
         for env in envelopes {
-            if let Ok(request) = SignedAccessRequest::from_envelope(env.clone())
-                && self
-                    .state
-                    .add_access_request(request.clone())
-                    .unwrap_or(false)
-            {
-                added.push(request);
+            let Ok(request) = SignedAccessRequest::from_envelope(env.clone()) else {
+                rejected += 1;
+                continue;
+            };
+            match self.state.add_access_request(request.clone()) {
+                Ok(true) => added.push(request),
+                Ok(false) => {}
+                Err(_) => rejected += 1,
             }
         }
-        added
+        (added, rejected)
     }
 
     pub(crate) fn resolve_sync_waiters(&mut self) {

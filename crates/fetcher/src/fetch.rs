@@ -86,11 +86,13 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 
     pub async fn fetch(&self, url: &Url) -> Capture {
-        let capture = Capture::new(url, request_headers());
+        let asked = Instant::now();
+        let mut capture = Capture::new(url, request_headers());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return capture.flagged(Flag::Refused);
         };
         let slot = self.sites.slot(&site).await;
+        capture.waited = asked.elapsed();
         let addresses = match self.addresses(url).await {
             Ok(addresses) => addresses,
             Err(Unreachable::Refused) => {
@@ -145,13 +147,22 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             .get(capture.url.clone())
             .headers(capture.request_headers.clone());
         let Ok(response) = request.send().await else {
+            capture.took = sent.elapsed();
             return (capture.flagged(Flag::NetworkError), None);
         };
         let answered_after = sent.elapsed();
-        (self.read(capture, response).await, Some(answered_after))
+        (
+            self.read(capture, response, sent).await,
+            Some(answered_after),
+        )
     }
 
-    async fn read(&self, mut capture: Capture, response: reqwest::Response) -> Capture {
+    async fn read(
+        &self,
+        mut capture: Capture,
+        response: reqwest::Response,
+        sent: Instant,
+    ) -> Capture {
         let status = response.status();
         capture.http_status = Some(status.as_u16());
         capture.response_headers = response.headers().clone();
@@ -166,9 +177,12 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 .content_length()
                 .is_some_and(|length| length > self.limits.max_document_bytes)
         {
+            capture.took = sent.elapsed();
             return capture.flagged(Flag::DocumentTooLarge);
         }
-        let document = match self.read_document(response, encoding).await {
+        let document = self.read_document(response, encoding).await;
+        capture.took = sent.elapsed();
+        let document = match document {
             Ok(Some(document)) => document,
             Ok(None) => return capture.flagged(Flag::DocumentTooLarge),
             Err(_) => return capture.flagged(Flag::NetworkError),
@@ -358,11 +372,14 @@ mod tests {
     async fn a_name_that_does_not_resolve_slows_the_site_down() {
         let fetcher = fetcher(&[]);
         let start = tokio::time::Instant::now();
+        let mut waited = Vec::new();
         for _ in 0..3 {
             let capture = fetcher.fetch(&url("http://example.com/")).await;
             assert_eq!(capture.flag, Some(Flag::NetworkError));
+            waited.push(capture.waited.as_secs());
         }
         assert_eq!(start.elapsed(), Duration::from_secs(2 + 4));
+        assert_eq!(waited, [0, 2, 4]);
     }
 
     #[tokio::test(start_paused = true)]

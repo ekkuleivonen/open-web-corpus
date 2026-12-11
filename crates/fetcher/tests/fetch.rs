@@ -1,9 +1,11 @@
 mod common;
 
+use std::io;
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use common::{TestServer, short_limits};
-use owc_fetcher::{Flag, Format, Limits, USER_AGENT};
+use common::{OnlyThis, TestLookup, TestServer, fast_pace, short_limits};
+use owc_fetcher::{Fetcher, Flag, Format, Limits, Lookup, Pace, USER_AGENT};
 
 #[tokio::test]
 async fn each_format_is_kept_and_read_as_decision_29_says() {
@@ -227,4 +229,49 @@ async fn slow_and_broken_answers_end_within_the_time_limit() {
         .fetch(&server.url("slow.test", "/delay?ms=500"))
         .await;
     assert!(!late.is_flagged(), "{late:?}");
+}
+
+struct SlowLookup(TestLookup);
+
+impl Lookup for SlowLookup {
+    async fn lookup(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        self.0.lookup(name, port).await
+    }
+}
+
+#[tokio::test]
+async fn how_long_an_answer_took_counts_its_slow_body_and_not_the_name_lookup() {
+    let server = TestServer::start().await;
+    let fetcher = Fetcher::with(
+        SlowLookup(TestLookup::new()),
+        OnlyThis(server.address()),
+        Limits::default(),
+        fast_pace(),
+    );
+    let capture = fetcher
+        .fetch(&server.url("slow.test", "/trickle?bytes=5&interval=0.1"))
+        .await;
+    assert_eq!(capture.byte_length, Some(5));
+    let took = capture.took;
+    assert!(
+        (Duration::from_millis(400)..Duration::from_millis(1_400)).contains(&took),
+        "{took:?}"
+    );
+}
+
+#[tokio::test]
+async fn how_long_an_answer_took_leaves_out_the_wait_for_its_turn() {
+    let server = TestServer::start().await;
+    let fetcher = Fetcher::with(
+        TestLookup::new(),
+        OnlyThis(server.address()),
+        Limits::default(),
+        Pace::default(),
+    );
+    let url = server.url("big.test", "/");
+    fetcher.fetch(&url).await;
+    let second = fetcher.fetch(&url).await;
+    assert!(second.waited > Duration::from_millis(500), "{second:?}");
+    assert!(second.took < Duration::from_millis(400), "{second:?}");
 }

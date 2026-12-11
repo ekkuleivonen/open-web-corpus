@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
+use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, NetOptions, serve, serve_with_options};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, Offer, PROTOCOL_VERSION, Request, Response, Value,
     read_frame, socket_path, write_frame,
@@ -797,4 +797,108 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
         daemon.await.unwrap().unwrap();
         assert!(stopping.elapsed() < Duration::from_secs(5));
     }
+}
+
+#[tokio::test]
+async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon =
+        tokio::spawn(
+            async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
+        );
+    wait_ready(dir.path()).await;
+
+    let mut reports = Vec::new();
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .crawls(
+            vec![CrawlArgs {
+                pattern: pattern_for(&server, "big.test/*"),
+                from: None,
+                limit: Some(2),
+            }],
+            |_| {},
+            |report| reports.push(report),
+        )
+        .await
+        .unwrap();
+    let mut rows = 0;
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .sql(
+            "SELECT 'asked-in-secret' AS x, url FROM captures".to_owned(),
+            |answer| rows += answer.rows.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+    let refused = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .sql("SELECT * FROM asked_in_secret".to_owned(), |_| {})
+        .await;
+    assert!(refused.is_err());
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
+    daemon.await.unwrap().unwrap();
+
+    assert!(!diary.contains("secret"), "{diary}");
+    let lines: Vec<serde_json::Value> = diary
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let what: Vec<&str> = lines
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(what.first(), Some(&"peer_started"));
+    assert_eq!(what.last(), Some(&"peer_stopped"));
+    let fetched = lines
+        .iter()
+        .filter(|line| line["what"] == "fetch" && line["crawl"] == reports[0].crawl.as_str())
+        .count();
+    assert_eq!(fetched, 2, "{diary}");
+}
+
+#[tokio::test]
+async fn a_peer_that_fails_to_start_says_why_in_its_diary() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let error = serve_with_options(
+        dir.path().to_path_buf(),
+        server.fetcher(),
+        parse_program(),
+        DaemonOptions {
+            net: Some(NetOptions {
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()],
+                seeds: Vec::new(),
+                enable_igd: false,
+            }),
+            ..DaemonOptions::default()
+        },
+        std::future::pending(),
+    )
+    .await
+    .unwrap_err();
+    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
+    let lines: Vec<serde_json::Value> = diary
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let what: Vec<&str> = lines
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(what, ["peer_started", "peer_stopped"]);
+    assert_eq!(lines[1]["problem"], error.as_str());
 }

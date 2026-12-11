@@ -21,11 +21,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, interval_at, timeout};
 
+use owc_diary::{Diary, Line};
 use owc_membership::{
     MemberRole, NetworkSettings, PassError, PeerPass, RecordChange, SignedAccessRequest,
     SignedEnvelope, SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, TrustAnchor,
     format_id,
 };
+
+mod diary;
 
 use crate::auth::{
     MAX_HANDSHAKE_RECORDS, PASS_ERR_INVALID, PASS_ERR_NETWORK, PASS_ERR_OVERLOADED,
@@ -213,6 +216,7 @@ pub struct NetConfig {
     pub listen: Vec<Multiaddr>,
     pub seeds: Vec<Multiaddr>,
     pub enable_igd: bool,
+    pub diary: Diary,
     pub(crate) igd_search_timeout: Duration,
     pub(crate) igd_lease_seconds: u32,
     pub(crate) unmap_timeout: Duration,
@@ -264,6 +268,7 @@ impl NetConfig {
             listen: default_listen_addrs(),
             seeds: Vec::new(),
             enable_igd: true,
+            diary: Diary::default(),
             igd_search_timeout: DEFAULT_IGD_SEARCH_TIMEOUT,
             igd_lease_seconds: DEFAULT_IGD_LEASE_SECONDS,
             unmap_timeout: DEFAULT_UNMAP_TIMEOUT,
@@ -526,6 +531,7 @@ enum Command {
 pub struct NetClient {
     commands: mpsc::UnboundedSender<Command>,
     status: watch::Receiver<NetStatus>,
+    diary: Diary,
 }
 
 impl NetClient {
@@ -597,6 +603,19 @@ impl NetClient {
     }
 
     pub async fn request_callback(&self, via: Multiaddr, target: [u8; 32]) -> Result<(), String> {
+        let started = Instant::now();
+        let result = self.ask_callback(via.clone(), target).await;
+        self.diary.write(diary::direct_try(
+            "call_back",
+            &target,
+            &via,
+            started.elapsed(),
+            result.as_ref().err().cloned(),
+        ));
+        result
+    }
+
+    async fn ask_callback(&self, via: Multiaddr, target: [u8; 32]) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::RequestCallback {
@@ -614,6 +633,19 @@ impl NetClient {
         via: Multiaddr,
         target: [u8; 32],
     ) -> Result<(), ConnectError> {
+        let started = Instant::now();
+        let result = self.ask_punch(via.clone(), target).await;
+        self.diary.write(diary::direct_try(
+            "simultaneous_dial",
+            &target,
+            &via,
+            started.elapsed(),
+            result.as_ref().err().map(ToString::to_string),
+        ));
+        result
+    }
+
+    async fn ask_punch(&self, via: Multiaddr, target: [u8; 32]) -> Result<(), ConnectError> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::RequestPunch {
@@ -1145,6 +1177,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
     };
     let (status_tx, status_rx) = watch::channel(initial_status);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
+    let diary = config.diary.clone();
 
     let task = tokio::spawn(run_loop(
         swarm,
@@ -1162,6 +1195,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         client: NetClient {
             commands: commands_tx,
             status: status_rx,
+            diary,
         },
         #[cfg(test)]
         refused_dials,
@@ -1311,6 +1345,7 @@ struct LoopState {
     igd_done: bool,
     connection_remote_ips: HashMap<ConnectionId, IpAddr>,
     connection_remote_addrs: HashMap<ConnectionId, SocketAddr>,
+    connections_in_diary: HashMap<ConnectionId, Multiaddr>,
     peer_addrs: HashMap<PeerId, HashMap<ConnectionId, Multiaddr>>,
     open_peer_candidates: Vec<Multiaddr>,
     in_flight_line_dials: HashMap<ConnectionId, Multiaddr>,
@@ -2278,6 +2313,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         igd_done: igd.initial_done(),
         connection_remote_ips: HashMap::new(),
         connection_remote_addrs: HashMap::new(),
+        connections_in_diary: HashMap::new(),
         peer_addrs: HashMap::new(),
         open_peer_candidates,
         in_flight_line_dials: HashMap::new(),
@@ -2366,8 +2402,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
     );
 
     let mut shutdown_reply: Option<oneshot::Sender<Result<(), String>>> = None;
+    let mut seen = diary::Seen::new();
 
     loop {
+        seen.note(&state, &config.diary);
         tokio::select! {
             joined = igd.wait_in_flight(), if igd.is_running() => {
                 let was_initial = !state.igd_done;
@@ -3197,6 +3235,7 @@ fn handle_swarm_event<P: DialPolicy>(
             peer_id,
             connection_id,
             endpoint,
+            established_in,
             ..
         } => {
             if swarm.behaviour().probe.is_probe_connection(&connection_id) {
@@ -3206,6 +3245,19 @@ fn handle_swarm_event<P: DialPolicy>(
                 let _ = swarm.close_connection(connection_id);
                 return;
             }
+            config.diary.write(
+                Line::new("connected")
+                    .text("peer", diary::peer_text(&peer_id))
+                    .text("address", endpoint.get_remote_address())
+                    .text(
+                        "direction",
+                        if endpoint.is_listener() { "in" } else { "out" },
+                    )
+                    .took(established_in),
+            );
+            state
+                .connections_in_diary
+                .insert(connection_id, endpoint.get_remote_address().clone());
             let now = Instant::now();
             let remote = endpoint.get_remote_address();
             let remote_ip = multiaddr_ip(remote);
@@ -3301,9 +3353,14 @@ fn handle_swarm_event<P: DialPolicy>(
         }
         SwarmEvent::OutgoingConnectionError {
             connection_id,
+            peer_id,
             error,
-            ..
         } => {
+            let line = Line::new("connect_failed").text("problem", &error);
+            config.diary.write(match peer_id {
+                Some(peer) => line.text("peer", diary::peer_text(&peer)),
+                None => line,
+            });
             state.in_flight_listener_punches.remove(&connection_id);
             if let Some(candidate) = state.in_flight_line_dials.remove(&connection_id) {
                 state
@@ -3332,6 +3389,7 @@ fn handle_swarm_event<P: DialPolicy>(
         SwarmEvent::ConnectionClosed {
             peer_id,
             connection_id,
+            cause,
             ..
         } => {
             let now = Instant::now();
@@ -3340,6 +3398,15 @@ fn handle_swarm_event<P: DialPolicy>(
             state.probe_capable_conns.remove(&connection_id);
             state.connection_remote_ips.remove(&connection_id);
             state.connection_remote_addrs.remove(&connection_id);
+            if let Some(address) = state.connections_in_diary.remove(&connection_id) {
+                let line = Line::new("disconnected")
+                    .text("peer", diary::peer_text(&peer_id))
+                    .text("address", address);
+                config.diary.write(match cause {
+                    Some(cause) => line.text("problem", cause),
+                    None => line,
+                });
+            }
             state.membership.pending_identify.remove(&connection_id);
             let removed_observer = state.observer_reports.remove(&connection_id).is_some();
             if let Some(addrs) = state.peer_addrs.get_mut(&peer_id) {
@@ -6207,6 +6274,7 @@ fn send_state_request(
     state.membership.pending_state_ops.insert(
         id,
         PendingStateRequest {
+            sent: Instant::now(),
             op,
             request,
             retries,
@@ -6349,6 +6417,14 @@ fn handle_state_event(
                     | PendingStateOp::Requests { peer } => Some(*peer),
                     PendingStateOp::Push => None,
                 };
+                if let Some((part, peer)) = diary::state_part(&pending.op) {
+                    config.diary.write(diary::state_answer(
+                        &peer,
+                        part,
+                        pending.sent.elapsed(),
+                        Some(error.to_string()),
+                    ));
+                }
                 if let Some(peer) = peer {
                     if pending.retries < 2 && state.has_normal_connection(&peer) {
                         send_state_request(
@@ -6510,13 +6586,13 @@ fn handle_inbound_state_request(
                 persist.persist_trust(&state.membership.trust_anchor());
                 revalidate_after_chain_change(swarm, state, igd, config, persist, status_tx);
             }
-            let added_approvals = state
+            let (added_approvals, _) = state
                 .membership
                 .apply_approval_envelopes(&request.approvals);
             if !added_approvals.is_empty() {
                 changed = true;
             }
-            let added_removals = state.membership.apply_removal_envelopes(&request.removals);
+            let (added_removals, _) = state.membership.apply_removal_envelopes(&request.removals);
             let added_requests = if !request.access_requests.is_empty()
                 && state.membership.is_local_admin()
                 && (caller_is_admin
@@ -6526,6 +6602,7 @@ fn handle_inbound_state_request(
                 state
                     .membership
                     .apply_request_envelopes(&request.access_requests)
+                    .0
             } else {
                 Vec::new()
             };
@@ -6598,6 +6675,15 @@ fn handle_outbound_state_response(
     let Some(pending) = state.membership.pending_state_ops.remove(&request_id) else {
         return;
     };
+    let part = diary::state_part(&pending.op);
+    let took = pending.sent.elapsed();
+    let answered = |problem: Option<String>| {
+        if let Some((part, peer)) = part {
+            config
+                .diary
+                .write(diary::state_answer(&peer, part, took, problem));
+        }
+    };
     let op = pending.op;
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         let peer = match op {
@@ -6612,6 +6698,7 @@ fn handle_outbound_state_response(
             let msg = response
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned());
+            answered(Some(msg.clone()));
             state.membership.syncing_peers.remove(&peer);
             state.membership.fail_sync_waiters(msg);
         }
@@ -6622,6 +6709,7 @@ fn handle_outbound_state_response(
         PendingStateOp::Push => {}
         PendingStateOp::Summary { peer } => {
             let Some(summary) = response.summary else {
+                answered(Some("the answer had no summary".to_owned()));
                 state.membership.syncing_peers.remove(&peer);
                 state.membership.resolve_sync_waiters();
                 return;
@@ -6704,6 +6792,7 @@ fn handle_outbound_state_response(
             fallback_from_one,
         } => {
             if response.kind != STATE_RESP_ITEMS {
+                answered(diary::items_problem(response.kind, 0));
                 state.membership.syncing_peers.remove(&peer);
                 state.membership.resolve_sync_waiters();
                 return;
@@ -6713,37 +6802,39 @@ fn handle_outbound_state_response(
                 .last()
                 .and_then(|env| SignedNetworkRecord::from_envelope(env.clone()).ok())
                 .map(|r| r.version());
-            if !response.items.is_empty() {
-                match state.membership.apply_record_envelopes(&response.items) {
-                    Ok(true) => {
-                        persist.persist_shared(&state.membership.state);
-                        persist.persist_trust(&state.membership.trust_anchor());
-                        revalidate_after_chain_change(
-                            swarm, state, igd, config, persist, status_tx,
-                        );
-                        state.emit_status(status_tx);
-                    }
-                    Ok(false) => {}
-                    Err(_) if fallback_from_one && from_version > 1 => {
-                        send_state_request(
-                            swarm,
-                            state,
+            let applied = if response.items.is_empty() {
+                Ok(false)
+            } else {
+                state.membership.apply_record_envelopes(&response.items)
+            };
+            answered(applied.as_ref().err().cloned());
+            match applied {
+                Ok(true) => {
+                    persist.persist_shared(&state.membership.state);
+                    persist.persist_trust(&state.membership.trust_anchor());
+                    revalidate_after_chain_change(swarm, state, igd, config, persist, status_tx);
+                    state.emit_status(status_tx);
+                }
+                Ok(false) => {}
+                Err(_) if fallback_from_one && from_version > 1 => {
+                    send_state_request(
+                        swarm,
+                        state,
+                        peer,
+                        StateRequest::records(1, MAX_RECORDS_PAGE as u32),
+                        PendingStateOp::Records {
                             peer,
-                            StateRequest::records(1, MAX_RECORDS_PAGE as u32),
-                            PendingStateOp::Records {
-                                peer,
-                                from_version: 1,
-                                fallback_from_one: false,
-                            },
-                            0,
-                        );
-                        return;
-                    }
-                    Err(_) => {
-                        state.membership.syncing_peers.remove(&peer);
-                        state.membership.resolve_sync_waiters();
-                        return;
-                    }
+                            from_version: 1,
+                            fallback_from_one: false,
+                        },
+                        0,
+                    );
+                    return;
+                }
+                Err(_) => {
+                    state.membership.syncing_peers.remove(&peer);
+                    state.membership.resolve_sync_waiters();
+                    return;
                 }
             }
             if response.has_more
@@ -6774,13 +6865,17 @@ fn handle_outbound_state_response(
             }
         }
         PendingStateOp::Removals { peer } => {
+            if response.kind != STATE_RESP_ITEMS || response.items.is_empty() {
+                answered(diary::items_problem(response.kind, 0));
+            }
             if response.kind == STATE_RESP_ITEMS && !response.items.is_empty() {
                 let last_member = response
                     .items
                     .last()
                     .and_then(|env| SignedRemovedMember::from_envelope(env.clone()).ok())
                     .map(|r| r.member_id());
-                let added = state.membership.apply_removal_envelopes(&response.items);
+                let (added, rejected) = state.membership.apply_removal_envelopes(&response.items);
+                answered(diary::items_problem(response.kind, rejected));
                 if !added.is_empty() {
                     persist.persist_shared(&state.membership.state);
                     let now = Instant::now();
@@ -6818,13 +6913,17 @@ fn handle_outbound_state_response(
             }
         }
         PendingStateOp::Members { peer } => {
+            if response.kind != STATE_RESP_ITEMS || response.items.is_empty() {
+                answered(diary::items_problem(response.kind, 0));
+            }
             if response.kind == STATE_RESP_ITEMS && !response.items.is_empty() {
                 let last_member = response
                     .items
                     .last()
                     .and_then(|env| SignedMemberApproval::from_envelope(env.clone()).ok())
                     .map(|a| a.member_id());
-                let added = state.membership.apply_approval_envelopes(&response.items);
+                let (added, rejected) = state.membership.apply_approval_envelopes(&response.items);
+                answered(diary::items_problem(response.kind, rejected));
                 if !added.is_empty() {
                     persist.persist_shared(&state.membership.state);
                     state.emit_status(status_tx);
@@ -6858,13 +6957,17 @@ fn handle_outbound_state_response(
             }
         }
         PendingStateOp::Requests { peer } => {
+            if response.kind != STATE_RESP_ITEMS || response.items.is_empty() {
+                answered(diary::items_problem(response.kind, 0));
+            }
             if response.kind == STATE_RESP_ITEMS && !response.items.is_empty() {
                 let last_member = response
                     .items
                     .last()
                     .and_then(|env| SignedAccessRequest::from_envelope(env.clone()).ok())
                     .map(|r| r.member_id());
-                let added = state.membership.apply_request_envelopes(&response.items);
+                let (added, rejected) = state.membership.apply_request_envelopes(&response.items);
+                answered(diary::items_problem(response.kind, rejected));
                 if !added.is_empty() {
                     persist.persist_shared(&state.membership.state);
                 }

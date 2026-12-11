@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
@@ -40,6 +40,8 @@ pub struct Capture {
     pub format: Option<Format>,
     pub byte_length: Option<u64>,
     pub document: Option<Bytes>,
+    pub waited: Duration,
+    pub took: Duration,
 }
 
 impl Capture {
@@ -56,6 +58,8 @@ impl Capture {
             format: None,
             byte_length: None,
             document: None,
+            waited: Duration::ZERO,
+            took: Duration::ZERO,
         }
     }
 
