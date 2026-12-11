@@ -154,7 +154,7 @@ impl Setup {
             tick: 250,
             answer_wait: 8_000,
             margin: 5_000,
-            deadline: 3_600_000 * 24,
+            deadline: 3_600_000 * 4,
             max_steps: 20_000_000,
         }
     }

@@ -63,14 +63,14 @@ fn a_librarian_cut_off_from_quorum_hands_out_nothing() {
         (&[1, 1, 0, 0], &[2]),
         (&[0, 1, 2, 3], &[0, 1, 2]),
     ];
-    for (groups, alone) in cuts {
-        let mut setup = Setup::new(5, 150, 4);
+    for ((groups, alone), seed) in cuts.into_iter().flat_map(|cut| (0..3).map(move |seed| (cut, seed))) {
+        let mut setup = Setup::new(seed, 150, 4);
         setup.rate = Pace::per_second(2);
         let (world, report) = crawl(setup, |world| {
             world.fault(cut_at, Fault::Cut(groups.to_vec()));
             world.fault(heal_at, Fault::Heal);
         });
-        let what = format!("cut into {groups:?}");
+        let what = format!("seed {seed}, cut into {groups:?}");
         assert_sound(&report, &what);
         assert_eq!(report.pages, all_pages(&world), "{what}");
         for librarian in alone {
@@ -87,7 +87,7 @@ fn a_peer_that_vanishes_or_returns_late_loses_its_lease_to_another() {
     world.request(0, &whole_site(), None, None);
     let mut killed = false;
     let mut frozen = false;
-    while !(killed && frozen) && world.step() {
+    while !(killed && frozen) && world.now < 120_000 && world.step() {
         if !killed && world.holds_lease(0) {
             world.fault(world.now, Fault::KillPeer(0));
             world.fault(world.now + 90_000, Fault::RevivePeer(0));
@@ -108,10 +108,10 @@ fn a_peer_that_vanishes_or_returns_late_loses_its_lease_to_another() {
 #[test]
 fn every_rule_holds_across_seeds_with_drops_delays_kills_and_cuts() {
     for seed in 0..40 {
-        let mut setup = Setup::new(seed, 80, 4);
+        let mut setup = Setup::new(seed, 80, 6);
         setup.drop_per_mille = 50;
         setup.delay = (5, 400);
-        setup.rate = Pace::per_second(3);
+        setup.rate = Pace::per_second(2);
         setup.max_steps = 400_000;
         let (world, report) = crawl(setup, |world| world.chaos(150_000, 10));
         let what = format!("seed {seed}");

@@ -664,13 +664,6 @@ impl Librarian {
         let Some(next) = self.active_of(turn) else {
             return outs;
         };
-        let theirs = self
-            .active
-            .as_ref()
-            .and_then(|active| active.matched.get(&next).copied())
-            .map(|number| self.position_of(number))
-            .unwrap_or_default();
-        let catchup = self.catchup_for(theirs);
         self.step_down(turn, Some(next), now, &mut outs);
         self.voted = (turn, next);
         outs.push(Out::Talk {
@@ -678,7 +671,7 @@ impl Librarian {
             talk: Talk::Grant {
                 turn,
                 last: self.last,
-                catchup,
+                catchup: None,
             },
         });
         self.refresh_board(now);
@@ -1285,6 +1278,193 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    const PEER: PeerId = [40; 32];
+
+    struct Hand {
+        librarians: Vec<Librarian>,
+        mail: Vec<(usize, usize, Talk)>,
+        answers: Vec<Answer>,
+    }
+
+    impl Hand {
+        fn new(settings: Settings) -> Hand {
+            let ranking: Vec<(PeerId, MemberId)> =
+                (0..4).map(|index| ([index + 1; 32], [index + 11; 32])).collect();
+            let librarians = ranking
+                .iter()
+                .map(|(me, _)| {
+                    Librarian::new(*me, "example.com", ranking.clone(), 3, settings.clone(), Pace::per_second(5), 0)
+                })
+                .collect();
+            let mut hand = Hand {
+                librarians,
+                mail: Vec::new(),
+                answers: Vec::new(),
+            };
+            let first = hand.librarians[0].restart(0);
+            hand.post(0, first);
+            hand
+        }
+
+        fn post(&mut self, from: usize, outs: Vec<Out>) {
+            for out in outs {
+                match out {
+                    Out::Talk { to, talk } => {
+                        let to = self.librarians.iter().position(|l| l.me() == to).unwrap();
+                        self.mail.push((from, to, talk));
+                    }
+                    Out::Answer { answer, .. } => self.answers.push(answer),
+                }
+            }
+        }
+
+        fn deliver(&mut self, now: Time, open: impl Fn(usize, usize) -> bool) {
+            for _ in 0..50 {
+                let mail = std::mem::take(&mut self.mail);
+                if mail.is_empty() {
+                    return;
+                }
+                for (from, to, talk) in mail {
+                    if open(from, to) {
+                        let sender = self.librarians[from].me();
+                        let outs = self.librarians[to].talk(now, sender, talk);
+                        self.post(to, outs);
+                    }
+                }
+            }
+        }
+
+        fn act(&mut self, index: usize, act: impl FnOnce(&mut Librarian) -> Vec<Out>) {
+            let outs = act(&mut self.librarians[index]);
+            self.post(index, outs);
+        }
+
+        fn count(&self, wanted: fn(&Answer) -> bool) -> usize {
+            self.answers.iter().filter(|answer| wanted(answer)).count()
+        }
+    }
+
+    fn everyone(_: usize, _: usize) -> bool {
+        true
+    }
+
+    fn lease_given(answer: &Answer) -> bool {
+        matches!(answer, Answer::Lease(_))
+    }
+
+    fn accepted(answer: &Answer) -> bool {
+        matches!(answer, Answer::Accepted { .. })
+    }
+
+    fn lease_for(hand: &mut Hand, now: Time, peer: u8) -> LeaseGiven {
+        hand.act(0, |l| l.ask(now, ask(peer)));
+        hand.deliver(now, everyone);
+        hand.answers
+            .iter()
+            .rev()
+            .find_map(|answer| match answer {
+                Answer::Lease(given) => Some(given.clone()),
+                _ => None,
+            })
+            .expect("a lease was handed out")
+    }
+
+    fn started(settings: Settings) -> Hand {
+        let mut hand = Hand::new(settings);
+        hand.deliver(0, everyone);
+        hand.act(0, |l| l.take_request(1, [3; 32], request("a")));
+        hand.deliver(1, everyone);
+        let first = lease_for(&mut hand, 2, PEER[0]);
+        hand.act(0, |l| l.give_back(2, PEER, back(&first)));
+        hand.deliver(2, everyone);
+        hand
+    }
+
+    fn back(given: &LeaseGiven) -> GiveBack {
+        GiveBack {
+            crawl: given.crawl.clone(),
+            lease: given.lease,
+            outcomes: vec![
+                crate::types::Outcome::Fetched {
+                    flagged: false,
+                    capture: None,
+                    links: (0..9).map(|page| format!("https://example.com/{page}")).collect(),
+                    jumps: Vec::new(),
+                };
+                given.fetches.len()
+            ],
+        }
+    }
+
+    #[test]
+    fn links_are_accepted_only_once_a_standby_has_them_even_after_a_restart() {
+        let mut hand = started(Settings::default());
+        let given = lease_for(&mut hand, 3, PEER[0]);
+        let before = hand.count(accepted);
+        hand.act(0, |l| l.give_back(3, PEER, back(&given)));
+        hand.mail.clear();
+        hand.act(0, |l| l.restart(4));
+        hand.act(0, |l| l.give_back(5, PEER, back(&given)));
+        assert_eq!(hand.count(accepted), before);
+        hand.deliver(5, everyone);
+        assert_eq!(hand.count(accepted), before + 1);
+    }
+
+    #[test]
+    fn a_replaced_librarian_that_believes_it_is_active_gets_nothing_confirmed() {
+        let mut hand = started(Settings::default());
+        let late = 10_000;
+        hand.act(1, |l| l.tick(late));
+        hand.act(2, |l| l.tick(late));
+        hand.deliver(late, |from, to| from != 0 && to != 0);
+        assert!(hand.librarians[1].is_active());
+        assert!(hand.librarians[0].is_active());
+        let handed = hand.count(lease_given);
+        hand.act(0, |l| l.ask(late + 1, ask(PEER[0] + 1)));
+        hand.deliver(late + 1, everyone);
+        assert_eq!(hand.count(lease_given), handed);
+        assert!(!hand.librarians[0].is_active());
+        assert_eq!(hand.librarians[0].turn(), 1);
+    }
+
+    #[test]
+    fn neither_a_newcomer_nor_a_replaced_librarian_confirms_for_the_two_that_brought_it_in() {
+        let settings = Settings {
+            missing_wait: 20_000,
+            ..Settings::default()
+        };
+        let mut hand = started(settings);
+        let mut now = 2;
+        let both = |from: usize, to: usize| from < 2 && to < 2;
+        loop {
+            now += 500;
+            assert!(now < 60_000, "the missing third was never replaced");
+            hand.act(1, |l| l.tick(now));
+            hand.deliver(now, both);
+            hand.act(0, |l| l.tick(now));
+            if hand.librarians[0].catalogue().line()[2] != hand.librarians[2].me() {
+                break;
+            }
+            hand.deliver(now, both);
+        }
+        hand.deliver(now, |from, to| from != 1 && to != 1);
+        let last = hand.librarians[0].last().number;
+        let handed = hand.count(lease_given);
+        hand.act(0, |l| l.ask(now, ask(PEER[0] + 1)));
+        let stale = Talk::Confirm {
+            turn: 0,
+            number: last + 5,
+        };
+        let gone = hand.librarians[2].me();
+        hand.act(0, |l| l.talk(now, gone, stale));
+        hand.deliver(now, |from, to| from != 1 && to != 1);
+        assert_eq!(hand.count(lease_given), handed);
+        hand.deliver(now, everyone);
+        hand.act(0, |l| l.tick(now + 1_000));
+        hand.deliver(now + 1_000, everyone);
+        assert_eq!(hand.count(lease_given), handed + 1);
     }
 
     #[test]
