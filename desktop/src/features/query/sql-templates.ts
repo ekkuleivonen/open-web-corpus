@@ -16,8 +16,8 @@ export const starterQueries = [
   },
   {
     title: "Latest captures",
-    detail: "The newest fetches, and whether each was complete",
-    sql: "SELECT url, observed_at, is_complete\nFROM captures\nORDER BY observed_at DESC\nLIMIT 50",
+    detail: "The newest fetches, and whether each was flagged",
+    sql: "SELECT url, observed_at, flags\nFROM captures\nORDER BY observed_at DESC\nLIMIT 50",
   },
   {
     title: "Headings on one site",
