@@ -10,7 +10,7 @@ summary: "Peers are ranked by their time online over the last 30 and the last 7 
 
 A fixed bar, such as "online 95% of the time", fails where a whole network is unreliable: nobody passes it, and the network has no librarians. So the line between the two kinds of peer (decision 25) is drawn by a ranking. A network always has its best peers as its reliable ones, whatever "best" is that month.
 
-**The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. Its score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly. Proposed: the two shares are kept as running averages, so a new ranking is worked out from the ranking before it and the shift's notes, and from nothing older.
+**The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. Its score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly. A new ranking is worked out from the ranking before it and the shift's notes, and from nothing older (decision 61). Proposed: the two shares are kept as running averages, which is what lets it.
 
 **The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top share are the reliable peers: a third, to start with. There are never fewer than three where there are three, because a shelf has three librarians, and where fewer peers are ranked, all of them are reliable.
 

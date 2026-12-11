@@ -16,7 +16,7 @@ The list of reliable peers ([decision 43](043-reliable-peers-ranking.md)) decide
 
 **The middle value counts.** A peer's time online in a shift is the middle value of what the watchers' notes say. Where three or more notes speak of a peer, one watcher that lies, in either direction, cannot move it past what the honest ones saw.
 
-**Every peer works out the list.** Every peer holds the notes ([decision 66](066-every-peer-announces-itself.md)), and runs the ranking of decision 43 on them. It is the same rule for the whole network, so peers that hold the same notes get the same list. No watcher signs the list in a round of its own: what a watcher publishes is its note.
+**Every peer works out the list.** Every peer holds the ranking in force and the notes ([decision 66](066-every-peer-announces-itself.md)), and works out the new ranking of decision 43 from the two, and from nothing older. It is the same rule for the whole network, so peers that hold the same ranking and the same notes get the same list. No watcher signs the list in a round of its own: what a watcher publishes is its note.
 
 **Peers that hold different notes notice.** Every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. Two peers whose lists differ swap the notes they hold, and then they agree, as long as both worked from the same ranking before.
 
@@ -37,7 +37,7 @@ Proposed, the details:
 - A shift's watchers are the first seven reliable peers in a ranking by a fingerprint of the shift's number and each peer id, passing over a peer whose member already has two. So no member alone has the third of the watchers it takes to keep the list from changing. Where too few members have a reliable peer, the rule gives way and one member's peers fill the places that are left.
 - A watcher publishes one note for a shift. Where two different notes from one watcher turn up for the same shift, neither counts, and the two together show that it cheated.
 - A note also says, for each peer, what its announcement offered and whether it was open when the watcher checked. The list carries the middle value of what was offered, and counts a peer as open when more than half of the notes that speak of it say so. So every peer ranks with the same numbers.
-- A new ranking is worked out from the ranking before it and the shift's notes, and from nothing older. So a peer keeps the notes of the last few shifts and no more.
+- A peer keeps the notes of the last few shifts and no more. How many is not settled.
 - **A list is fixed one shift later.** Each note also names the fingerprint of the list its watcher worked from. Once two-thirds of a shift's notes name the same list, that list is fixed, and a note for the shift before that turns up later changes nothing. Until then, a late note changes the list of the peers it reaches, and they swap notes with the others as above. Where the watchers still worked from different lists at the end of a shift, their notes name different ones and do not count, and the list in force stays.
 - An owner's peer makes the restart list from the peers that answer it.
 - A peer that was handed a list checks it against what its neighbours hold as it picks them, and where they differ it takes what most of them hold. The same goes for two peers whose lists still differ after they have swapped notes.
