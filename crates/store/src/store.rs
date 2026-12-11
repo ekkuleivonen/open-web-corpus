@@ -8,13 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use minicbor::bytes::ByteArray;
 
 use crate::disk::{make_dirs, sync_dir};
-use crate::open::{Ending, OpenFile, OpenReader, read_open_file};
+use crate::open::{Ending, OpenFile, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::rows::{Row, RowRef};
 use crate::segment::{
     SegmentName, default_compression, hex, read_segment, segments_in, write_segment,
 };
+use crate::snapshot::OpenRecords;
 use owc_membership::{PeerKey, signature_holds};
 
 pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
@@ -142,6 +143,7 @@ pub(crate) fn open_file_first(path: &Path) -> Option<u64> {
         .next()?
         .parse()
         .ok()
+        .filter(|&first| first > 0)
 }
 
 pub(crate) fn live_open_files(dir: &Path, sealed_through: u64) -> io::Result<Vec<PathBuf>> {
@@ -342,6 +344,8 @@ impl Store {
                 return Err(corrupt(format!("{}: {what}", path.display())));
             }
             let promised = carries_through(path)?;
+            let first = open_file_first(path)
+                .ok_or_else(|| corrupt(format!("{} is not an open file's name", path.display())))?;
             let mut reached = 0;
             let final_batch = contents.batches.len().saturating_sub(1);
             let nothing_after_final = contents.ending == Ending::Whole;
@@ -350,8 +354,8 @@ impl Store {
                 .iter()
                 .enumerate()
                 .flat_map(|(index, batch)| batch.iter().map(move |row| (index, row)));
-            for (batch_index, row) in rows {
-                if check_row(row, part, row.sequence, true).is_err() {
+            for ((batch_index, row), in_file) in rows.zip(first..) {
+                if check_row(row, part, in_file, true).is_err() {
                     if batch_index != final_batch || !nothing_after_final {
                         return Err(corrupt(format!(
                             "{} has a damaged capture {} that is not the last thing written",
@@ -369,7 +373,12 @@ impl Store {
                     let known = if row.sequence <= sealed_through {
                         let at = segments.partition_point(|(name, _)| name.last < row.sequence);
                         if loaded.insert(at) {
-                            let (name, path) = &segments[at];
+                            let (name, path) = segments.get(at).ok_or_else(|| {
+                                corrupt(format!(
+                                    "{part} has no segment for capture {}",
+                                    row.sequence
+                                ))
+                            })?;
                             sealed_ids.extend(Store::checked_segment_ids(part, name, path)?);
                         }
                         sealed_ids.get(&row.sequence).copied()
@@ -584,21 +593,21 @@ impl Store {
     ) -> io::Result<u64> {
         let mut seen = HashSet::new();
         let mut count = 0;
-        let mut check = |row: Row| {
+        let mut accept = |stored: Stored| {
             count += 1;
-            let record = check_row(&row, part, count, with_documents).map_err(corrupt)?;
-            if !seen.insert(row.capture_id) {
+            if stored.sequence != count {
                 return Err(corrupt(format!(
-                    "{part} holds capture {} twice",
-                    hex(&row.capture_id)
+                    "{part} holds capture {} where {count} belongs",
+                    stored.sequence
                 )));
             }
-            take(Stored {
-                sequence: row.sequence,
-                capture_id: row.capture_id,
-                record,
-                document: row.document,
-            })
+            if !seen.insert(stored.capture_id) {
+                return Err(corrupt(format!(
+                    "{part} holds capture {} twice",
+                    hex(&stored.capture_id)
+                )));
+            }
+            take(stored)
         };
         let dir = self.part_dir(part);
         let segments = segments_in(&dir)?;
@@ -611,14 +620,22 @@ impl Store {
                     path.display()
                 )));
             }
-            sealed.into_iter().try_for_each(&mut check)?;
+            for (row, sequence) in sealed.into_iter().zip(name.first..) {
+                let record = check_row(&row, part, sequence, with_documents).map_err(corrupt)?;
+                accept(Stored {
+                    sequence: row.sequence,
+                    capture_id: row.capture_id,
+                    record,
+                    document: row.document,
+                })?;
+            }
         }
         for path in live_open_files(&dir, sealed_through)? {
-            let mut reader = OpenReader::open(&path, None, with_documents)?;
-            while let Some(rows) = reader.next_rows()? {
-                rows.into_iter().try_for_each(&mut check)?;
+            let mut records = OpenRecords::open(part, &path, None, with_documents)?;
+            while let Some(message) = records.next_message()? {
+                message.into_iter().try_for_each(&mut accept)?;
             }
-            if !matches!(reader.ending(), Some(Ending::Whole | Ending::Finished)) {
+            if !records.is_whole() {
                 return Err(corrupt(format!(
                     "{} does not read back whole",
                     path.display()

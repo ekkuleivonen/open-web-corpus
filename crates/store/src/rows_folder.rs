@@ -483,47 +483,43 @@ const ALL_TABLES: [RowsTable; 5] = [
     RowsTable::Csv,
 ];
 
-struct PieceRows {
-    tables: Vec<(RowsTable, Vec<RecordBatch>)>,
-}
-
-fn ids_of(batch: &RecordBatch) -> io::Result<Vec<String>> {
-    let ids = batch
+fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
+    batch
         .column(0)
         .as_any()
         .downcast_ref::<StringArray>()
-        .ok_or_else(|| damage("a piece's capture ids are malformed".to_owned()))?;
-    Ok((0..ids.len()).map(|at| ids.value(at).to_owned()).collect())
+        .ok_or_else(|| damage("a piece's capture ids are malformed".to_owned()))
 }
 
-fn read_piece(piece: &Piece, documented: &[String]) -> io::Result<PieceRows> {
-    let mut tables = Vec::new();
+fn piece_holds(piece: &Piece, documented: &[String]) -> io::Result<bool> {
+    let wanted: HashSet<&str> = documented.iter().map(String::as_str).collect();
     for table in ALL_TABLES {
-        let batches = read_rows_batches(&piece.folder, table, None, BUILD_BATCH)?
-            .collect::<io::Result<Vec<RecordBatch>>>()?;
-        let mut ids = Vec::new();
-        for batch in &batches {
-            ids.extend(ids_of(batch)?);
+        let mut in_order = documented.iter();
+        for batch in read_rows_batches(&piece.folder, table, Some(&[0]), BUILD_BATCH)? {
+            let batch = batch?;
+            let ids = ids_of(&batch)?;
+            for at in 0..ids.len() {
+                let id = ids.value(at);
+                let fits = match table {
+                    RowsTable::Documents => in_order.next().is_some_and(|next| next == id),
+                    _ => wanted.contains(id),
+                };
+                if !fits {
+                    return Ok(false);
+                }
+            }
         }
-        let matches = match table {
-            RowsTable::Documents => ids == documented,
-            _ => ids.iter().all(|id| documented.contains(id)),
-        };
-        if !matches {
-            return Err(damage(format!(
-                "{} does not hold the captures its name says",
-                piece.folder.display()
-            )));
+        if table == RowsTable::Documents && in_order.next().is_some() {
+            return Ok(false);
         }
-        tables.push((table, batches));
     }
-    Ok(PieceRows { tables })
+    Ok(true)
 }
 
-fn write_tables(tables: &mut Tables, rows: PieceRows) -> io::Result<()> {
-    for (table, batches) in rows.tables {
-        for batch in &batches {
-            tables.write_table(table, batch)?;
+fn copy_piece(tables: &mut Tables, piece: &Piece) -> io::Result<()> {
+    for table in ALL_TABLES {
+        for batch in read_rows_batches(&piece.folder, table, None, BUILD_BATCH)? {
+            tables.write_table(table, &batch?)?;
         }
     }
     Ok(())
@@ -576,23 +572,37 @@ pub fn build_rows_folder(
     for (row, sequence) in rows.iter().zip(name.first..) {
         records.push(check_row(row, part, sequence, true).map_err(damage)?);
     }
-    fs::create_dir(&unfinished)?;
-    let mut tables = Tables::start(&unfinished)?;
-    let mut parsed_from = 0;
-    for piece in run_from(&pieces_in(dir)?, name.first, name.last + 1) {
-        let covered =
-            &rows[(piece.first - name.first) as usize..=(piece.last - name.first) as usize];
-        let documented: Vec<String> = covered
+    let index = |sequence: u64| (sequence - name.first) as usize;
+    let run = run_from(&pieces_in(dir)?, name.first, name.last + 1);
+    let mut usable = run
+        .iter()
+        .take_while(|piece| {
+            let documented: Vec<String> = rows[index(piece.first)..=index(piece.last)]
+                .iter()
+                .filter(|row| row.document.is_some())
+                .map(|row| hex(&row.capture_id))
+                .collect();
+            piece_holds(piece, &documented).unwrap_or(false)
+        })
+        .count();
+    let mut tables = loop {
+        fs::create_dir(&unfinished)?;
+        let mut tables = Tables::start(&unfinished)?;
+        match run[..usable]
             .iter()
-            .filter(|row| row.document.is_some())
-            .map(|row| hex(&row.capture_id))
-            .collect();
-        let Ok(piece_rows) = read_piece(&piece, &documented) else {
-            break;
-        };
-        write_tables(&mut tables, piece_rows)?;
-        parsed_from = (piece.last - name.first + 1) as usize;
-    }
+            .position(|piece| copy_piece(&mut tables, piece).is_err())
+        {
+            None => break tables,
+            Some(failed) => {
+                drop(tables);
+                fs::remove_dir_all(&unfinished)?;
+                usable = failed;
+            }
+        }
+    };
+    let parsed_from = run[..usable]
+        .last()
+        .map_or(0, |piece| index(piece.last) + 1);
     for (row, record) in rows.iter().zip(&records).skip(parsed_from) {
         parse_into(
             &mut tables,
@@ -701,14 +711,17 @@ impl Builder {
         }
         self.cursors.retain(|path, _| live.contains(path));
         let segments = sealed_segments(&self.dir)?;
-        if let Some((part, segment)) = segments
-            .iter()
-            .find(|(_, segment)| rows_folder(segment).is_none() && !self.failed.contains(segment))
-        {
+        for (part, segment) in &segments {
+            if rows_folder(segment).is_some() || self.failed.contains(segment) {
+                continue;
+            }
             match build_rows_folder(part, segment, &self.program, stop)
                 .and_then(|()| remove_other_versions(segment))
             {
-                Ok(()) => worked = true,
+                Ok(()) => {
+                    worked = true;
+                    break;
+                }
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.failed.insert(segment.clone());
@@ -727,6 +740,9 @@ impl Builder {
             }
         }
         worked |= self.delete_superseded(report)?;
+        worked |= self
+            .readers
+            .wait_for(self.superseded.values().min().copied());
         Ok(worked)
     }
 
@@ -860,6 +876,7 @@ impl Builder {
 
 pub struct RowsBuilder {
     stop: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
     wake: Sender<()>,
     thread: Option<JoinHandle<()>>,
 }
@@ -875,6 +892,8 @@ impl RowsBuilder {
         let (wake, woken) = mpsc::channel();
         readers.wake_on_leave(wake.clone());
         let stopping = Arc::clone(&stop);
+        let waiting = Arc::new(AtomicBool::new(false));
+        let idle = Arc::clone(&waiting);
         let thread = thread::spawn(move || {
             let mut builder = Builder {
                 dir,
@@ -899,7 +918,10 @@ impl RowsBuilder {
                         report(error);
                     }
                 }
-                if woken.recv().is_err() {
+                idle.store(true, Ordering::SeqCst);
+                let woke = woken.recv();
+                idle.store(false, Ordering::SeqCst);
+                if woke.is_err() {
                     return;
                 }
                 while woken.try_recv().is_ok() {}
@@ -908,6 +930,7 @@ impl RowsBuilder {
         });
         RowsBuilder {
             stop,
+            waiting,
             wake,
             thread: Some(thread),
         }
@@ -915,6 +938,10 @@ impl RowsBuilder {
 
     pub fn waker(&self) -> Sender<()> {
         self.wake.clone()
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst)
     }
 }
 

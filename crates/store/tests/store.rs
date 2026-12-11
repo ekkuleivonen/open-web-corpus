@@ -598,3 +598,82 @@ fn carried_captures_are_written_one_to_a_message() {
     }
     assert_eq!(sizes, [1, 1, 1]);
 }
+
+fn read_through(path: &Path) -> std::io::Result<Vec<u64>> {
+    let mut records = OpenRecords::open(&part(), path, None, false)?;
+    let mut seen = Vec::new();
+    while let Some(message) = records.next_message()? {
+        seen.extend(message.into_iter().map(|stored| stored.sequence));
+    }
+    Ok(seen)
+}
+
+#[test]
+fn open_records_refuses_what_a_write_in_progress_cannot_leave() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let second_starts = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/b", 1)]);
+    let third_starts = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/c", 1)]);
+    drop(store);
+    let whole = fs::read(&open).unwrap();
+    let copies = tempfile::tempdir().unwrap();
+    let copy = |bytes: &[u8]| {
+        let path = copies.path().join(open.file_name().unwrap());
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    assert_eq!(read_through(&copy(&whole)).unwrap(), [1, 2, 3]);
+    let mut stretched = whole.clone();
+    let field = body_length_field(&stretched, second_starts);
+    let length = i64::from_le_bytes(stretched[field..field + 8].try_into().unwrap());
+    let longer = length + (whole.len() - third_starts) as i64;
+    stretched[field..field + 8].copy_from_slice(&longer.to_le_bytes());
+    assert!(read_through(&copy(&stretched)).is_err());
+    let mut broken = whole.clone();
+    broken[second_starts] = 0;
+    assert!(read_through(&copy(&broken)).is_err());
+    drop(Store::open(dir.path()).unwrap());
+    let carried = files(dir.path(), "open-").pop().unwrap();
+    let bytes = fs::read(&carried).unwrap();
+    let cut = copies.path().join(carried.file_name().unwrap());
+    fs::write(&cut, &bytes[..bytes.len() - 4]).unwrap();
+    assert!(read_through(&cut).is_err());
+    let mut header = whole[..8].to_vec();
+    header[4] ^= 1;
+    assert!(read_through(&copy(&header)).is_err());
+}
+
+fn renumbered(dir: &Path, first: &str) -> PathBuf {
+    let open = files(dir, "open-").pop().unwrap();
+    let moved = open.with_file_name(open.file_name().unwrap().to_string_lossy().replacen(
+        "open-00000000000000000001",
+        first,
+        1,
+    ));
+    fs::rename(&open, &moved).unwrap();
+    moved
+}
+
+#[test]
+fn an_open_file_whose_captures_do_not_start_where_its_name_says_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
+    drop(store);
+    renumbered(dir.path(), "open-00000000000000000002");
+    assert!(Store::open(dir.path()).is_err());
+}
+
+#[test]
+fn an_open_file_numbered_from_zero_is_refused_not_crashed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    drop(store);
+    renumbered(dir.path(), "open-00000000000000000000");
+    assert!(Store::open(dir.path()).is_err());
+}

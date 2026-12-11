@@ -162,16 +162,15 @@ impl OpenReader {
             ending: None,
         };
         let schema = &*SCHEMA_MESSAGE;
-        if start.len() < schema.len() {
-            reader.ending = Some(if schema.starts_with(&start) {
-                Ending::CutShort
-            } else {
-                reader.broken_at(0)?
-            });
+        if start != schema[..start.len()] {
+            reader.ending = Some(Ending::Damaged(format!(
+                "{} does not start the way the store writes it",
+                path.display()
+            )));
             return Ok(reader);
         }
-        if start != *schema {
-            reader.ending = Some(reader.broken_at(0)?);
+        if start.len() < schema.len() {
+            reader.ending = Some(Ending::CutShort);
             return Ok(reader);
         }
         reader

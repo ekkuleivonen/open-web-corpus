@@ -146,7 +146,7 @@ impl TableProvider for DomTable {
         let output = Arc::new(self.schema.project(&output)?);
         let scan = Scan {
             folders: self.folders.clone(),
-            _guard: Arc::clone(&self.guard),
+            guard: Arc::clone(&self.guard),
             text_at: read_schema.index_of("text").ok(),
             stored: read,
             read: read_schema,
@@ -171,7 +171,7 @@ impl TableProvider for DomTable {
 #[derive(Debug)]
 struct Scan {
     folders: Vec<PathBuf>,
-    _guard: Arc<ReaderGuard>,
+    guard: Arc<ReaderGuard>,
     stored: Vec<usize>,
     read: SchemaRef,
     output: SchemaRef,
@@ -252,6 +252,7 @@ fn segment(
 ) -> BoxStream<'static, Result<RecordBatch>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(BATCHES_WAITING);
     let reading = tokio::task::spawn_blocking(move || {
+        scan.guard.readers().wait_while_paused();
         let mut reading = Reading {
             scan: &scan,
             folder: &folder,

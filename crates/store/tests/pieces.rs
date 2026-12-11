@@ -119,7 +119,7 @@ fn after_a_stop_no_piece_is_trusted_and_every_carried_capture_gets_its_rows() {
 }
 
 #[test]
-fn a_damaged_segment_neither_spins_nor_holds_up_the_rest() {
+fn a_damaged_segment_does_not_hold_up_a_healthy_one_when_nothing_new_arrives() {
     let dir = tempfile::tempdir().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
@@ -128,26 +128,42 @@ fn a_damaged_segment_neither_spins_nor_holds_up_the_rest() {
     keep(&mut store, "/healthy", Some(&page("/healthy")));
     let healthy = part_dir(dir.path()).join(store.seal(&part()).unwrap().unwrap());
     fs::write(&damaged, b"not a segment").unwrap();
+    let readers = Readers::new();
+    let reported = Arc::clone(&reports);
+    let builder = RowsBuilder::start(
+        dir.path().to_owned(),
+        program(),
+        Arc::clone(&readers),
+        move |_| {
+            reported.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    wait_until("the builder waits", || builder.is_waiting());
+    assert!(rows_folder(&healthy).is_some());
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
+    drop(readers.enter());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_growing_open_file_with_a_documentless_tail_leaves_the_builder_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let reports = Arc::new(AtomicUsize::new(0));
+    let mut store = Store::open(dir.path()).unwrap();
     let builder = start(dir.path(), &reports);
     store.tell_when_changed(builder.waker());
     for at in 0..20 {
         let path = format!("/live{at}");
         keep(&mut store, &path, Some(&page(&path)));
     }
+    keep(&mut store, "/moved", None);
     keep(&mut store, "/gone", None);
-    wait_until("rows for the healthy segment", || {
-        rows_folder(&healthy).is_some()
+    wait_until("pieces through the tail", || {
+        pieced_through(dir.path()) == 22
     });
-    wait_until("pieces for the live file", || {
-        pieced_through(dir.path()) == 23
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    let settled = reports.load(Ordering::SeqCst);
-    assert!(settled >= 1);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(reports.load(Ordering::SeqCst), settled);
-    assert_eq!(rows_folder(&damaged), None);
-    drop(builder);
+    wait_until("the builder waits", || builder.is_waiting());
+    assert_eq!(reports.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -173,38 +189,54 @@ fn a_corrupt_piece_is_parsed_past_when_its_segment_is_built() {
 }
 
 #[test]
-fn a_piece_that_fails_to_be_written_leaves_nothing_and_is_written_whole_later() {
+fn a_piece_whose_write_fails_partway_leaves_nothing_and_is_written_once_later() {
     let dir = tempfile::tempdir().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
-    for path in ["/a", "/b", "/c"] {
-        keep(&mut store, path, Some(&page(path)));
+    for path in ["/one", "/two"] {
+        let mut record = CaptureRecord::new(&format!("https://example.com{path}"), 1, "r1");
+        record.format = Some("unparsed".to_owned());
+        store.record(&part(), record, Some(b"plain")).unwrap();
     }
-    let obstacle =
-        part_dir(dir.path()).join(format!("rows-v{PARSER_VERSION}-piece-{:020}-{:020}", 1, 3));
-    fs::write(&obstacle, b"in the way").unwrap();
-    let readers = Readers::new();
+    keep(&mut store, "/three", Some(&page("/three")));
+    let programs =
+        tempfile::tempdir_in(parse_program::parse_program_path().parent().unwrap()).unwrap();
+    let late = programs
+        .path()
+        .join(format!("owc-parse{}", std::env::consts::EXE_SUFFIX));
     let reported = Arc::clone(&reports);
     let builder = RowsBuilder::start(
         dir.path().to_owned(),
-        program(),
-        Arc::clone(&readers),
+        ParseProgram::new(&late, ParseLimits::default()),
+        Readers::new(),
         move |_| {
             reported.fetch_add(1, Ordering::SeqCst);
         },
     );
     wait_until("the failure is reported", || {
-        reports.load(Ordering::SeqCst) == 1
+        reports.load(Ordering::SeqCst) == 1 && builder.is_waiting()
     });
     let left: Vec<PathBuf> = fs::read_dir(part_dir(dir.path()))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "tmp"))
+        .filter(|path| path.to_string_lossy().contains("rows-"))
         .collect();
     assert_eq!(left, Vec::<PathBuf>::new());
-    fs::remove_file(&obstacle).unwrap();
-    drop(readers.enter());
+    fs::hard_link(parse_program::parse_program_path(), &late).unwrap();
+    builder.waker().send(()).unwrap();
     wait_until("the piece is written", || pieced_through(dir.path()) == 3);
     drop(builder);
-    assert_eq!(links_in(&piece_folders(dir.path())), 3);
+    let piece = piece_folders(dir.path());
+    assert_eq!(piece.len(), 1);
+    assert!(
+        piece[0]
+            .to_string_lossy()
+            .ends_with(&format!("-{:020}-{:020}", 1, 3))
+    );
+    let documents: usize = read_rows_batches(&piece[0], RowsTable::Documents, Some(&[]), 1024)
+        .unwrap()
+        .map(|batch| batch.unwrap().num_rows())
+        .sum();
+    assert_eq!(documents, 3);
+    assert_eq!(links_in(&piece), 1);
 }

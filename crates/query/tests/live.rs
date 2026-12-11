@@ -63,11 +63,11 @@ fn keep(store: &mut Store, at: usize, (path, format, document): (&str, &str, Opt
         .unwrap();
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
         assert!(started.elapsed() < Duration::from_secs(20), "{what}");
-        std::thread::sleep(Duration::from_millis(10));
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -147,7 +147,8 @@ async fn rows_come_from_pieces_while_open_and_from_their_merge_once_sealed_witho
         keep(&mut store, at, *page);
         wait_until("a piece through each capture", || {
             pieced_through(dir.path()) == at as u64 + 1
-        });
+        })
+        .await;
     }
     drop(running);
     let expected = sealed_and_parsed(PAGES).await;
@@ -180,7 +181,8 @@ async fn a_seal_while_the_builder_is_behind_keeps_the_pieced_rows_and_parses_onl
         }
         wait_until("pieces through the first captures", || {
             pieced_through(dir.path()) == pieced.len() as u64
-        });
+        })
+        .await;
     }
     for (at, page) in rest.iter().enumerate() {
         keep(&mut store, pieced.len() + at, *page);
@@ -220,7 +222,8 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
     for (at, page) in PAGES.iter().enumerate() {
         keep(&mut store, at, *page);
     }
-    let answer = ask(
+    let paused = readers.pause();
+    let mut answer = ask(
         dir.path(),
         "SELECT (SELECT count(*) FROM captures) AS captures, (SELECT count(*) FROM pages) AS pages",
         limits(),
@@ -228,6 +231,11 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
     )
     .await
     .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), answer.next_rows())
+            .await
+            .is_err()
+    );
     for at in 0..3 {
         keep(
             &mut store,
@@ -236,6 +244,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
         );
     }
     store.seal(&part()).unwrap();
+    drop(paused);
     let counted = PAGES.len() as i64;
     assert_eq!(
         rows_of(answer).await,
@@ -280,40 +289,88 @@ async fn a_kept_open_file_is_read_once_and_a_newer_one_is_still_read() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn nothing_a_query_can_read_is_deleted_until_every_query_that_saw_it_ends() {
-    let dir = tempfile::tempdir().unwrap();
-    let readers = Readers::new();
-    let mut store = open_store(dir.path());
-    let running = builder(dir.path(), &readers);
+async fn pieced_and_sealed(
+    dir: &Path,
+    readers: &Arc<Readers>,
+    before_seal: impl AsyncFnOnce(),
+) -> (Store, RowsBuilder) {
+    let mut store = open_store(dir);
+    let running = builder(dir, readers);
     store.tell_when_changed(running.waker());
     for (at, page) in PAGES.iter().enumerate() {
         keep(&mut store, at, *page);
     }
     wait_until("pieces through every capture", || {
-        pieced_through(dir.path()) == PAGES.len() as u64
-    });
-    let first = ask(dir.path(), EIGHT_TABLES[5], limits(), &readers)
-        .await
-        .unwrap();
+        pieced_through(dir) == PAGES.len() as u64
+    })
+    .await;
+    before_seal().await;
     let segment = dir
-        .path()
         .join("parts/-example.com/-")
         .join(store.seal(&part()).unwrap().unwrap());
     wait_until("the segment's rows", || {
         owc_store::rows_folder(&segment).is_some()
-    });
-    std::thread::sleep(Duration::from_millis(200));
+    })
+    .await;
+    (store, running)
+}
+
+fn superseded_left(dir: &Path) -> bool {
+    !files_named(dir, "open-").is_empty() && !files_named(dir, "-piece-").is_empty()
+}
+
+fn superseded_gone(dir: &Path) -> bool {
+    files_named(dir, "open-").is_empty() && files_named(dir, "-piece-").is_empty()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_a_query_can_read_is_deleted_until_every_query_that_saw_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let readers = Readers::new();
+    let mut first = None;
+    let (_store, _running) = pieced_and_sealed(dir.path(), &readers, async || {
+        first = Some(
+            ask(dir.path(), EIGHT_TABLES[5], limits(), &readers)
+                .await
+                .unwrap(),
+        );
+    })
+    .await;
     let second = ask(dir.path(), EIGHT_TABLES[5], limits(), &readers)
         .await
         .unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(files_named(dir.path(), "open-").len(), 1);
-    assert!(!files_named(dir.path(), "-piece-").is_empty());
-    assert!(!rows_of(first).await.is_empty());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(superseded_left(dir.path()));
+    assert!(!rows_of(first.unwrap()).await.is_empty());
     wait_until("the superseded files are deleted", || {
-        files_named(dir.path(), "open-").is_empty() && files_named(dir.path(), "-piece-").is_empty()
-    });
+        superseded_gone(dir.path())
+    })
+    .await;
     assert!(!rows_of(second).await.is_empty());
-    drop(running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_query_still_keeps_what_its_workers_have_yet_to_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let readers = Readers::new();
+    let mut paused = None;
+    let (_store, _running) = pieced_and_sealed(dir.path(), &readers, async || {
+        paused = Some(readers.pause());
+        let mut answer = ask(dir.path(), "SELECT * FROM links", limits(), &readers)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), answer.next_rows())
+                .await
+                .is_err()
+        );
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(superseded_left(dir.path()));
+    drop(paused);
+    wait_until("the superseded files are deleted", || {
+        superseded_gone(dir.path())
+    })
+    .await;
 }

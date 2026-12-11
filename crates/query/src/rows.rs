@@ -209,9 +209,9 @@ impl ExecutionPlan for RowsExec {
         let (sender, receiver) = mpsc::channel(CHANNEL_BATCHES);
         let guard = Arc::clone(&self.guard);
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
             let mut remaining = limit;
             for item in items {
+                guard.readers().wait_while_paused();
                 if remaining == Some(0) || sender.is_closed() {
                     return;
                 }

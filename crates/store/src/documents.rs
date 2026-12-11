@@ -131,7 +131,7 @@ impl Source {
                 reader,
                 waiting,
             } => {
-                if waiting.is_empty() {
+                while waiting.is_empty() {
                     let next = catch_unwind(AssertUnwindSafe(|| reader.next())).map_err(|_| {
                         damage(format!("{} is too damaged to read", path.display()))
                     })?;
@@ -156,9 +156,10 @@ impl Source {
                 }))
             }
             Source::Open { records, waiting } => {
-                if waiting.is_empty()
-                    && let Some(message) = records.next_message()?
-                {
+                while waiting.is_empty() {
+                    let Some(message) = records.next_message()? else {
+                        break;
+                    };
                     waiting.extend(message);
                 }
                 Ok(waiting.pop_front().map(|stored| Capture {
@@ -201,7 +202,9 @@ impl TextBatches {
             .whole
             .as_ref()
             .is_none_or(|name| self.hasher.clone().finalize().as_slice() == name.id.as_slice());
-        if !reached || !whole {
+        let ended =
+            self.whole.is_none() || self.source.next(&self.part, self.next_sequence)?.is_none();
+        if !reached || !whole || !ended {
             return Err(damage(format!(
                 "{} does not hold the captures its name says",
                 self.label.display()

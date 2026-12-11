@@ -233,13 +233,15 @@ fn send_captures(
     };
     match item {
         CapturesOf::Segment(part, path) => {
-            let mut stored = sealed_records(part, path)?;
-            while !stored.is_empty() {
-                let rest = stored.split_off(stored.len().min(CAPTURES_BATCH));
-                if !send(part, stored) {
+            let mut stored = sealed_records(part, path)?.into_iter();
+            loop {
+                let batch: Vec<Stored> = stored.by_ref().take(CAPTURES_BATCH).collect();
+                if batch.is_empty() {
+                    break;
+                }
+                if !send(part, batch) {
                     return Ok(false);
                 }
-                stored = rest;
             }
         }
         CapturesOf::Open(part, path, length) => {
@@ -270,8 +272,8 @@ impl PartitionStream for CapturesPartition {
         let guard = Arc::clone(&self.guard);
         let (sender, receiver) = tokio::sync::mpsc::channel(2);
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
             for item in &items {
+                guard.readers().wait_while_paused();
                 match send_captures(item, &schema, &sender) {
                     Ok(true) => {}
                     Ok(false) => return,

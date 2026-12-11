@@ -12,7 +12,7 @@ mod store;
 
 pub use documents::{DocumentBatches, DocumentsOf, read_document_batches};
 pub use part::Part;
-pub use readers::{ReaderGuard, Readers};
+pub use readers::{Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};
 pub use rows_folder::{
     Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, build_rows_folder,

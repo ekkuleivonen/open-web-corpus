@@ -157,6 +157,10 @@ impl OpenRecords {
         self.reader.offset()
     }
 
+    pub fn is_whole(&self) -> bool {
+        matches!(self.reader.ending(), Some(Ending::Whole | Ending::Finished))
+    }
+
     pub fn next_message(&mut self) -> io::Result<Option<Vec<Stored>>> {
         let Some(rows) = self.reader.next_rows()? else {
             if let Some(Ending::Damaged(what)) = self.reader.ending() {
