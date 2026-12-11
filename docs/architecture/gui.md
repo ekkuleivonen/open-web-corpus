@@ -41,9 +41,9 @@ Beside those it uses Tailwind for styling, TanStack Router for moving between sc
 
 | Command | What it does |
 |---|---|
-| `make desktop-dev` | Runs the desktop app, reloading the screens as they change and restarting it when its Rust changes |
-| `make desktop-build` | Builds an installer for the machine it runs on |
-| `make desktop-lint` | Type-checks and builds the screens, then checks the Rust formatting and runs clippy |
+| `make desktop-dev` | Builds `owc` as the sidecar and runs the desktop app, reloading the screens as they change and restarting it when its Rust changes |
+| `make desktop-build` | Builds the release `owc` sidecar and an installer for the machine it runs on, carrying `owc` beside the app |
+| `make desktop-lint` | Checks that `owc` and desktop versions match, builds the `owc` sidecar, type-checks and builds the screens, then checks the Rust formatting and runs clippy |
 
 The logo is the letters OWC in one colour, drawn from Inter ExtraBold (SIL Open Font License) with tight spacing. `desktop/app-icon.svg` is the source of the desktop app's icons, which `npx tauri icon app-icon.svg` turns into the files in `src-tauri/icons/`, and `src/components/brand/owc-logo.tsx` draws it in the desktop app.
 

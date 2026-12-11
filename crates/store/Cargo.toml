@@ -16,8 +16,8 @@ arrow-buffer = "60.2"
 arrow-ipc = "60.2"
 arrow-schema = "60.2"
 minicbor = { version = "2", features = ["alloc", "derive"] }
-owc-membership = { version = "0.1.0", path = "../membership" }
-owc-parse = { version = "0.1.0", path = "../parse" }
+owc-membership = { path = "../membership" }
+owc-parse = { path = "../parse" }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 sha2 = "0.11"
 url = "2.5.9"

@@ -651,6 +651,148 @@
         width: auto;
       }
     }
+
+    .install-section {
+      position: relative;
+      z-index: 2;
+      max-width: 1020px;
+      margin: 40px auto 0;
+    }
+
+    .install-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .install-card {
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .install-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--fg);
+      letter-spacing: -0.01em;
+    }
+
+    .install-sub {
+      margin: 4px 0 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #050505;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--fg);
+      overflow-x: auto;
+    }
+
+    .cmd-box code {
+      font-family: inherit;
+      white-space: nowrap;
+    }
+
+    .copy-btn {
+      flex-shrink: 0;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--tag-bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .copy-btn:hover {
+      background: var(--active);
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    .dl-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .dl-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #050505;
+      color: var(--fg);
+      font-size: 12px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .dl-btn:hover {
+      background: var(--hover);
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    .dl-ext {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .install-foot {
+      margin-top: auto;
+      font-size: 11.5px;
+      color: var(--dim);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .install-foot a {
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .install-foot a:hover {
+      color: var(--fg);
+    }
+
+    @media (max-width: 780px) {
+      .install-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 480px) {
+      .dl-list {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
   </style>
 </head>
 <body>
@@ -677,6 +819,8 @@
           </a>
           <div class="meta-line">
             <span>Design stage · network not live yet</span>
+            <span>·</span>
+            <a href="#install">Install</a>
             <span>·</span>
             <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">Schema</a>
             <span>·</span>
@@ -770,6 +914,66 @@
           </span>
         </div>
       </div>
+
+      <section class="install-section" id="install" aria-label="Install Open Web Corpus">
+        <div class="install-grid">
+          <div class="install-card">
+            <div>
+              <h2 class="install-title">Terminal</h2>
+              <p class="install-sub">One binary for headless peers, the command line and AI agents on macOS and Linux.</p>
+            </div>
+            <div class="cmd-box">
+              <code id="installCmd">curl -fsSL https://openwebcorpus.org/install.sh | sh</code>
+              <button type="button" class="copy-btn" id="copyInstallBtn">Copy</button>
+            </div>
+            <div class="install-foot">
+              <a href="/install.sh">View install.sh</a>
+              <span>·</span>
+              <a href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest">All releases ↗</a>
+              <span>·</span>
+              <a href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/SHA256SUMS.txt">SHA256SUMS</a>
+            </div>
+          </div>
+
+          <div class="install-card">
+            <div>
+              <h2 class="install-title">Desktop app</h2>
+              <p class="install-sub">Bundles the matching owc binary beside the app so both stay on the same version.</p>
+            </div>
+            <div class="dl-list">
+              <a class="dl-btn" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-apple-darwin.dmg">
+                <span>macOS Apple Silicon</span>
+                <span class="dl-ext">.dmg</span>
+              </a>
+              <a class="dl-btn" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-x86_64-apple-darwin.dmg">
+                <span>macOS Intel</span>
+                <span class="dl-ext">.dmg</span>
+              </a>
+              <a class="dl-btn" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-x86_64-unknown-linux-gnu.AppImage">
+                <span>Linux x86_64</span>
+                <span class="dl-ext">.AppImage</span>
+              </a>
+              <a class="dl-btn" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-x86_64-unknown-linux-gnu.deb">
+                <span>Linux x86_64</span>
+                <span class="dl-ext">.deb</span>
+              </a>
+              <a class="dl-btn" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-unknown-linux-gnu.AppImage">
+                <span>Linux ARM64</span>
+                <span class="dl-ext">.AppImage</span>
+              </a>
+              <a class="dl-btn" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-unknown-linux-gnu.deb">
+                <span>Linux ARM64</span>
+                <span class="dl-ext">.deb</span>
+              </a>
+            </div>
+            <div class="install-foot">
+              <span>Windows installers follow local control support</span>
+              <span>·</span>
+              <a href="https://github.com/ekkuleivonen/open-web-corpus/issues/84">#84</a>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -1594,6 +1798,21 @@
         if (!reducedMotion) spawnDistributedQuery();
         renderScreen();
       });
+
+      const copyInstallBtn = document.getElementById("copyInstallBtn");
+      const installCmd = document.getElementById("installCmd");
+      if (copyInstallBtn && installCmd && navigator.clipboard) {
+        let copyReset = 0;
+        copyInstallBtn.addEventListener("click", function () {
+          navigator.clipboard.writeText(installCmd.textContent || "").then(function () {
+            copyInstallBtn.textContent = "Copied";
+            window.clearTimeout(copyReset);
+            copyReset = window.setTimeout(function () {
+              copyInstallBtn.textContent = "Copy";
+            }, 1600);
+          });
+        });
+      }
 
       renderScreen();
     })();

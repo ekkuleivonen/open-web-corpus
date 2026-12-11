@@ -3,9 +3,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", "crates/control/**", "Makefile", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", "desktop/**", "crates/control/**", "Makefile", "scripts/check_version.py", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", "crates/control/**", "Makefile", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", "desktop/**", "crates/control/**", "Makefile", "scripts/check_version.py", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -25,7 +25,9 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('desktop/src-tauri/Cargo.toml') }}
-          workspaces: desktop/src-tauri
+          key: ${{ hashFiles('Cargo.toml', 'desktop/src-tauri/Cargo.toml') }}
+          workspaces: |
+            .
+            desktop/src-tauri
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: make desktop-lint

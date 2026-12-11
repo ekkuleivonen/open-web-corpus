@@ -2,9 +2,12 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-diaries world-kill world-start world-cut world-mend world-test
 
-.PHONY: run-test-server test lint slow-test fingerprint-test fingerprints flags query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: run-test-server test lint version-check slow-test fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
+HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
+EXE := $(if $(findstring windows,$(HOST_TRIPLE)),.exe,)
+SIDECAR_DEST := desktop/src-tauri/binaries/owc-$(HOST_TRIPLE)$(EXE)
 
 export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS SIDE OTHER_SIDE WITHOUT_SERVER TEST KEEP BUILD
 
@@ -14,8 +17,12 @@ run-test-server:
 test:
 	cargo nextest run --workspace
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
+	$(PYTHON) -m unittest discover -s scripts/tests -t .
 
-lint:
+version-check:
+	$(PYTHON) scripts/check_version.py > /dev/null
+
+lint: version-check
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 
@@ -42,13 +49,23 @@ desktop/node_modules: desktop/package-lock.json
 	cd desktop && npm ci
 	touch $@
 
-desktop-dev: desktop/node_modules
+desktop-sidecar-dev:
+	cargo build -p owc
+	mkdir -p desktop/src-tauri/binaries
+	cp target/debug/owc$(EXE) $(SIDECAR_DEST)
+
+desktop-sidecar-release:
+	cargo build --release -p owc
+	mkdir -p desktop/src-tauri/binaries
+	cp target/release/owc$(EXE) $(SIDECAR_DEST)
+
+desktop-dev: desktop/node_modules desktop-sidecar-dev
 	cd desktop && npm run tauri dev
 
-desktop-build: desktop/node_modules
+desktop-build: desktop/node_modules desktop-sidecar-release
 	cd desktop && npm run tauri build
 
-desktop-lint: desktop/node_modules
+desktop-lint: desktop/node_modules version-check desktop-sidecar-dev
 	cd desktop && npm run build
 	cargo fmt $(DESKTOP_CARGO) --check
 	cargo clippy $(DESKTOP_CARGO) --all-targets -- -D warnings
