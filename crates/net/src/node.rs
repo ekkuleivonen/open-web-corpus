@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -23,12 +23,14 @@ use tokio::time::{Instant, interval_at, timeout};
 
 use owc_diary::{Diary, Line};
 use owc_membership::{
-    MemberRole, NetworkSettings, PassError, PeerPass, RecordChange, SignedAccessRequest,
-    SignedEnvelope, SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, TrustAnchor,
-    format_id,
+    AnnouncedOffer, HowToReach, MemberRole, NetworkSettings, PassError, PeerPass, RecordChange,
+    SignedAccessRequest, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
+    SignedRemovedMember, TrustAnchor, format_id,
 };
 
+mod announce;
 mod diary;
+mod neighbours;
 mod work;
 
 use crate::auth::{
@@ -52,10 +54,10 @@ use crate::line::{
     parse_direct_quic_addr, parse_direct_quic_addr_raw, validate_holders,
 };
 use crate::membership::{
-    AUTH_TIMEOUT, AuthenticatedPeer, JOIN_POLL_INTERVAL, MAX_CONCURRENT_PASS_STREAMS,
-    MAX_CONCURRENT_STATE_STREAMS, MAX_JOIN_RECORD_PAGES, MAX_PASS_RETRIES, MembershipRuntime,
-    NetMembershipConfig, PASS_REQUEST_TIMEOUT, PendingAuth, PendingPassOp, PendingStateOp,
-    PendingStateRequest, PersistHandle, STATE_REQUEST_TIMEOUT, STATE_SYNC_INTERVAL,
+    AUTH_TIMEOUT, AuthenticatedPeer, COMPARE_INTERVAL, JOIN_POLL_INTERVAL,
+    MAX_CONCURRENT_PASS_STREAMS, MAX_CONCURRENT_STATE_STREAMS, MAX_JOIN_RECORD_PAGES,
+    MAX_PASS_RETRIES, MembershipRuntime, NetMembershipConfig, PASS_REQUEST_TIMEOUT, PendingAuth,
+    PendingPassOp, PendingStateOp, PendingStateRequest, PersistHandle, STATE_REQUEST_TIMEOUT,
 };
 use crate::policy::{DialPolicy, GatedTransport, PublicOnly, multiaddr_ip};
 use crate::probe::{
@@ -67,10 +69,12 @@ use crate::reach::{
     Reach, classify_family_nat,
 };
 use crate::state_proto::{
-    MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, STATE_ERR_INVALID, STATE_ERR_OVERLOADED,
-    STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_MEMBERS, STATE_REQ_PUSH, STATE_REQ_RECORDS,
-    STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_SUMMARY, STATE_RESP_ERROR, STATE_RESP_ITEMS,
-    STATE_VERSION, StateCodec, StateRequest, StateResponse,
+    MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_INVALID,
+    STATE_ERR_OVERLOADED, STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_ANNOUNCEMENT_NUMBERS,
+    STATE_REQ_ANNOUNCEMENTS, STATE_REQ_LET_GO, STATE_REQ_MEMBERS, STATE_REQ_NEIGHBOUR,
+    STATE_REQ_PUSH, STATE_REQ_RECORDS, STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_SUMMARY,
+    STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_NUMBERS, STATE_VERSION, StateCodec,
+    StateRequest, StateResponse,
 };
 #[cfg(test)]
 use crate::work::WorkRequestFrame;
@@ -97,6 +101,11 @@ const DEFAULT_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_WORK_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_SHIFT: Duration = Duration::from_secs(6 * 60 * 60);
+const DEFAULT_NEIGHBOURS: usize = 8;
+const DEFAULT_ACCEPTED_NEIGHBOURS: usize = 32;
+const DEFAULT_SWAP_INTERVAL: Duration = Duration::from_secs(3 * 60);
+const REACH_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_TARGET_OPEN_LINES: usize = 2;
 const DEFAULT_LINE_RENEW_INTERVAL: Duration = Duration::from_secs(20);
 const DEFAULT_LINE_EXPIRY: Duration = Duration::from_secs(75);
@@ -215,6 +224,8 @@ pub struct NetStatus {
     pub role: String,
     pub network_record_version: u64,
     pub peer_members: Vec<(String, String)>,
+    pub neighbours: Vec<String>,
+    pub announcements: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +237,7 @@ pub struct NetConfig {
     pub enable_igd: bool,
     pub diary: Diary,
     pub work_requests: Option<mpsc::Sender<IncomingWork>>,
+    pub offer: AnnouncedOffer,
     pub(crate) igd_search_timeout: Duration,
     pub(crate) igd_lease_seconds: u32,
     pub(crate) unmap_timeout: Duration,
@@ -259,7 +271,12 @@ pub struct NetConfig {
     pub(crate) non_open_cooldown: Duration,
     pub(crate) auth_timeout: Duration,
     pub(crate) join_poll_interval: Duration,
-    pub(crate) state_sync_interval: Duration,
+    pub(crate) compare_interval: Duration,
+    pub(crate) shift: Duration,
+    pub(crate) neighbours: usize,
+    pub(crate) accepted_neighbours: usize,
+    pub(crate) swap_interval: Duration,
+    pub(crate) max_announcements: usize,
     #[cfg(test)]
     pub(crate) spoof_probe_ok: bool,
     #[cfg(test)]
@@ -280,6 +297,7 @@ impl NetConfig {
             enable_igd: true,
             diary: Diary::default(),
             work_requests: None,
+            offer: AnnouncedOffer::default(),
             igd_search_timeout: DEFAULT_IGD_SEARCH_TIMEOUT,
             igd_lease_seconds: DEFAULT_IGD_LEASE_SECONDS,
             unmap_timeout: DEFAULT_UNMAP_TIMEOUT,
@@ -313,7 +331,12 @@ impl NetConfig {
             non_open_cooldown: DEFAULT_NON_OPEN_COOLDOWN,
             auth_timeout: AUTH_TIMEOUT,
             join_poll_interval: JOIN_POLL_INTERVAL,
-            state_sync_interval: STATE_SYNC_INTERVAL,
+            compare_interval: COMPARE_INTERVAL,
+            shift: DEFAULT_SHIFT,
+            neighbours: DEFAULT_NEIGHBOURS,
+            accepted_neighbours: DEFAULT_ACCEPTED_NEIGHBOURS,
+            swap_interval: DEFAULT_SWAP_INTERVAL,
+            max_announcements: owc_membership::MAX_ANNOUNCEMENTS,
             #[cfg(test)]
             spoof_probe_ok: false,
             #[cfg(test)]
@@ -524,6 +547,19 @@ enum Command {
     ConnectedPeerMembers {
         reply: oneshot::Sender<Vec<([u8; 32], [u8; 32])>>,
     },
+    SetOffer {
+        offer: AnnouncedOffer,
+        storage_used: u64,
+    },
+    LookUp {
+        target: [u8; 32],
+        reply: oneshot::Sender<LookedUp>,
+    },
+    DialPeer {
+        target: [u8; 32],
+        addrs: Vec<Multiaddr>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     #[cfg(test)]
     SendRawLineUnauth {
         peer: PeerId,
@@ -531,9 +567,9 @@ enum Command {
         reply: oneshot::Sender<Result<WireResponse, String>>,
     },
     #[cfg(test)]
-    SendRawStateUnauth {
+    SendRawState {
         peer: PeerId,
-        request: StateRequest,
+        request: Box<StateRequest>,
         reply: oneshot::Sender<Result<StateResponse, String>>,
     },
     AskWork {
@@ -843,6 +879,104 @@ impl NetClient {
         })?
     }
 
+    pub fn set_offer(&self, offer: AnnouncedOffer, storage_used: u64) {
+        let _ = self.commands.send(Command::SetOffer {
+            offer,
+            storage_used,
+        });
+    }
+
+    pub async fn announced(&self, target: [u8; 32]) -> Result<Option<HowToReach>, String> {
+        Ok(self.look_up(target).await?.how)
+    }
+
+    async fn look_up(&self, target: [u8; 32]) -> Result<LookedUp, String> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::LookUp { target, reply: tx })
+            .map_err(|_| "network task is stopped".to_owned())?;
+        rx.await
+            .map_err(|_| "network task stopped before looking up the peer".to_owned())
+    }
+
+    pub async fn reach_peer(&self, target: [u8; 32]) -> Result<(), ConnectError> {
+        let started = Instant::now();
+        let result = self.reach_by_announcement(target).await;
+        let line = Line::new("peer_reached").text("peer", format_peer_id(&target));
+        self.diary.write(
+            match &result {
+                Ok(()) => line,
+                Err(error) => line.text("problem", error),
+            }
+            .took(started.elapsed()),
+        );
+        result
+    }
+
+    async fn reach_by_announcement(&self, target: [u8; 32]) -> Result<(), ConnectError> {
+        let looked = self
+            .look_up(target)
+            .await
+            .map_err(ConnectError::HolderUnavailable)?;
+        if looked.connected {
+            return Ok(());
+        }
+        let how = looked.how.ok_or_else(|| {
+            ConnectError::NotHeld("this peer holds no announcement of that peer".to_owned())
+        })?;
+        if how.reach == "open" {
+            let addrs: Vec<Multiaddr> = how
+                .addrs
+                .iter()
+                .filter_map(|addr| addr.parse().ok())
+                .collect();
+            let (tx, rx) = oneshot::channel();
+            self.commands
+                .send(Command::DialPeer {
+                    target,
+                    addrs,
+                    reply: tx,
+                })
+                .map_err(|_| {
+                    ConnectError::HolderUnavailable("network task is stopped".to_owned())
+                })?;
+            return match timeout(REACH_DIAL_TIMEOUT, rx).await {
+                Ok(Ok(Ok(()))) => Ok(()),
+                Ok(Ok(Err(problem))) => Err(ConnectError::DirectFailed(problem)),
+                Ok(Err(_)) => Err(ConnectError::HolderUnavailable(
+                    "network task stopped before the peer was reached".to_owned(),
+                )),
+                Err(_) => Err(ConnectError::DirectFailed(
+                    "the peer did not answer in time".to_owned(),
+                )),
+            };
+        }
+        let mut last = ConnectError::NotHeld("the announcement names no open peer".to_owned());
+        for holder in &how.holders {
+            let Ok(holder_peer) = wire_peer_id(*holder.peer_id) else {
+                continue;
+            };
+            for addr in &holder.addrs {
+                let Ok(addr) = addr.parse::<Multiaddr>() else {
+                    continue;
+                };
+                let via = addr.with(Protocol::P2p(holder_peer));
+                let tried = if looked.open_here {
+                    self.request_callback(via, target)
+                        .await
+                        .map_err(ConnectError::HolderUnavailable)
+                } else {
+                    self.request_punch(via, target).await
+                };
+                match tried {
+                    Ok(()) => return Ok(()),
+                    Err(error) => last = error,
+                }
+            }
+        }
+        Err(last)
+    }
+
     pub async fn connected_peer_members(&self) -> Result<Vec<([u8; 32], [u8; 32])>, String> {
         let (tx, rx) = oneshot::channel();
         self.commands
@@ -851,6 +985,12 @@ impl NetClient {
         rx.await
             .map_err(|_| "network task stopped before reading connected peers".to_owned())
     }
+}
+
+struct LookedUp {
+    connected: bool,
+    open_here: bool,
+    how: Option<HowToReach>,
 }
 
 pub struct NetHandle {
@@ -1050,7 +1190,7 @@ impl NetHandle {
     }
 
     #[cfg(test)]
-    pub(crate) async fn send_raw_state_unauth(
+    pub(crate) async fn send_raw_state(
         &self,
         peer: PeerId,
         request: StateRequest,
@@ -1058,14 +1198,14 @@ impl NetHandle {
         let (tx, rx) = oneshot::channel();
         self.client
             .commands
-            .send(Command::SendRawStateUnauth {
+            .send(Command::SendRawState {
                 peer,
-                request,
+                request: Box::new(request),
                 reply: tx,
             })
             .map_err(|_| "network task is stopped".to_owned())?;
         rx.await
-            .map_err(|_| "network task stopped before raw unauth state finished".to_owned())?
+            .map_err(|_| "network task stopped before raw state request finished".to_owned())?
     }
 
     #[cfg(test)]
@@ -1272,6 +1412,8 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         role: initial_role.as_str().to_owned(),
         network_record_version: config.membership.state.latest_version(),
         peer_members: Vec::new(),
+        neighbours: Vec::new(),
+        announcements: 0,
     };
     let (status_tx, status_rx) = watch::channel(initial_status);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
@@ -1482,6 +1624,9 @@ struct LoopState {
     held_register_responses: Vec<(ResponseChannel<WireResponse>, WireResponse)>,
     membership: MembershipRuntime,
     work: work::WorkDesk,
+    neighbours: neighbours::Neighbours,
+    herald: announce::Herald,
+    peer_dials: HashMap<PeerId, Vec<oneshot::Sender<Result<(), String>>>>,
     family_reach: FamilyReachStatus,
     reach: Reach,
 }
@@ -1577,6 +1722,8 @@ impl LoopState {
             role: self.membership.local_role().as_str().to_owned(),
             network_record_version: self.membership.state.latest_version(),
             peer_members,
+            neighbours: self.neighbours().iter().map(diary::peer_text).collect(),
+            announcements: self.membership.announcements.len() as u32,
         }
     }
 
@@ -1663,7 +1810,7 @@ impl LoopState {
         if self.membership.self_removed
             || self.membership.pass.is_none()
             || config.target_open_lines == 0
-            || self.open_peer_candidates.is_empty()
+            || (self.open_peer_candidates.is_empty() && self.open_announced().is_empty())
             || self.reach == Reach::Open
         {
             return false;
@@ -2021,7 +2168,7 @@ fn maintain_open_lines(
     }
 
     let mut needed = target - in_flight;
-    let candidates = state.open_peer_candidates.clone();
+    let candidates = state.line_candidates();
     for candidate in candidates {
         if needed == 0 {
             break;
@@ -2387,7 +2534,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
     let persist = PersistHandle::start(config.membership.dir.clone());
     let (persist_commit_tx, mut persist_commit_rx) =
         mpsc::unbounded_channel::<LocalMutationCommit>();
-    let membership = MembershipRuntime::new(config.membership.clone());
+    let membership = MembershipRuntime::new(config.membership.clone(), config.max_announcements);
     let (work_desk, mut work_answers) = work::WorkDesk::new(config.work_requests.clone());
     let mut state = LoopState {
         local_owc_id,
@@ -2451,6 +2598,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
         held_register_responses: Vec::new(),
         membership,
         work: work_desk,
+        neighbours: neighbours::Neighbours::new(),
+        herald: announce::Herald::new(config.secret, config.offer.clone()),
+        peer_dials: HashMap::new(),
         family_reach: FamilyReachStatus {
             v4: Reach::Unknown,
             v6: Reach::Unknown,
@@ -2480,10 +2630,6 @@ async fn run_loop<P: DialPolicy + Unpin>(
         Instant::now() + config.probe_tick_interval,
         config.probe_tick_interval,
     );
-    let mut seed_retry_tick = interval_at(
-        Instant::now() + config.seed_retry_interval,
-        config.seed_retry_interval,
-    );
     let mut line_renew_tick = interval_at(
         Instant::now() + config.line_renew_interval,
         config.line_renew_interval,
@@ -2497,9 +2643,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
         Instant::now() + config.join_poll_interval,
         config.join_poll_interval,
     );
-    let mut state_sync_tick = interval_at(
-        Instant::now() + config.state_sync_interval,
-        config.state_sync_interval,
+    let mut compare_tick = interval_at(
+        Instant::now() + config.compare_interval,
+        config.compare_interval,
     );
 
     let mut shutdown_reply: Option<oneshot::Sender<Result<(), String>>> = None;
@@ -2620,18 +2766,11 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     }
                 }
             }
-            _ = seed_retry_tick.tick(), if state.igd_done && !state.open_peer_candidates.is_empty() && !state.membership.self_removed => {
-                if state.peer_addrs.is_empty()
-                    || (state.probe_capable_conns.is_empty() && state.reach == Reach::Open)
-                {
-                    dial_addrs_list(&mut swarm, &state.open_peer_candidates);
-                }
-            }
             _ = join_poll_tick.tick(), if state.membership.pass.is_none() && !state.membership.self_removed && !state.open_peer_candidates.is_empty() => {
                 dial_addrs_list(&mut swarm, &state.open_peer_candidates);
             }
-            _ = state_sync_tick.tick(), if state.membership.pass.is_some() && !state.membership.self_removed && !state.peer_addrs.is_empty() => {
-                start_summary_sync_all(&mut swarm, &mut state);
+            _ = compare_tick.tick(), if state.membership.pass.is_some() && !state.membership.self_removed => {
+                neighbours::compare(&mut swarm, &mut state);
             }
             Some(answer) = work_answers.recv() => {
                 work::answer(&mut swarm, &mut state, answer);
@@ -2648,7 +2787,11 @@ async fn run_loop<P: DialPolicy + Unpin>(
                 );
             }
             _ = line_maintain_tick.tick() => {
-                maintain_open_lines(&mut swarm, &mut state, &config, Instant::now());
+                let now = Instant::now();
+                maintain_open_lines(&mut swarm, &mut state, &config, now);
+                if state.igd_done {
+                    neighbours::tend(&mut swarm, &mut state, &config, now);
+                }
             }
             _ = line_renew_tick.tick(), if !state.active_lines.is_empty() => {
                 let peers: Vec<PeerId> = state.active_lines.keys().copied().collect();
@@ -2659,7 +2802,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
                 }
             }
             _ = sweep_tick.tick() => {
-                sweep_expired(&mut swarm, &mut state, &config, &status_tx, Instant::now());
+                let now = Instant::now();
+                sweep_expired(&mut swarm, &mut state, &config, &status_tx, now);
+                announce::refresh(&mut swarm, &mut state, &config, &persist, now);
             }
             command = commands.recv() => {
                 match command {
@@ -3123,6 +3268,42 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             }
                         }
                     }
+                    Some(Command::SetOffer { offer, storage_used }) => {
+                        state.herald.set(offer, storage_used);
+                        announce::refresh(&mut swarm, &mut state, &config, &persist, Instant::now());
+                    }
+                    Some(Command::LookUp { target, reply }) => {
+                        let connected = wire_peer_id(target)
+                            .is_ok_and(|peer| state.membership.authenticated_peers.contains_key(&peer));
+                        let how = state
+                            .membership
+                            .announcements
+                            .get(&target)
+                            .map(|announcement| announcement.payload().how_to_reach());
+                        let _ = reply.send(LookedUp {
+                            connected,
+                            open_here: state.reach == Reach::Open,
+                            how,
+                        });
+                    }
+                    Some(Command::DialPeer { target, addrs, reply }) => {
+                        match wire_peer_id(target) {
+                            Ok(peer) if state.membership.authenticated_peers.contains_key(&peer) => {
+                                let _ = reply.send(Ok(()));
+                            }
+                            Ok(peer) => {
+                                let opts = DialOpts::peer_id(peer)
+                                    .addresses(addrs)
+                                    .condition(PeerCondition::DisconnectedAndNotDialing)
+                                    .build();
+                                let _ = swarm.dial(opts);
+                                state.peer_dials.entry(peer).or_default().push(reply);
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error.to_string()));
+                            }
+                        }
+                    }
                     Some(Command::SyncState { reply }) => {
                         if state.peer_addrs.is_empty() {
                             let _ = reply.send(Err("no authenticated peers connected".to_owned()));
@@ -3149,8 +3330,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             .insert(id, OutboundOp::Raw { reply });
                     }
                     #[cfg(test)]
-                    Some(Command::SendRawStateUnauth { peer, request, reply }) => {
-                        let id = swarm.behaviour_mut().state.send_request(&peer, request);
+                    Some(Command::SendRawState { peer, request, reply }) => {
+                        let id = swarm.behaviour_mut().state.send_request(&peer, *request);
                         state.pending_raw_state_ops.insert(id, reply);
                     }
                     Some(Command::AskWork { target, message, asker_waits, reply }) => {
@@ -3474,6 +3655,14 @@ fn handle_swarm_event<P: DialPolicy>(
                 None => line,
             });
             state.in_flight_listener_punches.remove(&connection_id);
+            if let Some(peer) = peer_id
+                && !state.has_normal_connection(&peer)
+            {
+                neighbours::dial_failed(state, config, peer);
+                for reply in state.peer_dials.remove(&peer).unwrap_or_default() {
+                    let _ = reply.send(Err(error.to_string()));
+                }
+            }
             if let Some(candidate) = state.in_flight_line_dials.remove(&connection_id) {
                 state
                     .dial_cooldown
@@ -3567,6 +3756,7 @@ fn handle_swarm_event<P: DialPolicy>(
                 state.held_lines.remove(&peer_id);
                 state.dirty_registrations.remove(&peer_id);
                 remove_active_line(swarm, state, config, peer_id, now);
+                neighbours::on_disconnected(swarm, state, config, peer_id, now);
             }
             if !state.has_normal_connection(&peer_id)
                 && !state.membership.unauth_peer_conns.contains_key(&peer_id)
@@ -5203,6 +5393,9 @@ fn on_peer_authenticated<P: DialPolicy>(
 ) {
     let now = Instant::now();
     state.membership.pending_auth.remove(&peer_id);
+    for reply in state.peer_dials.remove(&peer_id).unwrap_or_default() {
+        let _ = reply.send(Ok(()));
+    }
     let remote_version = auth.latest_record_version;
     let remote_fingerprint = auth.latest_record_fingerprint;
     let remote_removed_digest = auth.removed_list_digest;
@@ -5304,6 +5497,7 @@ fn on_peer_authenticated<P: DialPolicy>(
             0,
         );
     }
+    neighbours::on_authenticated(swarm, state, peer_id);
     state.emit_status(status_tx);
 }
 
@@ -5355,10 +5549,10 @@ fn apply_local_mutation_commit(
                 swarm,
                 state,
                 None,
-                Vec::new(),
-                Vec::new(),
-                vec![approval.envelope().clone()],
-                Vec::new(),
+                News {
+                    approvals: vec![approval.envelope().clone()],
+                    ..News::default()
+                },
             );
             state.emit_status(status_tx);
             let _ = reply.send(Ok(approval));
@@ -5377,6 +5571,9 @@ fn apply_local_mutation_commit(
                 let _ = reply.send(Err(error.to_string()));
                 return;
             }
+            if state.membership.announcements.forget_member(&member_id) > 0 {
+                persist.persist_announcements(&state.membership.announcements);
+            }
             if persist.has_dir() {
                 persist.persist_shared(&state.membership.state);
             }
@@ -5384,10 +5581,10 @@ fn apply_local_mutation_commit(
                 swarm,
                 state,
                 None,
-                Vec::new(),
-                vec![removal.envelope().clone()],
-                Vec::new(),
-                Vec::new(),
+                News {
+                    removals: vec![removal.envelope().clone()],
+                    ..News::default()
+                },
             );
             evict_member(swarm, state, config, status_tx, member_id, Instant::now());
             state.emit_status(status_tx);
@@ -5419,10 +5616,10 @@ fn apply_local_mutation_commit(
                 swarm,
                 state,
                 None,
-                vec![record.envelope().clone()],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
+                News {
+                    records: vec![record.envelope().clone()],
+                    ..News::default()
+                },
             );
             state.emit_status(status_tx);
             let _ = reply.send(Ok(record));
@@ -5513,6 +5710,9 @@ fn fail_peer_auth(
         for waiter in waiters {
             let _ = waiter.reply.send(Err(reason.clone()));
         }
+    }
+    for reply in state.peer_dials.remove(&peer_id).unwrap_or_default() {
+        let _ = reply.send(Err(reason.clone()));
     }
     resolve_pending_punch(
         &mut state.pending_punches,
@@ -5620,6 +5820,7 @@ fn handle_self_removed(
     state.active_lines.clear();
     state.held_lines.clear();
     state.dirty_registrations.clear();
+    state.neighbours.clear();
     let _ = igd.maybe_start_remap(
         0,
         PublicOnly,
@@ -6113,10 +6314,10 @@ fn handle_inbound_pass_request<P: DialPolicy>(
                             swarm,
                             state,
                             None,
-                            Vec::new(),
-                            Vec::new(),
-                            Vec::new(),
-                            vec![signed_req.envelope().clone()],
+                            News {
+                                access_requests: vec![signed_req.envelope().clone()],
+                                ..News::default()
+                            },
                         );
                     }
                     Ok(false) => {}
@@ -6138,10 +6339,10 @@ fn handle_inbound_pass_request<P: DialPolicy>(
                     swarm,
                     state,
                     None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    vec![signed_req.envelope().clone()],
+                    News {
+                        access_requests: vec![signed_req.envelope().clone()],
+                        ..News::default()
+                    },
                 );
             }
             let _ = swarm.behaviour_mut().pass.send_response(
@@ -6413,70 +6614,66 @@ fn push_state_to_peers(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     exclude: Option<PeerId>,
-    records: Vec<SignedEnvelope>,
-    removals: Vec<SignedEnvelope>,
-    approvals: Vec<SignedEnvelope>,
-    access_requests: Vec<SignedEnvelope>,
+    news: News,
 ) {
-    if records.is_empty()
-        && removals.is_empty()
-        && approvals.is_empty()
-        && access_requests.is_empty()
-    {
+    if news.is_empty() {
         return;
     }
-    let peers: Vec<(PeerId, bool)> = state
-        .peer_addrs
-        .keys()
-        .filter(|peer| exclude != Some(**peer))
-        .map(|peer| {
-            let is_admin = state
-                .membership
-                .authenticated_peers
-                .get(peer)
-                .is_some_and(|auth| state.membership.is_member_admin(&auth.member_id));
-            (*peer, is_admin)
-        })
-        .collect();
-    for (peer, is_admin) in peers {
-        let peer_requests = if is_admin {
-            access_requests.clone()
-        } else {
-            Vec::new()
-        };
-        if records.is_empty()
-            && removals.is_empty()
-            && approvals.is_empty()
-            && peer_requests.is_empty()
-        {
+    let neighbours = state.neighbours();
+    let admins: BTreeSet<PeerId> = if news.access_requests.is_empty() {
+        BTreeSet::new()
+    } else {
+        state
+            .peer_addrs
+            .keys()
+            .filter(|peer| {
+                state
+                    .membership
+                    .authenticated_peers
+                    .get(peer)
+                    .is_some_and(|auth| state.membership.is_member_admin(&auth.member_id))
+            })
+            .copied()
+            .collect()
+    };
+    let shared = News {
+        access_requests: Vec::new(),
+        ..news.clone()
+    };
+    let peers: BTreeSet<PeerId> = neighbours.union(&admins).copied().collect();
+    for peer in peers {
+        if exclude == Some(peer) {
             continue;
         }
-        let req = StateRequest::push(
-            records.clone(),
-            removals.clone(),
-            approvals.clone(),
-            peer_requests,
-        );
-        send_state_request(swarm, state, peer, req, PendingStateOp::Push, 0);
-    }
-}
-
-fn start_summary_sync_all(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {
-    let peers: Vec<PeerId> = state.peer_addrs.keys().copied().collect();
-    for peer in peers {
+        let mut to_peer = if neighbours.contains(&peer) {
+            shared.clone()
+        } else {
+            News::default()
+        };
+        if admins.contains(&peer) {
+            to_peer.access_requests = news.access_requests.clone();
+        }
+        if to_peer.is_empty() {
+            continue;
+        }
         send_state_request(
             swarm,
             state,
             peer,
-            StateRequest::summary(),
-            PendingStateOp::Summary { peer },
+            StateRequest::push(to_peer),
+            PendingStateOp::Push,
             0,
         );
     }
 }
 
 fn start_full_pull_all(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {
-    let peers: Vec<PeerId> = state.peer_addrs.keys().copied().collect();
+    let neighbours = state.neighbours();
+    let peers: Vec<PeerId> = if neighbours.is_empty() {
+        state.peer_addrs.keys().copied().collect()
+    } else {
+        neighbours.into_iter().collect()
+    };
     for peer in peers {
         state.membership.syncing_peers.insert(peer);
         send_state_request(
@@ -6536,13 +6733,13 @@ fn handle_state_event(
                 return;
             }
             if let Some(pending) = state.membership.pending_state_ops.remove(&request_id) {
+                if let PendingStateOp::Neighbour { peer } = pending.op {
+                    neighbours::answered(swarm, state, config, peer, neighbours::Answer::Failed);
+                    return;
+                }
                 let peer = match &pending.op {
-                    PendingStateOp::Summary { peer }
-                    | PendingStateOp::Records { peer, .. }
-                    | PendingStateOp::Removals { peer }
-                    | PendingStateOp::Members { peer }
-                    | PendingStateOp::Requests { peer } => Some(*peer),
-                    PendingStateOp::Push => None,
+                    PendingStateOp::Numbers { .. } | PendingStateOp::Fetch { .. } => None,
+                    op => op.peer(),
                 };
                 if let Some((part, peer)) = diary::state_part(&pending.op) {
                     config.diary.write(diary::state_answer(
@@ -6618,6 +6815,38 @@ fn handle_inbound_state_request(
                 .behaviour_mut()
                 .state
                 .send_response(channel, StateResponse::summary(state.membership.summary()));
+            if let Some(asker) = request.asker {
+                neighbours::compare_back(swarm, state, peer, &asker);
+            }
+        }
+        STATE_REQ_NEIGHBOUR => {
+            let answer = neighbours::asked_by(state, config, peer);
+            let _ = swarm.behaviour_mut().state.send_response(channel, answer);
+            state.emit_status(status_tx);
+        }
+        STATE_REQ_LET_GO => {
+            neighbours::let_go_by(state, peer);
+            let _ = swarm
+                .behaviour_mut()
+                .state
+                .send_response(channel, StateResponse::accepted());
+            state.emit_status(status_tx);
+        }
+        STATE_REQ_ANNOUNCEMENT_NUMBERS => {
+            let after = request.after_member.map(|id| *id);
+            let answer = announce::numbers_answer(state, after);
+            let _ = swarm.behaviour_mut().state.send_response(channel, answer);
+        }
+        STATE_REQ_ANNOUNCEMENTS => {
+            if request.peers.len() > MAX_PUSH_ITEMS {
+                let _ = swarm.behaviour_mut().state.send_response(
+                    channel,
+                    StateResponse::error(STATE_ERR_INVALID, "asked for too many announcements"),
+                );
+                return;
+            }
+            let answer = announce::fetch_answer(state, &request.peers);
+            let _ = swarm.behaviour_mut().state.send_response(channel, answer);
         }
         STATE_REQ_RECORDS => {
             let from = request.from_version.unwrap_or(1).max(1);
@@ -6688,6 +6917,7 @@ fn handle_inbound_state_request(
                 || request.removals.len() > MAX_PUSH_ITEMS
                 || request.approvals.len() > MAX_PUSH_ITEMS
                 || request.access_requests.len() > MAX_PUSH_ITEMS
+                || request.announcements.len() > MAX_PUSH_ITEMS
             {
                 let _ = swarm.behaviour_mut().state.send_response(
                     channel,
@@ -6753,26 +6983,35 @@ fn handle_inbound_state_request(
             }
             if changed {
                 persist.persist_shared(&state.membership.state);
+                if !added_removals.is_empty() {
+                    persist.persist_announcements(&state.membership.announcements);
+                }
                 push_state_to_peers(
                     swarm,
                     state,
                     Some(peer),
-                    gossip_records,
-                    added_removals
-                        .iter()
-                        .map(|r| r.envelope().clone())
-                        .collect(),
-                    added_approvals
-                        .iter()
-                        .map(|a| a.envelope().clone())
-                        .collect(),
-                    added_requests
-                        .iter()
-                        .map(|r| r.envelope().clone())
-                        .collect(),
+                    News {
+                        records: gossip_records,
+                        removals: added_removals
+                            .iter()
+                            .map(|r| r.envelope().clone())
+                            .collect(),
+                        approvals: added_approvals
+                            .iter()
+                            .map(|a| a.envelope().clone())
+                            .collect(),
+                        access_requests: added_requests
+                            .iter()
+                            .map(|r| r.envelope().clone())
+                            .collect(),
+                        announcements: Vec::new(),
+                    },
                 );
-                state.emit_status(status_tx);
             }
+            if !request.announcements.is_empty() {
+                announce::take_in(swarm, state, persist, peer, &request.announcements);
+            }
+            state.emit_status(status_tx);
         }
         _ => {
             let _ = swarm.behaviour_mut().state.send_response(
@@ -6812,14 +7051,20 @@ fn handle_outbound_state_response(
         }
     };
     let op = pending.op;
+    if let PendingStateOp::Neighbour { peer } = op {
+        let answer = if response.version == STATE_VERSION {
+            neighbours::Answer::of(&response)
+        } else {
+            neighbours::Answer::Failed
+        };
+        neighbours::answered(swarm, state, config, peer, answer);
+        state.emit_status(status_tx);
+        return;
+    }
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         let peer = match op {
-            PendingStateOp::Summary { peer }
-            | PendingStateOp::Records { peer, .. }
-            | PendingStateOp::Removals { peer }
-            | PendingStateOp::Members { peer }
-            | PendingStateOp::Requests { peer } => Some(peer),
-            PendingStateOp::Push => None,
+            PendingStateOp::Numbers { .. } | PendingStateOp::Fetch { .. } => None,
+            op => op.peer(),
         };
         if let Some(peer) = peer {
             let msg = response
@@ -6833,7 +7078,27 @@ fn handle_outbound_state_response(
     }
 
     match op {
-        PendingStateOp::Push => {}
+        PendingStateOp::Push | PendingStateOp::LetGo | PendingStateOp::Neighbour { .. } => {}
+        PendingStateOp::Numbers { peer, pages } => {
+            if response.kind == STATE_RESP_NUMBERS {
+                let after = announce::after_of(&pending.request);
+                announce::on_numbers(swarm, state, peer, pages, after, &response);
+            }
+        }
+        PendingStateOp::Fetch {
+            peer,
+            rest,
+            next,
+            pages,
+        } => {
+            if response.kind == STATE_RESP_ITEMS {
+                let items: Vec<_> = response.items.into_iter().take(MAX_PUSH_ITEMS).collect();
+                let refused = announce::take_in(swarm, state, persist, peer, &items);
+                answered(diary::items_problem(STATE_RESP_ITEMS, refused));
+                state.emit_status(status_tx);
+                announce::fetch_next(swarm, state, peer, rest, next, pages);
+            }
+        }
         PendingStateOp::Summary { peer } => {
             let Some(summary) = response.summary else {
                 answered(Some("the answer had no summary".to_owned()));
@@ -6841,6 +7106,9 @@ fn handle_outbound_state_response(
                 state.membership.resolve_sync_waiters();
                 return;
             };
+            if summary.announcement_digest[..] != state.membership.announcements.digest() {
+                announce::start_pull(swarm, state, peer);
+            }
             let local_version = state.membership.state.latest_version();
             let local_fp = state.membership.latest_record_fingerprint();
             let remote_fp = summary.latest_record_fingerprint.map(|fp| *fp);

@@ -9,13 +9,14 @@ use owc_membership::SignedEnvelope;
 
 use crate::frame::{read_framed, write_framed};
 
-pub(crate) const STATE_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/state/1.0.0");
-pub(crate) const STATE_VERSION: u32 = 1;
+pub(crate) const STATE_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/state/2.0.0");
+pub(crate) const STATE_VERSION: u32 = 2;
 pub(crate) const MAX_STATE_FRAME_BYTES: usize = 1024 * 1024;
 pub(crate) const STATE_ITEMS_BUDGET_BYTES: usize = 768 * 1024;
 pub(crate) const MAX_RECORDS_PAGE: usize = 64;
 pub(crate) const MAX_ITEMS_PAGE: usize = 256;
 pub(crate) const MAX_PUSH_ITEMS: usize = 64;
+pub(crate) const MAX_NUMBERS_PAGE: usize = 1024;
 
 pub(crate) const STATE_REQ_SUMMARY: u32 = 1;
 pub(crate) const STATE_REQ_RECORDS: u32 = 2;
@@ -23,11 +24,17 @@ pub(crate) const STATE_REQ_REMOVALS: u32 = 3;
 pub(crate) const STATE_REQ_MEMBERS: u32 = 4;
 pub(crate) const STATE_REQ_REQUESTS: u32 = 5;
 pub(crate) const STATE_REQ_PUSH: u32 = 6;
+pub(crate) const STATE_REQ_NEIGHBOUR: u32 = 7;
+pub(crate) const STATE_REQ_LET_GO: u32 = 8;
+pub(crate) const STATE_REQ_ANNOUNCEMENT_NUMBERS: u32 = 9;
+pub(crate) const STATE_REQ_ANNOUNCEMENTS: u32 = 10;
 
 pub(crate) const STATE_RESP_SUMMARY: u32 = 1;
 pub(crate) const STATE_RESP_ITEMS: u32 = 2;
 pub(crate) const STATE_RESP_ACCEPTED: u32 = 3;
 pub(crate) const STATE_RESP_ERROR: u32 = 4;
+pub(crate) const STATE_RESP_FULL: u32 = 5;
+pub(crate) const STATE_RESP_NUMBERS: u32 = 6;
 
 pub(crate) const STATE_ERR_UNAUTHORIZED: u32 = 1;
 pub(crate) const STATE_ERR_INVALID: u32 = 2;
@@ -54,13 +61,19 @@ pub(crate) struct StateRequest {
     pub(crate) approvals: Vec<SignedEnvelope>,
     #[n(8)]
     pub(crate) access_requests: Vec<SignedEnvelope>,
+    #[n(9)]
+    pub(crate) announcements: Vec<SignedEnvelope>,
+    #[n(10)]
+    pub(crate) peers: Vec<ByteArray<32>>,
+    #[n(11)]
+    pub(crate) asker: Option<StateSummary>,
 }
 
 impl StateRequest {
-    pub(crate) fn summary() -> StateRequest {
+    fn of(kind: u32) -> StateRequest {
         StateRequest {
             version: STATE_VERSION,
-            kind: STATE_REQ_SUMMARY,
+            kind,
             from_version: None,
             after_member: None,
             limit: None,
@@ -68,83 +81,112 @@ impl StateRequest {
             removals: Vec::new(),
             approvals: Vec::new(),
             access_requests: Vec::new(),
+            announcements: Vec::new(),
+            peers: Vec::new(),
+            asker: None,
+        }
+    }
+
+    pub(crate) fn summary() -> StateRequest {
+        StateRequest::of(STATE_REQ_SUMMARY)
+    }
+
+    pub(crate) fn compare(asker: StateSummary) -> StateRequest {
+        StateRequest {
+            asker: Some(asker),
+            ..StateRequest::of(STATE_REQ_SUMMARY)
         }
     }
 
     pub(crate) fn records(from_version: u64, limit: u32) -> StateRequest {
         StateRequest {
-            version: STATE_VERSION,
-            kind: STATE_REQ_RECORDS,
             from_version: Some(from_version),
-            after_member: None,
             limit: Some(limit),
-            records: Vec::new(),
-            removals: Vec::new(),
-            approvals: Vec::new(),
-            access_requests: Vec::new(),
+            ..StateRequest::of(STATE_REQ_RECORDS)
+        }
+    }
+
+    fn paged(kind: u32, after_member: Option<[u8; 32]>, limit: u32) -> StateRequest {
+        StateRequest {
+            after_member: after_member.map(ByteArray::from),
+            limit: Some(limit),
+            ..StateRequest::of(kind)
         }
     }
 
     pub(crate) fn removals(after_member: Option<[u8; 32]>, limit: u32) -> StateRequest {
-        StateRequest {
-            version: STATE_VERSION,
-            kind: STATE_REQ_REMOVALS,
-            from_version: None,
-            after_member: after_member.map(ByteArray::from),
-            limit: Some(limit),
-            records: Vec::new(),
-            removals: Vec::new(),
-            approvals: Vec::new(),
-            access_requests: Vec::new(),
-        }
+        StateRequest::paged(STATE_REQ_REMOVALS, after_member, limit)
     }
 
     pub(crate) fn members(after_member: Option<[u8; 32]>, limit: u32) -> StateRequest {
-        StateRequest {
-            version: STATE_VERSION,
-            kind: STATE_REQ_MEMBERS,
-            from_version: None,
-            after_member: after_member.map(ByteArray::from),
-            limit: Some(limit),
-            records: Vec::new(),
-            removals: Vec::new(),
-            approvals: Vec::new(),
-            access_requests: Vec::new(),
-        }
+        StateRequest::paged(STATE_REQ_MEMBERS, after_member, limit)
     }
 
     pub(crate) fn access_requests(after_member: Option<[u8; 32]>, limit: u32) -> StateRequest {
+        StateRequest::paged(STATE_REQ_REQUESTS, after_member, limit)
+    }
+
+    pub(crate) fn announcement_numbers(after_peer: Option<[u8; 32]>) -> StateRequest {
+        StateRequest::paged(
+            STATE_REQ_ANNOUNCEMENT_NUMBERS,
+            after_peer,
+            MAX_NUMBERS_PAGE as u32,
+        )
+    }
+
+    pub(crate) fn announcements(peers: Vec<[u8; 32]>) -> StateRequest {
         StateRequest {
-            version: STATE_VERSION,
-            kind: STATE_REQ_REQUESTS,
-            from_version: None,
-            after_member: after_member.map(ByteArray::from),
-            limit: Some(limit),
-            records: Vec::new(),
-            removals: Vec::new(),
-            approvals: Vec::new(),
-            access_requests: Vec::new(),
+            peers: peers.into_iter().map(ByteArray::from).collect(),
+            ..StateRequest::of(STATE_REQ_ANNOUNCEMENTS)
         }
     }
 
-    pub(crate) fn push(
-        records: Vec<SignedEnvelope>,
-        removals: Vec<SignedEnvelope>,
-        approvals: Vec<SignedEnvelope>,
-        access_requests: Vec<SignedEnvelope>,
-    ) -> StateRequest {
+    pub(crate) fn neighbour() -> StateRequest {
+        StateRequest::of(STATE_REQ_NEIGHBOUR)
+    }
+
+    pub(crate) fn let_go() -> StateRequest {
+        StateRequest::of(STATE_REQ_LET_GO)
+    }
+
+    pub(crate) fn push(news: News) -> StateRequest {
         StateRequest {
-            version: STATE_VERSION,
-            kind: STATE_REQ_PUSH,
-            from_version: None,
-            after_member: None,
-            limit: None,
-            records,
-            removals,
-            approvals,
-            access_requests,
+            records: news.records,
+            removals: news.removals,
+            approvals: news.approvals,
+            access_requests: news.access_requests,
+            announcements: news.announcements,
+            ..StateRequest::of(STATE_REQ_PUSH)
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct News {
+    pub(crate) records: Vec<SignedEnvelope>,
+    pub(crate) removals: Vec<SignedEnvelope>,
+    pub(crate) approvals: Vec<SignedEnvelope>,
+    pub(crate) access_requests: Vec<SignedEnvelope>,
+    pub(crate) announcements: Vec<SignedEnvelope>,
+}
+
+impl News {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.records.is_empty()
+            && self.removals.is_empty()
+            && self.approvals.is_empty()
+            && self.access_requests.is_empty()
+            && self.announcements.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub(crate) struct AnnouncementNumber {
+    #[n(0)]
+    pub(crate) peer: ByteArray<32>,
+    #[n(1)]
+    pub(crate) number: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -164,6 +206,10 @@ pub(crate) struct StateSummary {
     pub(crate) request_count: u64,
     #[n(6)]
     pub(crate) latest_record_fingerprint: Option<ByteArray<32>>,
+    #[n(7)]
+    pub(crate) announcement_digest: ByteArray<32>,
+    #[n(8)]
+    pub(crate) announcement_count: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -183,6 +229,8 @@ pub(crate) struct StateResponse {
     pub(crate) error_code: Option<u32>,
     #[n(6)]
     pub(crate) error_message: Option<String>,
+    #[n(7)]
+    pub(crate) numbers: Vec<AnnouncementNumber>,
 }
 
 impl StateResponse {
@@ -195,6 +243,7 @@ impl StateResponse {
             has_more: false,
             error_code: None,
             error_message: None,
+            numbers: Vec::new(),
         }
     }
 
@@ -207,6 +256,29 @@ impl StateResponse {
             has_more,
             error_code: None,
             error_message: None,
+            numbers: Vec::new(),
+        }
+    }
+
+    pub(crate) fn full() -> StateResponse {
+        StateResponse {
+            kind: STATE_RESP_FULL,
+            ..StateResponse::accepted()
+        }
+    }
+
+    pub(crate) fn numbers(numbers: Vec<([u8; 32], u64)>, has_more: bool) -> StateResponse {
+        StateResponse {
+            kind: STATE_RESP_NUMBERS,
+            has_more,
+            numbers: numbers
+                .into_iter()
+                .map(|(peer, number)| AnnouncementNumber {
+                    peer: ByteArray::from(peer),
+                    number,
+                })
+                .collect(),
+            ..StateResponse::accepted()
         }
     }
 
@@ -219,6 +291,7 @@ impl StateResponse {
             has_more: false,
             error_code: None,
             error_message: None,
+            numbers: Vec::new(),
         }
     }
 
@@ -231,6 +304,7 @@ impl StateResponse {
             has_more: false,
             error_code: Some(code),
             error_message: Some(message.into()),
+            numbers: Vec::new(),
         }
     }
 }

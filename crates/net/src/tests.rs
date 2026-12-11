@@ -76,6 +76,7 @@ fn shared_test_membership(peer_secret: [u8; 32]) -> NetMembershipConfig {
         seeds: Vec::new(),
         state,
         fetch_full_state: false,
+        announcements: Vec::new(),
     }
 }
 
@@ -96,7 +97,7 @@ fn test_config(byte: u8, listen: &str, seeds: Vec<Multiaddr>) -> NetConfig {
     config.seed_retry_interval = Duration::from_millis(200);
     config.max_probes_per_caller = 64;
     config.join_poll_interval = Duration::from_millis(150);
-    config.state_sync_interval = Duration::from_secs(30);
+    config.compare_interval = Duration::from_secs(30);
     config
 }
 
@@ -2492,6 +2493,7 @@ async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2511,6 +2513,7 @@ async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
             seeds: Vec::new(),
             state: state_b,
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2533,6 +2536,7 @@ async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2575,7 +2579,7 @@ async fn unauthenticated_peer_cannot_use_line_or_state_protocols() {
     }
 
     let state_resp = node_b
-        .send_raw_state_unauth(peer_a_id, StateRequest::summary())
+        .send_raw_state(peer_a_id, StateRequest::summary())
         .await;
     if let Ok(resp) = state_resp {
         assert_eq!(resp.kind, STATE_RESP_ERROR);
@@ -2609,6 +2613,7 @@ async fn unknown_newer_admin_recovers_during_handshake_without_deadlock() {
             seeds: Vec::new(),
             state: state_v1.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2642,6 +2647,7 @@ async fn unknown_newer_admin_recovers_during_handshake_without_deadlock() {
             seeds: Vec::new(),
             state: state_v1,
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2676,6 +2682,7 @@ async fn newcomer_joins_via_access_request_and_becomes_authenticated_after_appro
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2697,6 +2704,7 @@ async fn newcomer_joins_via_access_request_and_becomes_authenticated_after_appro
             seeds: vec![addr_a.to_string()],
             state: NetworkState::from_anchor(network_id, []),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_sam.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2760,6 +2768,7 @@ async fn live_removal_evicts_connected_peer_and_marks_peer_removed() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2777,6 +2786,7 @@ async fn live_removal_evicts_connected_peer_and_marks_peer_removed() {
             seeds: Vec::new(),
             state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_bob.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2842,6 +2852,7 @@ async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2859,6 +2870,7 @@ async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
             seeds: Vec::new(),
             state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2925,6 +2937,7 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2946,6 +2959,7 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
                 [state_a.latest_record().unwrap().signed_by()],
             ),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2957,7 +2971,7 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
     assert!(node_b.client().access_requests().await.unwrap().is_empty());
 
     let raw = node_b
-        .send_raw_state_unauth(peer_a_id, StateRequest::access_requests(None, 64))
+        .send_raw_state(peer_a_id, StateRequest::access_requests(None, 64))
         .await
         .unwrap();
     assert_eq!(raw.kind, STATE_RESP_ERROR);
@@ -3051,6 +3065,7 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
             seeds: Vec::new(),
             state: state_loser.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_loser.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3068,6 +3083,7 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
             seeds: Vec::new(),
             state: state_loser,
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_member.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3086,6 +3102,7 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
             seeds: Vec::new(),
             state: state_winner,
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_winner.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3170,6 +3187,7 @@ async fn newcomer_joins_network_past_64_versions_with_large_rules() {
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3188,6 +3206,7 @@ async fn newcomer_joins_network_past_64_versions_with_large_rules() {
             seeds: vec![addr_a.to_string()],
             state: NetworkState::from_anchor(network_id, []),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3242,6 +3261,7 @@ async fn join_check_without_signed_request_is_rejected_without_leaking_records()
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3259,6 +3279,7 @@ async fn join_check_without_signed_request_is_rejected_without_leaking_records()
             seeds: vec![addr_a.to_string()],
             state: NetworkState::from_anchor(network_id, []),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_outsider.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3307,6 +3328,7 @@ async fn local_mutation_returns_error_when_disk_persist_fails() {
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3559,7 +3581,7 @@ async fn authenticated_peers_stay_connected_while_shared_state_is_synced_more_of
         let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
         config.idle_connection_timeout = idle;
         config.ping_interval = Duration::from_secs(60);
-        config.state_sync_interval = idle / 4;
+        config.compare_interval = idle / 4;
         config
     });
     let second = start_with_policy(configs[1].clone(), policy.clone())
@@ -4009,6 +4031,7 @@ async fn removed_members_peer_gets_no_more_work_through() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
+            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -4028,6 +4051,7 @@ async fn removed_members_peer_gets_no_more_work_through() {
             seeds: Vec::new(),
             state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
             fetch_full_state: false,
+            announcements: Vec::new(),
         },
     );
     cfg_bob.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];

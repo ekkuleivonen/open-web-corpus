@@ -102,7 +102,9 @@ pub(super) fn state_part(op: &PendingStateOp) -> Option<(&'static str, PeerId)> 
         PendingStateOp::Removals { peer } => Some(("removals", *peer)),
         PendingStateOp::Members { peer } => Some(("members", *peer)),
         PendingStateOp::Requests { peer } => Some(("access_requests", *peer)),
-        PendingStateOp::Push => None,
+        PendingStateOp::Numbers { peer, .. } => Some(("announcement_numbers", *peer)),
+        PendingStateOp::Fetch { peer, .. } => Some(("announcements", *peer)),
+        PendingStateOp::Neighbour { .. } | PendingStateOp::LetGo | PendingStateOp::Push => None,
     }
 }
 
@@ -209,15 +211,19 @@ mod tests {
                 .unwrap();
         let approval = SignedMemberApproval::sign(genesis.network_id(), owner.public(), 1, &owner);
         let state = NetworkState::from_genesis(genesis, approval.clone()).unwrap();
-        let mut membership = MembershipRuntime::new(NetMembershipConfig {
-            dir: None,
-            member_key: owner,
-            pass: None,
-            pending_request: None,
-            seeds: Vec::new(),
-            state,
-            fetch_full_state: false,
-        });
+        let mut membership = MembershipRuntime::new(
+            NetMembershipConfig {
+                dir: None,
+                member_key: owner,
+                pass: None,
+                pending_request: None,
+                seeds: Vec::new(),
+                state,
+                fetch_full_state: false,
+                announcements: Vec::new(),
+            },
+            owc_membership::MAX_ANNOUNCEMENTS,
+        );
         let known = approval.envelope().clone();
         let forged = SignedEnvelope {
             payload: known.payload.clone(),
