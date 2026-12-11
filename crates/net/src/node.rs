@@ -139,6 +139,7 @@ const DEFAULT_DIAL_COOLDOWN: Duration = Duration::from_secs(2);
 const REGISTER_COOLDOWN: Duration = Duration::from_secs(5);
 const DEFAULT_NON_OPEN_COOLDOWN: Duration = Duration::from_secs(30);
 const WAN_CHANGE_COOLDOWN: Duration = Duration::from_secs(5);
+const HEARD_ADDRESS_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_CONCURRENT_LINE_STREAMS: usize = 16;
 const LISTEN_READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -485,6 +486,11 @@ enum Command {
     IgdDebugState { reply: oneshot::Sender<(u64, bool)> },
     #[cfg(test)]
     TotalConnections { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    RememberedReports {
+        peer: PeerId,
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
     AnnouncementsHeard { reply: oneshot::Sender<usize> },
     #[cfg(test)]
@@ -1188,6 +1194,16 @@ impl NetHandle {
     }
 
     #[cfg(test)]
+    pub(crate) async fn remembered_reports(&self, peer: PeerId) -> usize {
+        let (tx, rx) = oneshot::channel();
+        self.client
+            .commands
+            .send(Command::RememberedReports { peer, reply: tx })
+            .unwrap();
+        rx.await.unwrap()
+    }
+
+    #[cfg(test)]
     pub(crate) async fn disconnect_peer(&self, peer: PeerId) {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -1642,6 +1658,7 @@ struct LoopState {
     non_public_observed: HashSet<IpFamily>,
     family_obs_gen: BTreeMap<IpFamily, u64>,
     last_observed_ip_by_peer: HashMap<(IpFamily, PeerId), IpAddr>,
+    address_heard_at: HashMap<PeerId, Instant>,
     last_wan_change_at: HashMap<IpFamily, Instant>,
     outbound_connections: HashMap<ConnectionId, OutboundConnInfo>,
     inbound_established_at: HashMap<ConnectionId, Instant>,
@@ -2654,6 +2671,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         non_public_observed: HashSet::new(),
         family_obs_gen: BTreeMap::new(),
         last_observed_ip_by_peer: HashMap::new(),
+        address_heard_at: HashMap::new(),
         last_wan_change_at: HashMap::new(),
         outbound_connections: HashMap::new(),
         inbound_established_at: HashMap::new(),
@@ -3036,6 +3054,16 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     Some(Command::TotalConnections { reply }) => {
                         let total: usize = state.peer_addrs.values().map(HashMap::len).sum();
                         let _ = reply.send(total);
+                    }
+                    #[cfg(test)]
+                    Some(Command::RememberedReports { peer, reply }) => {
+                        let observed = state
+                            .last_observed_ip_by_peer
+                            .keys()
+                            .filter(|(_, reported)| *reported == peer)
+                            .count();
+                        let heard = usize::from(state.address_heard_at.contains_key(&peer));
+                        let _ = reply.send(observed + heard);
                     }
                     #[cfg(test)]
                     Some(Command::ReportObserved { peer, observed, reply }) => {
@@ -3936,6 +3964,10 @@ fn handle_swarm_event<P: DialPolicy>(
                     .send(Err("connection closed before authentication".to_owned()));
             }
             if !state.has_normal_connection(&peer_id) {
+                state
+                    .last_observed_ip_by_peer
+                    .retain(|(_, peer), _| *peer != peer_id);
+                state.address_heard_at.remove(&peer_id);
                 state.membership.authenticated_peers.remove(&peer_id);
                 state.membership.syncing_peers.remove(&peer_id);
                 state.membership.resolve_sync_waiters();
@@ -5509,11 +5541,11 @@ fn apply_identify_info<P: DialPolicy>(
         && IpFamily::of(obs_ip) == IpFamily::of(remote_ip)
     {
         let family = IpFamily::of(remote_ip);
-        let wan_changed = state
-            .last_observed_ip_by_peer
-            .insert((family, peer_id), obs_ip)
-            .is_some_and(|prev_ip| prev_ip != obs_ip);
-        if state.is_neighbour(&peer_id) {
+        if state.chose(&peer_id) {
+            let wan_changed = state
+                .last_observed_ip_by_peer
+                .insert((family, peer_id), obs_ip)
+                .is_some_and(|prev_ip| prev_ip != obs_ip);
             if wan_changed {
                 outside_ip_changed(state, config, igd, family, now);
             }
@@ -5521,6 +5553,15 @@ fn apply_identify_info<P: DialPolicy>(
                 .candidates
                 .upsert(clean_addr, obs_ip, CandidateSource::Observed, now);
             changed = true;
+        } else if state.is_neighbour(&peer_id)
+            && state.candidates.get(&clean_addr).is_none()
+            && state
+                .address_heard_at
+                .get(&peer_id)
+                .is_none_or(|&at| now >= at + HEARD_ADDRESS_INTERVAL)
+        {
+            state.address_heard_at.insert(peer_id, now);
+            changed |= state.candidates.offer(clean_addr, obs_ip, now);
         }
     }
     start_due_probes(swarm, state, config, now);

@@ -1669,6 +1669,24 @@ async fn line_announcements_update_reach_and_line_closed_triggers_failover_and_r
 }
 
 #[test]
+fn an_address_offered_by_a_peer_that_chose_this_one_never_pushes_another_out() {
+    let mut table = CandidateTable::new();
+    let now = Instant::now();
+    let addr = |i: u8| -> Multiaddr { format!("/ip4/2.2.2.{i}/udp/4001/quic-v1").parse().unwrap() };
+    for i in 1..=7u8 {
+        table.upsert(
+            addr(i),
+            IpAddr::V4(Ipv4Addr::new(2, 2, 2, i)),
+            CandidateSource::Observed,
+            now,
+        );
+    }
+    assert!(table.offer(addr(8), IpAddr::V4(Ipv4Addr::new(2, 2, 2, 8)), now));
+    assert!(!table.offer(addr(9), IpAddr::V4(Ipv4Addr::new(2, 2, 2, 9)), now));
+    assert!((1..=8).all(|i| table.get(&addr(i)).is_some()));
+}
+
+#[test]
 fn candidate_table_bounds_eviction_and_generation_bump() {
     let mut table = CandidateTable::new();
     let t0 = Instant::now();
@@ -6122,7 +6140,70 @@ async fn a_peer_started_again_announces_its_last_storage_until_it_has_measured_a
 }
 
 #[tokio::test]
-async fn a_neighbour_that_connected_to_this_peer_tells_it_a_new_outside_address_and_a_new_port() {
+async fn a_neighbour_this_peer_picked_that_connected_to_it_tells_it_a_new_outside_address_and_a_new_port()
+ {
+    let policy = AllowIps::of(&["127.0.0.1", "198.51.100.7", "198.51.100.8"]);
+    let folder = tempfile::tempdir().unwrap();
+    let (peer, observer) =
+        start_open_with(0xB4, Vec::new(), policy.clone(), folder.path(), |config| {
+            config.neighbours = 1;
+        })
+        .await;
+    let mut config = neighbour_config(
+        0xB6,
+        vec![peer.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.neighbours = 0;
+    let neighbour = start_with_policy(config, policy).await.unwrap();
+    wait_until_connected(&neighbour, 1).await;
+    neighbour
+        .send_raw_state(
+            wire_id_for_byte(0xB4),
+            push_of(vec![open_at(
+                [0xB6; 32],
+                1,
+                neighbour.status().listen_addresses.clone(),
+            )]),
+        )
+        .await
+        .unwrap();
+    let id = format_peer_id(&owc_id_for_byte(0xB6));
+    wait_status(
+        &peer,
+        |status| status.neighbours.contains(&id),
+        "the peer picks the one that connected to it",
+        Duration::from_secs(15),
+    )
+    .await;
+    let from = wire_id_for_byte(0xB6);
+    let reported = |addr: &str| addr.parse::<Multiaddr>().unwrap();
+    let (before, _) = peer
+        .report_observed(from, reported("/ip4/198.51.100.7/udp/4001/quic-v1"))
+        .await;
+    let (moved, _) = peer
+        .report_observed(from, reported("/ip4/198.51.100.8/udp/4001/quic-v1"))
+        .await;
+    let (after_port, new_port) = peer
+        .report_observed(from, reported("/ip4/198.51.100.8/udp/4002/quic-v1"))
+        .await;
+    let remembered = peer.remembered_reports(from).await;
+    neighbour.shutdown().await.unwrap();
+    let started = Instant::now();
+    while peer.remembered_reports(from).await > 0 {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        sleep(Duration::from_millis(20)).await;
+    }
+    for handle in [peer, observer] {
+        handle.shutdown().await.unwrap();
+    }
+    assert_eq!(remembered, 1);
+    assert!(moved > before);
+    assert_eq!(after_port, moved);
+    assert!(new_port);
+}
+
+#[tokio::test]
+async fn a_neighbour_that_picked_this_peer_only_adds_an_address_to_check_once_a_minute() {
     let policy = AllowIps::of(&["127.0.0.1", "198.51.100.7", "198.51.100.8"]);
     let folder = tempfile::tempdir().unwrap();
     let (peer, observer) =
@@ -6138,26 +6219,34 @@ async fn a_neighbour_that_connected_to_this_peer_tells_it_a_new_outside_address_
         .await
         .unwrap();
     wait_until_connected(&neighbour, 1).await;
-    let from = wire_id_for_byte(0x82);
-    let reported = |addr: &str| addr.parse::<Multiaddr>().unwrap();
-    let (before, _) = peer
-        .report_observed(from, reported("/ip4/198.51.100.7/udp/4001/quic-v1"))
-        .await;
     let answer = neighbour
         .send_raw_state(wire_id_for_byte(0x80), StateRequest::neighbour())
         .await
         .unwrap();
-    let (moved, _) = peer
+    let from = wire_id_for_byte(0x82);
+    let reported = |addr: &str| addr.parse::<Multiaddr>().unwrap();
+    let before = peer.status().external_addresses;
+    let (first, added) = peer
+        .report_observed(from, reported("/ip4/198.51.100.7/udp/4001/quic-v1"))
+        .await;
+    let (second, added_again) = peer
         .report_observed(from, reported("/ip4/198.51.100.8/udp/4001/quic-v1"))
         .await;
-    let (after_port, new_port) = peer
-        .report_observed(from, reported("/ip4/198.51.100.8/udp/4002/quic-v1"))
-        .await;
+    let after = peer.status().external_addresses;
+    let remembered = peer.remembered_reports(from).await;
+    neighbour.disconnect_peer(wire_id_for_byte(0x80)).await;
+    let started = Instant::now();
+    while peer.remembered_reports(from).await > 0 {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        sleep(Duration::from_millis(20)).await;
+    }
     for handle in [neighbour, peer, observer] {
         handle.shutdown().await.unwrap();
     }
     assert_eq!(answer.kind, crate::state_proto::STATE_RESP_ACCEPTED);
-    assert!(moved > before);
-    assert_eq!(after_port, moved);
-    assert!(new_port);
+    assert_eq!(remembered, 1);
+    assert!(added);
+    assert!(!added_again);
+    assert_eq!(first, second);
+    assert_eq!(before, after);
 }

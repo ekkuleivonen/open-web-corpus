@@ -793,6 +793,11 @@ impl LoopState {
                 || self.held_lines.contains_key(peer))
     }
 
+    pub(super) fn chose(&self, peer: &PeerId) -> bool {
+        self.has_normal_connection(peer)
+            && (self.neighbours.picked.contains(peer) || self.active_lines.contains_key(peer))
+    }
+
     fn compared_with(&self) -> Vec<PeerId> {
         self.neighbours
             .picked
