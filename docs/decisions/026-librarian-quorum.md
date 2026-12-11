@@ -3,7 +3,7 @@ id: 26
 title: "Librarians need a quorum"
 status: decided
 topics: [crawling, peers]
-summary: "A shelf of sites has three librarians from different members, and peers that offer more bandwidth keep more catalogues. Two of three are needed to hand out work, to replace a stuck active one, and to bring in a new third."
+summary: "A shelf of sites has three librarians from different members, and peers that offer more bandwidth keep more catalogues. Two of three are needed to hand out work, to replace a stuck active one, and to bring in a new third. Where a network has fewer than three reliable peers, a shelf has the librarians there are."
 ---
 
 # 26. Librarians need a quorum
@@ -17,7 +17,9 @@ How the three keep the catalogue in step, and how one takes over from another, i
 
 The active librarian can also step back by itself: when keeping catalogues takes it over its bandwidth offer, it hands the role to another and stays on as a standby.
 
-One librarian alone never replaces another or brings one in. It cannot tell whether the other two are gone or whether it is the one cut off.
+One librarian of three never replaces another or brings one in alone. It cannot tell whether the other two are gone or whether it is the one cut off.
+
+Where a network has fewer than three reliable peers, a shelf has the librarians there are ([decision 72](072-a-network-grows-from-one-peer.md)). One works alone, and brings in the second when there is one. Two need each other, and together bring in the third ([decision 68](068-librarians-agree-by-raft.md)).
 
 The two waits, ten minutes and an hour to start with, are settings in the network record.
 
