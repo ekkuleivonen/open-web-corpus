@@ -26,7 +26,7 @@ It signs a new one at once whenever how to reach it or what it offers changes, s
 
 **It is passed from neighbour to neighbour.** A peer does not connect to every other peer to hear the news ([decision 69](069-a-peer-keeps-a-few-neighbours.md)).
 
-**This narrows decision 24.** Nothing large is copied to every peer just in case: not the corpus, and not a site's catalogue. What every peer needs in order to find the others is small, and every peer holds it.
+**This narrows decision 24.** Nothing large is copied to every peer just in case: not the corpus, and not a shelf's catalogue. What every peer needs in order to find the others is small, and every peer holds it.
 
 **What it costs.** An announcement is about half a kilobyte. Ten thousand peers come to about 5 MB on each peer, and a trickle of changes.
 

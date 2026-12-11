@@ -46,6 +46,6 @@ Test tooling does not have to match. The test server and the test world are writ
 | Images and other media | Text only. |
 | Logging in or paying to reach a page | Outside the public web. |
 | Tokens or a blockchain | Not needed. |
-| One log of every action, shared by all peers | Order matters in three places only, and each has a small log of its own: a site's catalogue, kept by its three librarians, the network record, and the list of reliable peers, where each list is worked out from the one before it. Everything else is a signed note that can be checked wherever it came from. |
+| One log of every action, shared by all peers | Order matters in three places only, and each has a small log of its own: a shelf's catalogue, kept by its three librarians, the network record, and the list of reliable peers, where each list is worked out from the one before it. Everything else is a signed note that can be checked wherever it came from. |
 | User-defined code on other peers | A safety boundary. |
 | Inspecting or judging queries | The network has no opinion on what people ask. |

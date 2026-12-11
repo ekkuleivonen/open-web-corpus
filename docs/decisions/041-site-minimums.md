@@ -15,7 +15,7 @@ What differs is which peers do the work. Each peer has a **site minimum**: how m
 - **A member's own peers always take the member's own crawl requests,** whatever their site minimum: they fetch for them and keep what was fetched. So a member can always bring in a new site.
 - **One member counts once,** however many peers they run and however often they ask. A member who wants a site crawled more widely asks for it too.
 - A peer announces its site minimum like the rest of what it offers, and a site's librarians hand its work and its copies only to peers whose minimum the site meets, and to the peers of the members who asked for it.
-- Keeping a site's catalogue is not covered by the minimum. A librarian holds a site's list of addresses, never its pages.
+- Keeping catalogues is not covered by the minimum. A librarian holds a site's list of addresses, never its pages.
 
 A site that few peers will work on is crawled more slowly and has fewer copies (decision 42). It gains helpers as more members ask for it.
 

@@ -3,7 +3,7 @@ id: 68
 title: "A shelf's librarians agree by Raft"
 status: decided
 topics: [crawling]
-summary: "The three librarians of a shelf keep its catalogue in step with Raft, using the raft-rs library, and not with rules of our own. A change counts once a majority of them have written it down. Our own code says what each change means."
+summary: "The three librarians of a shelf keep its catalogue in step with Raft, using the raft-rs library, and not with rules of our own. A change counts once a quorum of them have written it down. Our own code says what each change means."
 ---
 
 # 68. A shelf's librarians agree by Raft
@@ -14,11 +14,11 @@ Keeping three copies of a catalogue the same, across peers that stop, start agai
 
 **Our own code says what a change means:** crawl requests, to-do lists, leases, the rate of each site, boards and postings ([decision 64](064-work-is-posted-on-boards.md)).
 
-**A majority has it first.** The active librarian acts on a change only once a majority of the shelf's librarians have written it down: two of three, both of two, the one of one. This is the rule of [decision 63](063-a-standby-has-it-first.md), in Raft's words.
+**A quorum has it first.** The active librarian acts on a change only once a quorum of the shelf's librarians have written it down: two of three, both of two, the one of one. This is the rule of [decision 63](063-a-standby-has-it-first.md), in Raft's words.
 
 **The active one is voted in.** When the active librarian is gone, the others vote, and one that holds every change that was acted on wins. It is not the next in a fixed line. A librarian that was cut off and comes back does not disturb the others.
 
-**The three change one at a time.** A new librarian first takes a copy of the catalogue without a vote, and only then takes its place. Nothing is signed by two librarians: the change of members is itself a change that a majority writes down.
+**The three change one at a time.** A new librarian first takes a copy of the catalogue without a vote, and only then takes its place. Nothing is signed by two librarians: the change of members is itself a change that a quorum of them writes down.
 
 **Changes of our own on top.**
 

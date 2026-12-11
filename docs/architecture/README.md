@@ -25,7 +25,7 @@ The same topic names group the [decisions](../decisions/README.md) and label the
 - **Proposed**: our current design choice. Change it if testing finds something better.
 - **Open**: not yet solved. Open questions are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a), and each stage's "scope and exit test" issue lists the ones it needs settled.
 
-Named technologies are proposed starting points, not commitments.
+Named technologies are proposed starting points, not commitments, unless a decision names one.
 
 ## Parts list
 

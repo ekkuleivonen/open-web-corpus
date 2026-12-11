@@ -3,14 +3,14 @@ id: 63
 title: "A standby has it first"
 status: decided
 topics: [crawling]
-summary: "A shelf's active librarian hands out no lease, and accepts no links and no crawl request, until a majority of the shelf's librarians have written the change in their own copies of the catalogue. So a takeover loses nothing, and a librarian that has been replaced starts nothing new."
+summary: "A shelf's active librarian hands out no lease, and accepts no links and no crawl request, until a quorum of the shelf's librarians have written the change in their own copies of the catalogue. So a takeover loses nothing, and a librarian that has been replaced starts nothing new."
 ---
 
 # 63. A standby has it first
 
 A shelf's three librarians each keep a copy of its catalogue, and one of them is active ([decision 26](026-librarian-quorum.md)). If the active one acted first and told the standbys afterwards, whatever it did in between would be lost with it.
 
-**The rule.** The active librarian writes each change to the catalogue as a numbered entry and sends it to both standbys. It acts on the entry only once a majority of the three hold it: itself and one standby. That covers every change: a lease handed out, the links a peer returned, a crawl request taken in.
+**The rule.** The active librarian writes each change to the catalogue as a numbered entry and sends it to both standbys. It acts on the entry only once a quorum of the three hold it: itself and one standby. That covers every change: a lease handed out, the links a peer returned, a crawl request taken in.
 
 **What it gives.**
 
