@@ -346,6 +346,7 @@ pub struct Report {
     pub stuck_calls: u64,
     pub stuck_questions: u64,
     pub disk_failures: u64,
+    pub old_pace_lasted: Time,
 }
 
 impl Report {
@@ -866,10 +867,20 @@ impl World {
                         ..
                     }) = &done.entry
                     {
+                        let now = self.now;
+                        let old_pace_until = self
+                            .running
+                            .values()
+                            .filter(|(running, _)| running.site == *site && running.until > now)
+                            .map(|(running, _)| running.until)
+                            .max()
+                            .unwrap_or(now);
+                        self.report.old_pace_lasted =
+                            self.report.old_pace_lasted.max(old_pace_until - now);
                         self.rates
                             .entry(site.clone())
                             .or_default()
-                            .push((self.now, pace.thousandths()));
+                            .push((now, pace.thousandths()));
                     }
                     self.committed
                         .insert(done.index, (done.term, done.entry.clone()));

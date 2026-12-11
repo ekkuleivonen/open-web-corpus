@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use minicbor::bytes::{ByteArray, ByteVec};
-use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
 
 use crate::catalogue::{Catalogue, How, Start, start_of};
