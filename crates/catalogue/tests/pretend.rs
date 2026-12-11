@@ -148,6 +148,18 @@ fn a_site_with_a_rate_too_low_for_one_page_in_a_lease_is_still_crawled_at_that_r
 }
 
 #[test]
+fn two_overlapping_crawls_of_one_site_each_capture_its_pages_under_the_sites_one_rate() {
+    let mut setup = Setup::new(10, 300, 10);
+    setup.peer_speeds = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);
+    let mut world = World::new(setup);
+    world.request(0, "site.test/*", None, None);
+    world.request(0, "*.site.test/*", None, None);
+    let report = world.run();
+    assert_sound(&world, &report, "two crawls of one site");
+    assert!(report.fetches >= 600, "{}", report.fetches);
+}
+
+#[test]
 fn no_lease_handed_after_a_rate_is_lowered_takes_the_site_over_it() {
     let mut setup = Setup::new(7, 400, 10);
     setup.librarian_speeds = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);

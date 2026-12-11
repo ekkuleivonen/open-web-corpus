@@ -315,6 +315,7 @@ struct PretendPeer {
 struct Running {
     peer: usize,
     site: String,
+    crawl: String,
     addresses: BTreeSet<String>,
     until: Time,
 }
@@ -459,8 +460,7 @@ pub struct World {
     peers: Vec<PretendPeer>,
     sites: BTreeMap<String, PretendSite>,
     rate_sets: BTreeMap<String, Vec<(Time, u64)>>,
-    site_requests: BTreeMap<String, Vec<Time>>,
-    most_at_once: BTreeMap<String, u64>,
+    site_requests: BTreeMap<String, Vec<(Time, u64)>>,
     fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
     troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
@@ -557,7 +557,6 @@ impl World {
             sites,
             rate_sets: BTreeMap::new(),
             site_requests: BTreeMap::new(),
-            most_at_once: BTreeMap::new(),
             fetches_told: BTreeMap::new(),
             troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
@@ -1317,7 +1316,16 @@ impl World {
                     done.push(outcome);
                     self.report.fetches += 1;
                     self.fetch_log.entry(key).or_default().push(id);
-                    self.site_requests.entry(site).or_default().push(self.now);
+                    let now = self.now;
+                    let at_once = self
+                        .running
+                        .values()
+                        .filter(|(running, _)| running.site == site && running.until > now)
+                        .count() as u64;
+                    self.site_requests
+                        .entry(site)
+                        .or_default()
+                        .push((now, at_once.max(1)));
                     self.wake_peer_after(index, gap);
                 } else {
                     let mut outcomes = std::mem::take(done);
@@ -1365,26 +1373,22 @@ impl World {
         let now = self.now;
         self.running.retain(|_, (running, _)| running.until > now);
         for (other, (running, _)) in &self.running {
-            if *other != given.lease
+            if until > now
+                && *other != given.lease
                 && running.site == given.site
+                && running.crawl == given.crawl
                 && !running.addresses.is_disjoint(&addresses)
             {
                 self.report.leased_twice += 1;
             }
         }
-        let at_once = 1 + self
-            .running
-            .values()
-            .filter(|(running, _)| running.site == given.site)
-            .count() as u64;
-        let most = self.most_at_once.entry(given.site.clone()).or_default();
-        *most = (*most).max(at_once);
         self.running.insert(
             given.lease,
             (
                 Running {
                     peer: index,
                     site: given.site.clone(),
+                    crawl: given.crawl.clone(),
                     addresses,
                     until,
                 },
@@ -1615,9 +1619,9 @@ impl World {
             let mut step = 0;
             let mut credit: i128 = 0;
             let mut credited_to: Time = 0;
-            let most_at_once = i128::from(self.most_at_once.get(site).copied().unwrap_or(1));
             let mut lowest = i128::MAX;
-            for (count, at) in requests.iter().enumerate() {
+            let mut allowed = 0;
+            for (count, (at, at_once)) in requests.iter().enumerate() {
                 while credited_to < *at {
                     while step + 1 < steps.len() && steps[step + 1].0 <= credited_to {
                         step += 1;
@@ -1631,15 +1635,19 @@ impl World {
                     credited_to = until;
                 }
                 let standing = count as i128 * ONE - credit;
-                lowest = lowest.min(standing);
-                if standing - lowest + ONE > most_at_once * ONE {
+                if standing < lowest {
+                    lowest = standing;
+                    allowed = 0;
+                }
+                allowed = allowed.max(i128::from(*at_once));
+                if standing - lowest + ONE > allowed * ONE {
                     report.over_rate += 1;
                 }
             }
             let mut first = 0;
             let mut most = 0;
-            for (last, at) in requests.iter().enumerate() {
-                while requests[first] + window <= *at {
+            for (last, (at, _)) in requests.iter().enumerate() {
+                while requests[first].0 + window <= *at {
                     first += 1;
                 }
                 most = most.max(last + 1 - first);
@@ -1935,5 +1943,69 @@ fn holds(catalogue: &Catalogue, answer: &Answer) -> bool {
             catalogue.crawl_of_request(crawl_request).is_some()
         }
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Fetch;
+
+    #[test]
+    fn a_burst_after_a_rate_is_lowered_is_judged_by_the_leases_out_then() {
+        let mut world = World::new(Setup::new(1, 10, 5));
+        let site = "site.test".to_owned();
+        world.rate_sets.insert(site.clone(), vec![(1_000, 1_000)]);
+        let mut requests = vec![(0, 5); 5];
+        requests.extend([(200_000, 1), (200_000, 1)]);
+        world.site_requests.insert(site, requests);
+        let mut report = Report::default();
+        world.check_rates(&mut report);
+        assert!(report.over_rate > 0);
+    }
+
+    #[test]
+    fn an_address_counts_as_leased_twice_only_by_a_lease_that_can_fetch() {
+        let mut world = World::new(Setup::new(1, 10, 2));
+        world.now = 1_000_000;
+        world.running.insert(
+            1,
+            (
+                Running {
+                    peer: 1,
+                    site: "site.test".to_owned(),
+                    crawl: "first".to_owned(),
+                    addresses: BTreeSet::from([path_of(&address_of("site.test", 0))]),
+                    until: u64::MAX,
+                },
+                0,
+            ),
+        );
+        let now = world.peers[0].clock.local(1_000_000);
+        let mut leased_twice = |crawl: &str, asked: Time| {
+            let ask = world.peers[0].number + 1;
+            world.peers[0].number = ask;
+            world.peers[0].asked = Some((ask, asked, world.now));
+            let given = LeaseGiven {
+                site: "site.test".to_owned(),
+                crawl: crawl.to_owned(),
+                lease: 100 + ask,
+                ask,
+                fetches: vec![Fetch {
+                    address: address_of("site.test", 0),
+                    linked: String::new(),
+                    follows: None,
+                    keep: true,
+                }],
+                pace: Pace(1_000),
+                lasts: 2_000,
+            };
+            let before = world.report.leased_twice;
+            world.receive_lease(0, given);
+            world.running.remove(&(100 + ask));
+            world.report.leased_twice - before
+        };
+        assert_eq!(leased_twice("first", now), 1);
+        assert_eq!(leased_twice("first", 0), 0, "a lease whose time had passed");
     }
 }
