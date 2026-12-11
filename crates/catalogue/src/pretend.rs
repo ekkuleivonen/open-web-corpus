@@ -1657,7 +1657,6 @@ impl World {
         let mut catalogue = Catalogue::new(settings.site_pace, settings.ceiling);
         let mut rates: BTreeMap<String, u64> = BTreeMap::new();
         let mut highest: BTreeMap<String, u64> = BTreeMap::new();
-        let mut left_out: BTreeSet<LeaseId> = BTreeSet::new();
         let mut handed: BTreeMap<LeaseId, Time> = BTreeMap::new();
         let mut ended: BTreeMap<LeaseId, Time> = BTreeMap::new();
         let first_rate = self.setup.settings.site_pace.thousandths();
@@ -1668,11 +1667,6 @@ impl World {
             let at = self.committed_at.get(index).copied().unwrap_or(0);
             if let Change::RateSet { site, pace } = &entry.change {
                 let rate = rates.entry(site.clone()).or_insert(first_rate);
-                if pace.thousandths() < *rate
-                    && let Some(known) = catalogue.site(site)
-                {
-                    left_out.extend(known.out.keys());
-                }
                 *rate = pace.thousandths();
                 let most = highest.entry(site.clone()).or_insert(first_rate);
                 *most = (*most).max(*rate);
@@ -1698,9 +1692,8 @@ impl World {
                         .map(|known| {
                             known
                                 .out
-                                .iter()
-                                .filter(|(id, _)| !left_out.contains(id))
-                                .map(|(_, lease)| lease.pace.thousandths())
+                                .values()
+                                .map(|lease| lease.pace.thousandths())
                                 .sum()
                         })
                         .unwrap_or(0);
@@ -2157,19 +2150,44 @@ mod tests {
             log.hand_next(10_000, peer, Pace(1_000));
         }
         log.set_rate(20_000, Pace(1_000));
-        log.hand_next(21_000, 20, Pace(1_000));
+        assert_eq!(log.paces_over_rate(), 0, "the leases out keep their pace");
+        log.hand_next(21_000, 20, Pace(1));
+        assert_eq!(log.paces_over_rate(), 1, "on top of the leases still out");
+    }
+
+    #[test]
+    fn a_rate_lowered_and_raised_again_frees_no_pace_the_leases_out_still_hold() {
+        let mut log = Log::new();
+        for peer in 10..15 {
+            log.hand_next(10_000, peer, Pace(1_000));
+        }
+        log.set_rate(20_000, Pace(4_000));
+        log.set_rate(21_000, Pace(5_000));
         assert_eq!(log.paces_over_rate(), 0);
-        log.hand_next(22_000, 21, Pace(1));
-        assert_eq!(log.paces_over_rate(), 1, "over the lowered rate");
+        log.hand_next(22_000, 20, Pace(1_000));
+        assert_eq!(log.paces_over_rate(), 1);
     }
 
     #[test]
     fn a_slow_lease_keeps_its_pace_after_a_rate_is_lowered_for_as_long_as_it_lasts() {
         let mut log = Log::new();
-        log.hand_next(10_000, 10, Pace(10));
+        let slow = log.hand_next(10_000, 10, Pace(10));
         log.set_rate(20_000, Pace(10));
-        log.hand_next(150_000, 11, Pace(10));
         assert_eq!(log.paces_over_rate(), 0);
+        let mut early = Log::new();
+        early.hand_next(10_000, 10, Pace(10));
+        early.set_rate(20_000, Pace(10));
+        early.hand_next(150_000, 11, Pace(10));
+        assert_eq!(early.paces_over_rate(), 1, "while the slow lease is out");
+        log.add(
+            180_000,
+            Change::LeaseRanOut {
+                site: "site.test".to_owned(),
+                lease: slow,
+            },
+        );
+        log.hand_next(181_000, 11, Pace(10));
+        assert_eq!(log.paces_over_rate(), 0, "once the slow lease has ended");
     }
 
     #[test]
