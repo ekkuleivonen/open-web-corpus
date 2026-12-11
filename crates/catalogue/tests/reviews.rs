@@ -865,3 +865,56 @@ fn a_new_active_librarian_takes_a_return_only_once_its_copy_has_caught_up() {
         "{answers:?}"
     );
 }
+
+#[test]
+fn a_librarian_that_cannot_send_or_take_a_whole_copy_says_so() {
+    let mut hand = Hand::new(Settings {
+        compact_after: 4,
+        most_talk: 2_048,
+        ..Settings::default()
+    });
+    let active = hand.elect();
+    let starved = (active + 1) % 3;
+    hand.cut = Some(starved);
+    for number in 0..60 {
+        hand.request(active, &format!("crawl-{number}"));
+        hand.deliver();
+    }
+    hand.cut = None;
+    pass(&mut hand, 3_000);
+    assert!(hand.librarians[active].counts().whole_copies_too_large > 0);
+    assert!(hand.librarians[starved].applied() < hand.librarians[active].applied());
+    let outs =
+        hand.librarians[starved].talk(hand.now[starved], librarian_id(active), &vec![0; 2_049]);
+    assert!(outs.is_empty());
+    assert_eq!(
+        hand.librarians[starved]
+            .counts()
+            .refused
+            .get("whole copy too large"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn an_active_librarian_that_steps_back_hands_over_to_the_other_when_the_next_is_away() {
+    for cut_before in [true, false] {
+        let mut hand = Hand::new(Settings::default());
+        let active = elect_among(&mut hand, &[0, 1, 2]);
+        let (next, other) = ((active + 1) % 3, (active + 2) % 3);
+        if cut_before {
+            hand.cut = Some(next);
+            pass(&mut hand, 6_000);
+        }
+        let outs = hand.librarians[active].step_back(hand.now[active]);
+        hand.cut = Some(next);
+        hand.post(active, outs);
+        hand.deliver();
+        pass(&mut hand, if cut_before { 2_000 } else { 12_000 });
+        assert!(
+            hand.librarians[other].is_active(),
+            "cut before: {cut_before}"
+        );
+        assert!(!hand.librarians[active].is_active());
+    }
+}

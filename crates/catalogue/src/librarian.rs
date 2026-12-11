@@ -647,7 +647,7 @@ impl<D: Disk> Librarian<D> {
 
     fn talked(&mut self, now: Time, from: PeerId, bytes: &[u8], outs: &mut Vec<Out>) {
         if bytes.len() > self.settings.most_talk {
-            self.refuse_count("too large");
+            self.refuse_count("whole copy too large");
             return;
         }
         let Ok(talk) = minicbor::decode::<Talk>(bytes) else {
