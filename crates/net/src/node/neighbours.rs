@@ -1,5 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +9,7 @@ use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::{Multiaddr, PeerId};
 use owc_diary::Line;
 use owc_membership::{AnnouncedHolder, Change, SignedAnnouncement};
+use rand::rngs::StdRng;
 use rand::seq::{IndexedRandom, SliceRandom};
 use tokio::time::Instant;
 
@@ -19,14 +19,15 @@ use super::{
 };
 use crate::identity::{owc_peer_id, wire_peer_id};
 use crate::line::{RateWindow, parse_direct_quic_addr_raw};
-use crate::membership::PendingStateOp;
+use crate::membership::{PendingStateOp, STATE_REQUEST_TIMEOUT};
 use crate::reach::Reach;
 use crate::state_proto::{
     STATE_ERR_OVERLOADED, STATE_RESP_ACCEPTED, STATE_RESP_FULL, StateRequest, StateResponse,
     StateSummary,
 };
 
-const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const ANSWER_TIMEOUT: Duration = STATE_REQUEST_TIMEOUT.saturating_mul(2);
 const FIRST_REST_IN_COOLDOWNS: u32 = 15;
 const LONGEST_REST: Duration = Duration::from_secs(6 * 60 * 60);
 const DIALS_PER_ADDRESS: usize = 8;
@@ -49,7 +50,7 @@ pub(super) struct Neighbours {
     open: HashMap<PeerId, Vec<Multiaddr>>,
     pickable: Vec<PeerId>,
     place: HashMap<PeerId, usize>,
-    waking: BinaryHeap<Reverse<(Instant, PeerId)>>,
+    waking: BTreeSet<(Instant, PeerId)>,
 }
 
 struct Asking {
@@ -66,6 +67,7 @@ struct Tried {
 pub(super) enum Answer {
     Accepted,
     Full,
+    Refused,
     Failed,
 }
 
@@ -74,9 +76,60 @@ impl Answer {
         match response.kind {
             STATE_RESP_ACCEPTED => Answer::Accepted,
             STATE_RESP_FULL => Answer::Full,
-            _ => Answer::Failed,
+            _ => Answer::Refused,
         }
     }
+}
+
+pub(super) enum Reply {
+    Accepted,
+    Full,
+    NotYet,
+}
+
+pub(super) enum Dialled {
+    Started,
+    UnderWay,
+    Failed,
+}
+
+#[derive(Clone)]
+pub(super) struct Limits {
+    neighbours: usize,
+    accepted: usize,
+    swap_interval: Duration,
+    dial_cooldown: Duration,
+    seed_retry_interval: Duration,
+}
+
+impl Limits {
+    fn of(config: &NetConfig) -> Limits {
+        Limits {
+            neighbours: config.neighbours,
+            accepted: config.accepted_neighbours,
+            swap_interval: config.swap_interval,
+            dial_cooldown: config.dial_cooldown,
+            seed_retry_interval: config.seed_retry_interval,
+        }
+    }
+}
+
+pub(super) trait Env {
+    fn keeps_neighbours(&self) -> bool;
+    fn reach(&self) -> Reach;
+    fn picks_first(&self, peer: &PeerId) -> bool;
+    fn connected(&self, peer: &PeerId) -> bool;
+    fn authenticated(&self, peer: &PeerId) -> bool;
+    fn number(&self, peer: &PeerId) -> Option<u64>;
+    fn has_line_neighbour(&self) -> bool;
+    fn seeds(&self) -> (Vec<PeerId>, Vec<Multiaddr>);
+    fn rng(&mut self) -> &mut StdRng;
+    fn ask(&mut self, peer: PeerId);
+    fn let_go(&mut self, peer: PeerId, what: &str);
+    fn picked(&mut self, peer: PeerId);
+    fn write(&mut self, what: &str, peer: &PeerId);
+    fn dial(&mut self, peer: PeerId, addrs: Vec<Multiaddr>) -> Dialled;
+    fn dial_seeds(&mut self, seeds: &[Multiaddr]);
 }
 
 impl Neighbours {
@@ -94,7 +147,7 @@ impl Neighbours {
             open: HashMap::new(),
             pickable: Vec::new(),
             place: HashMap::new(),
-            waking: BinaryHeap::new(),
+            waking: BTreeSet::new(),
         }
     }
 
@@ -116,24 +169,30 @@ impl Neighbours {
         }
     }
 
+    fn forget_failures(&mut self, peer: &PeerId) {
+        if let Some(tried) = self.tried.remove(peer) {
+            self.waking.remove(&(tried.until, *peer));
+        }
+    }
+
     pub(super) fn is_resting_after_failure(&self, peer: &PeerId, now: Instant) -> bool {
         self.tried.get(peer).is_some_and(|tried| now < tried.until)
     }
 
     fn note(&mut self, peer: PeerId, open_at: Option<(u64, Vec<Multiaddr>)>, now: Instant) {
-        let Some((number, addrs)) = open_at else {
-            self.open.remove(&peer);
-            self.unpickable(&peer);
-            self.tried.remove(&peer);
-            return;
-        };
+        let number = open_at.as_ref().map(|(number, _)| *number);
         if self
             .tried
             .get(&peer)
-            .is_some_and(|tried| number > tried.number)
+            .is_some_and(|tried| Some(tried.number) != number)
         {
-            self.tried.remove(&peer);
+            self.forget_failures(&peer);
         }
+        let Some((_, addrs)) = open_at else {
+            self.open.remove(&peer);
+            self.unpickable(&peer);
+            return;
+        };
         self.open.insert(peer, addrs);
         if self.is_resting_after_failure(&peer, now) {
             self.unpickable(&peer);
@@ -143,14 +202,12 @@ impl Neighbours {
     }
 
     fn wake(&mut self, now: Instant) {
-        while let Some(Reverse((until, peer))) = self.waking.peek().copied() {
+        while let Some(&(until, peer)) = self.waking.first() {
             if until > now {
                 break;
             }
-            self.waking.pop();
-            if !self.is_resting_after_failure(&peer, now) {
-                self.make_pickable(peer);
-            }
+            self.waking.pop_first();
+            self.make_pickable(peer);
         }
     }
 
@@ -211,10 +268,435 @@ impl Neighbours {
             })
             .collect()
     }
+
+    fn is_tied(&self, peer: &PeerId) -> bool {
+        self.picked.contains(peer) || self.accepted.contains(peer)
+    }
+
+    fn has_neighbour(&self, env: &impl Env) -> bool {
+        self.picked
+            .iter()
+            .chain(self.accepted.iter())
+            .any(|peer| env.connected(peer))
+            || env.has_line_neighbour()
+    }
+
+    fn free_places(&self, limits: &Limits) -> usize {
+        limits
+            .neighbours
+            .saturating_sub(self.picked.len() + self.asking.len())
+    }
+
+    fn untie(
+        &mut self,
+        env: &mut impl Env,
+        limits: &Limits,
+        peer: PeerId,
+        what: &str,
+        now: Instant,
+    ) {
+        self.picked.remove(&peer);
+        self.accepted.remove(&peer);
+        self.resting.insert(peer, now + limits.swap_interval);
+        env.let_go(peer, what);
+    }
+
+    fn tend(&mut self, env: &mut impl Env, limits: &Limits, now: Instant) {
+        self.resting.retain(|_, until| now < *until);
+        self.wake(now);
+        if !env.keeps_neighbours() {
+            return;
+        }
+        let reach = env.reach();
+        if reach.is_not_open() {
+            let tied: Vec<PeerId> = self.picked.union(&self.accepted).copied().collect();
+            self.picked.clear();
+            self.accepted.clear();
+            for peer in tied {
+                env.let_go(peer, "neighbour_let_go");
+            }
+            self.asking.clear();
+            return;
+        }
+        if reach != Reach::Open {
+            return;
+        }
+        let expired: Vec<PeerId> = self
+            .asking
+            .iter()
+            .filter(|(_, asking)| now >= asking.until)
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in expired {
+            self.asking.remove(&peer);
+            self.resting.insert(peer, now + limits.dial_cooldown);
+        }
+
+        let swap_due = self.next_swap.is_some_and(|at| now >= at);
+        let free = self.free_places(limits);
+        if swap_due || free > 0 {
+            let candidates = self.pick(env.rng(), free.max(1), |peer| {
+                !self.is_tied(peer)
+                    && !self.asking.contains_key(peer)
+                    && !self.resting.contains_key(peer)
+            });
+            if swap_due && free == 0 && !candidates.is_empty() {
+                let picked: Vec<PeerId> = self.picked.iter().copied().collect();
+                if let Some(&peer) = picked.choose(env.rng()) {
+                    self.untie(env, limits, peer, "neighbour_swapped", now);
+                }
+            }
+            for (peer, addrs) in candidates {
+                if self.free_places(limits) == 0 {
+                    break;
+                }
+                self.ask(env, limits, peer, addrs, now);
+            }
+        }
+        if swap_due || self.next_swap.is_none() {
+            self.next_swap = Some(now + jittered_interval(limits.swap_interval, env.rng()));
+        }
+        if limits.neighbours > 0 && !self.has_neighbour(env) {
+            self.start_from_seeds(env, limits, now);
+        }
+    }
+
+    fn start_from_seeds(&mut self, env: &mut impl Env, limits: &Limits, now: Instant) {
+        let (connected, unreached) = env.seeds();
+        for peer in connected {
+            let free = !self.is_tied(&peer)
+                && !self.asking.contains_key(&peer)
+                && !self.resting.contains_key(&peer)
+                && env.authenticated(&peer);
+            let asked = self.asking.values().filter(|asking| asking.asked).count();
+            if free && self.picked.len() + asked < limits.neighbours {
+                self.ask(env, limits, peer, Vec::new(), now);
+            }
+        }
+        if !unreached.is_empty()
+            && self
+                .seeds_dialled_at
+                .is_none_or(|at| now >= at + limits.seed_retry_interval)
+        {
+            self.seeds_dialled_at = Some(now);
+            env.dial_seeds(&unreached);
+        }
+    }
+
+    fn ask(
+        &mut self,
+        env: &mut impl Env,
+        limits: &Limits,
+        peer: PeerId,
+        addrs: Vec<Multiaddr>,
+        now: Instant,
+    ) {
+        if env.authenticated(&peer) && env.connected(&peer) {
+            self.asking.insert(
+                peer,
+                Asking {
+                    until: now + ANSWER_TIMEOUT,
+                    asked: true,
+                },
+            );
+            env.ask(peer);
+            return;
+        }
+        let addrs = self.may_dial(addrs, now);
+        if addrs.is_empty() {
+            return;
+        }
+        self.asking.insert(
+            peer,
+            Asking {
+                until: now + DIAL_TIMEOUT,
+                asked: false,
+            },
+        );
+        if let Dialled::Failed = env.dial(peer, addrs) {
+            let number = env.number(&peer);
+            self.dial_failed(limits, peer, number, now);
+        }
+    }
+
+    fn on_authenticated(&mut self, env: &mut impl Env, peer: PeerId, now: Instant) {
+        self.forget_failures(&peer);
+        self.make_pickable(peer);
+        let Some(asking) = self.asking.get_mut(&peer) else {
+            return;
+        };
+        if asking.asked {
+            return;
+        }
+        asking.asked = true;
+        asking.until = now + ANSWER_TIMEOUT;
+        env.ask(peer);
+    }
+
+    fn dial_failed(&mut self, limits: &Limits, peer: PeerId, number: Option<u64>, now: Instant) {
+        if self.asking.get(&peer).is_some_and(|asking| !asking.asked) {
+            self.asking.remove(&peer);
+            self.resting.insert(peer, now + limits.dial_cooldown);
+        }
+        let Some(number) = number else {
+            return;
+        };
+        let failures = match self.tried.get(&peer) {
+            Some(tried) if tried.number == number => tried.failures.saturating_add(1),
+            _ => 1,
+        };
+        let until = now
+            + limits
+                .dial_cooldown
+                .saturating_mul(FIRST_REST_IN_COOLDOWNS)
+                .saturating_mul(1 << (failures - 1).min(16))
+                .min(LONGEST_REST);
+        self.forget_failures(&peer);
+        self.tried.insert(
+            peer,
+            Tried {
+                number,
+                failures,
+                until,
+            },
+        );
+        self.waking.insert((until, peer));
+        self.unpickable(&peer);
+    }
+
+    fn answered(
+        &mut self,
+        env: &mut impl Env,
+        limits: &Limits,
+        peer: PeerId,
+        answer: Answer,
+        now: Instant,
+    ) {
+        let connected = env.connected(&peer);
+        if self.asking.remove(&peer).is_none() {
+            if matches!(answer, Answer::Accepted | Answer::Failed)
+                && connected
+                && !self.picked.contains(&peer)
+            {
+                self.untie(env, limits, peer, "neighbour_let_go", now);
+            }
+            return;
+        }
+        match answer {
+            Answer::Accepted if connected => {
+                if self.accepted.contains(&peer) && !env.picks_first(&peer) {
+                    return;
+                }
+                if self.picked.len() >= limits.neighbours {
+                    self.untie(env, limits, peer, "neighbour_let_go", now);
+                    return;
+                }
+                self.accepted.remove(&peer);
+                self.picked.insert(peer);
+                env.picked(peer);
+            }
+            Answer::Full => {
+                self.resting.insert(peer, now + limits.swap_interval);
+                env.write("neighbour_refused", &peer);
+                self.tend(env, limits, now);
+            }
+            Answer::Failed if connected && !self.is_tied(&peer) => {
+                self.untie(env, limits, peer, "neighbour_let_go", now);
+                self.tend(env, limits, now);
+            }
+            Answer::Accepted | Answer::Refused | Answer::Failed => {
+                self.resting.insert(peer, now + limits.dial_cooldown);
+                self.tend(env, limits, now);
+            }
+        }
+    }
+
+    fn asked_by(&mut self, reach: Reach, limits: &Limits, peer: PeerId) -> Reply {
+        if reach.is_not_open() {
+            return Reply::Full;
+        }
+        if reach != Reach::Open {
+            return Reply::NotYet;
+        }
+        if self.is_tied(&peer) {
+            return Reply::Accepted;
+        }
+        if self.accepted.len() >= limits.accepted {
+            return Reply::Full;
+        }
+        self.accepted.insert(peer);
+        Reply::Accepted
+    }
+
+    fn let_go_by(&mut self, env: &mut impl Env, limits: &Limits, peer: PeerId, now: Instant) {
+        let was_accepted = self.accepted.remove(&peer);
+        let was_picked = self.picked.remove(&peer);
+        if was_accepted || was_picked {
+            self.resting.insert(peer, now + limits.swap_interval);
+        }
+        if was_picked {
+            env.write("neighbour_lost", &peer);
+            self.tend(env, limits, now);
+        }
+    }
+
+    fn on_disconnected(&mut self, env: &mut impl Env, limits: &Limits, peer: PeerId, now: Instant) {
+        self.accepted.remove(&peer);
+        if self.asking.remove(&peer).is_some() {
+            self.resting.insert(peer, now + limits.dial_cooldown);
+        }
+        if self.picked.remove(&peer) {
+            env.write("neighbour_lost", &peer);
+            self.tend(env, limits, now);
+        }
+    }
 }
 
-fn picks_first(state: &LoopState, peer: &PeerId) -> bool {
-    owc_peer_id(peer).is_some_and(|theirs| state.local_owc_id < theirs)
+struct Real<'a> {
+    swarm: &'a mut Swarm<Behaviour>,
+    state: &'a mut LoopState,
+    config: &'a NetConfig,
+}
+
+impl Env for Real<'_> {
+    fn keeps_neighbours(&self) -> bool {
+        self.state.membership.pass.is_some() && !self.state.membership.self_removed
+    }
+
+    fn reach(&self) -> Reach {
+        self.state.reach
+    }
+
+    fn picks_first(&self, peer: &PeerId) -> bool {
+        owc_peer_id(peer).is_some_and(|theirs| self.state.local_owc_id < theirs)
+    }
+
+    fn connected(&self, peer: &PeerId) -> bool {
+        self.state.has_normal_connection(peer)
+    }
+
+    fn authenticated(&self, peer: &PeerId) -> bool {
+        self.state.membership.authenticated_peers.contains_key(peer)
+    }
+
+    fn number(&self, peer: &PeerId) -> Option<u64> {
+        number_of(self.state, peer)
+    }
+
+    fn has_line_neighbour(&self) -> bool {
+        self.state
+            .active_lines
+            .keys()
+            .chain(self.state.held_lines.keys())
+            .any(|peer| self.state.has_normal_connection(peer))
+    }
+
+    fn seeds(&self) -> (Vec<PeerId>, Vec<Multiaddr>) {
+        let mut connected = Vec::new();
+        let mut unreached = Vec::new();
+        for seed in &self.state.open_peer_candidates {
+            let addr = strip_p2p(seed);
+            let peer = embedded_p2p(seed)
+                .filter(|peer| self.state.has_normal_connection(peer))
+                .or_else(|| {
+                    self.state
+                        .peer_addrs
+                        .iter()
+                        .find(|(_, addrs)| addrs.values().any(|known| *known == addr))
+                        .map(|(peer, _)| *peer)
+                });
+            match peer {
+                Some(peer) => connected.push(peer),
+                None => unreached.push(seed.clone()),
+            }
+        }
+        (connected, unreached)
+    }
+
+    fn rng(&mut self) -> &mut StdRng {
+        &mut self.state.rng
+    }
+
+    fn ask(&mut self, peer: PeerId) {
+        send_state_request(
+            self.swarm,
+            self.state,
+            peer,
+            StateRequest::neighbour(),
+            PendingStateOp::Neighbour { peer },
+            0,
+        );
+    }
+
+    fn let_go(&mut self, peer: PeerId, what: &str) {
+        self.write(what, &peer);
+        if self.state.has_normal_connection(&peer) {
+            send_state_request(
+                self.swarm,
+                self.state,
+                peer,
+                StateRequest::let_go(),
+                PendingStateOp::LetGo,
+                0,
+            );
+        }
+    }
+
+    fn picked(&mut self, peer: PeerId) {
+        self.write("neighbour_picked", &peer);
+        compare_with(self.swarm, self.state, peer);
+    }
+
+    fn write(&mut self, what: &str, peer: &PeerId) {
+        self.config
+            .diary
+            .write(Line::new(what).text("peer", peer_text(peer)));
+    }
+
+    fn dial(&mut self, peer: PeerId, addrs: Vec<Multiaddr>) -> Dialled {
+        let opts = DialOpts::peer_id(peer)
+            .addresses(addrs)
+            .condition(PeerCondition::DisconnectedAndNotDialing)
+            .build();
+        match self.swarm.dial(opts) {
+            Ok(()) => Dialled::Started,
+            Err(libp2p::swarm::DialError::DialPeerConditionFalse(_)) => Dialled::UnderWay,
+            Err(_) if self.state.has_normal_connection(&peer) => Dialled::UnderWay,
+            Err(_) => Dialled::Failed,
+        }
+    }
+
+    fn dial_seeds(&mut self, seeds: &[Multiaddr]) {
+        super::dial_addrs_list(self.swarm, seeds);
+    }
+}
+
+fn number_of(state: &LoopState, peer: &PeerId) -> Option<u64> {
+    owc_peer_id(peer)
+        .and_then(|id| state.membership.announcements.get(&id))
+        .map(SignedAnnouncement::number)
+}
+
+fn with_real<R>(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    config: &NetConfig,
+    run: impl FnOnce(&mut Neighbours, &mut Real<'_>, &Limits) -> R,
+) -> R {
+    let empty = Neighbours::new(Arc::clone(&state.neighbours.dialable));
+    let mut neighbours = std::mem::replace(&mut state.neighbours, empty);
+    let limits = Limits::of(config);
+    let result = run(
+        &mut neighbours,
+        &mut Real {
+            swarm,
+            state,
+            config,
+        },
+        &limits,
+    );
+    state.neighbours = neighbours;
+    result
 }
 
 impl LoopState {
@@ -389,266 +871,28 @@ pub(super) fn tend(
     config: &NetConfig,
     now: Instant,
 ) {
-    if state.membership.pass.is_none() || state.membership.self_removed {
-        return;
-    }
-    if state.reach.is_not_open() {
-        let picked = std::mem::take(&mut state.neighbours.picked);
-        let accepted = std::mem::take(&mut state.neighbours.accepted);
-        for peer in picked.union(&accepted) {
-            let_go(swarm, state, config, *peer, "neighbour_let_go");
-        }
-        state.neighbours.asking.clear();
-        return;
-    }
-    if state.reach != Reach::Open {
-        return;
-    }
-    state.neighbours.resting.retain(|_, until| now < *until);
-    state.neighbours.wake(now);
-    let expired: Vec<PeerId> = state
-        .neighbours
-        .asking
-        .iter()
-        .filter(|(_, asking)| now >= asking.until)
-        .map(|(peer, _)| *peer)
-        .collect();
-    for peer in expired {
-        state.neighbours.asking.remove(&peer);
-        state
-            .neighbours
-            .resting
-            .insert(peer, now + config.dial_cooldown);
-    }
-
-    let swap_due = state.neighbours.next_swap.is_some_and(|at| now >= at);
-    let free = free_places(state, config);
-    if swap_due || free > 0 {
-        let candidates = candidates(state, free.max(1));
-        if swap_due && free == 0 && !candidates.is_empty() {
-            let picked: Vec<PeerId> = state.neighbours.picked.iter().copied().collect();
-            if let Some(&peer) = picked.choose(&mut state.rng) {
-                state.neighbours.picked.remove(&peer);
-                state
-                    .neighbours
-                    .resting
-                    .insert(peer, now + config.swap_interval);
-                let_go(swarm, state, config, peer, "neighbour_swapped");
-            }
-        }
-        for (peer, addrs) in candidates {
-            if free_places(state, config) == 0 {
-                break;
-            }
-            ask(swarm, state, config, peer, addrs, now);
-        }
-    }
-    if swap_due || state.neighbours.next_swap.is_none() {
-        state.neighbours.next_swap =
-            Some(now + jittered_interval(config.swap_interval, &mut state.rng));
-    }
-    if config.neighbours > 0 && state.neighbours().is_empty() {
-        start_from_seeds(swarm, state, config, now);
-    }
+    with_real(swarm, state, config, |neighbours, real, limits| {
+        neighbours.tend(real, limits, now);
+    });
 }
 
-fn free_places(state: &LoopState, config: &NetConfig) -> usize {
-    config
-        .neighbours
-        .saturating_sub(state.neighbours.picked.len() + state.neighbours.asking.len())
-}
-
-fn candidates(state: &mut LoopState, want: usize) -> Vec<(PeerId, Vec<Multiaddr>)> {
-    let neighbours = &state.neighbours;
-    neighbours.pick(&mut state.rng, want, |peer| {
-        !neighbours.picked.contains(peer)
-            && !neighbours.accepted.contains(peer)
-            && !neighbours.asking.contains_key(peer)
-            && !neighbours.resting.contains_key(peer)
-    })
-}
-
-fn start_from_seeds(
-    swarm: &mut Swarm<Behaviour>,
-    state: &mut LoopState,
-    config: &NetConfig,
-    now: Instant,
-) {
-    let mut unreached = Vec::new();
-    for seed in state.open_peer_candidates.clone() {
-        let addr = strip_p2p(&seed);
-        let connected = embedded_p2p(&seed)
-            .filter(|peer| state.has_normal_connection(peer))
-            .or_else(|| {
-                state
-                    .peer_addrs
-                    .iter()
-                    .find(|(_, addrs)| addrs.values().any(|known| *known == addr))
-                    .map(|(peer, _)| *peer)
-            });
-        match connected {
-            Some(peer) => {
-                let free = !state.neighbours.picked.contains(&peer)
-                    && !state.neighbours.accepted.contains(&peer)
-                    && !state.neighbours.asking.contains_key(&peer)
-                    && !state.neighbours.resting.contains_key(&peer)
-                    && state.membership.authenticated_peers.contains_key(&peer);
-                let asked = state
-                    .neighbours
-                    .asking
-                    .values()
-                    .filter(|asking| asking.asked)
-                    .count();
-                if free && state.neighbours.picked.len() + asked < config.neighbours {
-                    ask(swarm, state, config, peer, Vec::new(), now);
-                }
-            }
-            None => unreached.push(seed),
-        }
-    }
-    if !unreached.is_empty()
-        && state
-            .neighbours
-            .seeds_dialled_at
-            .is_none_or(|at| now >= at + config.seed_retry_interval)
-    {
-        state.neighbours.seeds_dialled_at = Some(now);
-        super::dial_addrs_list(swarm, &unreached);
-    }
-}
-
-fn ask(
+pub(super) fn on_authenticated(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     config: &NetConfig,
     peer: PeerId,
-    addrs: Vec<Multiaddr>,
-    now: Instant,
 ) {
-    let until = now + ASK_TIMEOUT;
-    if state.membership.authenticated_peers.contains_key(&peer)
-        && state.has_normal_connection(&peer)
-    {
-        state
-            .neighbours
-            .asking
-            .insert(peer, Asking { until, asked: true });
-        send_state_request(
-            swarm,
-            state,
-            peer,
-            StateRequest::neighbour(),
-            PendingStateOp::Neighbour { peer },
-            0,
-        );
-        return;
-    }
-    let addrs = state.neighbours.may_dial(addrs, now);
-    if addrs.is_empty() {
-        return;
-    }
-    let opts = DialOpts::peer_id(peer)
-        .addresses(addrs)
-        .condition(PeerCondition::DisconnectedAndNotDialing)
-        .build();
-    state.neighbours.asking.insert(
-        peer,
-        Asking {
-            until,
-            asked: false,
-        },
-    );
-    if swarm.dial(opts).is_err() && !state.has_normal_connection(&peer) {
-        dial_failed(state, config, peer, now);
-    }
-}
-
-fn let_go(
-    swarm: &mut Swarm<Behaviour>,
-    state: &mut LoopState,
-    config: &NetConfig,
-    peer: PeerId,
-    what: &str,
-) {
-    config
-        .diary
-        .write(Line::new(what).text("peer", peer_text(&peer)));
-    if state.has_normal_connection(&peer) {
-        send_state_request(
-            swarm,
-            state,
-            peer,
-            StateRequest::let_go(),
-            PendingStateOp::LetGo,
-            0,
-        );
-    }
-}
-
-pub(super) fn on_authenticated(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
-    if state.neighbours.tried.remove(&peer).is_some() {
-        state.neighbours.make_pickable(peer);
-    }
     super::announce::catch_up(swarm, state, Some(peer));
-    let waiting = state
-        .neighbours
-        .asking
-        .get(&peer)
-        .is_some_and(|asking| !asking.asked);
-    if waiting {
-        if let Some(asking) = state.neighbours.asking.get_mut(&peer) {
-            asking.asked = true;
-        }
-        send_state_request(
-            swarm,
-            state,
-            peer,
-            StateRequest::neighbour(),
-            PendingStateOp::Neighbour { peer },
-            0,
-        );
-    }
+    with_real(swarm, state, config, |neighbours, real, _| {
+        neighbours.on_authenticated(real, peer, Instant::now());
+    });
 }
 
 pub(super) fn dial_failed(state: &mut LoopState, config: &NetConfig, peer: PeerId, now: Instant) {
-    let unasked = state
+    let number = number_of(state, &peer);
+    state
         .neighbours
-        .asking
-        .get(&peer)
-        .is_some_and(|asking| !asking.asked);
-    if unasked {
-        state.neighbours.asking.remove(&peer);
-        state
-            .neighbours
-            .resting
-            .insert(peer, now + config.dial_cooldown);
-    }
-    let Some(number) = owc_peer_id(&peer)
-        .and_then(|id| state.membership.announcements.get(&id))
-        .map(SignedAnnouncement::number)
-    else {
-        return;
-    };
-    let failures = match state.neighbours.tried.get(&peer) {
-        Some(tried) if tried.number == number => tried.failures.saturating_add(1),
-        _ => 1,
-    };
-    let rest = config
-        .dial_cooldown
-        .saturating_mul(FIRST_REST_IN_COOLDOWNS)
-        .saturating_mul(1 << (failures - 1).min(16))
-        .min(LONGEST_REST);
-    let until = now + rest;
-    state.neighbours.tried.insert(
-        peer,
-        Tried {
-            number,
-            failures,
-            until,
-        },
-    );
-    state.neighbours.unpickable(&peer);
-    state.neighbours.waking.push(Reverse((until, peer)));
+        .dial_failed(&Limits::of(config), peer, number, now);
 }
 
 pub(super) fn answered(
@@ -658,71 +902,23 @@ pub(super) fn answered(
     peer: PeerId,
     answer: Answer,
 ) {
-    if state.neighbours.asking.remove(&peer).is_none() {
-        return;
-    }
-    let now = Instant::now();
-    match answer {
-        Answer::Accepted if state.has_normal_connection(&peer) => {
-            if state.neighbours.accepted.contains(&peer) && !picks_first(state, &peer) {
-                return;
-            }
-            if state.neighbours.picked.len() >= config.neighbours {
-                state
-                    .neighbours
-                    .resting
-                    .insert(peer, now + config.swap_interval);
-                let_go(swarm, state, config, peer, "neighbour_let_go");
-                return;
-            }
-            state.neighbours.accepted.remove(&peer);
-            state.neighbours.picked.insert(peer);
-            config
-                .diary
-                .write(Line::new("neighbour_picked").text("peer", peer_text(&peer)));
-            compare_with(swarm, state, peer);
-        }
-        Answer::Full => {
-            state
-                .neighbours
-                .resting
-                .insert(peer, now + config.swap_interval);
-            config
-                .diary
-                .write(Line::new("neighbour_refused").text("peer", peer_text(&peer)));
-            tend(swarm, state, config, now);
-        }
-        Answer::Accepted | Answer::Failed => {
-            state
-                .neighbours
-                .resting
-                .insert(peer, now + config.dial_cooldown);
-            tend(swarm, state, config, now);
-        }
-    }
+    with_real(swarm, state, config, |neighbours, real, limits| {
+        neighbours.answered(real, limits, peer, answer, Instant::now());
+    });
 }
 
 pub(super) fn asked_by(state: &mut LoopState, config: &NetConfig, peer: PeerId) -> StateResponse {
-    if state.reach.is_not_open() {
-        return StateResponse::full();
-    }
-    if state.reach != Reach::Open {
-        return StateResponse::error(
+    match state
+        .neighbours
+        .asked_by(state.reach, &Limits::of(config), peer)
+    {
+        Reply::Accepted => StateResponse::accepted(),
+        Reply::Full => StateResponse::full(),
+        Reply::NotYet => StateResponse::error(
             STATE_ERR_OVERLOADED,
             "this peer does not know yet whether it is open",
-        );
+        ),
     }
-    if state.neighbours.accepted.contains(&peer) {
-        return StateResponse::accepted();
-    }
-    if state.neighbours.picked.contains(&peer) {
-        return StateResponse::accepted();
-    }
-    if state.neighbours.accepted.len() >= config.accepted_neighbours {
-        return StateResponse::full();
-    }
-    state.neighbours.accepted.insert(peer);
-    StateResponse::accepted()
 }
 
 pub(super) fn let_go_by(
@@ -731,21 +927,9 @@ pub(super) fn let_go_by(
     config: &NetConfig,
     peer: PeerId,
 ) {
-    let now = Instant::now();
-    let was_accepted = state.neighbours.accepted.remove(&peer);
-    let was_picked = state.neighbours.picked.remove(&peer);
-    if was_accepted || was_picked {
-        state
-            .neighbours
-            .resting
-            .insert(peer, now + config.swap_interval);
-    }
-    if was_picked {
-        config
-            .diary
-            .write(Line::new("neighbour_lost").text("peer", peer_text(&peer)));
-        tend(swarm, state, config, now);
-    }
+    with_real(swarm, state, config, |neighbours, real, limits| {
+        neighbours.let_go_by(real, limits, peer, Instant::now());
+    });
 }
 
 pub(super) fn on_disconnected(
@@ -755,19 +939,9 @@ pub(super) fn on_disconnected(
     peer: PeerId,
     now: Instant,
 ) {
-    state.neighbours.accepted.remove(&peer);
-    if state.neighbours.asking.remove(&peer).is_some() {
-        state
-            .neighbours
-            .resting
-            .insert(peer, now + config.dial_cooldown);
-    }
-    if state.neighbours.picked.remove(&peer) {
-        config
-            .diary
-            .write(Line::new("neighbour_lost").text("peer", peer_text(&peer)));
-        tend(swarm, state, config, now);
-    }
+    with_real(swarm, state, config, |neighbours, real, limits| {
+        neighbours.on_disconnected(real, limits, peer, now);
+    });
 }
 
 pub(super) fn compare(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {

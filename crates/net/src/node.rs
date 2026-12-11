@@ -5709,7 +5709,7 @@ fn on_peer_authenticated<P: DialPolicy>(
             0,
         );
     }
-    neighbours::on_authenticated(swarm, state, peer_id);
+    neighbours::on_authenticated(swarm, state, config, peer_id);
     state.emit_status(status_tx);
 }
 
