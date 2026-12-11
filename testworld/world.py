@@ -403,7 +403,7 @@ class World:
         raise CommandFailed(["owc", "peer", "run", *extra_args], details)
 
     def owc_running(self, peer):
-        found = subprocess.run(["docker", "exec", self.container(peer), "pgrep", "--exact", "owc"],
+        found = subprocess.run(["docker", "exec", self.container(peer), "pidof", "owc"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return found.returncode == 0
 
@@ -417,7 +417,7 @@ class World:
 
     def kill_peer(self, peer):
         try:
-            run("docker", "exec", self.container(self.known(peer)), "pkill", "--signal", "KILL", "--exact", "owc")
+            run("docker", "exec", self.container(self.known(peer)), "sh", "-c", "kill -KILL $(pidof owc)")
         except CommandFailed:
             raise Missing(f"owc is not running on {peer}, so there is nothing to kill.")
         if not self.wait_until_owc_is_gone(peer):
