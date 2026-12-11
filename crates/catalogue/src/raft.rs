@@ -402,6 +402,7 @@ impl<D: Disk> Raft<D> {
             MessageType::MsgAppendResponse => {
                 (!message.reject && message.index > last) || message.request_snapshot > last
             }
+            MessageType::MsgAppend => message.index > 0 && message.log_term == 0,
             _ => false,
         };
         if past_the_end {
@@ -427,6 +428,7 @@ impl<D: Disk> Raft<D> {
             for (offset, entry) in message.entries.iter().enumerate() {
                 let sound = entry.entry_type == EntryType::EntryNormal as i32
                     && entry.index == message.index + 1 + offset as u64
+                    && entry.term > 0
                     && entry.term >= term
                     && entry.term <= message.term
                     && (entry.data.is_empty() || app.entry_is_sound(&entry.data));
@@ -451,7 +453,7 @@ impl<D: Disk> Raft<D> {
                 && conf.voters_outgoing.is_empty()
                 && conf.learners_next.is_empty()
                 && !conf.auto_leave
-                && meta.index > 0
+                && meta.index > raw.raft.raft_log.committed
                 && meta.term > 0
                 && meta.index < MOST_NUMBER
                 && meta.term <= message.term
@@ -817,13 +819,13 @@ mod tests {
             let messages = pair.propose(data);
             pair.settle(messages);
         }
-        let leader = &pair.members[0].0;
-        let snapshot = leader.raw.as_ref().expect("running").store().snapshot(1, 2);
+        let active = &pair.members[0].0;
+        let snapshot = active.raw.as_ref().expect("running").store().snapshot(1, 2);
         let mut whole = Message::default();
         whole.set_msg_type(MessageType::MsgSnapshot);
         whole.from = 1;
         whole.to = 2;
-        whole.term = leader.term();
+        whole.term = active.term();
         whole.snapshot = Some(snapshot.expect("a whole copy"));
         let mut fresh = Pair::new(2, 6);
         let (raft, book) = &mut fresh.members[1];
@@ -1037,12 +1039,12 @@ mod tests {
         cases.push(("entries with a gap", gap, Refused::Entries));
         cases.push((
             "a whole copy with other members",
-            whole(2, &|conf| conf.voters = vec![1, 2, 9]),
+            whole(3, &|conf| conf.voters = vec![1, 2, 9]),
             Refused::WholeCopy,
         ));
         cases.push((
             "a whole copy that leaves by itself",
-            whole(2, &|conf| conf.auto_leave = true),
+            whole(3, &|conf| conf.auto_leave = true),
             Refused::WholeCopy,
         ));
         cases.push((
@@ -1052,9 +1054,30 @@ mod tests {
         ));
         cases.push((
             "a whole copy of no term",
-            whole_of(2, 0, &|_| {}),
+            whole_of(3, 0, &|_| {}),
             Refused::WholeCopy,
         ));
+        let mut overwrites = whole_of(2, term + 1, &|_| {});
+        overwrites.term = term + 1;
+        cases.push((
+            "a whole copy at what is committed here, of another term",
+            overwrites,
+            Refused::WholeCopy,
+        ));
+        let mut past = base(MessageType::MsgAppend);
+        past.index = 5;
+        past.entries = vec![entry(6, b"x", EntryType::EntryNormal)];
+        cases.push((
+            "entries after an index past the end, of no term",
+            past,
+            Refused::Numbers,
+        ));
+        let mut no_term = base(MessageType::MsgAppend);
+        no_term.entries = vec![Entry {
+            term: 0,
+            ..entry(1, b"x", EntryType::EntryNormal)
+        }];
+        cases.push(("an entry of no term", no_term, Refused::Entries));
         cases.push((
             "a whole copy missing",
             base(MessageType::MsgSnapshot),
@@ -1082,6 +1105,14 @@ mod tests {
         let mut sound = base(MessageType::MsgHeartbeat);
         sound.commit = raft.last_index();
         assert_eq!(raft.check(1, &sound, false, book), Ok(()));
+        let mut ahead = base(MessageType::MsgAppend);
+        ahead.index = raft.last_index() + 3;
+        ahead.log_term = term;
+        assert_eq!(
+            raft.check(1, &ahead, false, book),
+            Ok(()),
+            "an append past the end of a term is refused by Raft itself, which says where this log ends"
+        );
 
         let answer = |index: u64| {
             let mut message = Message::default();
