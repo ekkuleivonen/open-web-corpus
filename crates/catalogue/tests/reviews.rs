@@ -1015,3 +1015,32 @@ fn an_active_librarian_that_is_handing_over_answers_nothing_it_held() {
             }
         )));
 }
+
+#[test]
+fn a_lease_whose_running_out_is_proposed_is_not_sent_again() {
+    let mut hand = Hand::new(Settings {
+        lease_length: 2_000,
+        ..Settings::default()
+    });
+    let active = hand.elect();
+    hand.request(active, "crawl");
+    hand.deliver();
+    hand.ask_as(active, FIRST, 1, None);
+    hand.deliver();
+    assert_eq!(hand.leases_to(active, Some(FIRST)).len(), 1);
+    let ending = hand.librarians[active].last_index() + 1;
+    let hold = |mail: &Mail| {
+        let (kind, message) = kind(&mail.bytes);
+        mail.to == active && kind == MessageType::MsgAppendResponse && message.index >= ending
+    };
+    hand.tick(active, 2_200);
+    hand.deliver_where(hold);
+    assert_eq!(hand.librarians[active].last_index(), ending);
+    hand.ask_as(active, FIRST, 2, None);
+    hand.deliver_where(hold);
+    assert_eq!(
+        hand.leases_to(active, Some(FIRST)).len(),
+        1,
+        "a lease that is being ended was sent again"
+    );
+}

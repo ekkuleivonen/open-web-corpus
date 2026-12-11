@@ -1045,7 +1045,13 @@ impl<D: Disk> Librarian<D> {
             return;
         };
         if let Some(id) = site.lease_of(&from) {
-            self.send_held_lease(from, &ask.site, id, outs);
+            let ending = self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.ending.contains(&id));
+            if !ending {
+                self.send_held_lease(from, &ask.site, id, outs);
+            }
             return;
         }
         if !rules::may_fetch(&ask, site.members()) {
