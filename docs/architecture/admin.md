@@ -19,7 +19,7 @@ A network has a signed, numbered **network record**. It holds the network's conf
 - its **default site minimum**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
 - its settings for the reliable peers: the share of the ranking that counts as reliable, the two periods their time online is counted over, how long a shift lasts, and how many watchers a shift has (see [peers](peers.md))
-- how long a shelf's librarians wait before they replace a stuck active one, and before they bring in a new third, the most one peer's bandwidth offer may count for when librarians are picked, and how heavy a shelf may be before it splits (see [crawling](crawling.md))
+- how long a shelf's librarians wait before they replace a stuck active one, how long the librarians a new list gives wait to be brought in before they start again by themselves, the most one peer's bandwidth offer may count for when librarians are picked, and how heavy a shelf may be before it splits (see [crawling](crawling.md))
 - its other settings: how much storage is kept free, how much computing a peer needs per amount of data, the part size that triggers a split and the split timeout (decision 70), and the limits on queries
 - its **admins** and its **owners**
 

@@ -56,6 +56,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [65. What is written down as work happens](065-what-is-written-down.md)
 - [67. Sites share a shelf](067-sites-share-a-shelf.md)
 - [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
+- [73. Only the list changes a shelf's librarians](073-only-the-list-changes-a-shelfs-librarians.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
