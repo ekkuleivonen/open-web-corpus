@@ -14,10 +14,7 @@ fn pages_at(pace: u64, settings: &Settings) -> u64 {
 }
 
 fn peers_with_room(free_pace: u64, settings: &Settings) -> u64 {
-    let peer = settings.peer_pace.thousandths().max(1);
-    let whole = free_pace / peer;
-    let part = u64::from(pages_at(free_pace % peer, settings) > 0);
-    whole + part
+    free_pace.div_ceil(settings.peer_pace.thousandths().max(1))
 }
 
 pub fn room(site: &SiteNow, settings: &Settings) -> u64 {
@@ -89,6 +86,7 @@ pub fn lease_terms(
     let pace = room.min(asked.thousandths());
     let share = waiting.div_ceil(comers.max(peers_with_room(free_pace, settings)).max(1));
     let pages = pages_at(room, settings)
+        .max(1)
         .min(settings.lease_pages)
         .min(share);
     if pages == 0 || pace == 0 {
@@ -164,21 +162,26 @@ mod tests {
 
     #[test]
     fn a_posting_has_room_exactly_when_a_lease_could_be_given() {
-        let settings = Settings::default();
-        for free in [0, 10, 16, 17, 500, 999, 1_000, 1_500, 4_990, 5_000] {
-            for waiting in [0, 1, 25] {
-                let site = SiteNow {
-                    waiting,
-                    pending: waiting,
-                    free_pace: free,
-                    members: 1,
-                };
-                let lease = lease_terms(free, Pace::per_second(9), waiting, 1, &settings);
-                assert_eq!(
-                    room(&site, &settings) > 0,
-                    lease.is_some(),
-                    "{free} {waiting}"
-                );
+        let slow_peers = Settings {
+            peer_pace: Pace(10),
+            ..Settings::default()
+        };
+        for settings in [Settings::default(), slow_peers] {
+            for free in [0, 10, 16, 17, 500, 999, 1_000, 1_001, 1_500, 4_990, 5_000] {
+                for waiting in [0, 1, 25] {
+                    let site = SiteNow {
+                        waiting,
+                        pending: waiting,
+                        free_pace: free,
+                        members: 1,
+                    };
+                    let lease = lease_terms(free, Pace::per_second(9), waiting, 1, &settings);
+                    assert_eq!(
+                        room(&site, &settings) > 0,
+                        lease.is_some(),
+                        "{free} {waiting}"
+                    );
+                }
             }
         }
     }
@@ -193,7 +196,10 @@ mod tests {
 
         assert_eq!(terms(5_000, 100, 1), Some((1_000, 20)));
         assert_eq!(terms(250, 100, 1), Some((250, 15)));
-        assert_eq!(terms(10, 100, 1), None);
+        assert_eq!(terms(10, 100, 1), Some((10, 1)));
+        let slow = lease_terms(10, Pace::per_second(9), 5, 1, &settings).unwrap();
+        assert_eq!(slow.lasts, settings.lease_length + Pace(10).gap());
+        assert_eq!(terms(0, 100, 1), None);
         assert_eq!(terms(5_000, 6, 4), Some((1_000, 2)));
         assert_eq!(
             terms(5_000, 20, 1),

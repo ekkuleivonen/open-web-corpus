@@ -125,6 +125,29 @@ fn a_sites_rate_is_measured_from_every_request_it_gets_on_real_time() {
 }
 
 #[test]
+fn a_site_with_a_rate_too_low_for_one_page_in_a_lease_is_still_crawled_at_that_rate() {
+    for pages in [1, 6] {
+        let mut setup = Setup::new(8, pages, 3);
+        setup.settings.site_pace = Pace(10);
+        let (world, report) = crawl(setup, |_| {});
+        let what = format!("{pages} pages at one request in 100 seconds");
+        assert_sound(&world, &report, &what);
+    }
+    let mut setup = Setup::new(9, 6, 3);
+    let (world, report) = crawl(setup.clone(), |world| {
+        world.fault(0, Fault::SetRate("site.test".to_owned(), Pace(10)));
+    });
+    assert_sound(
+        &world,
+        &report,
+        "a rate lowered to one request in 100 seconds",
+    );
+    setup.settings.peer_pace = Pace(10);
+    let (world, report) = crawl(setup, |_| {});
+    assert_sound(&world, &report, "peers that fetch one page in 100 seconds");
+}
+
+#[test]
 fn no_lease_handed_after_a_rate_is_lowered_takes_the_site_over_it() {
     let mut setup = Setup::new(7, 400, 10);
     setup.librarian_speeds = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);
