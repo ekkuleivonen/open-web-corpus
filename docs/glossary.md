@@ -390,7 +390,7 @@ A rows folder for a few captures of an open file, up to 64, written by the rows 
 One line on a board: a site that has room for more fetching peers, with how many more, how many pages are left, and how long it has waited.
 
 - **It is not** a crawl request, which a member makes. It is not a lease either: a peer that picks a posting asks the librarian for one.
-- **Use instead of:** job, offer, advert, announcement.
+- **Use instead of:** offer, advert, vacancy.
 
 ## Quorum
 
@@ -479,7 +479,7 @@ What the reliable peers hold for everyone: the network record, the member list, 
 
 A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they vote on the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when a vote fails.
 
-- **It is not** a lease, which is a few seconds of one peer's work on one site.
+- **It is not** a lease, which is about a minute of one peer's work on one site.
 - **Use instead of:** term, epoch, round, period.
 
 ## Simultaneous dial
