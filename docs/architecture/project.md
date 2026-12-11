@@ -1,7 +1,7 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23, 28, 61]
+decisions: [1, 2, 18, 21, 22, 23, 28, 61, 72]
 ---
 
 # Project
@@ -11,7 +11,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 ## Design rules
 
 1. **Raw text is the record. Tables can be rebuilt.** We keep what the server sent. Tables are computed from it by fixed parsers, so they can be thrown away and rebuilt. No AI is involved. *(Decided)*
-2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. *(Decided)*
+2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. That one peer holds every role and all the data, and as peers join, the same rules spread the roles, the work and the data by themselves. Where there are fewer peers than a rule asks for, a network has what there is, and no rule exists only for a small network. What grows with a network, such as the parts of a site and the shelves, starts as one, and a measurement adds the next. *(Decided: see decision 72.)*
 3. **In or out.** A network has one set of rules and capabilities, written by its owners. A member does every kind of work the network does, or does not join. There are no per-peer options about what kind of work to do, and no opting out of fetching. The one choice a member has is which sites their peers work on (see [crawling](crawling.md)). This is what keeps the rules simple. *(Decided)*
 4. **Everything is shared and distributed by default.** Data, crawling and query computation are spread across the members without anyone asking. Each peer announces how much it offers, and a minimum is required. *(Decided)*
 5. **SQL in, results out.** A query returns the rows it asked for and nothing else. Coverage, verification, removals and membership are all tables, there for anyone who asks. Nothing is attached to a result that the member did not ask for. *(Decided)*
@@ -46,6 +46,6 @@ Test tooling does not have to match. The test server and the test world are writ
 | Images and other media | Text only. |
 | Logging in or paying to reach a page | Outside the public web. |
 | Tokens or a blockchain | Not needed. |
-| One log of every action, shared by all peers | Order matters in three places only, and each has a small log of its own: a shelf's catalogue, kept by its three librarians, the network record, and the list of reliable peers, where each list is worked out from the one before it. Everything else is a signed note that can be checked wherever it came from. |
+| One log of every action, shared by all peers | Order matters in three places only, and each has a small log of its own: a shelf's catalogue, kept by its librarians, the network record, and the ranking of peers, where each ranking is worked out from the one before it and the shift's notes. Everything else is a signed note that can be checked wherever it came from. |
 | User-defined code on other peers | A safety boundary. |
 | Inspecting or judging queries | The network has no opinion on what people ask. |
