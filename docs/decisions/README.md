@@ -49,6 +49,8 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Librarians need a quorum](026-librarian-quorum.md)
 - [63. A standby has it first](063-a-standby-has-it-first.md)
+- [64. Work is posted on boards, and peers come to it](064-work-is-posted-on-boards.md)
+- [65. What is written down as work happens](065-what-is-written-down.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)

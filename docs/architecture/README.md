@@ -43,11 +43,11 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
 | 9 | Direct connections between peers: making a peer open, and open lines for those that are not | [networking](networking.md) | Build on libp2p | N1a |
 | 10 | Network record, member list, member keys, member ids and membership passes | [admin](admin.md) | Build | N1a |
-| 11 | Crawl request notes, librarians, frontier and leases, per site | [crawling](crawling.md) | Build | N1a |
+| 11 | Crawl request notes, librarians, frontier, boards and leases, per site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
 | 13 | Parts and segments, placement, two holders before a capture is confirmed, copies in pieces, topping up and repair | [storage](storage.md) | Build | N1a |
 | 14 | Distributed queries: work at holders, merging at the asking peer | [queries](queries.md) | Build on DataFusion | N1b |
-| 15 | Network tables: members, peers, crawl requests | [queries](queries.md) | Build | N1a |
+| 15 | Network tables: members, peers, crawl requests, leases | [queries](queries.md) | Build | N1a |
 | 16 | Resource announcement and limits; how each peer can be reached; watchers measuring time online, the vote on the list of reliable peers, and moving chores when it changes | [peers](peers.md) | Build | N1a |
 | 17 | Site minimum; adding a member's second peer with a one-time code | [crawling](crawling.md) | Build | N2 |
 | 18 | Removals by admins, and the blacklist | [removal](removal.md) | Build | N2 |

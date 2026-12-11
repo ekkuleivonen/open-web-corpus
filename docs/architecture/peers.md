@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62, 64, 65]
 ---
 
 # Peers
@@ -18,6 +18,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Network module | Finds peers, moves data and notes, takes and hands out work. Proposed: libp2p, an existing peer-to-peer library that also connects machines behind home routers. |
 | Command line | SQL and every other action. |
 | Local database | A small embedded database (SQLite) for settings, work in progress and notes. |
+| Diary | A file of a fixed size where the peer writes what happened to it and how long it took. |
 
 **Identity.** Every peer creates an Ed25519 key pair on first run. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**, the peer's identity. Captures and the peer's other work are signed with the peer key, each under a label that says what is signed. *(Decided: see decision 34.)*
 
@@ -26,7 +27,7 @@ A peer is one running copy of OWC. It is a single program with these parts.
 - **The first peer.** It creates the member key, and with it the member id. [Admin](admin.md) says how it is approved.
 - **Another peer.** It is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved. *(Decided)*
 - **Every peer holds the member key.** So a member can ask for a crawl and query from any of their machines, and each one is a backup of the key. Keeping the machines safe is the member's own responsibility: whoever holds one of them is that member. *(Decided)*
-- **One member's peers are one person's.** They are not treated as independent of each other. They do not hold every copy of a part or keep the same site's catalogue together, and a peer whose work is checked is checked by another member's peer. Where only one member's peers are willing to hold a site, they hold every copy of it (see [storage](storage.md)). *(Proposed)*
+- **One member's peers are one person's.** They are not treated as independent of each other. Where other members have peers that can do it, one member's peers do not hold every copy of a part, keep the same site's catalogue together or fill a shift's watchers, and a peer whose work is checked is checked by another member's peer. Where they are the only ones, as in a lab where one person runs every machine, they do: one member's peers hold every copy of a site that nobody else is willing to hold (see [storage](storage.md)), and fill the places that are left among a site's librarians and a shift's watchers. *(Proposed)*
 
 **A peer belongs to one network.** A machine can run separate peers for different networks at the same time, each in its own folder under `<data>/networks/<name>/` with its own peer key, member key and process. Leaving a network keeps that network's data behind in its own folder. *(Decided: see decisions 3, 37 and 51.)*
 
@@ -55,6 +56,8 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the removed list, a few open peers to start from, and the parts of the corpus placed on it. |
 | Reliable peers | Also the shared state: the network record, the member list, the list of reliable peers and the watchers' notes, what each peer announced, and the removals. And the catalogues of the sites they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
+
+**A peer's diary.** A peer writes one line for each thing that happened to it and each thing that took time: watching a board, asking for a lease, trying to connect to another peer. Each line has the time, what happened, how long it took, and the ids it concerns, such as the crawl and the lease. The diary is a file of a fixed size in the peer's data folder, and when it is full the oldest lines go. Only the peer's own member reads it, it never leaves the machine by itself, and no query is written in it. In the test world, where every peer is ours, the diaries of all peers are collected and joined, to follow one crawl request across every peer it touched. No diary is collected from a network's peers. *(Decided: see decision 65.)*
 
 **What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer announces the change. *(Decided: see decisions 40 and 41.)*
 

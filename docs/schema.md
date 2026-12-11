@@ -98,6 +98,7 @@ One row per fetch.
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
 | `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
+| `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer. Empty when no answer came. |
 | `http_status` | integer | The status the server returned |
 | `flagged` | boolean | True when it has any flags, so it is not the real page |
 | `flags` | array of text | Why it is not the real page, empty when it is. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the [flagger](glossary.md#flagger), worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` ([decision 59](decisions/059-the-flagger.md)) |
@@ -276,6 +277,26 @@ One row per crawl request. This is where the progress of a crawl is seen.
 | `state` | text | `waiting`, `crawling`, `paused` or `done` |
 | `captured` | integer | Pages captured so far |
 | `pending` | integer | Pages found and not yet fetched |
+| `finished_at` | timestamp | When its crawl ended, empty until then |
+
+### `leases`
+
+One row per lease: a short-lived permission to fetch a few pages of one site. It shows how a crawl's work was handed out and how it went. A site's librarians answer it from the catalogue, and a row is kept for 30 days after its crawl ends.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `lease_id` | text | The lease's id |
+| `crawl` | text | The crawl it belongs to |
+| `site` | text | The site |
+| `peer` | text | The id of the peer that took it |
+| `pages` | integer | How many addresses it was given |
+| `pace` | number | The rate it was allowed, in requests a second |
+| `handed_at` | timestamp | When the librarian handed it out |
+| `due_at` | timestamp | When it would run out |
+| `ended_at` | timestamp | When it ended, empty while it runs |
+| `ended` | text | How it ended: `returned`, `ran_out`, or `refused_late` for one returned after it ran out. Empty while it runs |
+| `captured` | integer | How many of its pages came back captured |
+| `new_links` | integer | How many addresses it added to the to-do list |
 
 ### `removals`
 

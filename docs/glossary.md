@@ -40,6 +40,13 @@ The pages and hosts a network's admins have removed. They are never fetched agai
 - **It is not** written in advance. Nothing is on it until a removal has put it there. It is not the removed list either, which holds the ids of removed members.
 - **Use instead of:** blocklist, denylist, forbidden list.
 
+## Board
+
+What a reliable peer shows to peers looking for work: one posting for each site it is the active librarian of that has room for more fetching peers. A free peer watches some boards and is told when they change.
+
+- **It is not** sent to every peer, and it is not shared state. Only the peers watching a board see it.
+- **Use instead of:** job queue, work queue, announcement, marketplace.
+
 ## Bot blocker
 
 What a site puts between a fetch and its page to keep programs out, such as a "prove you are human" check. OWC never gets past one: the response is captured as it came back, and the flagger flags it `blocked`.
@@ -62,7 +69,7 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 ## Catalogue
 
-What a site's three librarians keep about it, each in a copy of their own: the crawl requests being served, the to-do list of each crawl, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a standby has written it down too.
+What a site's three librarians keep about it, each in a copy of their own: the crawl requests being served, the to-do list of each crawl, each lease and how it ended, which peers hold which part, and the list of segments in each part. The active librarian writes every change as a numbered entry, and acts on it only once a standby has written it down too.
 
 - **It is not** the corpus: it holds a site's addresses, never its pages. It is not shared state either: only that site's librarians hold it.
 - **Use instead of:** books, ledger, index, site state.
@@ -112,6 +119,13 @@ The window a member opens on their own computer to see and use their network: th
 ## Deterministic
 
 Giving the same output for the same input, every time, on every machine.
+
+## Diary
+
+A peer's own record of what happened to it and how long things took, one line each, with the ids each line concerns. It is a file of a fixed size in the peer's data folder, and the oldest lines go when it is full.
+
+- **It is not** a table, and it is not shared. Only the peer's own member reads it, and no query is written in it. What is true for everyone is in the tables.
+- **Use instead of:** event log, trace, telemetry, metrics.
 
 ## Document
 
@@ -178,7 +192,7 @@ One host name under a site, such as `shop.example.com` under `example.com`. Host
 
 ## Lease
 
-A short-lived permission to fetch a few pages of one site, at a set pace.
+A short-lived permission to fetch a few pages of one site, at a set pace. A peer with capacity to spare asks a site's active librarian for one, and every lease has a row in `leases`.
 
 - **It is not** a standing assignment. A lease not returned in time goes to another peer.
 - **Use instead of:** ticket, task, assignment, work order.
@@ -371,6 +385,13 @@ A rows folder for a few captures of an open file, up to 64, written by the rows 
 - **It is not** kept: it is deleted once the segment's rows folder is complete and no query can still be reading it, and every piece is deleted when the store opens.
 - **Use instead of:** partial rows, live rows, delta.
 
+## Posting
+
+One line on a board: a site that has room for more fetching peers, with how many more, how many pages are left, and how long it has waited.
+
+- **It is not** a crawl request, which a member makes. It is not a lease either: a peer that picks a posting asks the librarian for one.
+- **Use instead of:** offer, advert, vacancy.
+
 ## Quorum
 
 More than half. A site's active librarian needs one of the other two to write each change down, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so a split network never has two librarians acting for one site.
@@ -458,7 +479,7 @@ What the reliable peers hold for everyone: the network record, the member list, 
 
 A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they vote on the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when a vote fails.
 
-- **It is not** a lease, which is a few seconds of one peer's work on one site.
+- **It is not** a lease, which is about a minute of one peer's work on one site.
 - **Use instead of:** term, epoch, round, period.
 
 ## Simultaneous dial
