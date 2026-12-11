@@ -890,6 +890,10 @@ impl NetClient {
         Ok(self.look_up(target).await?.how)
     }
 
+    pub async fn announcement_number(&self, target: [u8; 32]) -> Result<Option<u64>, String> {
+        Ok(self.look_up(target).await?.number)
+    }
+
     async fn look_up(&self, target: [u8; 32]) -> Result<LookedUp, String> {
         let (tx, rx) = oneshot::channel();
         self.commands
@@ -991,6 +995,7 @@ struct LookedUp {
     connected: bool,
     open_here: bool,
     how: Option<HowToReach>,
+    number: Option<u64>,
 }
 
 pub struct NetHandle {
@@ -3275,15 +3280,12 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     Some(Command::LookUp { target, reply }) => {
                         let connected = wire_peer_id(target)
                             .is_ok_and(|peer| state.membership.authenticated_peers.contains_key(&peer));
-                        let how = state
-                            .membership
-                            .announcements
-                            .get(&target)
-                            .map(|announcement| announcement.payload().how_to_reach());
+                        let held = state.membership.announcements.get(&target);
                         let _ = reply.send(LookedUp {
                             connected,
                             open_here: state.reach == Reach::Open,
-                            how,
+                            how: held.map(|announcement| announcement.payload().how_to_reach()),
+                            number: held.map(|announcement| announcement.number()),
                         });
                     }
                     Some(Command::DialPeer { target, addrs, reply }) => {

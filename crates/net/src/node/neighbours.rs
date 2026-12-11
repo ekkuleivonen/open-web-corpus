@@ -389,6 +389,7 @@ pub(super) fn answered(
             config
                 .diary
                 .write(Line::new("neighbour_picked").text("peer", peer_text(&peer)));
+            compare_with(swarm, state, peer);
         }
         Answer::Full => {
             state
@@ -452,19 +453,23 @@ pub(super) fn on_disconnected(
 
 pub(super) fn compare(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {
     for peer in state.compared_with() {
-        if state.is_asking_something_of(&peer) {
-            continue;
-        }
-        let summary = state.membership.summary();
-        send_state_request(
-            swarm,
-            state,
-            peer,
-            StateRequest::compare(summary),
-            PendingStateOp::Summary { peer },
-            0,
-        );
+        compare_with(swarm, state, peer);
     }
+}
+
+fn compare_with(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
+    if state.is_asking_something_of(&peer) {
+        return;
+    }
+    let summary = state.membership.summary();
+    send_state_request(
+        swarm,
+        state,
+        peer,
+        StateRequest::compare(summary),
+        PendingStateOp::Summary { peer },
+        0,
+    );
 }
 
 pub(super) fn compare_back(

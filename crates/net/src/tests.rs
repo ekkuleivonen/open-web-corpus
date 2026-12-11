@@ -16,8 +16,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use minicbor::bytes::ByteArray;
 use owc_membership::{
-    MemberKey, NetworkSettings, NetworkState, PeerKey, PeerPass, RecordChange, SignedAccessRequest,
+    AnnouncedOffer, AnnouncementPayload, MemberKey, NetworkSettings, NetworkState, PeerKey,
+    PeerPass, RecordChange, SignedAccessRequest, SignedAnnouncement, SignedEnvelope,
     SignedMemberApproval, SignedNetworkRecord,
 };
 
@@ -37,7 +39,7 @@ use crate::node::{
 use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
-use crate::state_proto::{STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, StateRequest};
+use crate::state_proto::{News, STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, StateRequest};
 use crate::work::{
     IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
     WORK_VERSION, WorkError, WorkMessage, WorkRequestFrame,
@@ -4108,4 +4110,166 @@ async fn removed_members_peer_gets_no_more_work_through() {
 
     let _ = node_bob.shutdown().await;
     let _ = node_a.shutdown().await;
+}
+
+fn announcement_by(byte: u8, number: u64, addrs: Vec<String>) -> SignedEnvelope {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let peer = PeerKey::from_secret([byte; 32]);
+    let membership = shared_test_membership([byte; 32]);
+    let payload = AnnouncementPayload {
+        network_id: ByteArray::from(membership.state.network_id()),
+        peer_id: ByteArray::from(peer.public()),
+        member_id: ByteArray::from(owner.public()),
+        number,
+        reach: "open".to_owned(),
+        addrs,
+        holders: Vec::new(),
+        offer: AnnouncedOffer::default(),
+        storage_used: 0,
+        pass: membership.pass.unwrap(),
+    };
+    SignedAnnouncement::sign(payload, &peer)
+        .unwrap()
+        .envelope()
+        .clone()
+}
+
+fn push_of(announcements: Vec<SignedEnvelope>) -> StateRequest {
+    StateRequest::push(News {
+        announcements,
+        ..News::default()
+    })
+}
+
+fn neighbour_config(byte: u8, seeds: Vec<Multiaddr>) -> NetConfig {
+    let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", seeds);
+    config.line_maintain_interval = Duration::from_millis(100);
+    config.compare_interval = Duration::from_millis(200);
+    config.dial_cooldown = Duration::from_millis(200);
+    config
+}
+
+async fn number_held(handle: &NetHandle, byte: u8) -> Option<u64> {
+    handle
+        .client()
+        .announcement_number(owc_id_for_byte(byte))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_peer_comes_to_hold_every_announcement_and_keeps_no_more_connections_than_its_neighbours()
+ {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let idle = Duration::from_millis(300);
+    let bytes: Vec<u8> = (0x60..0x6A).collect();
+    let mut peers = Vec::new();
+    let mut seed = Vec::new();
+    for &byte in &bytes {
+        let mut config = neighbour_config(byte, seed.clone());
+        config.neighbours = 2;
+        config.swap_interval = Duration::from_secs(2);
+        config.idle_connection_timeout = idle;
+        config.ping_interval = Duration::from_secs(60);
+        let handle = start_with_policy(config, policy.clone()).await.unwrap();
+        if seed.is_empty() {
+            seed = vec![handle.status().listen_addresses[0].parse().unwrap()];
+        }
+        peers.push(handle);
+    }
+    for handle in &peers {
+        wait_status(
+            handle,
+            |status| status.reach == Reach::Open && status.announcements == bytes.len() as u32,
+            "every announcement held",
+            Duration::from_secs(20),
+        )
+        .await;
+    }
+    for handle in &peers {
+        for &byte in &bytes {
+            assert!(number_held(handle, byte).await.is_some());
+        }
+    }
+    let last = peers.last().unwrap();
+    for handle in &peers[..peers.len() - 1] {
+        let addr: Multiaddr = handle.status().listen_addresses[0].parse().unwrap();
+        last.dial(addr).await.unwrap();
+    }
+    assert_eq!(last.status().connected_peers as usize, bytes.len() - 1);
+    for handle in &peers {
+        wait_status(
+            handle,
+            |status| {
+                !status.neighbours.is_empty()
+                    && status.connected_peers as usize == status.neighbours.len()
+            },
+            "connected only to its neighbours",
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    let first = &peers[1];
+    let fewest = peers
+        .iter()
+        .map(|handle| handle.status().connected_peers)
+        .min()
+        .unwrap();
+    assert!(
+        (fewest as usize) < bytes.len() - 1,
+        "every peer stayed connected to every other: {:?}",
+        first.status()
+    );
+    for handle in peers {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_new_announcement_is_passed_from_neighbour_to_neighbour_as_soon_as_it_is_signed() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let bytes: Vec<u8> = (0x70..0x75).collect();
+    let mut peers = Vec::new();
+    let mut seed = Vec::new();
+    for &byte in &bytes {
+        let mut config = neighbour_config(byte, seed.clone());
+        config.neighbours = 1;
+        config.compare_interval = Duration::from_secs(60);
+        let handle = start_with_policy(config, policy.clone()).await.unwrap();
+        if seed.is_empty() {
+            seed = vec![handle.status().listen_addresses[0].parse().unwrap()];
+        }
+        peers.push(handle);
+    }
+    for handle in &peers {
+        wait_status(
+            handle,
+            |status| status.announcements == bytes.len() as u32,
+            "every announcement held",
+            Duration::from_secs(20),
+        )
+        .await;
+    }
+    let changed = bytes[2];
+    let before = number_held(&peers[2], changed).await.unwrap();
+    peers[2].client().set_offer(
+        AnnouncedOffer {
+            cores: Some(4),
+            ..AnnouncedOffer::default()
+        },
+        0,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for handle in &peers {
+        while number_held(handle, changed).await <= Some(before) {
+            assert!(
+                Instant::now() < deadline,
+                "the new announcement did not arrive"
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+    for handle in peers {
+        handle.shutdown().await.unwrap();
+    }
 }
