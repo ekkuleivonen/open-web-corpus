@@ -118,6 +118,7 @@ pub struct Setup {
     pub librarian_speeds: (u64, u64),
     pub peer_speeds: (u64, u64),
     pub crash_keeps_some: bool,
+    pub librarians_rate: Option<Pace>,
     pub tick: Time,
     pub answer_wait: Time,
     pub deadline: Time,
@@ -156,6 +157,7 @@ impl Setup {
             librarian_speeds: (1000, 1000),
             peer_speeds: (1000, 1000),
             crash_keeps_some: true,
+            librarians_rate: None,
             tick: 100,
             answer_wait: 8_000,
             deadline: 3_600_000 * 4,
@@ -201,6 +203,7 @@ pub enum Fault {
     Stick(usize),
     Unstick(usize),
     StepBack(usize),
+    ReturnAtOnce(usize),
 }
 
 enum Event {
@@ -310,6 +313,7 @@ struct PretendPeer {
     number: u64,
     asked: Option<(u64, Time, Time)>,
     none_from: Option<PeerId>,
+    returns_at_once: bool,
 }
 
 struct Running {
@@ -335,7 +339,10 @@ pub struct Report {
     pub two_captures: u64,
     pub lost_acted: u64,
     pub most_pace: BTreeMap<String, u64>,
-    pub over_rate: u64,
+    pub requests_too_close: u64,
+    pub ended_early: u64,
+    pub paces_over_rate: u64,
+    pub over_whole_crawl: u64,
     pub leased_twice: u64,
     pub unanswered_leases: u64,
     pub two_acting: u64,
@@ -376,10 +383,31 @@ impl Report {
             ),
         );
         check(
-            self.over_rate > 0,
+            self.requests_too_close > 0,
             format!(
-                "{} times the leases hitting a site were over its rate",
-                self.over_rate
+                "{} requests of a lease closer than its gap",
+                self.requests_too_close
+            ),
+        );
+        check(
+            self.ended_early > 0,
+            format!(
+                "{} leases fetched outside their time or ended less than a gap after their last request",
+                self.ended_early
+            ),
+        );
+        check(
+            self.paces_over_rate > 0,
+            format!(
+                "{} leases handed out that took the paces out over a site's rate",
+                self.paces_over_rate
+            ),
+        );
+        check(
+            self.over_whole_crawl > 0,
+            format!(
+                "{} sites sent more than their rate over the whole crawl",
+                self.over_whole_crawl
             ),
         );
         check(
@@ -459,9 +487,10 @@ pub struct World {
     librarians: Vec<PretendLibrarian>,
     peers: Vec<PretendPeer>,
     sites: BTreeMap<String, PretendSite>,
-    rate_sets: BTreeMap<String, Vec<(Time, u64)>>,
-    site_requests: BTreeMap<String, Vec<(Time, u64)>>,
-    leases_owing: BTreeMap<String, BTreeMap<LeaseId, Time>>,
+    site_requests: BTreeMap<String, Vec<Time>>,
+    lease_requests: BTreeMap<LeaseId, (Pace, Vec<Time>)>,
+    returns_sent: BTreeMap<LeaseId, Time>,
+    committed_at: BTreeMap<u64, Time>,
     fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
     troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
@@ -545,6 +574,7 @@ impl World {
                 number: 0,
                 asked: None,
                 none_from: None,
+                returns_at_once: false,
             });
         }
         let mut world = World {
@@ -556,9 +586,10 @@ impl World {
             librarians,
             peers,
             sites,
-            rate_sets: BTreeMap::new(),
             site_requests: BTreeMap::new(),
-            leases_owing: BTreeMap::new(),
+            lease_requests: BTreeMap::new(),
+            returns_sent: BTreeMap::new(),
+            committed_at: BTreeMap::new(),
             fetches_told: BTreeMap::new(),
             troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
@@ -599,6 +630,7 @@ impl World {
     }
 
     fn start_librarian(&mut self, index: usize) {
+        let settings = self.librarian_settings();
         let place = &mut self.librarians[index];
         let Some(disk) = place.disk.take() else {
             return;
@@ -611,7 +643,7 @@ impl World {
             librarian_id(index),
             &self.line,
             Shelf::whole_row(),
-            self.setup.settings.clone(),
+            settings,
             disk,
             seed,
             now,
@@ -644,6 +676,14 @@ impl World {
                 self.fault(self.now + 5_000, Fault::ReviveLibrarian(index));
             }
         }
+    }
+
+    fn librarian_settings(&self) -> Settings {
+        let mut settings = self.setup.settings.clone();
+        if let Some(rate) = self.setup.librarians_rate {
+            settings.site_pace = rate;
+        }
+        settings
     }
 
     pub fn request(&mut self, at: Time, pattern: &str, from: Option<&str>, limit: Option<u64>) {
@@ -990,7 +1030,7 @@ impl World {
             Some(_) => {}
             None => {
                 if let Some(crate::types::Entry {
-                    change: crate::types::Change::RateSet { site, pace },
+                    change: crate::types::Change::RateSet { site, .. },
                     ..
                 }) = &entry
                 {
@@ -1004,12 +1044,9 @@ impl World {
                         .unwrap_or(now);
                     self.report.old_pace_lasted =
                         self.report.old_pace_lasted.max(old_pace_until - now);
-                    self.rate_sets
-                        .entry(site.clone())
-                        .or_default()
-                        .push((now, pace.thousandths()));
                 }
                 self.committed.insert(index, (term, entry));
+                self.committed_at.insert(index, self.now);
             }
         }
     }
@@ -1227,6 +1264,7 @@ impl World {
             }
             Fault::Stick(index) => self.librarians[index].stuck = true,
             Fault::Unstick(index) => self.librarians[index].stuck = false,
+            Fault::ReturnAtOnce(index) => self.peers[index].returns_at_once = true,
             Fault::StepBack(index) => {
                 let now = self.librarians[index].clock.local(self.now);
                 if let Some(librarian) = self.librarians[index].running.as_mut() {
@@ -1292,6 +1330,7 @@ impl World {
     }
 
     fn give_back_from(&mut self, index: usize, mut back: GiveBack) {
+        self.returns_sent.entry(back.lease).or_insert(self.now);
         back.none_from = self.peers[index].none_from.map(Into::into);
         self.peers[index].state = PeerState::Returning { back: back.clone() };
         self.peer_send(index, Input::GiveBack(back));
@@ -1343,17 +1382,19 @@ impl World {
                     done.push(outcome);
                     self.report.fetches += 1;
                     self.fetch_log.entry(key).or_default().push(id);
-                    let now = self.now;
-                    let owed = gap * 1000 / (1000 - CLOCK_SLACK) + 1;
-                    let out = self.leases_owing.entry(site.clone()).or_default();
-                    out.retain(|_, until| *until > now);
-                    out.insert(id, now + owed);
-                    let at_once = out.len() as u64;
-                    self.site_requests
-                        .entry(site)
-                        .or_default()
-                        .push((now, at_once));
-                    self.wake_peer_after(index, gap);
+                    let (now, pace, last) =
+                        (self.now, lease.pace, done.len() == lease.fetches.len());
+                    self.site_requests.entry(site).or_default().push(now);
+                    self.lease_requests
+                        .entry(id)
+                        .or_insert((pace, Vec::new()))
+                        .1
+                        .push(now);
+                    if last && self.peers[index].returns_at_once {
+                        self.wake_peer(index, now);
+                    } else {
+                        self.wake_peer_after(index, gap);
+                    }
                 } else {
                     let mut outcomes = std::mem::take(done);
                     outcomes.resize(lease.fetches.len(), Outcome::NotFetched);
@@ -1605,76 +1646,117 @@ impl World {
         }
     }
 
-    fn rate_steps(&self, site: &str) -> Vec<(Time, u64)> {
-        let settings = &self.setup.settings;
-        let hold = settings.held_for(settings.lease_length) * 1000 / (1000 - CLOCK_SLACK) + 1;
-        let mut set = vec![(0, settings.site_pace.thousandths())];
-        set.extend(self.rate_sets.get(site).into_iter().flatten().copied());
-        let rate_at = |at: Time| {
-            set.iter()
-                .rev()
-                .find(|(from, _)| *from <= at)
-                .map_or(0, |(_, pace)| *pace)
-        };
-        let mut starts: Vec<Time> = set
-            .iter()
-            .flat_map(|(from, _)| [*from, from + hold])
-            .collect();
-        starts.sort_unstable();
-        starts.dedup();
-        starts
-            .into_iter()
-            .map(|start| {
-                let looked_back = start.saturating_sub(hold);
-                let highest = set
-                    .iter()
-                    .filter(|(from, _)| *from > looked_back && *from <= start)
-                    .map(|(_, pace)| *pace)
-                    .fold(rate_at(looked_back), u64::max);
-                (start, highest)
-            })
-            .collect()
+    fn far_enough(after: Time, before: Time, pace: Pace) -> bool {
+        u128::from(after.saturating_sub(before)) * 1000
+            >= u128::from(pace.gap()) * u128::from(1000 - CLOCK_SLACK)
+            && after >= before
     }
 
     fn check_rates(&self, report: &mut Report) {
-        const ONE: i128 = 1_000_000_000;
-        let window = self.setup.settings.lease_length.max(1);
-        for (site, requests) in &self.site_requests {
-            let mut requests = requests.clone();
-            requests.sort_unstable();
-            let steps = self.rate_steps(site);
-            let mut step = 0;
-            let mut credit: i128 = 0;
-            let mut credited_to: Time = 0;
-            let mut lowest = i128::MAX;
-            let mut allowed = 0;
-            for (count, (at, at_once)) in requests.iter().enumerate() {
-                while credited_to < *at {
-                    while step + 1 < steps.len() && steps[step + 1].0 <= credited_to {
-                        step += 1;
+        let settings = self.librarian_settings();
+        let mut catalogue = Catalogue::new(settings.site_pace, settings.ceiling);
+        let mut rates: BTreeMap<String, u64> = BTreeMap::new();
+        let mut highest: BTreeMap<String, u64> = BTreeMap::new();
+        let mut left_out: BTreeSet<LeaseId> = BTreeSet::new();
+        let mut handed: BTreeMap<LeaseId, Time> = BTreeMap::new();
+        let mut ended: BTreeMap<LeaseId, Time> = BTreeMap::new();
+        let first_rate = self.setup.settings.site_pace.thousandths();
+        for (index, (_, entry)) in &self.committed {
+            let Some(entry) = entry else {
+                continue;
+            };
+            let at = self.committed_at.get(index).copied().unwrap_or(0);
+            if let Change::RateSet { site, pace } = &entry.change {
+                let rate = rates.entry(site.clone()).or_insert(first_rate);
+                if pace.thousandths() < *rate
+                    && let Some(known) = catalogue.site(site)
+                {
+                    left_out.extend(known.out.keys());
+                }
+                *rate = pace.thousandths();
+                let most = highest.entry(site.clone()).or_insert(first_rate);
+                *most = (*most).max(*rate);
+            }
+            let out_before: BTreeSet<LeaseId> = match &entry.change {
+                Change::LeaseReturned { site, .. }
+                | Change::LeaseRanOut { site, .. }
+                | Change::LeaseRefusedLate { site, .. } => catalogue
+                    .site(site)
+                    .map(|known| known.out.keys().copied().collect())
+                    .unwrap_or_default(),
+                _ => BTreeSet::new(),
+            };
+            if !catalogue.apply(*index, entry) {
+                continue;
+            }
+            match &entry.change {
+                Change::LeaseHanded { site, .. } => {
+                    handed.insert(*index, at);
+                    let rate = rates.get(site).copied().unwrap_or(first_rate);
+                    let out: u64 = catalogue
+                        .site(site)
+                        .map(|known| {
+                            known
+                                .out
+                                .iter()
+                                .filter(|(id, _)| !left_out.contains(id))
+                                .map(|(_, lease)| lease.pace.thousandths())
+                                .sum()
+                        })
+                        .unwrap_or(0);
+                    if out > rate {
+                        report.paces_over_rate += 1;
                     }
-                    let until = steps
-                        .get(step + 1)
-                        .map_or(*at, |(start, _)| (*start).min(*at));
-                    credit += i128::from(steps[step].1)
-                        * i128::from(until - credited_to)
-                        * i128::from(1000 + CLOCK_SLACK);
-                    credited_to = until;
                 }
-                let standing = count as i128 * ONE - credit;
-                if standing < lowest {
-                    lowest = standing;
-                    allowed = 0;
+                Change::LeaseReturned { site, lease, .. }
+                | Change::LeaseRanOut { site, lease }
+                | Change::LeaseRefusedLate { site, lease } => {
+                    let still_out = catalogue
+                        .site(site)
+                        .is_some_and(|known| known.out.contains_key(lease));
+                    if out_before.contains(lease) && !still_out {
+                        ended.insert(*lease, at);
+                    }
                 }
-                allowed = allowed.max(i128::from(*at_once));
-                if standing - lowest + ONE > allowed * ONE {
-                    report.over_rate += 1;
+                _ => {}
+            }
+        }
+        for (id, (pace, requests)) in &self.lease_requests {
+            for pair in requests.windows(2) {
+                if !World::far_enough(pair[1], pair[0], *pace) {
+                    report.requests_too_close += 1;
                 }
             }
+            let (Some(first), Some(last)) = (requests.first(), requests.last()) else {
+                continue;
+            };
+            let early_return = self
+                .returns_sent
+                .get(id)
+                .is_some_and(|sent| !World::far_enough(*sent, *last, *pace));
+            let before_handed = handed.get(id).is_none_or(|from| first < from);
+            let early_end = ended
+                .get(id)
+                .is_some_and(|end| !World::far_enough(*end, *last, *pace));
+            if early_return || before_handed || early_end {
+                report.ended_early += 1;
+            }
+        }
+        let peers = self.peers.len() as u128;
+        for (site, requests) in &self.site_requests {
+            let rate = highest.get(site).copied().unwrap_or(first_rate);
+            let allowed =
+                u128::from(rate) * u128::from(1000 + CLOCK_SLACK) * u128::from(report.took)
+                    / 1_000_000_000
+                    + peers;
+            if requests.len() as u128 > allowed {
+                report.over_whole_crawl += 1;
+            }
+            let window = 60_000;
             let mut first = 0;
             let mut most = 0;
-            for (last, (at, _)) in requests.iter().enumerate() {
-                while requests[first].0 + window <= *at {
+            for (last, at) in requests.iter().enumerate() {
+                while requests[first] + window <= *at {
                     first += 1;
                 }
                 most = most.max(last + 1 - first);
@@ -1978,17 +2060,116 @@ mod tests {
     use super::*;
     use crate::types::Fetch;
 
+    struct Log {
+        world: World,
+        crawl: String,
+        next_item: u32,
+    }
+
+    impl Log {
+        fn new() -> Log {
+            let mut log = Log {
+                world: World::new(Setup::new(1, 10, 5)),
+                crawl: String::new(),
+                next_item: 1,
+            };
+            let request = CrawlRequest {
+                id: "r".to_owned(),
+                pattern: "site.test/*".to_owned(),
+                from: None,
+                limit: None,
+                member: MEMBER.into(),
+                requested_at: 0,
+            };
+            log.add(0, Change::CrawlStarted { request });
+            let mut catalogue = Catalogue::new(Pace(1), 1_000);
+            catalogue.apply(1, &log.world.committed[&1].1.clone().unwrap());
+            log.crawl = catalogue.crawl_of_request("r").unwrap().1.id.clone();
+            let first = log.hand(0, 1, Pace(1), 0);
+            let links = (1..=30).map(|page| address_of("site.test", page)).collect();
+            log.add(
+                0,
+                Change::LeaseReturned {
+                    site: "site.test".to_owned(),
+                    lease: first,
+                    outcomes: vec![Outcome::Fetched {
+                        flagged: false,
+                        capture: None,
+                        links,
+                        jumps: Vec::new(),
+                    }],
+                },
+            );
+            log
+        }
+
+        fn add(&mut self, at: Time, change: Change) -> u64 {
+            let index = self.world.committed.len() as u64 + 1;
+            self.world
+                .committed
+                .insert(index, (1, Some(Entry { at, change })));
+            self.world.committed_at.insert(index, at);
+            index
+        }
+
+        fn hand(&mut self, at: Time, peer: u8, pace: Pace, item: u32) -> LeaseId {
+            let change = Change::LeaseHanded {
+                site: "site.test".to_owned(),
+                crawl: self.crawl.clone(),
+                peer: [peer; 32].into(),
+                items: vec![item],
+                pace,
+                lasts: 60_000 + pace.gap(),
+                ask: 1,
+            };
+            self.add(at, change)
+        }
+
+        fn hand_next(&mut self, at: Time, peer: u8, pace: Pace) -> LeaseId {
+            let item = self.next_item;
+            self.next_item += 1;
+            self.hand(at, peer, pace, item)
+        }
+
+        fn set_rate(&mut self, at: Time, pace: Pace) {
+            let site = "site.test".to_owned();
+            self.add(at, Change::RateSet { site, pace });
+        }
+
+        fn paces_over_rate(&self) -> u64 {
+            let mut report = Report::default();
+            self.world.check_rates(&mut report);
+            report.paces_over_rate
+        }
+    }
+
     #[test]
-    fn a_burst_after_a_rate_is_lowered_is_judged_by_the_leases_out_then() {
-        let mut world = World::new(Setup::new(1, 10, 5));
-        let site = "site.test".to_owned();
-        world.rate_sets.insert(site.clone(), vec![(1_000, 1_000)]);
-        let mut requests = vec![(0, 5); 5];
-        requests.extend([(200_000, 1), (200_000, 1)]);
-        world.site_requests.insert(site, requests);
-        let mut report = Report::default();
-        world.check_rates(&mut report);
-        assert!(report.over_rate > 0);
+    fn a_lease_handed_out_after_a_rate_is_lowered_counts_against_the_new_rate() {
+        let mut log = Log::new();
+        for peer in 10..15 {
+            log.hand_next(10_000, peer, Pace(1_000));
+        }
+        assert_eq!(log.paces_over_rate(), 0);
+        log.hand_next(10_000, 15, Pace(1));
+        assert_eq!(log.paces_over_rate(), 1, "over the first rate");
+        let mut log = Log::new();
+        for peer in 10..15 {
+            log.hand_next(10_000, peer, Pace(1_000));
+        }
+        log.set_rate(20_000, Pace(1_000));
+        log.hand_next(21_000, 20, Pace(1_000));
+        assert_eq!(log.paces_over_rate(), 0);
+        log.hand_next(22_000, 21, Pace(1));
+        assert_eq!(log.paces_over_rate(), 1, "over the lowered rate");
+    }
+
+    #[test]
+    fn a_slow_lease_keeps_its_pace_after_a_rate_is_lowered_for_as_long_as_it_lasts() {
+        let mut log = Log::new();
+        log.hand_next(10_000, 10, Pace(10));
+        log.set_rate(20_000, Pace(10));
+        log.hand_next(150_000, 11, Pace(10));
+        assert_eq!(log.paces_over_rate(), 0);
     }
 
     #[test]

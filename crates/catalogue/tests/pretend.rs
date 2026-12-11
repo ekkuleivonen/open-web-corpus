@@ -102,25 +102,62 @@ fn a_restart_that_lost_what_was_not_saved_loses_nothing() {
     assert!(swept > 100, "{swept}");
 }
 
+fn rated(pages: u64, peers: usize, speeds: ((u64, u64), (u64, u64)), lease_pages: u64) -> Setup {
+    let mut setup = Setup::new(6, pages, peers);
+    (setup.peer_speeds, setup.librarian_speeds) = speeds;
+    setup.settings.lease_pages = lease_pages;
+    setup
+}
+
 #[test]
-fn a_sites_rate_is_measured_from_every_request_it_gets_on_real_time() {
-    let run = |pages: u64, speed: u64, lease_pages: u64| {
-        let mut setup = Setup::new(6, pages, 10);
-        setup.peer_speeds = (speed, speed);
-        setup.settings.lease_pages = lease_pages;
-        crawl(setup, |_| {})
-    };
-    for (pages, lease_pages) in [(1_000, 20), (200, 1)] {
-        let (world, at_the_bound) = run(pages, 1000 + CLOCK_SLACK, lease_pages);
-        let what = format!("peers 1% fast, leases of {lease_pages}");
-        assert_sound(&world, &at_the_bound, &what);
+fn a_site_is_sent_no_more_than_its_rate_with_every_clock_within_one_percent() {
+    let fast = (1000 + CLOCK_SLACK, 1000 + CLOCK_SLACK);
+    let slow = (1000 - CLOCK_SLACK, 1000 - CLOCK_SLACK);
+    for speeds in [(fast, slow), (slow, fast)] {
+        for (pages, peers, lease_pages) in [(1_000, 10, 20), (200, 5, 1)] {
+            let (world, report) = crawl(rated(pages, peers, speeds, lease_pages), |_| {});
+            let what = format!("peers and librarians at {speeds:?}, leases of {lease_pages}");
+            assert_sound(&world, &report, &what);
+        }
     }
-    let (_, beyond) = run(1_000, 1050, 20);
-    assert!(beyond.over_rate > 0, "peers 5% fast went unseen");
-    let (_, one_page) = run(200, 2000, 1);
+}
+
+#[test]
+fn every_way_a_site_is_sent_more_than_its_rate_is_found() {
+    let too_fast = (1050, 1050);
+    let even = (1000, 1000);
+    let (_, report) = crawl(rated(1_000, 10, (too_fast, even), 20), |_| {});
+    assert!(report.requests_too_close > 0, "peers 5% fast: {report:?}");
+    let (_, report) = crawl(rated(200, 5, (too_fast, even), 1), |_| {});
     assert!(
-        one_page.over_rate > 0,
-        "peers twice as fast with leases of one page went unseen"
+        report.ended_early > 0,
+        "peers 5% fast with leases of one page: {report:?}"
+    );
+    let mut setup = rated(6, 1, ((10_000, 10_000), even), 20);
+    setup.settings.site_pace = Pace(10);
+    let (_, report) = crawl(setup, |_| {});
+    assert!(
+        report.ended_early > 0,
+        "a peer ten times fast on a site of one request in 100 seconds: {report:?}"
+    );
+    let (_, report) = crawl(rated(200, 5, (even, even), 20), |world| {
+        world.fault(0, Fault::ReturnAtOnce(0));
+    });
+    assert!(
+        report.ended_early > 0,
+        "a peer that gives its lease back at once: {report:?}"
+    );
+    let mut setup = rated(1_000, 10, (even, even), 20);
+    setup.librarians = 1;
+    setup.librarians_rate = Some(Pace::per_second(10));
+    let (_, report) = crawl(setup, |_| {});
+    assert!(
+        report.paces_over_rate > 0,
+        "a librarian that hands out twice the rate: {report:?}"
+    );
+    assert!(
+        report.over_whole_crawl > 0,
+        "a librarian that hands out twice the rate, over the whole crawl: {report:?}"
     );
 }
 
@@ -169,6 +206,25 @@ fn no_lease_handed_after_a_rate_is_lowered_takes_the_site_over_it() {
     });
     assert_sound(&world, &report, "a rate lowered from 5 to 1.5 a second");
     assert!(report.old_pace_lasted > 0 && report.old_pace_lasted <= 63_000);
+}
+
+#[test]
+fn slow_leases_keep_their_old_pace_long_after_a_rate_is_lowered() {
+    let mut setup = Setup::new(7, 12, 10);
+    setup.settings.peer_pace = Pace(20);
+    let (world, report) = crawl(setup, |world| {
+        world.fault(30_000, Fault::SetRate("site.test".to_owned(), Pace(20)));
+    });
+    assert_sound(
+        &world,
+        &report,
+        "a rate lowered to one request in 50 seconds",
+    );
+    assert!(
+        report.old_pace_lasted > 60_000,
+        "{}",
+        report.old_pace_lasted
+    );
 }
 
 #[test]
