@@ -5381,24 +5381,13 @@ fn apply_identify_info<P: DialPolicy>(
                         .insert((conn.family, peer_id), obs_ip)
                         .is_some_and(|prev_ip| prev_ip != obs_ip);
                     if wan_changed {
-                        let cooldown_ok =
-                            state.last_wan_change_at.get(&conn.family).is_none_or(|&t| {
-                                now.saturating_duration_since(t) >= WAN_CHANGE_COOLDOWN
-                            });
-                        if cooldown_ok {
-                            state.last_wan_change_at.insert(conn.family, now);
-                            let new_gen = state.bump_family_obs_gen(conn.family);
+                        if let Some(new_gen) =
+                            outside_ip_changed(state, config, igd, conn.family, now)
+                        {
                             conn.generation = new_gen;
                             if let Some(entry) = state.outbound_connections.get_mut(&connection_id)
                             {
                                 entry.generation = new_gen;
-                            }
-                            state
-                                .candidates
-                                .schedule_immediate_recheck(conn.family, now);
-                            state.cancel_pending_probes_for_family(conn.family);
-                            if conn.family == IpFamily::V4 && config.enable_igd {
-                                igd.request_remap(now, config.igd_remap_cooldown);
                             }
                         } else {
                             let current_gen = state.family_obs_gen(conn.family);
@@ -5436,11 +5425,49 @@ fn apply_identify_info<P: DialPolicy>(
                 }
             }
         }
+    } else if state.is_neighbour(&peer_id)
+        && let Some(&remote_ip) = state.connection_remote_ips.get(&connection_id)
+        && let Ok((_, obs_ip)) =
+            parse_direct_quic_addr(&info.observed_addr.to_string(), None, policy)
+        && IpFamily::of(obs_ip) == IpFamily::of(remote_ip)
+    {
+        let family = IpFamily::of(remote_ip);
+        let wan_changed = state
+            .last_observed_ip_by_peer
+            .insert((family, peer_id), obs_ip)
+            .is_some_and(|prev_ip| prev_ip != obs_ip);
+        if wan_changed {
+            outside_ip_changed(state, config, igd, family, now);
+        }
     }
     start_due_probes(swarm, state, config, now);
     if changed {
         state.recompute_reach(swarm, config, status_tx, now);
     }
+}
+
+fn outside_ip_changed(
+    state: &mut LoopState,
+    config: &NetConfig,
+    igd: &mut IgdSlot,
+    family: IpFamily,
+    now: Instant,
+) -> Option<u64> {
+    let rested = state
+        .last_wan_change_at
+        .get(&family)
+        .is_none_or(|&at| now.saturating_duration_since(at) >= WAN_CHANGE_COOLDOWN);
+    if !rested {
+        return None;
+    }
+    state.last_wan_change_at.insert(family, now);
+    let new_gen = state.bump_family_obs_gen(family);
+    state.candidates.schedule_immediate_recheck(family, now);
+    state.cancel_pending_probes_for_family(family);
+    if family == IpFamily::V4 && config.enable_igd {
+        igd.request_remap(now, config.igd_remap_cooldown);
+    }
+    Some(new_gen)
 }
 
 #[allow(clippy::too_many_arguments)]
