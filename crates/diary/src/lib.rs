@@ -346,6 +346,17 @@ mod tests {
     }
 
     #[test]
+    fn the_size_holds_for_a_diary_opened_again() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join(NEWEST), "x".repeat(990) + "\n").unwrap();
+        let diary = Diary::open_with(folder.path(), 1_000);
+        diary.write(Line::new("after"));
+        drop(diary);
+        let size = fs::metadata(folder.path().join(NEWEST)).unwrap().len();
+        assert!(size <= 1_000, "{size}");
+    }
+
+    #[test]
     fn a_line_after_a_half_written_one_starts_on_its_own() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join(NEWEST), "{\"time\":\"2026-").unwrap();
