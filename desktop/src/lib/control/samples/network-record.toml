@@ -10,9 +10,9 @@ honour_robots_txt = false
 [limits]
 requests_per_second_per_site_per_peer = 1
 requests_per_second_per_site = 4
-max_pages_per_crawl = 100000
-max_document_bytes = 20_000_000
-max_parse_memory_bytes = 512_000_000
+max_pages_per_crawl = 1000000
+max_document_bytes = 25_165_824
+max_parse_memory_bytes = 1_073_741_824
 max_parse_seconds = 30
 
 [resources.minimum]
@@ -27,7 +27,7 @@ bandwidth_gb_per_day = 50
 cores = 4
 memory_gb = 8
 
-[site_minimums]
+[site_minimum]
 asking_members = 0
 
 [copies]

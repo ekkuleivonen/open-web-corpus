@@ -81,7 +81,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 (5 rows, 2.1 s)
 ```
 
-*Guesses: one row per host, with the site it belongs to. "pages" counts the host's rows in `pages`, and "captures" every fetch, failed ones included. While a crawl runs, `hosts` changes as captures arrive, and the crawl's progress, page by page, is in `crawl_requests`.*
+*Guesses: one row per host, with the site it belongs to. "pages" counts the host's rows in `pages`, and "captures" every fetch, failed ones included. While a crawl runs, `hosts` changes as captures arrive, and the crawl's progress is in `crawl_requests`.*
 
 ## 4. What tables are there?
 
@@ -229,7 +229,7 @@ Now offering 500 GB storage.
 
 ```
 $ owc crawl 'tiny-blog.example/*'
-tiny-blog.example is not in the corpus. No other site links to it, and you are the first member to ask.
+tiny-blog.example is not in the corpus, and you are the first member to ask.
 Crawl requested: every page on that host.
 
 $ owc status
@@ -253,7 +253,7 @@ Your own crawl requests still run here.
 It holds parts of 4 sites that no longer qualify. It gives up each one once another peer has it.
 ```
 
-*Guesses: the two numbers are set for each computer, and a site must meet both. 0 means no minimum. One member counts once, however often they ask, and links that visitors posted do not count.*
+*Guesses: the number is set for each computer. 0 means no minimum. One member counts once, however often they ask.*
 
 ## 12. Leaving
 
