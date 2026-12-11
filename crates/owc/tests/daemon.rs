@@ -849,9 +849,9 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         .stop()
         .await
         .unwrap();
+    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
     daemon.await.unwrap().unwrap();
 
-    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
     assert!(!diary.contains("secret"), "{diary}");
     let lines: Vec<serde_json::Value> = diary
         .lines()

@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,7 +23,7 @@ use owc_membership::{
     SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
 };
 use owc_net::{
-    ConnectError, Multiaddr, NetClient, NetConfig, NetMembershipConfig, format_peer_id,
+    ConnectError, Multiaddr, NetClient, NetConfig, NetHandle, NetMembershipConfig, format_peer_id,
     parse_peer_id,
 };
 use owc_parse::ParseProgram;
@@ -136,64 +136,14 @@ where
     let diary = Diary::open(&data);
     let started = tokio::time::Instant::now();
     diary.write(Line::new("peer_started").text("peer", &peer_id));
-    let net_handle = match net {
-        Some(settings) if has_membership(&data) => {
-            let loaded = load_membership(&data)?;
-            let mut merged_seeds = settings.seeds;
-            for raw in &loaded.trust.seeds {
-                if let Ok(addr) = raw.parse::<Multiaddr>()
-                    && !merged_seeds.contains(&addr)
-                {
-                    merged_seeds.push(addr);
-                }
-            }
-            let pending_request = loaded
-                .trust
-                .pending_request
-                .as_ref()
-                .map(|env| SignedAccessRequest::from_envelope(env.clone()))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let fetch_full_state = loaded
-                .state
-                .latest_record()
-                .is_some_and(|record| record.is_admin(&loaded.member_key.public()));
-            let membership_config = NetMembershipConfig {
-                dir: Some(data.clone()),
-                member_key: loaded.member_key,
-                pass: loaded.pass,
-                pending_request,
-                seeds: loaded.trust.seeds,
-                state: loaded.state,
-                fetch_full_state,
-            };
-            let mut config = NetConfig::new(store.peer_secret(), membership_config);
-            if !settings.listen.is_empty() {
-                config.listen = settings.listen;
-            }
-            config.seeds = merged_seeds;
-            config.enable_igd = settings.enable_igd;
-            config.diary = diary.clone();
-            Some(owc_net::start(config).await?)
+    let (net_handle, listener) = match start_parts(&data, &store, &diary, net).await {
+        Ok(parts) => parts,
+        Err(error) => {
+            close_diary(diary, &peer_id, started, Some(&error)).await;
+            return Err(error);
         }
-        Some(settings) if !settings.listen.is_empty() || !settings.seeds.is_empty() => {
-            return Err(
-                "cannot use --listen or --seed before creating or joining a network (`owc network create` or `owc peer join`)"
-                    .to_owned(),
-            );
-        }
-        _ => None,
     };
     let net_client = net_handle.as_ref().map(|handle| handle.client());
-    let listener = match ControlListener::bind(&data) {
-        Ok(listener) => listener,
-        Err(error) => {
-            if let Some(handle) = net_handle {
-                let _ = handle.shutdown().await;
-            }
-            return Err(format!("{}: {error}", data.display()));
-        }
-    };
     let readers = Readers::new();
     let rows_builder = RowsBuilder::start(
         data.clone(),
@@ -318,6 +268,7 @@ where
 
     let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
+    close_diary(diary, &peer_id, started, fatal_error.as_deref()).await;
     drop(crawl_store);
 
     while let Ok(stream) = stop_rx.try_recv() {
@@ -331,18 +282,91 @@ where
         .await;
     }
 
-    let stopped = Line::new("peer_stopped").text("peer", &peer_id);
-    let stopped = match &fatal_error {
-        Some(error) => stopped.text("problem", error),
-        None => stopped,
-    };
-    diary.write(stopped.took(started.elapsed()));
-    drop(diary);
-
     if let Some(error) = fatal_error {
         return Err(error);
     }
     remove_result.map_err(|error| format!("removing control socket failed: {error}"))
+}
+
+async fn start_parts(
+    data: &Path,
+    store: &Store,
+    diary: &Diary,
+    net: Option<NetOptions>,
+) -> Result<(Option<NetHandle>, ControlListener), String> {
+    let net_handle = match net {
+        Some(settings) if has_membership(data) => {
+            let loaded = load_membership(data)?;
+            let mut merged_seeds = settings.seeds;
+            for raw in &loaded.trust.seeds {
+                if let Ok(addr) = raw.parse::<Multiaddr>()
+                    && !merged_seeds.contains(&addr)
+                {
+                    merged_seeds.push(addr);
+                }
+            }
+            let pending_request = loaded
+                .trust
+                .pending_request
+                .as_ref()
+                .map(|env| SignedAccessRequest::from_envelope(env.clone()))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let fetch_full_state = loaded
+                .state
+                .latest_record()
+                .is_some_and(|record| record.is_admin(&loaded.member_key.public()));
+            let membership_config = NetMembershipConfig {
+                dir: Some(data.to_path_buf()),
+                member_key: loaded.member_key,
+                pass: loaded.pass,
+                pending_request,
+                seeds: loaded.trust.seeds,
+                state: loaded.state,
+                fetch_full_state,
+            };
+            let mut config = NetConfig::new(store.peer_secret(), membership_config);
+            if !settings.listen.is_empty() {
+                config.listen = settings.listen;
+            }
+            config.seeds = merged_seeds;
+            config.enable_igd = settings.enable_igd;
+            config.diary = diary.clone();
+            Some(owc_net::start(config).await?)
+        }
+        Some(settings) if !settings.listen.is_empty() || !settings.seeds.is_empty() => {
+            return Err(
+                "cannot use --listen or --seed before creating or joining a network (`owc network create` or `owc peer join`)"
+                    .to_owned(),
+            );
+        }
+        _ => None,
+    };
+    let listener = match ControlListener::bind(data) {
+        Ok(listener) => listener,
+        Err(error) => {
+            if let Some(handle) = net_handle {
+                let _ = handle.shutdown().await;
+            }
+            return Err(format!("{}: {error}", data.display()));
+        }
+    };
+    Ok((net_handle, listener))
+}
+
+async fn close_diary(
+    diary: Diary,
+    peer_id: &str,
+    started: tokio::time::Instant,
+    problem: Option<&str>,
+) {
+    let stopped = Line::new("peer_stopped").text("peer", peer_id);
+    let stopped = match problem {
+        Some(problem) => stopped.text("problem", problem),
+        None => stopped,
+    };
+    diary.write(stopped.took(started.elapsed()));
+    let _ = tokio::task::spawn_blocking(move || diary.close()).await;
 }
 
 #[allow(clippy::too_many_arguments)]
