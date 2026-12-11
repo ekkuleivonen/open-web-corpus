@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
+use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, NetOptions, serve, serve_with_options};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, Offer, PROTOCOL_VERSION, Request, Response, Value,
     read_frame, socket_path, write_frame,
@@ -868,4 +868,37 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         .filter(|line| line["what"] == "fetch" && line["crawl"] == reports[0].crawl.as_str())
         .count();
     assert_eq!(fetched, 2, "{diary}");
+}
+
+#[tokio::test]
+async fn a_peer_that_fails_to_start_says_why_in_its_diary() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let error = serve_with_options(
+        dir.path().to_path_buf(),
+        server.fetcher(),
+        parse_program(),
+        DaemonOptions {
+            net: Some(NetOptions {
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()],
+                seeds: Vec::new(),
+                enable_igd: false,
+            }),
+            ..DaemonOptions::default()
+        },
+        std::future::pending(),
+    )
+    .await
+    .unwrap_err();
+    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
+    let lines: Vec<serde_json::Value> = diary
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let what: Vec<&str> = lines
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(what, ["peer_started", "peer_stopped"]);
+    assert_eq!(lines[1]["problem"], error.as_str());
 }
