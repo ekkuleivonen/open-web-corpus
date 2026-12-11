@@ -12,10 +12,10 @@ workspace = true
 
 [dependencies]
 minicbor = { version = "2", features = ["alloc"] }
-owc-diary = { version = "0.1.0", path = "../diary" }
-owc-fetcher = { version = "0.1.0", path = "../fetcher" }
-owc-parse = { version = "0.1.0", path = "../parse" }
-owc-store = { version = "0.1.0", path = "../store" }
+owc-diary = { path = "../diary" }
+owc-fetcher = { path = "../fetcher" }
+owc-parse = { path = "../parse" }
+owc-store = { path = "../store" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 url = "2.5.9"
 

@@ -41,9 +41,9 @@ Beside those it uses Tailwind for styling, TanStack Router for moving between sc
 
 | Command | What it does |
 |---|---|
-| `make desktop-dev` | Runs the desktop app, reloading the screens as they change and restarting it when its Rust changes |
-| `make desktop-build` | Builds an installer for the machine it runs on |
-| `make desktop-lint` | Type-checks and builds the screens, then checks the Rust formatting and runs clippy |
+| `make desktop-dev` | Builds `owc` as the sidecar and runs the desktop app, reloading the screens as they change and restarting it when its Rust changes |
+| `make desktop-build` | Builds the release `owc` sidecar and an installer for the machine it runs on, carrying `owc` beside the app |
+| `make desktop-lint` | Checks that `owc` and desktop versions match, builds the `owc` sidecar, type-checks and builds the screens, then checks the Rust formatting and runs clippy |
 
 The logo is the letters OWC in one colour, drawn from Inter ExtraBold (SIL Open Font License) with tight spacing. `desktop/app-icon.svg` is the source of the desktop app's icons, which `npx tauri icon app-icon.svg` turns into the files in `src-tauri/icons/`, and `src/components/brand/owc-logo.tsx` draws it in the desktop app.
 
@@ -54,7 +54,7 @@ It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri li
 Each screen becomes real once its control command exists. Planned, each with an issue:
 
 - A Start button when no peer is running, which runs `owc peer start` (#136).
-- Installers that bundle `owc` and update it with the desktop app (#137).
+- Putting the bundled `owc` on `PATH` from macOS installers and updating both together (#137; `make desktop-build` and release installers already bundle the matching `owc` sidecar).
 - Changing what this computer's peer offers (#138).
 - A view of the network itself (#139).
 - Windows, which needs the local control transport (#84).
