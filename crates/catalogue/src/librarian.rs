@@ -58,7 +58,7 @@ impl Applies for Held {
         let entry = (!data.is_empty())
             .then(|| Entry::decode_sound(data))
             .flatten();
-        let waited = self.catalogue.has_waiting();
+        let waited = self.catalogue.has_waiting_with_room();
         let took = entry
             .as_ref()
             .is_some_and(|entry| self.catalogue.apply(index, entry));
@@ -67,7 +67,7 @@ impl Applies for Held {
             term,
             entry,
             took,
-            started_waiting: !waited && self.catalogue.has_waiting(),
+            started_waiting: !waited && self.catalogue.has_waiting_with_room(),
         });
     }
 
@@ -530,7 +530,7 @@ impl<D: Disk> Librarian<D> {
     }
 
     fn judges_stuck(&self, now: Time) -> bool {
-        let since = if self.held.catalogue.has_waiting() {
+        let since = if self.held.catalogue.has_waiting_with_room() {
             Some(self.work_mark)
         } else {
             self.held_until
@@ -1349,7 +1349,9 @@ impl<D: Disk> Librarian<D> {
 
     fn after_apply(&mut self, now: Time, outs: &mut Vec<Out>) {
         let applied = std::mem::take(&mut self.held.applied);
-        if std::mem::take(&mut self.held.took_whole_copy) && self.held.catalogue.has_waiting() {
+        if std::mem::take(&mut self.held.took_whole_copy)
+            && self.held.catalogue.has_waiting_with_room()
+        {
             self.work_mark = now;
         }
         for done in &applied {
@@ -2009,6 +2011,23 @@ mod tests {
         let given = lease(&one.ask(30, 1, 0));
         assert_eq!(given.pace, Pace(500));
         assert!(one.librarian.postings(one.now).is_empty());
+    }
+
+    #[test]
+    fn pages_that_wait_on_a_site_with_no_room_are_not_work_owed() {
+        let mut one = One::new();
+        one.request("a", 7, |_| {});
+        let start = lease(&one.ask(30, 1, 0));
+        one.give_back(30, &start, 30);
+        let now = one.now;
+        one.librarian.set_rate(now, "example.com", Pace(1));
+        let slow = lease(&one.ask(31, 1, 0));
+        assert_eq!((slow.pace, slow.lasts), (Pace(1), 1_060_000));
+        let handed = one.now;
+        let wait = one.librarian.settings.stuck_wait;
+        assert!(!one.librarian.judges_stuck(handed + wait + 1));
+        let past = handed + one.librarian.settings.held_for(slow.lasts);
+        assert!(one.librarian.judges_stuck(past + wait));
     }
 
     #[test]

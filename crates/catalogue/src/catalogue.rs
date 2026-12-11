@@ -1006,8 +1006,12 @@ impl Catalogue {
         Some((site.as_str(), self.sites.get(site)?.crawl(crawl)?))
     }
 
-    pub fn has_waiting(&self) -> bool {
-        !self.waiting_sites.is_empty()
+    pub fn has_waiting_with_room(&self) -> bool {
+        self.waiting_sites.iter().any(|name| {
+            self.sites
+                .get(name)
+                .is_some_and(|site| site.rate.thousandths() > site.out_pace())
+        })
     }
 
     fn start_crawl(&mut self, request: &CrawlRequest, at: Time) -> Option<String> {

@@ -426,7 +426,7 @@ fn a_stuck_active_librarian_is_replaced_while_its_one_peer_returns_or_its_one_pa
         while !(world.holds_lease(0)
             && world
                 .best()
-                .is_some_and(|catalogue| catalogue.has_waiting() == waiting))
+                .is_some_and(|catalogue| catalogue.has_waiting_with_room() == waiting))
         {
             assert!(world.step());
         }
