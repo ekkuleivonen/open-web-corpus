@@ -18,6 +18,10 @@ This makes `/tmp/batch-001/`.
 
 The fingerprints are taken under the limits a peer ships with ([decision 45](../docs/decisions/045-the-whole-text-is-always-there.md)). So if a change made a saved response cost more memory or time than those limits allow, its rows would become `parse_memory_exceeded` or `parse_timed_out`, and the test would fail. The largest documents, in [batch 002](#batch-002), are there to keep that check near the limits. The parser version is raised only when the rows of a response already there change.
 
+## The flagger's flags
+
+`crates/flagger/flags.txt` keeps the flags the [flagger](../docs/glossary.md#flagger) gives every response in the batches, `-` for none. A new batch, or a response taken out, changes it, so after either, run `make flags` to write it again. Every rule of the flagger must flag at least one saved response, so a new kind of guard page is added to a batch before its rule.
+
 ## Layout of a batch
 
 ```

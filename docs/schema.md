@@ -100,7 +100,7 @@ One row per fetch.
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `http_status` | integer | The status the server returned |
 | `flagged` | boolean | True when it has any flags, so it is not the real page |
-| `flags` | list of text | Why it is not the real page, empty when it is. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the [flagger](glossary.md#flagger), worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` ([decision 59](decisions/059-the-flagger.md)) |
+| `flags` | array of text | Why it is not the real page, empty when it is. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the [flagger](glossary.md#flagger), worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` ([decision 59](decisions/059-the-flagger.md)) |
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |

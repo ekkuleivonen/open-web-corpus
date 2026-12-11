@@ -225,7 +225,7 @@ pub struct CaptureEvent {
     #[n(1)]
     pub http_status: Option<u16>,
     #[n(2)]
-    pub error: Option<String>,
+    pub flag: Option<String>,
     #[n(3)]
     pub url: String,
 }

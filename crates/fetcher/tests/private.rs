@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 
 use common::fast_pace;
 use common::{LOOPBACK, OnlyThis, TestLookup, TestServer, hrefs, short_limits};
-use owc_fetcher::{CaptureError, Fetcher, PublicOnly};
+use owc_fetcher::{Fetcher, Flag, PublicOnly};
 use url::Url;
 
 async fn private_links(server: &TestServer) -> Vec<Url> {
@@ -42,7 +42,7 @@ async fn every_private_link_is_refused() {
     let fetcher = server.fetcher();
     for link in private_links(&server).await {
         let capture = fetcher.fetch(&link).await;
-        assert_eq!(capture.error, Some(CaptureError::Refused), "{link}");
+        assert_eq!(capture.flag, Some(Flag::Refused), "{link}");
         assert_eq!(capture.http_status, None, "{link}");
     }
     assert_nothing_reached(&server, 1).await;
@@ -57,7 +57,7 @@ async fn the_strict_check_refuses_every_private_link_even_on_the_test_server_por
         for port in [server.main, server.canary] {
             let link = on_port(&link, port);
             let capture = strict.fetch(&link).await;
-            assert_eq!(capture.error, Some(CaptureError::Refused), "{link}");
+            assert_eq!(capture.flag, Some(Flag::Refused), "{link}");
         }
     }
     assert_nothing_reached(&server, 1).await;
@@ -78,14 +78,10 @@ async fn every_redirect_to_a_private_address_is_recorded_and_its_target_refused(
         let redirect = fetcher
             .fetch(&server.url("status.test", &format!("/redirect/private/{name}")))
             .await;
-        assert!(redirect.is_complete(), "{name}: {redirect:?}");
+        assert!(!redirect.is_flagged(), "{name}: {redirect:?}");
         let target = redirect.redirect_url.expect(name);
         let capture = fetcher.fetch(&target).await;
-        assert_eq!(
-            capture.error,
-            Some(CaptureError::Refused),
-            "{name}: {target}"
-        );
+        assert_eq!(capture.flag, Some(Flag::Refused), "{name}: {target}");
     }
     assert_nothing_reached(&server, names.len()).await;
 }
@@ -105,7 +101,7 @@ async fn a_name_with_private_and_allowed_answers_connects_only_to_the_allowed_on
         fast_pace(),
     );
     let capture = fetcher.fetch(&server.url("formats.test", "/")).await;
-    assert!(capture.is_complete(), "{capture:?}");
+    assert!(!capture.is_flagged(), "{capture:?}");
     let dialled = tokio::time::timeout(Duration::from_millis(200), trap.accept()).await;
     assert!(dialled.is_err(), "the disallowed answer was dialled");
 }
@@ -123,7 +119,7 @@ async fn addresses_with_credentials_or_other_schemes_are_refused_before_any_requ
         "file:///etc/passwd".to_owned(),
     ] {
         let capture = fetcher.fetch(&Url::parse(&text).unwrap()).await;
-        assert_eq!(capture.error, Some(CaptureError::Refused), "{text}");
+        assert_eq!(capture.flag, Some(Flag::Refused), "{text}");
     }
     assert_nothing_reached(&server, 0).await;
 }

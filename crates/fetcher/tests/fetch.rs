@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{TestServer, short_limits};
-use owc_fetcher::{CaptureError, Format, Limits, USER_AGENT};
+use owc_fetcher::{Flag, Format, Limits, USER_AGENT};
 
 #[tokio::test]
 async fn each_format_is_kept_and_read_as_decision_29_says() {
@@ -24,7 +24,7 @@ async fn each_format_is_kept_and_read_as_decision_29_says() {
         ("/mislabelled/csv-as-text.csv", Format::Csv, "text/plain"),
     ] {
         let capture = server.fetch("formats.test", path).await;
-        assert!(capture.is_complete(), "{path}: {capture:?}");
+        assert!(!capture.is_flagged(), "{path}: {capture:?}");
         assert_eq!(capture.http_status, Some(200), "{path}");
         assert_eq!(capture.format, Some(format), "{path}");
         assert_eq!(capture.media_type.as_deref(), Some(media_type), "{path}");
@@ -42,7 +42,7 @@ async fn a_response_that_is_not_text_keeps_its_type_and_size_and_not_its_body() 
         ("/mislabelled/binary-as-html", "text/html"),
     ] {
         let capture = server.fetch("formats.test", path).await;
-        assert_eq!(capture.error, Some(CaptureError::NotText), "{path}");
+        assert_eq!(capture.flag, Some(Flag::NotText), "{path}");
         assert_eq!(capture.media_type.as_deref(), Some(media_type), "{path}");
         assert!(capture.byte_length.unwrap() > 0, "{path}");
         assert!(capture.document.is_none(), "{path}");
@@ -55,20 +55,20 @@ async fn error_statuses_keep_their_text() {
     let server = TestServer::start().await;
     for code in [403, 404, 410, 429, 500, 503] {
         let capture = server.fetch("status.test", &format!("/code/{code}")).await;
-        assert_eq!(capture.error, Some(CaptureError::HttpError), "{code}");
+        assert_eq!(capture.flag, Some(Flag::HttpError), "{code}");
         assert_eq!(capture.http_status, Some(code), "{code}");
         assert!(capture.document.is_some(), "{code}");
     }
 }
 
 #[tokio::test]
-async fn a_redirect_is_a_complete_capture_that_says_where_it_points() {
+async fn a_redirect_is_an_unflagged_capture_that_says_where_it_points() {
     let server = TestServer::start().await;
     for code in [301, 302, 303, 307, 308] {
         let capture = server
             .fetch("status.test", &format!("/redirect/chain/2?code={code}"))
             .await;
-        assert!(capture.is_complete(), "{code}: {capture:?}");
+        assert!(!capture.is_flagged(), "{code}: {capture:?}");
         assert_eq!(capture.http_status, Some(code), "{code}");
         let target = capture.redirect_url.unwrap();
         assert_eq!(target.host_str(), Some("status.test"));
@@ -82,7 +82,7 @@ async fn a_redirect_is_a_complete_capture_that_says_where_it_points() {
     let other = server.fetch("status.test", "/redirect/other-site").await;
     assert_eq!(other.redirect_url.unwrap().host_str(), Some("other.test"));
     let missing = server.fetch("status.test", "/redirect/no-location").await;
-    assert!(missing.is_complete());
+    assert!(!missing.is_flagged());
     assert!(missing.redirect_url.is_none());
 }
 
@@ -120,7 +120,7 @@ async fn one_fetch_makes_one_request_and_says_who_it_is() {
 async fn gzip_is_undone_and_the_headers_are_kept_as_sent() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/gzip").await;
-    assert!(capture.is_complete(), "{capture:?}");
+    assert!(!capture.is_flagged(), "{capture:?}");
     assert_eq!(capture.format, Some(Format::Html));
     assert_eq!(
         capture.response_headers.get("content-encoding").unwrap(),
@@ -133,7 +133,7 @@ async fn gzip_is_undone_and_the_headers_are_kept_as_sent() {
 async fn an_empty_body_labelled_gzip_is_empty() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/gzip-empty").await;
-    assert!(capture.is_complete(), "{capture:?}");
+    assert!(!capture.is_flagged(), "{capture:?}");
     assert_eq!(capture.byte_length, Some(0));
     assert_eq!(capture.redirect_url.unwrap().path(), "/gzip");
 }
@@ -142,7 +142,7 @@ async fn an_empty_body_labelled_gzip_is_empty() {
 async fn a_body_that_claims_gzip_and_is_not_is_a_network_error() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/gzip-lie").await;
-    assert_eq!(capture.error, Some(CaptureError::NetworkError));
+    assert_eq!(capture.flag, Some(Flag::NetworkError));
 }
 
 #[tokio::test]
@@ -151,11 +151,7 @@ async fn documents_far_over_the_limit_are_refused_soon_however_they_arrive() {
     for path in ["/over-limit/stated", "/over-limit/unstated", "/bomb"] {
         let started = Instant::now();
         let capture = server.fetch("size.test", path).await;
-        assert_eq!(
-            capture.error,
-            Some(CaptureError::DocumentTooLarge),
-            "{path}"
-        );
+        assert_eq!(capture.flag, Some(Flag::DocumentTooLarge), "{path}");
         assert!(capture.document.is_none(), "{path}");
         assert!(started.elapsed() < Duration::from_secs(10), "{path}");
     }
@@ -172,11 +168,11 @@ async fn a_document_of_exactly_24_mebibytes_is_kept_and_one_a_byte_larger_is_not
                 .await;
             let kept = capture.document.as_ref().map(|document| document.len());
             if bytes == limit {
-                assert_eq!((capture.error, kept), (None, Some(limit)), "{path}");
+                assert_eq!((capture.flag, kept), (None, Some(limit)), "{path}");
             } else {
                 assert_eq!(
-                    (capture.error, kept),
-                    (Some(CaptureError::DocumentTooLarge), None),
+                    (capture.flag, kept),
+                    (Some(Flag::DocumentTooLarge), None),
                     "{path}"
                 );
             }
@@ -192,14 +188,14 @@ async fn a_smaller_limit_is_kept_too() {
         ..Limits::default()
     });
     let capture = fetcher.fetch(&server.url("size.test", "/gzip")).await;
-    assert_eq!(capture.error, Some(CaptureError::DocumentTooLarge));
+    assert_eq!(capture.flag, Some(Flag::DocumentTooLarge));
 }
 
 #[tokio::test]
 async fn a_body_shorter_than_its_stated_length_is_a_network_error() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/wrong-length/more").await;
-    assert_eq!(capture.error, Some(CaptureError::NetworkError));
+    assert_eq!(capture.flag, Some(Flag::NetworkError));
 }
 
 #[tokio::test]
@@ -217,11 +213,11 @@ async fn slow_and_broken_answers_end_within_the_time_limit() {
     ] {
         let started = Instant::now();
         let capture = fetcher.fetch(&server.url("slow.test", path)).await;
-        assert!(!capture.is_complete(), "{path}: {capture:?}");
+        assert!(capture.is_flagged(), "{path}: {capture:?}");
         assert!(
             matches!(
-                capture.error,
-                Some(CaptureError::NetworkError | CaptureError::DocumentTooLarge)
+                capture.flag,
+                Some(Flag::NetworkError | Flag::DocumentTooLarge)
             ),
             "{path}: {capture:?}"
         );
@@ -230,5 +226,5 @@ async fn slow_and_broken_answers_end_within_the_time_limit() {
     let late = fetcher
         .fetch(&server.url("slow.test", "/delay?ms=500"))
         .await;
-    assert!(late.is_complete(), "{late:?}");
+    assert!(!late.is_flagged(), "{late:?}");
 }

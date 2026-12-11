@@ -211,7 +211,7 @@ async fn client_treats_premature_eof_before_crawl_done_as_error() {
         let event = CaptureEvent {
             observed_at_millis: 1_000,
             http_status: Some(200),
-            error: None,
+            flag: None,
             url: "https://example.com/".to_owned(),
         };
         write_frame(&mut server_stream, &Response::capture(event))

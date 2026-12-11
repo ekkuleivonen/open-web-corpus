@@ -10,10 +10,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn complete(captures: &[owc_store::Stored]) -> BTreeSet<String> {
+fn unflagged(captures: &[owc_store::Stored]) -> BTreeSet<String> {
     captures
         .iter()
-        .filter(|stored| stored.record.error.is_none())
+        .filter(|stored| stored.record.flag.is_none())
         .map(|stored| stored.record.url.clone())
         .collect()
 }
@@ -43,7 +43,7 @@ async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
     let captures = peer.stored("small.co.uk");
     assert_eq!(report.ending, Ending::Finished);
     assert_eq!(report.captured, captures.len() as u64);
-    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(unflagged(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len());
     let fingerprints: BTreeMap<String, String> = expected["addresses"]
         .as_array()
@@ -105,7 +105,7 @@ async fn the_links_in_sitemaps_and_feeds_are_followed() {
     .map(|path| server.url(&format!("feeds.test{path}")).to_string())
     .collect();
     let captures = peer.stored("feeds.test");
-    assert_eq!(complete(&captures), expected);
+    assert_eq!(unflagged(&captures), expected);
     assert_eq!(captures.len(), expected.len());
 }
 
@@ -120,9 +120,9 @@ async fn a_start_outside_the_pattern_is_read_for_links_and_not_kept() {
         .unwrap();
     let expected = server.expected("news.small.co.uk/item*", Some(from)).await;
     let captures = peer.stored("small.co.uk");
-    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(unflagged(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len());
-    assert!(!complete(&captures).contains(&server.url(from).to_string()));
+    assert!(!unflagged(&captures).contains(&server.url(from).to_string()));
 }
 
 #[tokio::test]
@@ -136,13 +136,13 @@ async fn a_missing_start_falls_back_to_the_front_page_and_is_kept_as_a_failed_ca
     let expected = server.expected("news.small.co.uk/story/*", None).await;
     assert_eq!(expected["front_page_fallback"], true);
     let captures = peer.stored("small.co.uk");
-    assert_eq!(complete(&captures), addresses(&expected));
-    let failed: Vec<&str> = captures
+    assert_eq!(unflagged(&captures), addresses(&expected));
+    let flagged: Vec<&str> = captures
         .iter()
-        .filter(|stored| stored.record.error.is_some())
+        .filter(|stored| stored.record.flag.is_some())
         .map(|stored| stored.record.url.as_str())
         .collect();
-    assert_eq!(failed, [server.url("news.small.co.uk/story/").as_str()]);
+    assert_eq!(flagged, [server.url("news.small.co.uk/story/").as_str()]);
 }
 
 #[tokio::test]
@@ -267,7 +267,7 @@ async fn carrying_on_reads_a_start_outside_the_pattern_again() {
         .unwrap();
     let expected = server.expected("news.small.co.uk/item*", from).await;
     let captures = peer.stored("small.co.uk");
-    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(unflagged(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len());
     let start_reads = requested(&server.log().await)
         .iter()
@@ -291,7 +291,7 @@ async fn carrying_on_after_a_failed_start_falls_back_to_the_front_page_again() {
         .unwrap();
     let expected = server.expected("news.small.co.uk/story/*", None).await;
     let captures = peer.stored("small.co.uk");
-    assert_eq!(complete(&captures), addresses(&expected));
+    assert_eq!(unflagged(&captures), addresses(&expected));
     assert_eq!(captures.len(), addresses(&expected).len() + 1);
 }
 

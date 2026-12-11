@@ -3524,6 +3524,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-flagger"
+version = "0.1.0"
+dependencies = [
+ "owc-parse",
+ "owc-store",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "owc-membership"
 version = "0.1.0"
 dependencies = [
@@ -3573,6 +3583,7 @@ dependencies = [
  "datafusion",
  "futures",
  "owc-address",
+ "owc-flagger",
  "owc-parse",
  "owc-store",
  "serde_json",
