@@ -12,6 +12,7 @@ pub const NEWEST: &str = "diary.jsonl";
 pub const OLDER: &str = "diary.older.jsonl";
 const FILE_BYTES: u64 = 16 << 20;
 const WAITING_LINES: usize = 4096;
+const VALUE_BYTES: usize = 4096;
 
 #[derive(Clone, Default)]
 pub struct Diary {
@@ -148,7 +149,13 @@ impl Line {
     pub fn text(mut self, key: &str, value: impl Display) -> Line {
         self.key(key);
         self.0.push('"');
-        let _ = write!(Escaped(&mut self.0), "{value}");
+        let _ = write!(
+            Escaped {
+                text: &mut self.0,
+                left: VALUE_BYTES,
+            },
+            "{value}"
+        );
         self.0.push('"');
         self
     }
@@ -171,7 +178,11 @@ impl Line {
 
     fn key(&mut self, key: &str) {
         self.0.push_str(",\"");
-        let _ = Escaped(&mut self.0).write_str(key);
+        let _ = Escaped {
+            text: &mut self.0,
+            left: usize::MAX,
+        }
+        .write_str(key);
         self.0.push_str("\":");
     }
 
@@ -181,19 +192,27 @@ impl Line {
     }
 }
 
-struct Escaped<'a>(&'a mut String);
+struct Escaped<'a> {
+    text: &'a mut String,
+    left: usize,
+}
 
 impl fmt::Write for Escaped<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for character in text.chars() {
+            let Some(left) = self.left.checked_sub(character.len_utf8()) else {
+                self.left = 0;
+                return Err(fmt::Error);
+            };
+            self.left = left;
             match character {
-                '"' => self.0.push_str("\\\""),
-                '\\' => self.0.push_str("\\\\"),
-                '\n' => self.0.push_str("\\n"),
+                '"' => self.text.push_str("\\\""),
+                '\\' => self.text.push_str("\\\\"),
+                '\n' => self.text.push_str("\\n"),
                 character if (character as u32) < 0x20 => {
-                    let _ = write!(self.0, "\\u{:04x}", character as u32);
+                    let _ = write!(self.text, "\\u{:04x}", character as u32);
                 }
-                character => self.0.push(character),
+                character => self.text.push(character),
             }
         }
         Ok(())
@@ -306,6 +325,16 @@ mod tests {
         let first: serde_json::Value =
             serde_json::from_str(newest.lines().next().unwrap()).unwrap();
         assert_eq!(first["number"], 0);
+    }
+
+    #[test]
+    fn a_line_stays_short_however_long_its_values_are() {
+        let long = "\"ü".repeat(2 << 20);
+        let line = Line::new("said").text("value", &long).finish();
+        assert!(line.len() < 16 << 10, "{}", line.len());
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let value = parsed["value"].as_str().unwrap();
+        assert!(!value.is_empty() && long.starts_with(value));
     }
 
     #[test]
