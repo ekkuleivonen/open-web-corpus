@@ -5590,3 +5590,136 @@ async fn a_peer_with_no_neighbours_does_not_keep_a_connection_open_to_check_its_
     assert_eq!(status.connected_peers, 0, "{status:?}");
     assert_eq!(status.reach, Reach::Open);
 }
+
+fn pull_answers(folder: &std::path::Path, from: u8) -> usize {
+    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| {
+            line["part"] == "announcement_numbers"
+                && line["peer"] == format_peer_id(&owc_id_for_byte(from))
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_pull_that_fails_is_not_started_again_at_once_from_the_same_peer() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut config = neighbour_config(0x3D, Vec::new());
+    config.neighbours = 0;
+    config.answer_numbers_out_of_order = true;
+    hold_from_start(&mut config, folders[0].path(), many_announcements(0..3));
+    let holder = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(0x3E, Vec::new());
+    config.neighbours = 0;
+    config.idle_connection_timeout = Duration::from_millis(600);
+    config.diary = owc_diary::Diary::open(folders[1].path());
+    let puller = start_with_policy(config, policy).await.unwrap();
+    puller
+        .dial(holder.status().listen_addresses[0].parse().unwrap())
+        .await
+        .unwrap();
+    sleep(Duration::from_secs(3)).await;
+    let answers = pull_answers(folders[1].path(), 0x3D);
+    for handle in [puller, holder] {
+        handle.shutdown().await.unwrap();
+    }
+    assert!((1..=2).contains(&answers), "{answers}");
+}
+
+#[tokio::test]
+async fn a_pull_told_to_slow_down_again_and_again_ends_and_lets_the_connection_close() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0x4D, Vec::new());
+    config.neighbours = 0;
+    let holder = start_with_policy(config, policy.clone()).await.unwrap();
+    let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
+    let mut config = neighbour_config(0x4E, Vec::new());
+    config.neighbours = 0;
+    let flooder = start_with_policy(config, policy.clone()).await.unwrap();
+    flooder.dial(holder_addr.clone()).await.unwrap();
+    wait_until_connected(&flooder, 1).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x4F, Vec::new());
+    config.neighbours = 0;
+    config.idle_connection_timeout = Duration::from_secs(2);
+    config.diary = owc_diary::Diary::open(folder.path());
+    let puller = start_with_policy(config, policy).await.unwrap();
+    let flood = async {
+        loop {
+            let _ = flooder
+                .send_raw_state(wire_id_for_byte(0x4D), StateRequest::summary())
+                .await;
+        }
+    };
+    let watch = async {
+        sleep(Duration::from_millis(500)).await;
+        puller.dial(holder_addr).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while pull_answers(folder.path(), 0x4D) < 2 || puller.status().connected_peers > 0 {
+            if Instant::now() > deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        true
+    };
+    let closed = tokio::select! {
+        () = flood => false,
+        closed = watch => closed,
+    };
+    let slowed = pull_answers(folder.path(), 0x4D);
+    for handle in [puller, flooder, holder] {
+        handle.shutdown().await.unwrap();
+    }
+    assert!(
+        closed,
+        "the puller was still connected after {slowed} answers"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_compares_with_a_neighbour_it_is_pulling_from() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut config = neighbour_config(0x5D, Vec::new());
+    config.neighbours = 0;
+    hold_from_start(&mut config, folders[0].path(), many_announcements(0..5_000));
+    let holder = start_with_policy(config, policy.clone()).await.unwrap();
+    let mut config = neighbour_config(
+        0x5E,
+        vec![holder.status().listen_addresses[0].parse().unwrap()],
+    );
+    config.neighbours = 1;
+    config.diary = owc_diary::Diary::open(folders[1].path());
+    let puller = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &puller,
+        |status| status.neighbours.len() == 1 && status.announcements > 100,
+        "picked the holder and pulling from it",
+        Duration::from_secs(20),
+    )
+    .await;
+    let compared_before = summaries_from(folders[1].path(), 0x5D);
+    sleep(Duration::from_secs(2)).await;
+    let compared = summaries_from(folders[1].path(), 0x5D) - compared_before;
+    let still_pulling = puller.status().announcements < 5_001;
+    for handle in [puller, holder] {
+        handle.shutdown().await.unwrap();
+    }
+    assert!(still_pulling);
+    assert!(compared > 0);
+}
+
+fn summaries_from(folder: &std::path::Path, from: u8) -> usize {
+    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| {
+            line["part"] == "summary" && line["peer"] == format_peer_id(&owc_id_for_byte(from))
+        })
+        .count()
+}

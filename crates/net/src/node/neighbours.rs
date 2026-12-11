@@ -251,12 +251,12 @@ impl LoopState {
     }
 
     fn is_asking_something_of(&self, peer: &PeerId) -> bool {
-        super::announce::is_pulling(self, peer)
-            || self
-                .membership
-                .pending_state_ops
-                .values()
-                .any(|pending| pending.op.peer() == Some(*peer))
+        self.membership.pending_state_ops.values().any(|pending| {
+            !matches!(
+                pending.op,
+                PendingStateOp::Numbers { .. } | PendingStateOp::Fetch { .. }
+            ) && pending.op.peer() == Some(*peer)
+        })
     }
 
     pub(super) fn callable(&self, peer: PeerId, raws: &[String]) -> Vec<Multiaddr> {

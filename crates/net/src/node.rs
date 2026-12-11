@@ -281,6 +281,8 @@ pub struct NetConfig {
     #[cfg(test)]
     pub(crate) spoof_probe_ok: bool,
     #[cfg(test)]
+    pub(crate) answer_numbers_out_of_order: bool,
+    #[cfg(test)]
     pub(crate) delay_dialback_after_ok: bool,
     #[cfg(test)]
     pub(crate) dialback_on_existing: bool,
@@ -340,6 +342,8 @@ impl NetConfig {
             max_announcements: owc_membership::MAX_ANNOUNCEMENTS,
             #[cfg(test)]
             spoof_probe_ok: false,
+            #[cfg(test)]
+            answer_numbers_out_of_order: false,
             #[cfg(test)]
             delay_dialback_after_ok: false,
             #[cfg(test)]
@@ -402,6 +406,14 @@ fn embedded_p2p(addr: &Multiaddr) -> Option<PeerId> {
         Protocol::P2p(peer) => Some(peer),
         _ => None,
     })
+}
+
+#[cfg(test)]
+fn out_of_order_if_asked(config: &NetConfig, mut answer: StateResponse) -> StateResponse {
+    if config.answer_numbers_out_of_order {
+        answer.numbers.reverse();
+    }
+    answer
 }
 
 fn jittered_interval(base: Duration, rng: &mut StdRng) -> Duration {
@@ -6943,6 +6955,8 @@ fn handle_inbound_state_request(
         STATE_REQ_ANNOUNCEMENT_NUMBERS => {
             let after = request.after_member.map(|id| *id);
             let answer = announce::numbers_answer(state, after);
+            #[cfg(test)]
+            let answer = out_of_order_if_asked(config, answer);
             let _ = swarm.behaviour_mut().state.send_response(channel, answer);
         }
         STATE_REQ_ANNOUNCEMENTS => {
@@ -7200,8 +7214,11 @@ fn handle_outbound_state_response(
         if let PendingStateOp::Numbers { peer, .. } | PendingStateOp::Fetch { peer, .. } = op {
             if response.version == STATE_VERSION
                 && response.error_code == Some(STATE_ERR_OVERLOADED)
+                && announce::pause_pull(state, peer, pending.request, op, Instant::now())
             {
-                announce::pause_pull(state, peer, pending.request, op, Instant::now());
+                answered(Some(
+                    "asked too often, so asking again in a second".to_owned(),
+                ));
                 return;
             }
             answered(Some(
@@ -7243,6 +7260,7 @@ fn handle_outbound_state_response(
         } => {
             if response.kind == STATE_RESP_ITEMS {
                 let items: Vec<_> = response.items.into_iter().take(MAX_PUSH_ITEMS).collect();
+                announce::went_on(state, &peer);
                 let refused = announce::take_in(swarm, state, peer, &items);
                 answered(diary::items_problem(STATE_RESP_ITEMS, refused));
                 state.emit_status(status_tx);

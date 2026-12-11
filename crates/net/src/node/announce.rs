@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use libp2p::PeerId;
@@ -18,6 +18,9 @@ use crate::reach::Reach;
 use crate::state_proto::{MAX_NUMBERS_PAGE, MAX_PUSH_ITEMS, News, StateRequest, StateResponse};
 
 const PULL_PAUSE: Duration = Duration::from_secs(1);
+const SLOW_DOWNS_IN_A_ROW: u32 = 10;
+const FIRST_PULL_REST: Duration = Duration::from_secs(2);
+const LONGEST_PULL_REST: Duration = Duration::from_secs(10 * 60);
 
 pub(super) struct Herald {
     key: PeerKey,
@@ -28,6 +31,13 @@ pub(super) struct Herald {
     caught_up: bool,
     pulling: BTreeSet<PeerId>,
     paused: Vec<Paused>,
+    slowed: HashMap<PeerId, u32>,
+    rests: HashMap<PeerId, PullRest>,
+}
+
+struct PullRest {
+    failures: u32,
+    until: Instant,
 }
 
 struct Paused {
@@ -48,6 +58,8 @@ impl Herald {
             caught_up: false,
             pulling: BTreeSet::new(),
             paused: Vec::new(),
+            slowed: HashMap::new(),
+            rests: HashMap::new(),
         }
     }
 
@@ -225,6 +237,14 @@ fn most_pages() -> u32 {
     (MAX_ANNOUNCEMENTS / MAX_NUMBERS_PAGE) as u32 + 1
 }
 
+fn is_resting(state: &LoopState, peer: &PeerId, now: Instant) -> bool {
+    state
+        .herald
+        .rests
+        .get(peer)
+        .is_some_and(|rest| now < rest.until)
+}
+
 pub(super) fn catch_up(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
@@ -237,14 +257,17 @@ pub(super) fn catch_up(
     {
         return;
     }
-    let peer = reached.or_else(|| {
-        state
-            .membership
-            .authenticated_peers
-            .keys()
-            .copied()
-            .find(|peer| state.has_normal_connection(peer))
-    });
+    let now = Instant::now();
+    let peer = reached
+        .filter(|peer| !is_resting(state, peer, now))
+        .or_else(|| {
+            state
+                .membership
+                .authenticated_peers
+                .keys()
+                .copied()
+                .find(|peer| state.has_normal_connection(peer) && !is_resting(state, peer, now))
+        });
     if let Some(peer) = peer {
         state.herald.first_pull = Some(peer);
         start_pull(swarm, state, peer);
@@ -254,6 +277,10 @@ pub(super) fn catch_up(
 fn pull_ended(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, finished: bool) {
     state.herald.pulling.remove(&peer);
     state.herald.paused.retain(|paused| paused.peer != peer);
+    state.herald.slowed.remove(&peer);
+    if finished {
+        state.herald.rests.remove(&peer);
+    }
     if state.herald.first_pull != Some(peer) {
         return;
     }
@@ -266,6 +293,22 @@ fn pull_ended(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId,
 }
 
 pub(super) fn pull_failed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
+    let now = Instant::now();
+    let failures = state
+        .herald
+        .rests
+        .get(&peer)
+        .map_or(1, |rest| rest.failures.saturating_add(1));
+    let rest = FIRST_PULL_REST
+        .saturating_mul(1 << (failures - 1).min(16))
+        .min(LONGEST_PULL_REST);
+    state.herald.rests.insert(
+        peer,
+        PullRest {
+            failures,
+            until: now + rest,
+        },
+    );
     pull_ended(swarm, state, peer, false);
 }
 
@@ -275,16 +318,33 @@ pub(super) fn pause_pull(
     request: StateRequest,
     op: PendingStateOp,
     now: Instant,
-) {
+) -> bool {
+    let slowed = state.herald.slowed.entry(peer).or_default();
+    *slowed += 1;
+    if *slowed > SLOW_DOWNS_IN_A_ROW {
+        return false;
+    }
     state.herald.paused.push(Paused {
         until: now + PULL_PAUSE,
         peer,
         request,
         op,
     });
+    true
+}
+
+pub(super) fn went_on(state: &mut LoopState, peer: &PeerId) {
+    state.herald.slowed.remove(peer);
 }
 
 pub(super) fn resume_pulls(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, now: Instant) {
+    state
+        .herald
+        .rests
+        .retain(|_, rest| now < rest.until + LONGEST_PULL_REST);
+    if !state.herald.caught_up && state.herald.first_pull.is_none() {
+        catch_up(swarm, state, None);
+    }
     if state.herald.paused.iter().all(|paused| now < paused.until) {
         return;
     }
@@ -301,10 +361,6 @@ pub(super) fn resume_pulls(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, 
     }
 }
 
-pub(super) fn is_pulling(state: &LoopState, peer: &PeerId) -> bool {
-    state.herald.pulling.contains(peer)
-}
-
 pub(super) fn on_disconnected(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
     if state.herald.first_pull == Some(peer) || state.herald.pulling.contains(&peer) {
         pull_failed(swarm, state, peer);
@@ -312,7 +368,7 @@ pub(super) fn on_disconnected(swarm: &mut Swarm<Behaviour>, state: &mut LoopStat
 }
 
 pub(super) fn start_pull(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
-    if !state.herald.pulling.insert(peer) {
+    if is_resting(state, &peer, Instant::now()) || !state.herald.pulling.insert(peer) {
         return;
     }
     send_state_request(
@@ -333,6 +389,7 @@ pub(super) fn on_numbers(
     after: Option<[u8; 32]>,
     response: &StateResponse,
 ) {
+    went_on(state, &peer);
     let mut numbers = Vec::with_capacity(response.numbers.len().min(MAX_NUMBERS_PAGE));
     let mut last = after;
     for entry in response.numbers.iter().take(MAX_NUMBERS_PAGE) {
