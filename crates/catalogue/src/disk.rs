@@ -1,0 +1,226 @@
+use raft::eraftpb::{Entry, HardState, Snapshot, SnapshotMetadata};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub hard: HardState,
+    pub snapshot: Snapshot,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Write {
+    Install(Snapshot),
+    Compact(Snapshot),
+    Append(Vec<Entry>),
+    Hard(HardState),
+}
+
+impl Saved {
+    pub fn metadata(&self) -> SnapshotMetadata {
+        self.snapshot.metadata.clone().unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.snapshot.metadata.is_none()
+    }
+
+    pub fn first_index(&self) -> u64 {
+        self.metadata().index + 1
+    }
+
+    pub fn last_index(&self) -> u64 {
+        self.metadata().index + self.entries.len() as u64
+    }
+
+    pub fn write(&mut self, write: Write) {
+        match write {
+            Write::Install(snapshot) => {
+                self.snapshot = snapshot;
+                self.entries.clear();
+            }
+            Write::Compact(snapshot) => {
+                let index = snapshot.metadata.as_ref().map_or(0, |meta| meta.index);
+                let first = self.first_index();
+                let gone = index
+                    .saturating_sub(first - 1)
+                    .min(self.entries.len() as u64);
+                self.entries.drain(..gone as usize);
+                self.snapshot = snapshot;
+            }
+            Write::Append(entries) => {
+                let first = self.first_index();
+                let fresh: Vec<Entry> = entries
+                    .into_iter()
+                    .filter(|entry| entry.index >= first)
+                    .collect();
+                let Some(start) = fresh.first().map(|entry| entry.index) else {
+                    return;
+                };
+                let keep = (start - first).min(self.entries.len() as u64);
+                self.entries.truncate(keep as usize);
+                if self.last_index() + 1 == start {
+                    self.entries.extend(fresh);
+                }
+            }
+            Write::Hard(hard) => self.hard = hard,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskFailed;
+
+impl Saved {
+    pub fn last_term(&self) -> u64 {
+        self.entries
+            .last()
+            .map_or(self.metadata().term, |entry| entry.term)
+    }
+
+    pub fn holds_together(&self) -> bool {
+        self.hard.term >= self.last_term()
+    }
+}
+
+pub trait Disk {
+    fn load(&self) -> Saved;
+    fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed>;
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PretendDisk {
+    durable: Saved,
+    in_doubt: Option<Vec<Write>>,
+    fails_after: Option<u64>,
+    breaks_next: bool,
+    pub saves: u64,
+}
+
+impl PretendDisk {
+    pub fn new() -> PretendDisk {
+        PretendDisk::default()
+    }
+
+    pub fn fail_after(&mut self, units: u64) {
+        self.fails_after = Some(units);
+    }
+
+    pub fn break_next_save(&mut self) {
+        self.breaks_next = true;
+    }
+
+    pub fn crash(&mut self, keep_in_doubt: bool) {
+        if let Some(unit) = self.in_doubt.take()
+            && keep_in_doubt
+        {
+            for write in unit {
+                self.durable.write(write);
+            }
+        }
+        self.fails_after = None;
+        self.breaks_next = false;
+    }
+}
+
+impl Disk for PretendDisk {
+    fn load(&self) -> Saved {
+        self.durable.clone()
+    }
+
+    fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed> {
+        assert!(!self.breaks_next, "the disk broke");
+        match self.fails_after {
+            Some(0) => {
+                if self.in_doubt.is_none() {
+                    self.in_doubt = Some(unit);
+                }
+                return Err(DiskFailed);
+            }
+            Some(left) => self.fails_after = Some(left - 1),
+            None => {}
+        }
+        self.saves += 1;
+        for write in unit {
+            self.durable.write(write);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(index: u64, term: u64) -> Entry {
+        Entry {
+            index,
+            term,
+            ..Entry::default()
+        }
+    }
+
+    fn started() -> Saved {
+        let mut saved = Saved::default();
+        saved.write(Write::Install(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata::default()),
+        }));
+        saved
+    }
+
+    #[test]
+    fn entries_written_again_from_an_index_replace_everything_after_it() {
+        let mut saved = started();
+        saved.write(Write::Append(
+            (1..=5).map(|index| entry(index, 1)).collect(),
+        ));
+        saved.write(Write::Append(vec![entry(3, 2), entry(4, 2)]));
+        let terms: Vec<(u64, u64)> = saved.entries.iter().map(|e| (e.index, e.term)).collect();
+        assert_eq!(terms, [(1, 1), (2, 1), (3, 2), (4, 2)]);
+        saved.write(Write::Compact(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata {
+                index: 2,
+                term: 1,
+                ..SnapshotMetadata::default()
+            }),
+        }));
+        assert_eq!((saved.first_index(), saved.last_index()), (3, 4));
+        saved.write(Write::Append(vec![entry(2, 3), entry(3, 3)]));
+        let terms: Vec<(u64, u64)> = saved.entries.iter().map(|e| (e.index, e.term)).collect();
+        assert_eq!(terms, [(3, 3)]);
+    }
+
+    #[test]
+    fn a_crash_keeps_a_unit_whole_or_not_at_all_and_never_a_later_one() {
+        let install = Write::Install(Snapshot {
+            data: Vec::new(),
+            metadata: Some(SnapshotMetadata::default()),
+        });
+        let mut disk = PretendDisk::new();
+        disk.save_whole(vec![install, Write::Append(vec![entry(1, 1)])])
+            .expect("saves");
+        disk.fail_after(1);
+        disk.save_whole(vec![Write::Append(vec![entry(2, 1)])])
+            .expect("saves");
+        let raised = HardState {
+            term: 2,
+            ..HardState::default()
+        };
+        let unit = vec![Write::Append(vec![entry(3, 2)]), Write::Hard(raised)];
+        assert!(disk.save_whole(unit).is_err());
+        assert!(
+            disk.save_whole(vec![Write::Append(vec![entry(4, 2)])])
+                .is_err()
+        );
+        let mut lost = disk.clone();
+        lost.crash(false);
+        let saved = lost.load();
+        assert_eq!((saved.last_index(), saved.hard.term), (2, 0));
+        disk.crash(true);
+        let saved = disk.load();
+        assert_eq!((saved.last_index(), saved.hard.term), (3, 2));
+        assert!(saved.holds_together());
+        assert!(disk.save_whole(Vec::new()).is_ok());
+    }
+}

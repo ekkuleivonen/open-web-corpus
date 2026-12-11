@@ -507,7 +507,7 @@ A stretch of the row of all sites, sorted by site name with its labels turned ar
 
 A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they publish their notes. From the ranking it holds and those notes, every peer works out the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when too few notes come.
 
-- **It is not** a lease, which is about a minute of one peer's work on one site.
+- **It is not** a lease, which is a short turn of one peer's work on one site.
 - **Use instead of:** term, epoch, round, period.
 
 ## Simultaneous dial
