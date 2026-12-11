@@ -28,7 +28,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. So does one whose parse gave no rows, and `parse_error` there says why.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
-- **Every table shows what is sealed.** A capture appears in these tables once its segment is sealed, and in a network once that segment is placed ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one that can be queried yet. `documents`, `dom`, `links`, `json` and `csv` show a sealed segment once its rows are built, so for a short time a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
+- **Every table shows what its holders have written.** A capture appears in these tables as soon as a holder of its part has written it to its open file ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one written so far, and two holders can answer a moment apart. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
 
 So a question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -65,7 +65,7 @@ One row per host name in the corpus.
 | `last_observed_at` | timestamp | The newest capture |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links. `{}`, not empty, when they link to no other site |
 
-`hosts` shows what is placed, like every other table, so while a crawl runs it changes a segment at a time ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). A crawl's progress, page by page, is in `crawl_requests`.
+`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). A crawl's progress, page by page, is in `crawl_requests`.
 
 ### `pages`
 
