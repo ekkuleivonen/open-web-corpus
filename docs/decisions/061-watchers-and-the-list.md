@@ -3,7 +3,7 @@ id: 61
 title: "Watchers measure, and every peer works out the list"
 status: decided
 topics: [peers, admin]
-summary: "Up to seven watchers check which peers are online and publish a note each shift. Every peer holds the notes and works out the list of reliable peers from them by a fixed rule. The list changes only when notes from at least two-thirds of the shift's watchers are there. Nobody chooses, and admins have no part in it. An owner can restart the list after a disaster."
+summary: "Up to seven watchers check which peers are online and publish a note each shift. Every peer holds the ranking in force and the notes, and works out the list of reliable peers from the two by a fixed rule. The list changes only when notes from at least two-thirds of the shift's watchers are there. Nobody chooses, and admins have no part in it. An owner can restart the list after a disaster."
 ---
 
 # 61. Watchers measure, and every peer works out the list

@@ -213,7 +213,7 @@ A reliable peer doing a chore for one shelf of sites: keeping its catalogue. Tha
 
 ## List of reliable peers
 
-The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out from the watchers' notes by one fixed rule, starting from the ranking it holds, which a peer that has just joined is handed by the first peer it reaches, and it changes only when notes from at least two-thirds of the shift's watchers are there. Every peer works out who holds each role from it, such as a site's librarians, and every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list.
+The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out by one fixed rule from the ranking it holds and the watchers' notes. A peer that has just joined is handed the ranking by the first peer it reaches, and it changes only when notes from at least two-thirds of the shift's watchers are there. Every peer works out who holds each role from it, such as a site's librarians, and every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list.
 
 - **It is not** the member list, which names everyone an admin approved. It is not part of the network record either, and it names no roles: those are worked out from it.
 - **Use instead of:** core list, validator set, roster.
@@ -299,7 +299,7 @@ The fingerprint of version 1 of a network's signed network record. Every later v
 
 The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimum, the number of copies, the settings for the reliable peers, admins and owners. Its owners change the settings.
 
-- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which every peer works out from the watchers' notes.
+- **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which every peer works out from the ranking it holds and the watchers' notes.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
 
 ## Node
@@ -505,7 +505,7 @@ A stretch of the row of all sites, sorted by site name with its labels turned ar
 
 ## Shift
 
-A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they publish their notes, from which every peer works out the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when too few notes come.
+A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they publish their notes. From the ranking it holds and those notes, every peer works out the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when too few notes come.
 
 - **It is not** a lease, which is about a minute of one peer's work on one site.
 - **Use instead of:** term, epoch, round, period.
@@ -546,9 +546,9 @@ The rule that decides whether a response is kept: its document must have no cont
 
 ## Watcher
 
-A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, no more than two from one member where there are enough members, worked out from the shift's number and the list of reliable peers. At the end of the shift each watcher publishes its note. Every peer works out the next list from the notes, once notes from at least two-thirds of the shift's watchers are there.
+A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, no more than two from one member where there are enough members, worked out from the shift's number and the list of reliable peers. At the end of the shift each watcher publishes its note. Every peer works out the next list from the ranking it holds and the notes, once notes from at least two-thirds of the shift's watchers are there.
 
-- **It is not** someone who chooses. A fixed rule turns the notes into the list, and anyone can work it out again. It does not sign or vote on the list either. And it is not an admin's role: admins have no part in it.
+- **It is not** someone who chooses. A fixed rule turns the ranking before and the notes into the list, and anyone who holds both can work it out again. It does not sign or vote on the list either. And it is not an admin's role: admins have no part in it.
 - **Use instead of:** recruiter, monitor, validator, witness, prober.
 
 ## Work request
