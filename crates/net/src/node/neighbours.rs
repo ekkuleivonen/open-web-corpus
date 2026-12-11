@@ -116,7 +116,7 @@ impl Neighbours {
         }
     }
 
-    fn is_resting_after_failure(&self, peer: &PeerId, now: Instant) -> bool {
+    pub(super) fn is_resting_after_failure(&self, peer: &PeerId, now: Instant) -> bool {
         self.tried.get(peer).is_some_and(|tried| now < tried.until)
     }
 
@@ -355,25 +355,27 @@ impl LoopState {
                 .is_empty()
     }
 
-    pub(super) fn callable_holders(
-        &mut self,
-        holders: &[AnnouncedHolder],
-        now: Instant,
-    ) -> Vec<Multiaddr> {
-        let mut via = Vec::new();
-        for holder in holders {
-            let Ok(peer) = wire_peer_id(*holder.peer_id) else {
-                continue;
-            };
-            let addrs = self.callable(peer, &holder.addrs);
-            let addrs = if self.has_normal_connection(&peer) {
-                addrs
-            } else {
-                self.neighbours.may_dial(addrs, now)
-            };
-            via.extend(addrs.into_iter().map(|addr| addr.with(Protocol::P2p(peer))));
-        }
-        via
+    pub(super) fn callable_holders(&self, holders: &[AnnouncedHolder]) -> Vec<Multiaddr> {
+        holders
+            .iter()
+            .filter_map(|holder| {
+                let peer = wire_peer_id(*holder.peer_id).ok()?;
+                Some(
+                    self.callable(peer, &holder.addrs)
+                        .into_iter()
+                        .map(move |addr| addr.with(Protocol::P2p(peer))),
+                )
+            })
+            .flatten()
+            .collect()
+    }
+
+    pub(super) fn may_call(&mut self, via: &Multiaddr, now: Instant) -> bool {
+        embedded_p2p(via).is_some_and(|peer| self.has_normal_connection(&peer))
+            || !self
+                .neighbours
+                .may_dial(vec![strip_p2p(via)], now)
+                .is_empty()
     }
 
     pub(super) fn may_dial(&mut self, addrs: Vec<Multiaddr>, now: Instant) -> Vec<Multiaddr> {

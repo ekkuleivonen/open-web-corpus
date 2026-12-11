@@ -581,6 +581,10 @@ enum Command {
         addrs: Vec<Multiaddr>,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    MayCall {
+        via: Multiaddr,
+        reply: oneshot::Sender<bool>,
+    },
     #[cfg(test)]
     SendRawLineUnauth {
         peer: PeerId,
@@ -986,6 +990,22 @@ impl NetClient {
             )
         };
         for via in looked.via {
+            let (tx, rx) = oneshot::channel();
+            self.commands
+                .send(Command::MayCall {
+                    via: via.clone(),
+                    reply: tx,
+                })
+                .map_err(|_| {
+                    ConnectError::HolderUnavailable("network task is stopped".to_owned())
+                })?;
+            if !rx.await.unwrap_or(false) {
+                last = ConnectError::NotHeld(
+                    "this peer called that open peer's address too often in the last minute"
+                        .to_owned(),
+                );
+                continue;
+            }
             let tried = if looked.open_here {
                 self.request_callback(via, target)
                     .await
@@ -3417,7 +3437,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         let number = held.map(|announcement| announcement.number());
                         let via = how
                             .as_ref()
-                            .map(|how| state.callable_holders(&how.holders, Instant::now()))
+                            .map(|how| state.callable_holders(&how.holders))
                             .unwrap_or_default();
                         let _ = reply.send(LookedUp {
                             connected,
@@ -3432,6 +3452,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         match wire_peer_id(target) {
                             Ok(peer) if state.membership.authenticated_peers.contains_key(&peer) => {
                                 let _ = reply.send(Ok(()));
+                            }
+                            Ok(peer) if state.neighbours.is_resting_after_failure(&peer, Instant::now()) => {
+                                let _ = reply.send(Err("the last call to that announcement failed, and it rests until a newer one arrives or its rest ends".to_owned()));
                             }
                             Ok(peer) => {
                                 let addrs = state.may_dial(addrs, Instant::now());
@@ -3456,6 +3479,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
                                 let _ = reply.send(Err(error.to_string()));
                             }
                         }
+                    }
+                    Some(Command::MayCall { via, reply }) => {
+                        let _ = reply.send(state.may_call(&via, Instant::now()));
                     }
                     Some(Command::SyncState { reply }) => {
                         if state.peer_addrs.is_empty() {

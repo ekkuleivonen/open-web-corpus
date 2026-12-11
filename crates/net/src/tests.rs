@@ -5506,6 +5506,29 @@ async fn a_peer_with_a_free_place_does_not_go_through_every_announcement_to_pick
     assert!(took[10] < Duration::from_millis(100), "{took:?}");
 }
 
+#[tokio::test]
+async fn reaching_an_open_peer_by_its_peer_id_keeps_the_rest_after_a_failed_call() {
+    let folder = tempfile::tempdir().unwrap();
+    let target = [0x7D; 32];
+    let held = vec![open_at(target, 1, vec![unused_quic_addr()])];
+    let (peer, observer) = start_open_with(
+        0x3E,
+        held,
+        AllowIps::of(&["127.0.0.1"]),
+        folder.path(),
+        |config| config.neighbours = 0,
+    )
+    .await;
+    let target = PeerKey::from_secret(target).public();
+    for _ in 0..3 {
+        assert!(peer.client().reach_peer(target).await.is_err());
+    }
+    let calls = diary_count(folder.path(), "connect_failed", &target);
+    peer.shutdown().await.unwrap();
+    observer.shutdown().await.unwrap();
+    assert_eq!(calls, 1);
+}
+
 fn reached_through(secret: [u8; 32], holders: Vec<(PeerKey, String)>) -> SignedEnvelope {
     let owner = MemberKey::from_secret([0xA5; 32]);
     let peer = PeerKey::from_secret(secret);
@@ -5560,6 +5583,9 @@ async fn reaching_a_peer_that_is_not_open_calls_its_line_holders_only_at_address
     )
     .await;
     let target = PeerKey::from_secret(target).public();
+    for _ in 0..8 {
+        assert!(peer.client().announced(target).await.unwrap().is_some());
+    }
     for _ in 0..12 {
         assert!(peer.client().reach_peer(target).await.is_err());
     }
