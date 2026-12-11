@@ -2,8 +2,10 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{Peer, TestServer, addresses};
-use owc_crawl::{CEILING, Ending};
+use common::{Peer, TestServer, addresses, parse_program};
+use owc_crawl::{CEILING, CrawlRequest, CrawlStore, Ending, Pattern, crawl_shared};
+use owc_diary::Diary;
+use owc_parse::ParseLimits;
 use serde_json::Value;
 
 fn hex(bytes: &[u8]) -> String {
@@ -394,4 +396,54 @@ async fn a_capture_with_no_answer_says_nothing_about_how_long_it_took() {
     assert_eq!(captures.len(), 1);
     assert_eq!(captures[0].record.flag.as_deref(), Some("network_error"));
     assert_eq!(captures[0].record.response_time, None);
+}
+
+#[tokio::test]
+async fn an_answer_too_large_after_its_status_keeps_its_response_time() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    server
+        .crawl(&mut peer, "size.test/over-limit/stated", None, CEILING)
+        .await
+        .unwrap();
+    let captures = peer.stored("size.test");
+    assert_eq!(
+        captures[0].record.flag.as_deref(),
+        Some("document_too_large")
+    );
+    assert!(captures[0].record.response_time.is_some());
+}
+
+#[tokio::test]
+async fn the_diary_gives_both_the_status_and_the_problem_of_a_fetch() {
+    let server = TestServer::start().await;
+    let Peer { data, store } = Peer::new();
+    let store = CrawlStore::new(store, parse_program(ParseLimits::default()));
+    let diary = Diary::open(data.path());
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&server.pattern("size.test/over-limit/stated")).unwrap(),
+        from: None,
+        limit: CEILING,
+    };
+    let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+    crawl_shared(
+        &server.fetcher(),
+        &store,
+        data.path(),
+        &request,
+        cancelled,
+        &diary,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    diary.close();
+    let written = std::fs::read_to_string(data.path().join(owc_diary::NEWEST)).unwrap();
+    let fetch: Value = written
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["what"] == "fetch")
+        .unwrap();
+    assert_eq!(fetch["status"], 200);
+    assert_eq!(fetch["problem"], "document_too_large");
 }

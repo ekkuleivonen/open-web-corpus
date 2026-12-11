@@ -428,10 +428,13 @@ fn fetch_line(crawl: &str, site: &str, capture: &Capture) -> Line {
         .text("crawl", crawl)
         .text("site", site)
         .text("address", &capture.url);
-    let line = match (capture.http_status, capture.flag) {
-        (Some(status), _) => line.number("status", u64::from(status)),
-        (None, Some(flag)) => line.text("problem", flag.as_str()),
-        (None, None) => line,
+    let line = match capture.http_status {
+        Some(status) => line.number("status", u64::from(status)),
+        None => line,
+    };
+    let line = match capture.flag {
+        Some(flag) => line.text("problem", flag.as_str()),
+        None => line,
     };
     line.millis("waited_ms", capture.waited).took(capture.took)
 }
