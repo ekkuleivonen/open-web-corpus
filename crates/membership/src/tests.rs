@@ -10,7 +10,7 @@ use crate::announcement::{
     MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCEMENT_BYTES, MAX_NUMBER_AHEAD_MILLIS, SignedAnnouncement,
     next_number, unix_millis,
 };
-use crate::announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog, load_announcements};
+use crate::announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog};
 use crate::keys::{MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey};
 use crate::state::{ChainApplyOutcome, NetworkState, RecordChange, validate_transition};
 use crate::storage::{
@@ -875,18 +875,17 @@ fn the_fingerprint_kept_up_to_date_is_the_one_of_the_same_announcements_held_fro
 fn kept(announcement: &SignedAnnouncement) -> Change {
     Change::Kept {
         peer: announcement.peer_id(),
+        number: announcement.number(),
         envelope: announcement.envelope().clone(),
     }
 }
 
 fn loaded_numbers(dir: &std::path::Path) -> Vec<([u8; 32], u64)> {
-    let mut numbers: Vec<([u8; 32], u64)> = load_announcements(dir)
+    let mut numbers: Vec<([u8; 32], u64)> = AnnouncementLog::open(dir)
         .unwrap()
+        .1
         .into_iter()
-        .map(|envelope| {
-            let announcement = SignedAnnouncement::from_envelope(envelope).unwrap();
-            (announcement.peer_id(), announcement.number())
-        })
+        .map(|announcement| (announcement.peer_id(), announcement.number()))
         .collect();
     numbers.sort();
     numbers
@@ -899,7 +898,7 @@ fn the_log_gives_back_the_newest_of_each_announcement_and_none_forgotten_however
     let signer = Signer::new();
     let [first, second, busy, late] =
         [0x41, 0x42, 0x43, 0x44].map(|byte| PeerKey::from_secret([byte; 32]));
-    let mut log = AnnouncementLog::open(dir.path()).unwrap();
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
     log.write(&[
         kept(&signer.sign(&first, 1)),
         kept(&signer.sign(&second, 1)),
@@ -921,11 +920,96 @@ fn the_log_gives_back_the_newest_of_each_announcement_and_none_forgotten_however
     let mut torn = fs::read(&path).unwrap();
     torn.extend_from_slice(&[0, 0, 1, 0, 0xA2]);
     fs::write(&path, &torn).unwrap();
-    assert_eq!(loaded_numbers(dir.path()), expected);
-    let mut log = AnnouncementLog::open(dir.path()).unwrap();
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
     log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
     drop(log);
     expected.push((late.public(), 3));
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+}
+
+fn log_frames(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    let bytes = fs::read(dir.join("shared").join(ANNOUNCEMENTS_LOG)).unwrap();
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let length = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        frames.push(bytes[at + 4..at + 4 + length].to_vec());
+        at += 4 + length;
+    }
+    frames
+}
+
+fn damage_last_entry(dir: &std::path::Path) {
+    let path = dir.join("shared").join(ANNOUNCEMENTS_LOG);
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+}
+
+#[test]
+fn what_is_read_back_is_the_valid_announcement_with_the_highest_number_of_each_peer_in_any_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let [first, second] = [0x45, 0x46].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&first, 1)), kept(&signer.sign(&first, 2))])
+        .unwrap();
+    log.write(&[kept(&signer.sign(&first, 3))]).unwrap();
+    drop(log);
+    damage_last_entry(dir.path());
+    assert_eq!(loaded_numbers(dir.path()), vec![(first.public(), 2)]);
+
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    let misfiled = signer.sign(&first, 5);
+    log.write(&[
+        kept(&signer.sign(&first, 1)),
+        Change::Kept {
+            peer: second.public(),
+            number: 5,
+            envelope: misfiled.envelope().clone(),
+        },
+    ])
+    .unwrap();
+    drop(log);
+    assert_eq!(loaded_numbers(dir.path()), vec![(first.public(), 2)]);
+}
+
+#[test]
+fn the_log_is_rewritten_with_only_what_checked_out_at_most_once_a_while_and_not_at_start_unless_worth_it()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let [first, busy] = [0x47, 0x48].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&first, 1))]).unwrap();
+    log.write(&[kept(&signer.sign(&first, 2))]).unwrap();
+    drop(log);
+    damage_last_entry(dir.path());
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    assert_eq!(log.entries(), 2);
+    assert_eq!(log_frames(dir.path()).len(), 2);
+
+    let busy_announcement = signer.sign(&busy, 9);
+    let mut rewrites = 0;
+    let mut before = log.entries();
+    for _ in 0..2_200 {
+        log.write(&[kept(&busy_announcement)]).unwrap();
+        if log.entries() < before {
+            rewrites += 1;
+            let frames = log_frames(dir.path());
+            assert_eq!(frames.len(), 2);
+            for bytes in frames {
+                let entry: crate::announcement_log::Entry = decode_strict(&bytes, 4096).unwrap();
+                SignedAnnouncement::from_envelope(entry.kept.unwrap()).unwrap();
+            }
+        }
+        before = log.entries();
+    }
+    assert_eq!(rewrites, 1);
+    assert!(log.entries() > 2 * 2 + 1024, "{}", log.entries());
+    drop(log);
+    let mut expected = vec![(first.public(), 1), (busy.public(), 9)];
     expected.sort();
     assert_eq!(loaded_numbers(dir.path()), expected);
 }

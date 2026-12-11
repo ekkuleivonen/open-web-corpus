@@ -54,7 +54,6 @@ pub struct NetMembershipConfig {
     pub seeds: Vec<String>,
     pub state: NetworkState,
     pub fetch_full_state: bool,
-    pub announcements: Vec<SignedEnvelope>,
 }
 
 impl std::fmt::Debug for NetMembershipConfig {
@@ -158,7 +157,6 @@ struct PersistSlots {
     pass: Option<PeerPass>,
     trust: Option<TrustAnchor>,
     shared: Option<NetworkState>,
-    announcements: Vec<Change>,
     waiters: Vec<oneshot::Sender<Result<(), String>>>,
     closed: bool,
 }
@@ -166,67 +164,161 @@ struct PersistSlots {
 pub(crate) struct PersistHandle {
     shared: Option<Arc<(Mutex<PersistSlots>, Notify)>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    announcements: Option<AnnouncementSaver>,
+}
+
+const SAVE_PAUSE: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Waiting {
+    forgot: bool,
+    kept: Option<(u64, SignedEnvelope)>,
+}
+
+#[derive(Default)]
+pub(crate) struct SaveQueue {
+    waiting: HashMap<[u8; 32], Waiting>,
+}
+
+impl SaveQueue {
+    pub(crate) fn add(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            match change {
+                Change::Kept {
+                    peer,
+                    number,
+                    envelope,
+                } => {
+                    self.waiting.entry(peer).or_default().kept = Some((number, envelope));
+                }
+                Change::Forgot(peer) => {
+                    self.waiting.insert(
+                        peer,
+                        Waiting {
+                            forgot: true,
+                            kept: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (peer, waiting) in std::mem::take(&mut self.waiting) {
+            if waiting.forgot {
+                changes.push(Change::Forgot(peer));
+            }
+            if let Some((number, envelope)) = waiting.kept {
+                changes.push(Change::Kept {
+                    peer,
+                    number,
+                    envelope,
+                });
+            }
+        }
+        changes
+    }
+}
+
+#[derive(Default)]
+struct SaverSlots {
+    queue: SaveQueue,
+    closed: bool,
+}
+
+struct AnnouncementSaver {
+    shared: Arc<(Mutex<SaverSlots>, Notify)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl AnnouncementSaver {
+    fn start(dir: PathBuf, mut log: Option<AnnouncementLog>, diary: Diary) -> AnnouncementSaver {
+        let shared = Arc::new((Mutex::new(SaverSlots::default()), Notify::new()));
+        let worker = Arc::clone(&shared);
+        let task = tokio::spawn(async move {
+            loop {
+                let (changes, closed) = {
+                    let mut guard = worker.0.lock().unwrap();
+                    (guard.queue.take(), guard.closed)
+                };
+                if changes.is_empty() {
+                    if closed {
+                        break;
+                    }
+                    worker.1.notified().await;
+                    continue;
+                }
+                let dir = dir.clone();
+                let taken = log.take();
+                let (kept_log, outcome) = tokio::task::spawn_blocking(move || {
+                    let mut open = match taken {
+                        Some(open) => open,
+                        None => match AnnouncementLog::open(&dir) {
+                            Ok((open, _)) => open,
+                            Err(error) => return (None, Err(error)),
+                        },
+                    };
+                    let outcome = open.write(&changes);
+                    (Some(open), outcome)
+                })
+                .await
+                .unwrap_or_else(|error| (None, Err(format!("persist task failed: {error}"))));
+                log = kept_log;
+                if let Err(problem) = outcome {
+                    diary.write(Line::new("announcements_not_saved").text("problem", problem));
+                }
+                let resume = Instant::now() + SAVE_PAUSE;
+                while !worker.0.lock().unwrap().closed {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(resume) => break,
+                        () = worker.1.notified() => {}
+                    }
+                }
+            }
+        });
+        AnnouncementSaver { shared, task }
+    }
 }
 
 impl PersistHandle {
-    pub(crate) fn start(dir: Option<PathBuf>, diary: Diary) -> PersistHandle {
+    pub(crate) fn start(
+        dir: Option<PathBuf>,
+        diary: Diary,
+        log: Option<AnnouncementLog>,
+    ) -> PersistHandle {
         let Some(dir) = dir else {
             return PersistHandle {
                 shared: None,
                 task: None,
+                announcements: None,
             };
         };
+        let announcements = Some(AnnouncementSaver::start(dir.clone(), log, diary));
         let shared = Arc::new((Mutex::new(PersistSlots::default()), Notify::new()));
         let worker_shared = Arc::clone(&shared);
         let task = tokio::spawn(async move {
-            let mut log: Option<AnnouncementLog> = None;
             loop {
-                let (pass, trust, state, announcements, waiters, closed) = {
+                let (pass, trust, state, waiters, closed) = {
                     let mut guard = worker_shared.0.lock().unwrap();
                     let pass = guard.pass.take();
                     let trust = guard.trust.take();
                     let state = guard.shared.take();
-                    let announcements = std::mem::take(&mut guard.announcements);
                     let waiters = std::mem::take(&mut guard.waiters);
                     let closed = guard.closed;
-                    (pass, trust, state, announcements, waiters, closed)
+                    (pass, trust, state, waiters, closed)
                 };
-                if pass.is_none()
-                    && trust.is_none()
-                    && state.is_none()
-                    && announcements.is_empty()
-                    && waiters.is_empty()
-                {
+                if pass.is_none() && trust.is_none() && state.is_none() && waiters.is_empty() {
                     if closed {
                         break;
                     }
                     worker_shared.1.notified().await;
-                    continue;
-                }
-                if !announcements.is_empty() {
-                    let dir = dir.clone();
-                    let taken = log.take();
-                    let (kept_log, outcome) = tokio::task::spawn_blocking(move || {
-                        let mut open = match taken {
-                            Some(open) => open,
-                            None => match AnnouncementLog::open(&dir) {
-                                Ok(open) => open,
-                                Err(error) => return (None, Err(error)),
-                            },
-                        };
-                        match open.write(&announcements) {
-                            Ok(()) => (Some(open), Ok(())),
-                            Err(error) => (None, Err(error)),
-                        }
-                    })
-                    .await
-                    .unwrap_or_else(|error| (None, Err(format!("persist task failed: {error}"))));
-                    log = kept_log;
-                    if let Err(problem) = outcome {
-                        diary.write(Line::new("announcements_not_saved").text("problem", problem));
-                    }
-                }
-                if pass.is_none() && trust.is_none() && state.is_none() && waiters.is_empty() {
                     continue;
                 }
                 let dir = dir.clone();
@@ -252,6 +344,7 @@ impl PersistHandle {
         PersistHandle {
             shared: Some(shared),
             task: Some(task),
+            announcements,
         }
     }
 
@@ -267,15 +360,13 @@ impl PersistHandle {
         }
     }
 
-    pub(crate) fn persist_announcements(&self, announcements: &mut Announcements) {
-        let changes = announcements.take_changes();
+    pub(crate) fn persist_announcements(&self, changes: Vec<Change>) {
         if changes.is_empty() {
             return;
         }
-        if let Some(shared) = &self.shared {
-            let mut guard = shared.0.lock().unwrap();
-            guard.announcements.extend(changes);
-            shared.1.notify_one();
+        if let Some(saver) = &self.announcements {
+            saver.shared.0.lock().unwrap().queue.add(changes);
+            saver.shared.1.notify_one();
         }
     }
 
@@ -326,6 +417,11 @@ impl PersistHandle {
     }
 
     pub(crate) async fn shutdown(mut self) {
+        if let Some(saver) = self.announcements.take() {
+            saver.shared.0.lock().unwrap().closed = true;
+            saver.shared.1.notify_one();
+            let _ = saver.task.await;
+        }
         if let Some(shared) = self.shared.take() {
             {
                 let mut guard = shared.0.lock().unwrap();
@@ -366,15 +462,17 @@ pub(crate) struct MembershipRuntime {
 }
 
 impl MembershipRuntime {
-    pub(crate) fn new(config: NetMembershipConfig, limit: usize) -> MembershipRuntime {
+    pub(crate) fn new(
+        config: NetMembershipConfig,
+        limit: usize,
+        saved: Vec<SignedAnnouncement>,
+    ) -> MembershipRuntime {
         let mut announcements = Announcements::new(limit);
         let mut refused = Vec::new();
-        for envelope in &config.announcements {
-            if let Ok(announcement) = SignedAnnouncement::from_envelope(envelope.clone()) {
-                let peer = announcement.peer_id();
-                if announcements.keep(announcement, &config.state).is_err() {
-                    refused.push(peer);
-                }
+        for announcement in saved {
+            let peer = announcement.peer_id();
+            if announcements.keep(announcement, &config.state).is_err() {
+                refused.push(peer);
             }
         }
         announcements.take_changes();

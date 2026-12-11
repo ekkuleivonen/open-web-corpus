@@ -220,9 +220,9 @@ mod tests {
                 seeds: Vec::new(),
                 state,
                 fetch_full_state: false,
-                announcements: Vec::new(),
             },
             owc_membership::MAX_ANNOUNCEMENTS,
+            Vec::new(),
         );
         let known = approval.envelope().clone();
         let forged = SignedEnvelope {

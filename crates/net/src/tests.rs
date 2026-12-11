@@ -81,7 +81,6 @@ fn shared_test_membership(peer_secret: [u8; 32]) -> NetMembershipConfig {
         seeds: Vec::new(),
         state,
         fetch_full_state: false,
-        announcements: Vec::new(),
     }
 }
 
@@ -2498,7 +2497,6 @@ async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2518,7 +2516,6 @@ async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
             seeds: Vec::new(),
             state: state_b,
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2541,7 +2538,6 @@ async fn foreign_network_forged_and_wrong_peer_passes_are_refused() {
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2618,7 +2614,6 @@ async fn unknown_newer_admin_recovers_during_handshake_without_deadlock() {
             seeds: Vec::new(),
             state: state_v1.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2652,7 +2647,6 @@ async fn unknown_newer_admin_recovers_during_handshake_without_deadlock() {
             seeds: Vec::new(),
             state: state_v1,
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2687,7 +2681,6 @@ async fn newcomer_joins_via_access_request_and_becomes_authenticated_after_appro
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2709,7 +2702,6 @@ async fn newcomer_joins_via_access_request_and_becomes_authenticated_after_appro
             seeds: vec![addr_a.to_string()],
             state: NetworkState::from_anchor(network_id, []),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_sam.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2773,7 +2765,6 @@ async fn live_removal_evicts_connected_peer_and_marks_peer_removed() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2791,7 +2782,6 @@ async fn live_removal_evicts_connected_peer_and_marks_peer_removed() {
             seeds: Vec::new(),
             state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_bob.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2857,7 +2847,6 @@ async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2875,7 +2864,6 @@ async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
             seeds: Vec::new(),
             state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2942,7 +2930,6 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -2964,7 +2951,6 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
                 [state_a.latest_record().unwrap().signed_by()],
             ),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3070,7 +3056,6 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
             seeds: Vec::new(),
             state: state_loser.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_loser.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3088,7 +3073,6 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
             seeds: Vec::new(),
             state: state_loser,
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_member.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3108,7 +3092,6 @@ async fn equal_height_fork_converges_and_evicts_losing_branch_peer() {
             seeds: Vec::new(),
             state: state_winner,
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_winner.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3215,7 +3198,6 @@ async fn newcomer_joins_network_past_64_versions_with_large_rules() {
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3234,7 +3216,6 @@ async fn newcomer_joins_network_past_64_versions_with_large_rules() {
             seeds: vec![addr_a.to_string()],
             state: NetworkState::from_anchor(network_id, []),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3289,7 +3270,6 @@ async fn join_check_without_signed_request_is_rejected_without_leaking_records()
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3307,7 +3287,6 @@ async fn join_check_without_signed_request_is_rejected_without_leaking_records()
             seeds: vec![addr_a.to_string()],
             state: NetworkState::from_anchor(network_id, []),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_outsider.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -3356,7 +3335,6 @@ async fn local_mutation_returns_error_when_disk_persist_fails() {
             seeds: Vec::new(),
             state: state_a,
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -4122,7 +4100,6 @@ async fn removed_members_peer_gets_no_more_work_through() {
             seeds: Vec::new(),
             state: state_a.clone(),
             fetch_full_state: true,
-            announcements: Vec::new(),
         },
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -4142,7 +4119,6 @@ async fn removed_members_peer_gets_no_more_work_through() {
             seeds: Vec::new(),
             state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
             fetch_full_state: false,
-            announcements: Vec::new(),
         },
     );
     cfg_bob.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
@@ -4248,6 +4224,37 @@ async fn number_held(handle: &NetHandle, byte: u8) -> Option<u64> {
         .announcement_number(owc_id_for_byte(byte))
         .await
         .unwrap()
+}
+
+fn hold_from_start(config: &mut NetConfig, folder: &std::path::Path, held: Vec<SignedEnvelope>) {
+    let changes: Vec<owc_membership::Change> = held
+        .into_iter()
+        .map(|envelope| {
+            let announcement = SignedAnnouncement::from_envelope(envelope.clone()).unwrap();
+            owc_membership::Change::Kept {
+                peer: announcement.peer_id(),
+                number: announcement.number(),
+                envelope,
+            }
+        })
+        .collect();
+    owc_membership::AnnouncementLog::open(folder)
+        .unwrap()
+        .0
+        .write(&changes)
+        .unwrap();
+    config.membership.dir = Some(folder.to_path_buf());
+}
+
+fn saved_peers(folder: &std::path::Path) -> Vec<[u8; 32]> {
+    let mut saved: Vec<[u8; 32]> = owc_membership::AnnouncementLog::open(folder)
+        .unwrap()
+        .1
+        .iter()
+        .map(SignedAnnouncement::peer_id)
+        .collect();
+    saved.sort();
+    saved
 }
 
 #[tokio::test]
@@ -4731,16 +4738,17 @@ fn as_ordinary_member(config: &mut NetConfig) {
 async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_past_its_allowance()
 {
     let policy = AllowIps::of(&["127.0.0.1"]);
-    let start_holding = |byte: u8, held: Vec<SignedEnvelope>| {
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let start_holding = |byte: u8, folder: &std::path::Path, held: Vec<SignedEnvelope>| {
         let mut config = neighbour_config(byte, Vec::new());
         config.neighbours = 0;
-        config.membership.announcements = held;
+        hold_from_start(&mut config, folder, held);
         start_with_policy(config, policy.clone())
     };
-    let first = start_holding(0xD1, many_announcements(0..2_500))
+    let first = start_holding(0xD1, folders[0].path(), many_announcements(0..2_500))
         .await
         .unwrap();
-    let next = start_holding(0xD2, many_announcements(0..5_000))
+    let next = start_holding(0xD2, folders[1].path(), many_announcements(0..5_000))
         .await
         .unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -4825,27 +4833,36 @@ fn removed_members_announcement(config: &mut NetConfig) -> SignedEnvelope {
         .clone()
 }
 
+#[test]
+fn changes_waiting_to_be_saved_are_one_for_each_peer_and_a_forget_stays_before_a_later_keep() {
+    let mut queue = crate::membership::SaveQueue::default();
+    let envelope = announcement_by(0x40, 1, Vec::new());
+    let peer = [7u8; 32];
+    let kept = |number| owc_membership::Change::Kept {
+        peer,
+        number,
+        envelope: envelope.clone(),
+    };
+    for number in 0..1_000 {
+        queue.add(vec![kept(number)]);
+    }
+    assert_eq!(queue.len(), 1);
+    queue.add(vec![owc_membership::Change::Forgot(peer), kept(5)]);
+    assert_eq!(queue.len(), 1);
+    assert_eq!(
+        queue.take(),
+        vec![owc_membership::Change::Forgot(peer), kept(5)]
+    );
+    assert_eq!(queue.len(), 0);
+}
+
 #[tokio::test]
 async fn announcements_loaded_at_start_are_checked_again_and_what_is_dropped_stays_dropped() {
     let folder = tempfile::tempdir().unwrap();
     let mut config = neighbour_config(0xE1, Vec::new());
-    config.membership.dir = Some(folder.path().to_path_buf());
     let removed = removed_members_announcement(&mut config);
     let kept = many_announcements(0..1);
-    let changes: Vec<owc_membership::Change> = [&removed, &kept[0]]
-        .into_iter()
-        .map(|envelope| owc_membership::Change::Kept {
-            peer: SignedAnnouncement::from_envelope(envelope.clone())
-                .unwrap()
-                .peer_id(),
-            envelope: envelope.clone(),
-        })
-        .collect();
-    owc_membership::AnnouncementLog::open(folder.path())
-        .unwrap()
-        .write(&changes)
-        .unwrap();
-    config.membership.announcements = owc_membership::load_announcements(folder.path()).unwrap();
+    hold_from_start(&mut config, folder.path(), vec![removed, kept[0].clone()]);
     let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
         .await
         .unwrap();
@@ -4864,16 +4881,7 @@ async fn announcements_loaded_at_start_are_checked_again_and_what_is_dropped_sta
         None
     );
     peer.shutdown().await.unwrap();
-    let mut saved: Vec<[u8; 32]> = owc_membership::load_announcements(folder.path())
-        .unwrap()
-        .into_iter()
-        .map(|envelope| {
-            SignedAnnouncement::from_envelope(envelope)
-                .unwrap()
-                .peer_id()
-        })
-        .collect();
-    saved.sort();
+    let saved = saved_peers(folder.path());
     let mut expected = vec![
         owc_id_for_byte(0xE1),
         SignedAnnouncement::from_envelope(kept[0].clone())
@@ -5035,7 +5043,7 @@ async fn start_open_with(
         byte,
         vec![observer.status().listen_addresses[0].parse().unwrap()],
     );
-    config.membership.announcements = held;
+    hold_from_start(&mut config, &folder.join("data"), held);
     config.diary = owc_diary::Diary::open(folder);
     change(&mut config);
     let peer = start_with_policy(config, policy).await.unwrap();
@@ -5065,7 +5073,7 @@ async fn an_announced_address_this_peer_may_not_call_is_never_a_reason_to_let_a_
     let mut config = neighbour_config(0x27, vec![neighbour_addr]);
     config.neighbours = 1;
     config.swap_interval = Duration::from_millis(300);
-    config.membership.announcements = held;
+    hold_from_start(&mut config, &folder.path().join("data"), held);
     config.diary = owc_diary::Diary::open(folder.path());
     let peer = start_with_policy(config, policy).await.unwrap();
     wait_status(
@@ -5166,8 +5174,9 @@ async fn a_peer_whose_announced_peers_are_all_gone_gets_round_to_its_starting_pe
             )
         })
         .collect();
+    let back_folder = tempfile::tempdir().unwrap();
     let mut config = neighbour_config(0x2A, vec![seed_addr.clone()]);
-    config.membership.announcements = gone;
+    hold_from_start(&mut config, back_folder.path(), gone);
     config.handshake_timeout = Duration::from_secs(5);
     let back = start_with_policy(config, policy.clone()).await.unwrap();
     wait_status(

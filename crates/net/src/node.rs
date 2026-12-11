@@ -23,9 +23,9 @@ use tokio::time::{Instant, interval_at, timeout};
 
 use owc_diary::{Diary, Line};
 use owc_membership::{
-    AnnouncedOffer, HowToReach, MemberRole, NetworkSettings, PassError, PeerPass, RecordChange,
-    SignedAccessRequest, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
-    SignedRemovedMember, TrustAnchor, format_id,
+    AnnouncedOffer, AnnouncementLog, HowToReach, MemberRole, NetworkSettings, PassError, PeerPass,
+    RecordChange, SignedAccessRequest, SignedAnnouncement, SignedEnvelope, SignedMemberApproval,
+    SignedNetworkRecord, SignedRemovedMember, TrustAnchor, format_id,
 };
 
 mod announce;
@@ -1275,6 +1275,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         public_key_bytes(&keypair).ok_or_else(|| "peer keypair is not ed25519".to_owned())?;
     let wire_peer_id = keypair.public().to_peer_id();
     let refused_dials = Arc::new(Mutex::new(Vec::new()));
+    let opened = open_announcement_log(&config).await;
 
     let mut quic_config = quic::Config::new(&keypair);
     quic_config.handshake_timeout = config.handshake_timeout;
@@ -1450,6 +1451,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         listener_addrs_by_id,
         status_tx,
         commands_rx,
+        opened,
     ));
 
     Ok(NetHandle {
@@ -2528,6 +2530,26 @@ fn sweep_expired(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn open_announcement_log(
+    config: &NetConfig,
+) -> (Option<AnnouncementLog>, Vec<SignedAnnouncement>) {
+    let Some(dir) = config.membership.dir.clone() else {
+        return (None, Vec::new());
+    };
+    let opened = tokio::task::spawn_blocking(move || AnnouncementLog::open(&dir))
+        .await
+        .unwrap_or_else(|error| Err(format!("opening the announcements failed: {error}")));
+    match opened {
+        Ok((log, saved)) => (Some(log), saved),
+        Err(problem) => {
+            config
+                .diary
+                .write(Line::new("announcements_not_saved").text("problem", problem));
+            (None, Vec::new())
+        }
+    }
+}
+
 async fn run_loop<P: DialPolicy + Unpin>(
     mut swarm: Swarm<Behaviour>,
     local_owc_id: [u8; 32],
@@ -2538,6 +2560,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
     listener_addrs_by_id: HashMap<ListenerId, HashSet<Multiaddr>>,
     status_tx: watch::Sender<NetStatus>,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    (log, saved): (Option<AnnouncementLog>, Vec<SignedAnnouncement>),
 ) {
     let ipv4_port = listen_addrs
         .iter()
@@ -2568,10 +2591,11 @@ async fn run_loop<P: DialPolicy + Unpin>(
         }
     }
 
-    let persist = PersistHandle::start(config.membership.dir.clone(), config.diary.clone());
+    let persist = PersistHandle::start(config.membership.dir.clone(), config.diary.clone(), log);
     let (persist_commit_tx, mut persist_commit_rx) =
         mpsc::unbounded_channel::<LocalMutationCommit>();
-    let membership = MembershipRuntime::new(config.membership.clone(), config.max_announcements);
+    let membership =
+        MembershipRuntime::new(config.membership.clone(), config.max_announcements, saved);
     let (work_desk, mut work_answers) = work::WorkDesk::new(config.work_requests.clone());
     let mut state = LoopState {
         local_owc_id,
@@ -2695,7 +2719,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
 
     loop {
         seen.note(&state, &config.diary);
-        persist.persist_announcements(&mut state.membership.announcements);
+        persist.persist_announcements(state.membership.announcements.take_changes());
         tokio::select! {
             joined = igd.wait_in_flight(), if igd.is_running() => {
                 let was_initial = !state.igd_done;

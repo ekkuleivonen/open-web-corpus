@@ -1,50 +1,76 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
-use crate::announcement::{Change, MAX_ANNOUNCEMENT_BYTES};
+use crate::announcement::{Change, MAX_ANNOUNCEMENT_BYTES, SignedAnnouncement};
 use crate::keys::sync_dir;
 use crate::storage::SHARED_DIR;
 use crate::types::{SignedEnvelope, decode_strict, encode_cbor};
 
 pub const ANNOUNCEMENTS_LOG: &str = "announcements.log";
+pub const REWRITE_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_LOG_ENTRY_BYTES: usize = MAX_ANNOUNCEMENT_BYTES + 1024;
 const SPARE_ENTRIES: usize = 1024;
+const LENGTH_BYTES: u64 = 4;
 
 #[derive(Encode, Decode)]
 #[cbor(map)]
-struct Entry {
+pub(crate) struct Entry {
     #[n(0)]
-    peer: ByteArray<32>,
+    pub(crate) peer: ByteArray<32>,
     #[n(1)]
-    kept: Option<SignedEnvelope>,
+    pub(crate) kept: Option<SignedEnvelope>,
 }
 
-impl Entry {
-    fn of(change: &Change) -> Entry {
-        match change {
-            Change::Kept { peer, envelope } => Entry {
-                peer: ByteArray::from(*peer),
-                kept: Some(envelope.clone()),
-            },
-            Change::Forgot(peer) => Entry {
-                peer: ByteArray::from(*peer),
-                kept: None,
-            },
-        }
-    }
+#[derive(Clone, Copy)]
+struct Saved {
+    number: u64,
+    offset: u64,
+    length: u64,
+}
+
+pub struct AnnouncementLog {
+    path: PathBuf,
+    file: File,
+    end: u64,
+    torn: bool,
+    entries: usize,
+    saved: HashMap<[u8; 32], Saved>,
+    rewritten_at: Option<Instant>,
 }
 
 fn log_path(dir: &Path) -> PathBuf {
     dir.join(SHARED_DIR).join(ANNOUNCEMENTS_LOG)
 }
 
-fn read_entry(reader: &mut impl Read) -> Option<Entry> {
-    let mut length = [0u8; 4];
+fn frame(entry: &Entry) -> Vec<u8> {
+    let bytes = encode_cbor(entry);
+    let mut framed = Vec::with_capacity(bytes.len() + LENGTH_BYTES as usize);
+    framed.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    framed.extend_from_slice(&bytes);
+    framed
+}
+
+fn frame_of(change: &Change) -> Vec<u8> {
+    match change {
+        Change::Kept { peer, envelope, .. } => frame(&Entry {
+            peer: ByteArray::from(*peer),
+            kept: Some(envelope.clone()),
+        }),
+        Change::Forgot(peer) => frame(&Entry {
+            peer: ByteArray::from(*peer),
+            kept: None,
+        }),
+    }
+}
+
+fn read_body(reader: &mut impl Read) -> Option<Vec<u8>> {
+    let mut length = [0u8; LENGTH_BYTES as usize];
     reader.read_exact(&mut length).ok()?;
     let length = u32::from_be_bytes(length) as usize;
     if length > MAX_LOG_ENTRY_BYTES {
@@ -52,130 +78,222 @@ fn read_entry(reader: &mut impl Read) -> Option<Entry> {
     }
     let mut bytes = vec![0u8; length];
     reader.read_exact(&mut bytes).ok()?;
-    decode_strict(&bytes, MAX_LOG_ENTRY_BYTES).ok()
+    Some(bytes)
 }
 
-fn write_entry(writer: &mut impl Write, entry: &Entry) -> io::Result<()> {
-    let bytes = encode_cbor(entry);
-    writer.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    writer.write_all(&bytes)
-}
-
-fn open_reader(path: &Path) -> Result<Option<BufReader<File>>, String> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(BufReader::new(file))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
-pub fn load_announcements(dir: &Path) -> Result<Vec<SignedEnvelope>, String> {
-    let path = log_path(dir);
-    let Some(mut reader) = open_reader(&path)? else {
-        return Ok(Vec::new());
+fn checked(bytes: &[u8]) -> Option<([u8; 32], Option<SignedAnnouncement>)> {
+    let entry: Entry = decode_strict(bytes, MAX_LOG_ENTRY_BYTES).ok()?;
+    let Some(envelope) = entry.kept else {
+        return Some((*entry.peer, None));
     };
-    let mut newest: HashMap<[u8; 32], SignedEnvelope> = HashMap::new();
-    while let Some(entry) = read_entry(&mut reader) {
-        match entry.kept {
-            Some(envelope) => newest.insert(*entry.peer, envelope),
-            None => newest.remove(&*entry.peer),
-        };
-    }
-    Ok(newest.into_values().collect())
+    let announcement = SignedAnnouncement::from_envelope(envelope).ok()?;
+    (announcement.peer_id() == *entry.peer).then_some((*entry.peer, Some(announcement)))
 }
 
-pub struct AnnouncementLog {
-    path: PathBuf,
-    file: BufWriter<File>,
+struct Scan {
+    saved: HashMap<[u8; 32], Saved>,
+    held: HashMap<[u8; 32], SignedAnnouncement>,
     entries: usize,
-    live: HashSet<[u8; 32]>,
+    end: u64,
+    length: u64,
+}
+
+fn scan(path: &Path) -> Result<Scan, String> {
+    let failed = |error: io::Error| format!("{}: {error}", path.display());
+    let mut scan = Scan {
+        saved: HashMap::new(),
+        held: HashMap::new(),
+        entries: 0,
+        end: 0,
+        length: 0,
+    };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(scan),
+        Err(error) => return Err(failed(error)),
+    };
+    scan.length = file.metadata().map_err(failed)?.len();
+    let mut reader = BufReader::new(file);
+    while scan.end < scan.length {
+        let Some(bytes) = read_body(&mut reader) else {
+            break;
+        };
+        let offset = scan.end;
+        let length = LENGTH_BYTES + bytes.len() as u64;
+        scan.end += length;
+        scan.entries += 1;
+        match checked(&bytes) {
+            Some((peer, None)) => {
+                scan.saved.remove(&peer);
+                scan.held.remove(&peer);
+            }
+            Some((peer, Some(announcement))) => {
+                let number = announcement.number();
+                if scan
+                    .saved
+                    .get(&peer)
+                    .is_none_or(|saved| saved.number < number)
+                {
+                    scan.saved.insert(
+                        peer,
+                        Saved {
+                            number,
+                            offset,
+                            length,
+                        },
+                    );
+                    scan.held.insert(peer, announcement);
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(scan)
+}
+
+fn open_append(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 impl AnnouncementLog {
-    pub fn open(dir: &Path) -> Result<AnnouncementLog, String> {
+    pub fn open(dir: &Path) -> Result<(AnnouncementLog, Vec<SignedAnnouncement>), String> {
         let path = log_path(dir);
         let shared = dir.join(SHARED_DIR);
         fs::create_dir_all(&shared).map_err(|error| format!("{}: {error}", shared.display()))?;
-        let live = compact(&path)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        file.seek(SeekFrom::End(0))
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(AnnouncementLog {
+        let scan = scan(&path)?;
+        let file = open_append(&path)?;
+        let mut log = AnnouncementLog {
             path,
-            file: BufWriter::new(file),
-            entries: live.len(),
-            live,
-        })
+            file,
+            end: scan.end,
+            torn: scan.end < scan.length,
+            entries: scan.entries,
+            saved: scan.saved,
+            rewritten_at: None,
+        };
+        log.mend()?;
+        if log.worth_rewriting() {
+            log.rewrite()?;
+        }
+        Ok((log, scan.held.into_values().collect()))
+    }
+
+    fn failed(&self, error: io::Error) -> String {
+        format!("{}: {error}", self.path.display())
+    }
+
+    fn mend(&mut self) -> Result<(), String> {
+        if !self.torn {
+            return Ok(());
+        }
+        self.file
+            .set_len(self.end)
+            .and_then(|()| self.file.sync_data())
+            .map_err(|error| self.failed(error))?;
+        self.torn = false;
+        Ok(())
+    }
+
+    fn worth_rewriting(&self) -> bool {
+        self.entries > 2 * self.saved.len() + SPARE_ENTRIES
     }
 
     pub fn write(&mut self, changes: &[Change]) -> Result<(), String> {
-        let failed = |error: io::Error| format!("{}: {error}", self.path.display());
+        self.mend()?;
+        let mut bytes = Vec::new();
+        let mut placed = Vec::with_capacity(changes.len());
         for change in changes {
-            write_entry(&mut self.file, &Entry::of(change)).map_err(failed)?;
+            let framed = frame_of(change);
+            placed.push((self.end + bytes.len() as u64, framed.len() as u64));
+            bytes.extend_from_slice(&framed);
+        }
+        let written = self
+            .file
+            .write_all(&bytes)
+            .and_then(|()| self.file.sync_data());
+        if let Err(error) = written {
+            self.torn = true;
+            let _ = self.mend();
+            return Err(self.failed(error));
+        }
+        for (change, (offset, length)) in changes.iter().zip(placed) {
             match change {
-                Change::Kept { peer, .. } => self.live.insert(*peer),
-                Change::Forgot(peer) => self.live.remove(peer),
-            };
+                Change::Kept { peer, number, .. } => {
+                    self.saved.insert(
+                        *peer,
+                        Saved {
+                            number: *number,
+                            offset,
+                            length,
+                        },
+                    );
+                }
+                Change::Forgot(peer) => {
+                    self.saved.remove(peer);
+                }
+            }
         }
-        self.file.flush().map_err(failed)?;
-        self.file.get_ref().sync_data().map_err(failed)?;
+        self.end += bytes.len() as u64;
         self.entries += changes.len();
-        if self.entries > 2 * self.live.len() + SPARE_ENTRIES {
-            self.live = compact(&self.path)?;
-            self.entries = self.live.len();
-            let file = OpenOptions::new()
-                .append(true)
-                .open(&self.path)
-                .map_err(|error| format!("{}: {error}", self.path.display()))?;
-            self.file = BufWriter::new(file);
+        let rested = self
+            .rewritten_at
+            .is_none_or(|at| at.elapsed() >= REWRITE_INTERVAL);
+        if self.worth_rewriting() && rested {
+            self.rewrite()?;
         }
+        Ok(())
+    }
+
+    fn rewrite(&mut self) -> Result<(), String> {
+        let temporary = self.path.with_extension("log.tmp");
+        let mut order: Vec<([u8; 32], Saved)> = self
+            .saved
+            .iter()
+            .map(|(peer, saved)| (*peer, *saved))
+            .collect();
+        order.sort_by_key(|(_, saved)| saved.offset);
+        let mut reader = File::open(&self.path).map_err(|error| self.failed(error))?;
+        let mut writer =
+            BufWriter::new(File::create(&temporary).map_err(|error| self.failed(error))?);
+        let mut moved = HashMap::with_capacity(order.len());
+        let mut end = 0;
+        let mut bytes = Vec::new();
+        for (peer, saved) in order {
+            bytes.resize(saved.length as usize, 0);
+            reader
+                .seek(SeekFrom::Start(saved.offset))
+                .and_then(|_| reader.read_exact(&mut bytes))
+                .and_then(|()| writer.write_all(&bytes))
+                .map_err(|error| self.failed(error))?;
+            moved.insert(
+                peer,
+                Saved {
+                    offset: end,
+                    ..saved
+                },
+            );
+            end += saved.length;
+        }
+        writer
+            .flush()
+            .and_then(|()| writer.get_ref().sync_all())
+            .map_err(|error| self.failed(error))?;
+        fs::rename(&temporary, &self.path).map_err(|error| self.failed(error))?;
+        sync_dir(self.path.parent().unwrap_or(Path::new(".")))
+            .map_err(|error| self.failed(error))?;
+        self.file = open_append(&self.path)?;
+        self.saved = moved;
+        self.entries = self.saved.len();
+        self.end = end;
+        self.rewritten_at = Some(Instant::now());
         Ok(())
     }
 
     pub fn entries(&self) -> usize {
         self.entries
     }
-}
-
-fn compact(path: &Path) -> Result<HashSet<[u8; 32]>, String> {
-    let failed = |error: io::Error| format!("{}: {error}", path.display());
-    let Some(mut reader) = open_reader(path)? else {
-        return Ok(HashSet::new());
-    };
-    let mut last: HashMap<[u8; 32], (usize, bool)> = HashMap::new();
-    let mut index = 0;
-    while let Some(entry) = read_entry(&mut reader) {
-        last.insert(*entry.peer, (index, entry.kept.is_some()));
-        index += 1;
-    }
-    let keep: HashSet<usize> = last
-        .values()
-        .filter(|(_, kept)| *kept)
-        .map(|(index, _)| *index)
-        .collect();
-    let live = last
-        .into_iter()
-        .filter(|(_, (_, kept))| *kept)
-        .map(|(peer, _)| peer)
-        .collect();
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let temporary = path.with_extension("log.tmp");
-    let mut reader = BufReader::new(File::open(path).map_err(failed)?);
-    let mut writer = BufWriter::new(File::create(&temporary).map_err(failed)?);
-    let mut index = 0;
-    while let Some(entry) = read_entry(&mut reader) {
-        if keep.contains(&index) {
-            write_entry(&mut writer, &entry).map_err(failed)?;
-        }
-        index += 1;
-    }
-    writer.flush().map_err(failed)?;
-    writer.get_ref().sync_all().map_err(failed)?;
-    fs::rename(&temporary, path).map_err(failed)?;
-    sync_dir(dir).map_err(failed)?;
-    Ok(live)
 }

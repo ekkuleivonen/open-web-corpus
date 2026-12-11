@@ -210,6 +210,7 @@ pub enum Kept {
 pub enum Change {
     Kept {
         peer: [u8; 32],
+        number: u64,
         envelope: SignedEnvelope,
     },
     Forgot([u8; 32]),
@@ -307,6 +308,7 @@ impl Announcements {
         );
         self.changes.push(Change::Kept {
             peer: peer_id,
+            number: announcement.number(),
             envelope: announcement.envelope().clone(),
         });
         if let Some(old) = self.by_peer.insert(peer_id, announcement) {

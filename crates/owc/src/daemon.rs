@@ -20,8 +20,7 @@ use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_membership::{
     AnnouncedOffer, NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange,
-    SignedAccessRequest, SignedNetworkRecord, format_id, has_membership, load_announcements,
-    load_membership, parse_id,
+    SignedAccessRequest, SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
 };
 use owc_net::{
     ConnectError, Multiaddr, NetClient, NetConfig, NetHandle, NetMembershipConfig, format_peer_id,
@@ -378,7 +377,6 @@ async fn start_parts(
                 seeds: loaded.trust.seeds,
                 state: loaded.state,
                 fetch_full_state,
-                announcements: load_announcements(data)?,
             };
             let mut config = NetConfig::new(store.peer_secret(), membership_config);
             config.offer = announced(&Offer::load(data)?);

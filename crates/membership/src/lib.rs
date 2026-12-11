@@ -13,7 +13,7 @@ pub use announcement::{
     MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_ANNOUNCEMENTS, MAX_NUMBER_AHEAD_MILLIS,
     SignedAnnouncement, next_number, unix_millis,
 };
-pub use announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog, load_announcements};
+pub use announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog, REWRITE_INTERVAL};
 pub use keys::{
     IdError, MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey, atomic_write, format_id, parse_id,
     sha256, signature_holds, sync_dir,
