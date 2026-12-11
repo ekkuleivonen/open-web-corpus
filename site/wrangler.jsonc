@@ -1,0 +1,7 @@
+{
+  "name": "open-web-corpus",
+  "compatibility_date": "2026-12-11",
+  "assets": {
+    "directory": "./public"
+  }
+}
