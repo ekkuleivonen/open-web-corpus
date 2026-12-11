@@ -1,0 +1,257 @@
+use std::fmt::{self, Display, Write as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const NEWEST: &str = "diary.jsonl";
+pub const OLDER: &str = "diary.older.jsonl";
+const FILE_BYTES: u64 = 16 << 20;
+const WAITING_LINES: usize = 4096;
+
+#[derive(Clone, Default)]
+pub struct Diary {
+    writer: Option<Arc<Writer>>,
+}
+
+struct Writer {
+    lines: Option<SyncSender<String>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Diary {
+    pub fn open(folder: &Path) -> Diary {
+        Diary::open_with(folder, FILE_BYTES)
+    }
+
+    fn open_with(folder: &Path, file_bytes: u64) -> Diary {
+        let (lines, waiting) = sync_channel(WAITING_LINES);
+        let folder = folder.to_owned();
+        let thread = std::thread::Builder::new()
+            .name("owc-diary".to_owned())
+            .spawn(move || keep(&folder, file_bytes, waiting))
+            .ok();
+        Diary {
+            writer: thread.map(|thread| {
+                Arc::new(Writer {
+                    lines: Some(lines),
+                    thread: Some(thread),
+                })
+            }),
+        }
+    }
+
+    pub fn write(&self, line: Line) {
+        if let Some(sender) = self
+            .writer
+            .as_ref()
+            .and_then(|writer| writer.lines.as_ref())
+        {
+            let _ = sender.try_send(line.finish());
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.lines = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
+    let newest = folder.join(NEWEST);
+    let mut file: Option<(File, u64)> = None;
+    for line in waiting {
+        let length = line.len() as u64;
+        if length > file_bytes {
+            continue;
+        }
+        if file.is_none() {
+            file = append(&newest);
+        }
+        if file
+            .as_ref()
+            .is_some_and(|(_, size)| size + length > file_bytes)
+        {
+            file = None;
+            let _ = fs::rename(&newest, folder.join(OLDER));
+            file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&newest)
+                .ok()
+                .map(|file| (file, 0));
+        }
+        if let Some((open, size)) = &mut file {
+            if open.write_all(line.as_bytes()).is_ok() {
+                *size += length;
+            } else {
+                file = None;
+            }
+        }
+    }
+}
+
+fn append(path: &PathBuf) -> Option<(File, u64)> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let size = file.metadata().ok()?.len();
+    Some((file, size))
+}
+
+pub struct Line(String);
+
+impl Line {
+    pub fn new(what: &str) -> Line {
+        Line::at(SystemTime::now(), what)
+    }
+
+    fn at(time: SystemTime, what: &str) -> Line {
+        let mut text = String::with_capacity(160);
+        text.push_str("{\"time\":\"");
+        push_time(&mut text, time);
+        text.push('"');
+        Line(text).text("what", what)
+    }
+
+    pub fn text(mut self, key: &str, value: impl Display) -> Line {
+        self.key(key);
+        self.0.push('"');
+        let _ = write!(Escaped(&mut self.0), "{value}");
+        self.0.push('"');
+        self
+    }
+
+    pub fn number(mut self, key: &str, value: u64) -> Line {
+        self.key(key);
+        let _ = write!(self.0, "{value}");
+        self
+    }
+
+    pub fn millis(mut self, key: &str, value: Duration) -> Line {
+        self.key(key);
+        let _ = write!(self.0, "{:.3}", value.as_secs_f64() * 1000.0);
+        self
+    }
+
+    pub fn took(self, value: Duration) -> Line {
+        self.millis("took_ms", value)
+    }
+
+    fn key(&mut self, key: &str) {
+        self.0.push_str(",\"");
+        let _ = Escaped(&mut self.0).write_str(key);
+        self.0.push_str("\":");
+    }
+
+    fn finish(mut self) -> String {
+        self.0.push_str("}\n");
+        self.0
+    }
+}
+
+struct Escaped<'a>(&'a mut String);
+
+impl fmt::Write for Escaped<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for character in text.chars() {
+            match character {
+                '"' => self.0.push_str("\\\""),
+                '\\' => self.0.push_str("\\\\"),
+                '\n' => self.0.push_str("\\n"),
+                character if (character as u32) < 0x20 => {
+                    let _ = write!(self.0, "\\u{:04x}", character as u32);
+                }
+                character => self.0.push(character),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn push_time(text: &mut String, time: SystemTime) {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = since.as_secs();
+    let days = (seconds / 86_400) as i64;
+    let of_day = seconds % 86_400;
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let _ = write!(
+        text,
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
+        of_day / 3_600,
+        of_day / 60 % 60,
+        of_day % 60,
+        since.subsec_micros()
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_diary_never_grows_past_its_size_and_keeps_the_newest_lines() {
+        let folder = tempfile::tempdir().unwrap();
+        let diary = Diary::open_with(folder.path(), 1_000);
+        for number in 0..500 {
+            diary.write(Line::new("counted").number("number", number));
+        }
+        drop(diary);
+        let read = |name| fs::read_to_string(folder.path().join(name)).unwrap();
+        let (older, newest) = (read(OLDER), read(NEWEST));
+        assert!(older.len() + newest.len() <= 2_000);
+        let numbers: Vec<u64> = older
+            .lines()
+            .chain(newest.lines())
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["number"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert!(numbers.len() > 1_000 / older.lines().next().unwrap().len());
+        let first = numbers[0];
+        assert_eq!(numbers, (first..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_line_stays_one_line_of_json_whatever_its_values_hold() {
+        let awkward = "a \"quoted\"\nline\\with\ttabs and \u{1} and ü";
+        let line = Line::at(
+            UNIX_EPOCH + Duration::from_micros(1_700_000_000_123_456),
+            "said",
+        )
+        .text("value", awkward)
+        .millis("waited_ms", Duration::from_micros(1_500))
+        .finish();
+        assert_eq!(line.matches('\n').count(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["time"], "2023-11-14T22:13:20.123456Z");
+        assert_eq!(parsed["what"], "said");
+        assert_eq!(parsed["value"], awkward);
+        assert_eq!(parsed["waited_ms"], 1.5);
+    }
+}

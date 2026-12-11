@@ -3524,6 +3524,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-diary"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "owc-fetcher"
 version = "0.1.0"
 dependencies = [
