@@ -319,3 +319,17 @@ fn a_panic_stops_one_librarian_and_the_others_carry_on() {
     assert!(report.stopped[0].contains("the disk broke"));
     assert_eq!(report.all_pages(), world.site("site.test").all_pages());
 }
+
+#[test]
+#[ignore]
+fn every_rule_holds_across_many_more_seeds() {
+    for seed in 120..3_000 {
+        let sites: &[u64] = if seed % 2 == 0 { &[40, 25, 10] } else { &[60] };
+        let mut setup = Setup::sites(seed, sites, 1 + seed as usize % 8).harsh();
+        setup.librarians = 1 + seed as usize % 3;
+        setup.max_steps = 2_000_000;
+        let faults = 5 + seed % 20;
+        let (world, report) = crawl(setup, |world| world.chaos(200_000, faults));
+        assert_sound(&world, &report, &format!("seed {seed}"));
+    }
+}

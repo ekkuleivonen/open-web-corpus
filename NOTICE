@@ -1,0 +1,5 @@
+Open Web Corpus is under the MIT License, in LICENSE.
+
+It includes the raft and raft-proto crates of raft-rs
+(https://github.com/tikv/raft-rs), Copyright TiKV Project Authors,
+under the Apache License 2.0, in licenses/Apache-2.0.txt.

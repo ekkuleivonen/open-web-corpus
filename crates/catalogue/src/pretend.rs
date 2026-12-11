@@ -595,6 +595,7 @@ impl World {
                 }
                 kept.crash(0);
                 self.librarians[index].disk = Some(kept);
+                self.fault(self.now + 5_000, Fault::ReviveLibrarian(index));
             }
         }
     }
@@ -936,6 +937,7 @@ impl World {
                     .push(format!("librarian {from}: {}", stopped.0));
             }
             self.kill_librarian(from);
+            self.fault(self.now + 5_000, Fault::ReviveLibrarian(from));
         }
     }
 
