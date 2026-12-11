@@ -50,12 +50,13 @@ fn sweep(setup: Setup, mut at_step: impl FnMut(&mut World) -> bool) -> u64 {
 #[test]
 fn every_rule_holds_across_seeds_with_every_fault() {
     let mut total = Report::default();
+    let mut later_votes = 0;
     for seed in 0..120 {
         let mut setup = Setup::sites(seed, &[40, 25, 10], 6).harsh();
         setup.max_steps = 2_000_000;
         let (world, report) = crawl(setup, |world| world.chaos(150_000, 10));
         assert_sound(&world, &report, &format!("seed {seed}"));
-        total.terms += report.terms;
+        later_votes += report.terms.saturating_sub(1);
         total.ran_out += report.ran_out;
         total.refused_late += report.refused_late;
         total.disk_failures += report.disk_failures;
@@ -63,7 +64,7 @@ fn every_rule_holds_across_seeds_with_every_fault() {
             *total.refused.entry(why).or_default() += count;
         }
     }
-    assert!(total.terms > 100, "votes happened: {}", total.terms);
+    assert!(later_votes > 40, "votes after the first: {later_votes}");
     assert!(total.ran_out > 0 && total.refused_late > 0);
     assert!(total.disk_failures > 0);
     for why in ["stranger", "unreadable", "Numbers"] {
