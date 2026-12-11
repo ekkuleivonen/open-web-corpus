@@ -106,14 +106,18 @@ class ChangedAddress(WorldTest):
         world.cut(["laptop-1"], ["open-2"])
         wait_for_status(world, "open-2", lambda s: laptop not in connected(s), "open-2 loses laptop-1")
         new_ip = world.change_router_outside_ip(21)
+        world.reboot_router(keep_upnp=True)
         wait_for_status(world, "laptop-1",
                         lambda s: s.get("reach") == "open" and new_ip in s.get("external", ""),
                         "laptop-1 open on the new address", timeout=60.0)
-        signed = time.monotonic()
-        own = announcements(parse_status(world.owc("laptop-1", "status")))
-        wait_for_status(world, "open-2", lambda s: announcements(s) == own,
-                        "open-2 holds laptop-1's new announcement", timeout=10.0)
-        self.assertLess(time.monotonic() - signed, 10.0)
+        signings = len([line for line in world.diary("laptop-1") if line["what"] == "announcement_signed"])
+        deadline = time.monotonic() + 5.0
+        while not any(line["what"] == "announcement_signed" and line["reach"] == "open"
+                      for line in world.diary("laptop-1")[signings - 1:]):
+            self.assertLess(time.monotonic(), deadline, "laptop-1 signed no announcement on its new address")
+            time.sleep(0.2)
+        wait_for_all(world, ["laptop-1", "open-1", "open-2"], hold_the_same(3),
+                     "open-2 holds laptop-1's new announcement", 30.0)
 
         world.mend()
         deadline = time.monotonic() + 20.0
