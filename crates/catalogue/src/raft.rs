@@ -817,34 +817,19 @@ mod tests {
         };
         let mut pair = Pair::with(2, 6, short);
         pair.elect_first();
-        let late = pair.members[1].0.disk.disk.clone();
         for data in [b"a", b"b", b"c", b"d"] {
-            pair.members[0].0.propose(data.to_vec()).expect("runs");
-            let messages = pair.ready(0);
-            let (raft, book) = &mut pair.members[1];
-            for message in &messages {
-                raft.receive(message.from, &encode(message), true, book)
-                    .expect("accepted");
-            }
-            let answers = pair.ready(1);
-            pair.settle(answers);
+            let messages = pair.propose(data);
+            pair.settle(messages);
         }
-        let mut fresh = Pair::with(2, 6, timing());
-        fresh.members[1].0.disk.disk = late;
-        let (leader, _) = &mut pair.members[0];
-        leader
-            .guarded(|raw| raw.raft.prs().get(2).map(|p| p.next_idx))
-            .expect("runs");
-        let whole = {
-            let snapshot = leader.raw.as_ref().unwrap().store().snapshot(1, 2).unwrap();
-            let mut message = Message::default();
-            message.set_msg_type(MessageType::MsgSnapshot);
-            message.from = 1;
-            message.to = 2;
-            message.term = leader.term();
-            message.snapshot = Some(snapshot);
-            message
-        };
+        let leader = &pair.members[0].0;
+        let snapshot = leader.raw.as_ref().expect("running").store().snapshot(1, 2);
+        let mut whole = Message::default();
+        whole.set_msg_type(MessageType::MsgSnapshot);
+        whole.from = 1;
+        whole.to = 2;
+        whole.term = leader.term();
+        whole.snapshot = Some(snapshot.expect("a whole copy"));
+        let mut fresh = Pair::new(2, 6);
         let (raft, book) = &mut fresh.members[1];
         raft.disk.disk.fail_after(0);
         raft.receive(1, &encode(&whole), true, book)

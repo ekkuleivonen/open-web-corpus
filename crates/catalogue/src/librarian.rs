@@ -428,7 +428,6 @@ impl<D: Disk> Librarian<D> {
         let done = catch_unwind(AssertUnwindSafe(|| work(&mut *self, &mut outs)));
         if let Err(payload) = done {
             self.active = None;
-            self.board.shown.clear();
             self.stopped = Some(Stopped(panic_text(payload)));
             outs.clear();
         }
@@ -931,7 +930,6 @@ impl<D: Disk> Librarian<D> {
 
     fn fail(&mut self, stopped: Stopped, outs: &mut Vec<Out>) {
         self.step_down(outs);
-        self.board.shown.clear();
         self.stopped = Some(stopped);
     }
 
@@ -1987,5 +1985,55 @@ mod tests {
         one.librarian.shelf = shelf;
         let answer = one.request("z", 7, |request| request.pattern = "zebra.com/*".to_owned());
         assert_eq!(why(&answer), Some(&Why::OtherShelf));
+    }
+
+    struct Unreadable;
+
+    impl Disk for Unreadable {
+        fn load(&self) -> crate::disk::Saved {
+            panic!("the disk cannot be read")
+        }
+
+        fn save_whole(
+            &mut self,
+            _unit: Vec<crate::disk::Write>,
+        ) -> Result<(), crate::disk::DiskFailed> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stopped_librarian_serves_nothing_and_says_so() {
+        let mut one = One::new();
+        one.request("a", 7, |_| {});
+        assert_eq!(one.librarian.postings(one.now).len(), 1);
+        one.librarian.disk_mut().break_next_save();
+        let request = CrawlRequest {
+            id: "b".to_owned(),
+            pattern: "example.com/x/*".to_owned(),
+            from: None,
+            limit: None,
+            member: [8; 32].into(),
+            requested_at: 0,
+        };
+        assert!(one.send(MEMBER, Input::Request(request)).is_empty());
+        assert!(one.librarian.stopped().is_some());
+        assert!(one.librarian.catalogue().is_none());
+        assert!(one.librarian.postings(one.now).is_empty());
+        let answers = one.ask(30, 4, 0);
+        assert!(
+            matches!(&answers[..], [Answer::Refused { work, why: Why::Stopped }] if work.ask == Some(4)),
+            "{answers:?}"
+        );
+        let started = Librarian::start(
+            ME,
+            &[ME],
+            Shelf::whole_row(),
+            Settings::default(),
+            Unreadable,
+            1,
+            0,
+        );
+        assert!(started.is_err());
     }
 }
