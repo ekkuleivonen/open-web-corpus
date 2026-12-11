@@ -40,7 +40,9 @@ Proposed, the details:
 - An owner's peer makes the restart list from the peers that answer it.
 - How many watchers a shift has and how long a shift lasts are settings in the network record. A test network sets a shift to a minute.
 
-Not settled: how a peer that is new, or was away for a long time, learns which list is in force without working through every shift it missed. Proposed: it takes the list and the ranking from the peers it connects to, and where they differ, from most of them. A peer that was away for a short time works through the shifts it missed.
+**A peer that is new, or was away for a long time,** does not work through every shift it missed. The first peer it reaches hands it the list and the ranking in force, or says where to get them ([decision 72](072-a-network-grows-from-one-peer.md)). Proposed: as it picks its neighbours it checks what it was given against what they hold, and where they differ it takes what most of them hold. A peer that was away for a short time works through the shifts it missed.
+
+A weakness named, and not built against: the first peer a newcomer reaches can hand it a false list, and the newcomer works from it until its neighbours show otherwise.
 
 Weaknesses named, and not built against:
 

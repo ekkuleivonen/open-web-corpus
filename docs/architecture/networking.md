@@ -51,7 +51,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 **A few neighbours.** A peer keeps a connection to a few peers, its **neighbours**, and what every peer holds is passed from neighbour to neighbour: announcements, watchers' notes and the map of shelves. In a network of ten thousand peers it reaches everyone in four or five steps, within seconds. Every other connection is made for a piece of work and closes about a minute after the last message on it. *(Decided: see decision 69.)*
 
 - A peer picks its neighbours at random from the announcements it holds, lets one go every few minutes and picks another, and replaces a lost one at once. So a network that was split comes together again: each side still holds the other side's announcements, and before long a pick lands across the old split.
-- An open peer keeps eight neighbours, and accepts a stated number. A peer that is not open keeps its open lines, and the open peers that hold them are its neighbours. *(Proposed)*
+- An open peer keeps eight neighbours, or as many as there are peers it can reach where that is fewer, and accepts a stated number. A peer that is not open keeps its open lines, and the open peers that hold them are its neighbours. *(Proposed)*
 - A peer passes news on as soon as it arrives, and now and then compares what it holds with a neighbour, so that a peer that was asleep catches up. *(Proposed)*
 - As the program stands, a peer asks every peer it is connected to for a summary of the shared state every 15 seconds, which keeps every such connection open for ever, and an open peer calls its starting peers again only when it has lost every connection. Both go when neighbours are built.
 

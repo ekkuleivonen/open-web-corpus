@@ -1,7 +1,7 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23, 28, 61]
+decisions: [1, 2, 18, 21, 22, 23, 28, 61, 72]
 ---
 
 # Project
@@ -11,7 +11,7 @@ The rules the whole design follows, and what is deliberately not part of it.
 ## Design rules
 
 1. **Raw text is the record. Tables can be rebuilt.** We keep what the server sent. Tables are computed from it by fixed parsers, so they can be thrown away and rebuilt. No AI is involved. *(Decided)*
-2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. *(Decided)*
+2. **One program, and every peer is in a network.** A network can have one peer. That is how a network starts, not a product of its own. That one peer holds every role and all the data, and as peers join, the same rules spread the roles, the work and the data by themselves. Nothing is built for a small network that a large one replaces, and no number is guessed in advance: where the design needs more of something, it starts with one and lets a measurement add the next. *(Decided: see decision 72.)*
 3. **In or out.** A network has one set of rules and capabilities, written by its owners. A member does every kind of work the network does, or does not join. There are no per-peer options about what kind of work to do, and no opting out of fetching. The one choice a member has is which sites their peers work on (see [crawling](crawling.md)). This is what keeps the rules simple. *(Decided)*
 4. **Everything is shared and distributed by default.** Data, crawling and query computation are spread across the members without anyone asking. Each peer announces how much it offers, and a minimum is required. *(Decided)*
 5. **SQL in, results out.** A query returns the rows it asked for and nothing else. Coverage, verification, removals and membership are all tables, there for anyone who asks. Nothing is attached to a result that the member did not ask for. *(Decided)*

@@ -22,10 +22,10 @@ As the program stood, a peer kept a connection to every peer it had ever reached
 
 Proposed, the details:
 
-- An open peer keeps eight neighbours. A peer that is not open keeps as many as it has open lines, and a change of one means a new announcement.
+- An open peer keeps eight neighbours, or as many as there are peers it can reach where that is fewer: a network of one peer has none, and is whole ([decision 72](072-a-network-grows-from-one-peer.md)). A peer that is not open keeps as many as it has open lines, and a change of one means a new announcement.
 - An open peer accepts a stated number of neighbours. When it has that many it says so, and the caller picks another.
 - A peer passes news on as soon as it arrives, and now and then compares what it holds with a neighbour, so that a peer that was asleep catches up.
-- A new peer starts from the open peers it was given, and picks its neighbours once it holds the announcements.
+- A new peer starts from the open peers it was given. The first one it reaches hands it the announcements and the list of reliable peers in force, or says where to get them, and it picks its neighbours once it holds them.
 
 Weaknesses named, and not built against:
 
