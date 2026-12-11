@@ -5366,6 +5366,39 @@ async fn a_peer_told_it_is_not_counted_in_the_answer_to_its_crossing_ask_keeps_t
 }
 
 #[tokio::test]
+async fn a_let_go_from_a_peer_that_is_not_a_neighbour_sends_out_no_new_status() {
+    let folder = tempfile::tempdir().unwrap();
+    let (peer, observer) = start_open_with(
+        0xCA,
+        Vec::new(),
+        AllowIps::of(&["127.0.0.1"]),
+        folder.path(),
+        |config| config.neighbours = 0,
+    )
+    .await;
+    let mut status = peer.subscribe();
+    let started = Instant::now();
+    loop {
+        status.mark_unchanged();
+        sleep(Duration::from_millis(300)).await;
+        if !status.has_changed().unwrap() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+    let answer = observer
+        .send_raw_state(wire_id_for_byte(0xCA), StateRequest::let_go())
+        .await
+        .unwrap();
+    assert_ne!(answer.kind, STATE_RESP_ERROR);
+    sleep(Duration::from_millis(300)).await;
+    assert!(!status.has_changed().unwrap());
+    for handle in [peer, observer] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_peer_that_accepted_a_neighbour_that_no_longer_counts_it_lets_it_go_once_it_hears_nothing()
  {
     let compare = Duration::from_millis(200);

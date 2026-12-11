@@ -1016,10 +1016,12 @@ pub(super) fn let_go_by(
     state: &mut LoopState,
     config: &NetConfig,
     peer: PeerId,
-) {
+) -> bool {
     with_real(swarm, state, config, |neighbours, real, limits| {
+        let before = neighbours.ties();
         neighbours.let_go_by(real, limits, peer, Instant::now());
-    });
+        neighbours.ties() != before
+    })
 }
 
 pub(super) fn heard_from(state: &mut LoopState, peer: PeerId) -> bool {

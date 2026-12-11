@@ -7071,12 +7071,14 @@ fn handle_inbound_state_request(
         return;
     }
     if request.kind == STATE_REQ_LET_GO {
-        neighbours::let_go_by(swarm, state, config, peer);
+        let changed = neighbours::let_go_by(swarm, state, config, peer);
         let _ = swarm
             .behaviour_mut()
             .state
             .send_response(channel, StateResponse::accepted());
-        state.emit_status(status_tx);
+        if changed {
+            state.emit_status(status_tx);
+        }
         return;
     }
     let counts = request
