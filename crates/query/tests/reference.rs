@@ -26,6 +26,7 @@ const NANOS_PER_SECOND: i64 = 1_000_000_000;
 
 struct Fetch {
     second: i64,
+    nanos: i64,
     crawl: &'static str,
     url: &'static str,
     requested: Option<&'static str>,
@@ -41,6 +42,7 @@ struct Fetch {
 const SEALED_BATCH_ONE: &[Fetch] = &[
     Fetch {
         second: 0,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/",
         requested: None,
@@ -56,6 +58,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 1,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/search?q=owc&page=1",
         requested: Some("https://EXAMPLE.com:443/search?q=owc&page=1"),
@@ -69,6 +72,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 2,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/old",
         requested: None,
@@ -82,6 +86,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 3,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://shop.example.com/pricing",
         requested: None,
@@ -95,6 +100,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 4,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://shop.example.com/cart",
         requested: None,
@@ -108,6 +114,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 5,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.org/data.json",
         requested: None,
@@ -121,6 +128,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 6,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/moved",
         requested: None,
@@ -134,6 +142,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 7,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/back",
         requested: None,
@@ -147,6 +156,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 8,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/",
         requested: None,
@@ -160,6 +170,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 9,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/moved",
         requested: None,
@@ -173,6 +184,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 10,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/back",
         requested: None,
@@ -186,6 +198,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 11,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/twice",
         requested: None,
@@ -199,6 +212,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 11,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/twice",
         requested: None,
@@ -212,6 +226,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 12,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/flaky",
         requested: None,
@@ -225,6 +240,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 13,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/flaky",
         requested: None,
@@ -238,6 +254,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
     },
     Fetch {
         second: 13,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/flaky",
         requested: None,
@@ -254,6 +271,7 @@ const SEALED_BATCH_ONE: &[Fetch] = &[
 const SEALED_BATCH_TWO: &[Fetch] = &[
     Fetch {
         second: 14,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/links",
         requested: None,
@@ -269,6 +287,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 15,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/sitemap.xml",
         requested: None,
@@ -284,6 +303,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 16,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://example.com/outward",
         requested: None,
@@ -299,6 +319,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 17,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/outward",
         requested: None,
@@ -314,6 +335,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 18,
+        nanos: 0,
         crawl: "crawl-1",
         url: "https://old.example.org/",
         requested: None,
@@ -327,6 +349,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 19,
+        nanos: 0,
         crawl: "crawl-1",
         url: "http://93.184.215.14/",
         requested: None,
@@ -342,6 +365,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 20,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.org/nested.json",
         requested: None,
@@ -355,6 +379,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 21,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/product",
         requested: None,
@@ -370,6 +395,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 22,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/table.csv",
         requested: None,
@@ -383,6 +409,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 23,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/table.tsv",
         requested: None,
@@ -396,6 +423,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 24,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/cafe.txt",
         requested: None,
@@ -409,6 +437,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 25,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/broken.xml",
         requested: None,
@@ -422,6 +451,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 26,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/product",
         requested: None,
@@ -435,6 +465,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 27,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://shop.example.com/pricing",
         requested: None,
@@ -448,6 +479,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 28,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://news.bbc.co.uk/world",
         requested: None,
@@ -463,6 +495,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 29,
+        nanos: 250_000_000,
         crawl: "crawl-2",
         url: "https://bbc.co.uk/home",
         requested: None,
@@ -476,6 +509,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 30,
+        nanos: 125_456_000,
         crawl: "crawl-2",
         url: "https://blog.example.com/post",
         requested: None,
@@ -491,6 +525,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 31,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://blog.example.com/protected",
         requested: None,
@@ -502,11 +537,54 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
         format: Some("html"),
         document: Some(b"<p>blocked</p>"),
     },
+    Fetch {
+        second: 32,
+        nanos: 500_000_001,
+        crawl: "crawl-2",
+        url: "https://example.com/subsecond",
+        requested: None,
+        status: Some(200),
+        flag: None,
+        headers: &[],
+        redirect: None,
+        media_type: Some("text/html"),
+        format: Some("html"),
+        document: Some(b"<p>earlier nano</p>"),
+    },
+    Fetch {
+        second: 32,
+        nanos: 500_000_009,
+        crawl: "crawl-2",
+        url: "https://example.com/subsecond",
+        requested: None,
+        status: Some(200),
+        flag: None,
+        headers: &[],
+        redirect: None,
+        media_type: Some("text/html"),
+        format: Some("html"),
+        document: Some(b"<p>later nano</p>"),
+    },
+    Fetch {
+        second: 32,
+        nanos: 500_000_015,
+        crawl: "crawl-2",
+        url: "https://example.com/subsecond",
+        requested: None,
+        status: Some(502),
+        flag: Some("http_error"),
+        headers: &[],
+        redirect: None,
+        media_type: None,
+        format: None,
+        document: None,
+    },
 ];
 
 const OPEN_PIECED_BATCH: &[Fetch] = &[
     Fetch {
         second: 50,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/live-page",
         requested: None,
@@ -522,6 +600,7 @@ const OPEN_PIECED_BATCH: &[Fetch] = &[
     },
     Fetch {
         second: 51,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.com/live.csv",
         requested: None,
@@ -535,6 +614,7 @@ const OPEN_PIECED_BATCH: &[Fetch] = &[
     },
     Fetch {
         second: 52,
+        nanos: 0,
         crawl: "crawl-2",
         url: "https://example.org/live.json",
         requested: None,
@@ -550,6 +630,7 @@ const OPEN_PIECED_BATCH: &[Fetch] = &[
 
 const OPEN_UNPIECED_BATCH: &[Fetch] = &[Fetch {
     second: 100,
+    nanos: 0,
     crawl: "crawl-2",
     url: "https://example.com/not-pieced-yet",
     requested: None,
@@ -573,261 +654,199 @@ struct StoredCapture {
 struct QueryCase {
     sql: &'static str,
     ordered: bool,
+    bool_columns: &'static [&'static str],
+}
+
+const fn ordered(sql: &'static str) -> QueryCase {
+    QueryCase {
+        sql,
+        ordered: true,
+        bool_columns: &[],
+    }
+}
+
+const fn ordered_with_booleans(
+    sql: &'static str,
+    bool_columns: &'static [&'static str],
+) -> QueryCase {
+    QueryCase {
+        sql,
+        ordered: true,
+        bool_columns,
+    }
+}
+
+const fn unordered(sql: &'static str) -> QueryCase {
+    QueryCase {
+        sql,
+        ordered: false,
+        bool_columns: &[],
+    }
+}
+
+const fn unordered_with_booleans(
+    sql: &'static str,
+    bool_columns: &'static [&'static str],
+) -> QueryCase {
+    QueryCase {
+        sql,
+        ordered: false,
+        bool_columns,
+    }
 }
 
 const QUERIES: &[QueryCase] = &[
-    QueryCase {
-        sql: "SELECT * FROM captures ORDER BY capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM pages ORDER BY url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM hosts ORDER BY host",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM documents ORDER BY capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM links ORDER BY capture_id, node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM dom ORDER BY capture_id, node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM json ORDER BY capture_id, value_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT * FROM csv ORDER BY capture_id, row_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT host, pages, last_observed_at FROM hosts ORDER BY pages DESC, host ASC",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, observed_at, http_status, flags FROM captures WHERE host = 'shop.example.com' AND flagged ORDER BY observed_at, capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, observed_at, last_attempt_at, last_attempt_http_status FROM pages WHERE observed_at < last_attempt_at ORDER BY url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, host, site, capture_id, last_attempt_http_status FROM pages WHERE url IN ('https://example.com/twice', 'https://example.com/flaky', 'https://example.com/moved', 'https://example.com/back', 'https://example.com/product', 'https://example.com/live-page', 'https://example.com/not-pieced-yet') ORDER BY url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT host, site, suffix, pages, captures, links_to FROM hosts WHERE pages = 0 OR suffix IS NULL OR suffix = 'co.uk' ORDER BY host",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, path, query, requested_url FROM captures WHERE query IS NOT NULL OR requested_url <> url ORDER BY url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, http_status, response_time, flags FROM captures WHERE http_status IS NULL OR redirect_url IS NOT NULL ORDER BY http_status NULLS FIRST, url, observed_at",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, http_status, response_time FROM captures ORDER BY http_status DESC NULLS LAST, url ASC, capture_id ASC LIMIT 12 OFFSET 3",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, format, byte_length FROM captures WHERE flagged = false AND has_body = true AND format IN ('html', 'json', 'csv') ORDER BY byte_length DESC, url ASC, capture_id ASC LIMIT 10",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, COALESCE(http_status, -1) AS status_or_missing, CASE WHEN flagged THEN 'flagged' WHEN redirect_url IS NOT NULL THEN 'redirect' ELSE 'ok' END AS outcome FROM captures ORDER BY url, observed_at, capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url FROM captures WHERE url LIKE 'https://example.com/%' AND url NOT LIKE 'https://example.com/Table%' ORDER BY url, observed_at, capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT site, host, COUNT(*) AS captures, COUNT(http_status) AS answered, COUNT(DISTINCT url) AS urls, SUM(byte_length) AS total_bytes, MIN(response_time) AS fastest, MAX(response_time) AS slowest, AVG(response_time) AS mean_time FROM captures GROUP BY site, host ORDER BY host",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url, COUNT(*) AS fetches, MIN(observed_at) AS first_seen, MAX(observed_at) AS last_seen FROM captures GROUP BY url HAVING COUNT(*) >= 2 ORDER BY fetches DESC, url ASC",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT crawl, format, COUNT(*) AS n, SUM(byte_length) AS bytes FROM captures WHERE format IS NOT NULL GROUP BY crawl, format HAVING COUNT(*) >= 1 ORDER BY crawl, format",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT COUNT(*) AS n, SUM(byte_length) AS bytes, MIN(response_time) AS min_rt, MAX(response_time) AS max_rt, AVG(response_time) AS avg_rt FROM captures WHERE http_status = 999",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT DISTINCT site, crawl FROM captures ORDER BY site, crawl",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT DISTINCT http_status FROM captures ORDER BY http_status NULLS LAST",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.url, d.parse_error, LENGTH(d.text) AS chars, d.text FROM documents d JOIN captures c USING (capture_id) WHERE c.format IN ('unparsed', 'xml') OR c.url = 'https://example.com/live-page' ORDER BY c.url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.url, d.parse_error FROM documents d JOIN captures c USING (capture_id) WHERE d.parse_error IS NOT NULL ORDER BY c.url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT COUNT(*) AS total_docs, COUNT(parse_error) AS failed_docs FROM documents",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.url, c.has_body, d.capture_id IS NOT NULL AS has_document, d.parse_error FROM captures c LEFT JOIN documents d USING (capture_id) WHERE c.url IN ('https://example.com/old', 'https://example.com/not-pieced-yet', 'https://example.com/live-page', 'https://example.com/broken.xml', 'https://example.com/cafe.txt') ORDER BY c.url, c.observed_at",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, d.node_index, d.name, d.text, d.text_direct, d.text_start, d.text_end FROM dom d JOIN pages p USING (capture_id) WHERE d.name = 'h2' ORDER BY p.url, d.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.url, c.observed_at, d.node_index, d.text FROM dom d JOIN captures c USING (capture_id) WHERE d.name = 'p' ORDER BY c.url, c.observed_at, d.capture_id, d.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT d.text, d.depth, d.name, d.node_index FROM dom d JOIN pages p USING (capture_id) WHERE d.kind = 'element' AND d.depth <= 3 AND p.host = 'example.com' ORDER BY p.url, d.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT d.name, COUNT(*) AS nodes, MAX(d.depth) AS max_depth FROM dom d WHERE d.kind = 'element' GROUP BY d.name HAVING COUNT(*) >= 2 ORDER BY nodes DESC, d.name ASC",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, d.node_index, d.kind, d.value, d.attributes FROM dom d JOIN pages p USING (capture_id) WHERE d.kind = 'comment' OR d.text = '' ORDER BY p.url, d.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, d.node_index, d.text FROM dom d JOIN pages p USING (capture_id) WHERE d.text LIKE '%Caf%' ORDER BY p.url, d.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, parent.name AS parent_name, child.name AS child_name, child.text AS child_text FROM dom child JOIN dom parent ON child.capture_id = parent.capture_id AND child.parent_index = parent.node_index JOIN pages p ON p.capture_id = child.capture_id WHERE parent.name = 'nav' AND child.kind = 'element' ORDER BY p.url, child.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, l.node_index, l.target_url, l.anchor_text, l.fragment FROM dom nav JOIN links l ON l.capture_id = nav.capture_id AND l.node_index BETWEEN nav.node_index AND nav.subtree_end_index JOIN pages p ON p.capture_id = nav.capture_id WHERE nav.name = 'nav' ORDER BY p.url, l.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT l.target_url, l.anchor_text, l.anchor_text IS NULL AS anchor_is_null, l.anchor_text = '' AS anchor_is_empty, l.fragment FROM links l ORDER BY l.capture_id, l.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, COUNT(l.node_index) AS link_count FROM pages p LEFT JOIN links l USING (capture_id) GROUP BY p.url ORDER BY link_count DESC, p.url ASC",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT h.host, h.pages, COUNT(p.url) AS joined_pages FROM hosts h LEFT JOIN pages p USING (host) GROUP BY h.host, h.pages ORDER BY h.host",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, j.node_index, d.name AS script_tag, j.path, j.array_indices, j.kind, j.raw, j.string_value FROM json j JOIN pages p USING (capture_id) LEFT JOIN dom d ON d.capture_id = j.capture_id AND d.node_index = j.node_index ORDER BY p.url, j.value_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.url, parent.path AS parent_path, child.path AS child_path, child.kind, child.raw FROM json child JOIN json parent ON child.capture_id = parent.capture_id AND child.parent_index = parent.value_index JOIN captures c ON c.capture_id = child.capture_id WHERE parent.kind = 'array' ORDER BY c.url, child.value_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.url, j.raw FROM json j JOIN captures c USING (capture_id) WHERE j.path = '[\"offers\",\"price\"]' ORDER BY c.url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT p.url, v.row_index, v.cells, v.raw FROM csv v JOIN pages p USING (capture_id) ORDER BY p.url, v.row_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT c.format, COUNT(*) AS csv_rows, MIN(v.row_index) AS first_row, MAX(v.row_index) AS last_row FROM csv v JOIN captures c USING (capture_id) GROUP BY c.format ORDER BY c.format",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "WITH page_links AS (SELECT p.host, l.target_host, COUNT(*) AS n FROM pages p JOIN links l USING (capture_id) GROUP BY p.host, l.target_host) SELECT host, target_host, n FROM page_links WHERE n >= 1 ORDER BY host, target_host",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url FROM pages WHERE capture_id IN (SELECT capture_id FROM json) ORDER BY url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT url FROM pages p WHERE NOT EXISTS (SELECT 1 FROM links l WHERE l.capture_id = p.capture_id) ORDER BY url",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT (SELECT COUNT(*) FROM captures) AS captures, (SELECT COUNT(*) FROM pages) AS pages, (SELECT COUNT(*) FROM hosts) AS hosts, (SELECT COUNT(*) FROM documents) AS documents, (SELECT COUNT(*) FROM links) AS links, (SELECT COUNT(*) FROM dom) AS dom, (SELECT COUNT(*) FROM json) AS json, (SELECT COUNT(*) FROM csv) AS csv",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT capture_id FROM captures WHERE has_body EXCEPT SELECT capture_id FROM documents ORDER BY capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT capture_id FROM pages INTERSECT SELECT capture_id FROM csv ORDER BY capture_id",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT 'page' AS source, url AS item FROM pages WHERE host = 'bbc.co.uk' UNION ALL SELECT 'link' AS source, target_url AS item FROM links WHERE target_host = 'bbc.co.uk' ORDER BY source, item",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT d.text, d.text_end - d.text_start AS span, d.name, d.text AS text_again FROM dom d JOIN pages p USING (capture_id) WHERE d.name IN ('h1', 'h2') ORDER BY p.url, d.node_index",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT host, url, ROW_NUMBER() OVER (PARTITION BY host ORDER BY observed_at ASC, capture_id ASC) AS seq, COUNT(*) OVER (PARTITION BY host) AS host_total FROM captures ORDER BY host, seq",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT UPPER(site) || ':' || LOWER(host) AS label, pages FROM hosts ORDER BY label",
-        ordered: true,
-    },
-    QueryCase {
-        sql: "SELECT host, pages, captures FROM hosts WHERE pages > 0",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT DISTINCT site FROM captures",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT url, format FROM captures WHERE has_body AND NOT flagged",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT capture_id, name, text FROM dom WHERE name = 'h2'",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT target_host, fragment FROM links WHERE fragment IS NOT NULL",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT path, raw FROM json WHERE kind = 'number'",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT capture_id, row_index, raw FROM csv",
-        ordered: false,
-    },
-    QueryCase {
-        sql: "SELECT capture_id, parse_error FROM documents",
-        ordered: false,
-    },
+    ordered("SELECT * FROM captures ORDER BY capture_id"),
+    ordered("SELECT * FROM pages ORDER BY url"),
+    ordered("SELECT * FROM hosts ORDER BY host"),
+    ordered("SELECT * FROM documents ORDER BY capture_id"),
+    ordered("SELECT * FROM links ORDER BY capture_id, node_index"),
+    ordered("SELECT * FROM dom ORDER BY capture_id, node_index"),
+    ordered("SELECT * FROM json ORDER BY capture_id, value_index"),
+    ordered("SELECT * FROM csv ORDER BY capture_id, row_index"),
+    ordered("SELECT host, pages, last_observed_at FROM hosts ORDER BY pages DESC, host ASC"),
+    ordered(
+        "SELECT url, observed_at, http_status, flags FROM captures WHERE host = 'shop.example.com' AND flagged ORDER BY observed_at, capture_id",
+    ),
+    ordered(
+        "SELECT url, observed_at, last_attempt_at, last_attempt_http_status FROM pages WHERE observed_at < last_attempt_at ORDER BY url",
+    ),
+    ordered(
+        "SELECT url, host, site, capture_id, observed_at, last_attempt_at, last_attempt_http_status FROM pages WHERE url IN ('https://example.com/twice', 'https://example.com/flaky', 'https://example.com/moved', 'https://example.com/back', 'https://example.com/product', 'https://example.com/subsecond', 'https://example.com/live-page', 'https://example.com/not-pieced-yet') ORDER BY url",
+    ),
+    ordered(
+        "SELECT host, site, suffix, pages, captures, links_to FROM hosts WHERE pages = 0 OR suffix IS NULL OR suffix = 'co.uk' ORDER BY host",
+    ),
+    ordered(
+        "SELECT url, path, query, requested_url FROM captures WHERE query IS NOT NULL OR requested_url <> url ORDER BY url",
+    ),
+    ordered(
+        "SELECT url, http_status, response_time, flags FROM captures WHERE http_status IS NULL OR redirect_url IS NOT NULL ORDER BY http_status NULLS FIRST, url, observed_at",
+    ),
+    ordered(
+        "SELECT url, http_status, response_time FROM captures ORDER BY http_status DESC NULLS LAST, url ASC, capture_id ASC LIMIT 12 OFFSET 3",
+    ),
+    ordered(
+        "SELECT url, format, byte_length FROM captures WHERE flagged = false AND has_body = true AND format IN ('html', 'json', 'csv') ORDER BY byte_length DESC, url ASC, capture_id ASC LIMIT 10",
+    ),
+    ordered(
+        "SELECT url, COALESCE(http_status, -1) AS status_or_missing, CASE WHEN flagged THEN 'flagged' WHEN redirect_url IS NOT NULL THEN 'redirect' ELSE 'ok' END AS outcome FROM captures ORDER BY url, observed_at, capture_id",
+    ),
+    ordered(
+        "SELECT url FROM captures WHERE url LIKE 'https://example.com/%' AND url NOT LIKE 'https://example.com/Table%' ORDER BY url, observed_at, capture_id",
+    ),
+    ordered(
+        "SELECT site, host, COUNT(*) AS captures, COUNT(http_status) AS answered, COUNT(DISTINCT url) AS urls, SUM(byte_length) AS total_bytes, MIN(response_time) AS fastest, MAX(response_time) AS slowest, AVG(response_time) AS mean_time FROM captures GROUP BY site, host ORDER BY host",
+    ),
+    ordered(
+        "SELECT url, COUNT(*) AS fetches, MIN(observed_at) AS first_seen, MAX(observed_at) AS last_seen FROM captures GROUP BY url HAVING COUNT(*) >= 2 ORDER BY fetches DESC, url ASC",
+    ),
+    ordered(
+        "SELECT crawl, format, COUNT(*) AS n, SUM(byte_length) AS bytes FROM captures WHERE format IS NOT NULL GROUP BY crawl, format HAVING COUNT(*) >= 1 ORDER BY crawl, format",
+    ),
+    ordered(
+        "SELECT COUNT(*) AS n, SUM(byte_length) AS bytes, MIN(response_time) AS min_rt, MAX(response_time) AS max_rt, AVG(response_time) AS avg_rt FROM captures WHERE http_status = 999",
+    ),
+    ordered("SELECT DISTINCT site, crawl FROM captures ORDER BY site, crawl"),
+    ordered("SELECT DISTINCT http_status FROM captures ORDER BY http_status NULLS LAST"),
+    ordered(
+        "SELECT c.url, d.parse_error, LENGTH(d.text) AS chars, d.text FROM documents d JOIN captures c USING (capture_id) WHERE c.format IN ('unparsed', 'xml') OR c.url = 'https://example.com/live-page' ORDER BY c.url",
+    ),
+    ordered(
+        "SELECT c.url, d.parse_error FROM documents d JOIN captures c USING (capture_id) WHERE d.parse_error IS NOT NULL ORDER BY c.url",
+    ),
+    ordered("SELECT COUNT(*) AS total_docs, COUNT(parse_error) AS failed_docs FROM documents"),
+    ordered_with_booleans(
+        "SELECT c.url, c.has_body, d.capture_id IS NOT NULL AS has_document, d.parse_error FROM captures c LEFT JOIN documents d USING (capture_id) WHERE c.url IN ('https://example.com/old', 'https://example.com/not-pieced-yet', 'https://example.com/live-page', 'https://example.com/broken.xml', 'https://example.com/cafe.txt') ORDER BY c.url, c.observed_at",
+        &["has_document"],
+    ),
+    ordered(
+        "SELECT p.url, d.node_index, d.name, d.text, d.text_direct, d.text_start, d.text_end FROM dom d JOIN pages p USING (capture_id) WHERE d.name = 'h2' ORDER BY p.url, d.node_index",
+    ),
+    ordered(
+        "SELECT c.url, c.observed_at, d.node_index, d.text FROM dom d JOIN captures c USING (capture_id) WHERE d.name = 'p' ORDER BY c.url, c.observed_at, d.capture_id, d.node_index",
+    ),
+    ordered(
+        "SELECT d.text, d.depth, d.name, d.node_index FROM dom d JOIN pages p USING (capture_id) WHERE d.kind = 'element' AND d.depth <= 3 AND p.host = 'example.com' ORDER BY p.url, d.node_index",
+    ),
+    ordered(
+        "SELECT d.name, COUNT(*) AS nodes, MAX(d.depth) AS max_depth FROM dom d WHERE d.kind = 'element' GROUP BY d.name HAVING COUNT(*) >= 2 ORDER BY nodes DESC, d.name ASC",
+    ),
+    ordered(
+        "SELECT p.url, d.node_index, d.kind, d.value, d.attributes FROM dom d JOIN pages p USING (capture_id) WHERE d.kind = 'comment' OR d.text = '' ORDER BY p.url, d.node_index",
+    ),
+    ordered(
+        "SELECT p.url, d.node_index, d.text FROM dom d JOIN pages p USING (capture_id) WHERE d.text LIKE '%Caf%' ORDER BY p.url, d.node_index",
+    ),
+    ordered(
+        "SELECT p.url, parent.name AS parent_name, child.name AS child_name, child.text AS child_text FROM dom child JOIN dom parent ON child.capture_id = parent.capture_id AND child.parent_index = parent.node_index JOIN pages p ON p.capture_id = child.capture_id WHERE parent.name = 'nav' AND child.kind = 'element' ORDER BY p.url, child.node_index",
+    ),
+    ordered(
+        "SELECT p.url, l.node_index, l.target_url, l.anchor_text, l.fragment FROM dom nav JOIN links l ON l.capture_id = nav.capture_id AND l.node_index BETWEEN nav.node_index AND nav.subtree_end_index JOIN pages p ON p.capture_id = nav.capture_id WHERE nav.name = 'nav' ORDER BY p.url, l.node_index",
+    ),
+    ordered_with_booleans(
+        "SELECT l.target_url, l.anchor_text, l.anchor_text IS NULL AS anchor_is_null, l.anchor_text = '' AS anchor_is_empty, l.fragment FROM links l ORDER BY l.capture_id, l.node_index",
+        &["anchor_is_null", "anchor_is_empty"],
+    ),
+    ordered(
+        "SELECT p.url, COUNT(l.node_index) AS link_count FROM pages p LEFT JOIN links l USING (capture_id) GROUP BY p.url ORDER BY link_count DESC, p.url ASC",
+    ),
+    ordered(
+        "SELECT h.host, h.pages, COUNT(p.url) AS joined_pages FROM hosts h LEFT JOIN pages p USING (host) GROUP BY h.host, h.pages ORDER BY h.host",
+    ),
+    ordered(
+        "SELECT p.url, j.node_index, d.name AS script_tag, j.path, j.array_indices, j.kind, j.raw, j.string_value FROM json j JOIN pages p USING (capture_id) LEFT JOIN dom d ON d.capture_id = j.capture_id AND d.node_index = j.node_index ORDER BY p.url, j.value_index",
+    ),
+    ordered(
+        "SELECT c.url, parent.path AS parent_path, child.path AS child_path, child.kind, child.raw FROM json child JOIN json parent ON child.capture_id = parent.capture_id AND child.parent_index = parent.value_index JOIN captures c ON c.capture_id = child.capture_id WHERE parent.kind = 'array' ORDER BY c.url, child.value_index",
+    ),
+    ordered(
+        "SELECT c.url, j.raw FROM json j JOIN captures c USING (capture_id) WHERE j.path = '[\"offers\",\"price\"]' ORDER BY c.url",
+    ),
+    ordered(
+        "SELECT p.url, v.row_index, v.cells, v.raw FROM csv v JOIN pages p USING (capture_id) ORDER BY p.url, v.row_index",
+    ),
+    ordered(
+        "SELECT c.format, COUNT(*) AS csv_rows, MIN(v.row_index) AS first_row, MAX(v.row_index) AS last_row FROM csv v JOIN captures c USING (capture_id) GROUP BY c.format ORDER BY c.format",
+    ),
+    ordered(
+        "WITH page_links AS (SELECT p.host, l.target_host, COUNT(*) AS n FROM pages p JOIN links l USING (capture_id) GROUP BY p.host, l.target_host) SELECT host, target_host, n FROM page_links WHERE n >= 1 ORDER BY host, target_host",
+    ),
+    ordered("SELECT url FROM pages WHERE capture_id IN (SELECT capture_id FROM json) ORDER BY url"),
+    ordered(
+        "SELECT url FROM pages p WHERE NOT EXISTS (SELECT 1 FROM links l WHERE l.capture_id = p.capture_id) ORDER BY url",
+    ),
+    ordered(
+        "SELECT (SELECT COUNT(*) FROM captures) AS captures, (SELECT COUNT(*) FROM pages) AS pages, (SELECT COUNT(*) FROM hosts) AS hosts, (SELECT COUNT(*) FROM documents) AS documents, (SELECT COUNT(*) FROM links) AS links, (SELECT COUNT(*) FROM dom) AS dom, (SELECT COUNT(*) FROM json) AS json, (SELECT COUNT(*) FROM csv) AS csv",
+    ),
+    ordered(
+        "SELECT capture_id FROM captures WHERE has_body EXCEPT SELECT capture_id FROM documents ORDER BY capture_id",
+    ),
+    ordered(
+        "SELECT capture_id FROM pages INTERSECT SELECT capture_id FROM csv ORDER BY capture_id",
+    ),
+    ordered(
+        "SELECT 'page' AS source, url AS item FROM pages WHERE host = 'bbc.co.uk' UNION ALL SELECT 'link' AS source, target_url AS item FROM links WHERE target_host = 'bbc.co.uk' ORDER BY source, item",
+    ),
+    ordered(
+        "SELECT d.text, d.text_end - d.text_start AS span, d.name, d.text AS text_again FROM dom d JOIN pages p USING (capture_id) WHERE d.name IN ('h1', 'h2') ORDER BY p.url, d.node_index",
+    ),
+    ordered(
+        "SELECT host, url, ROW_NUMBER() OVER (PARTITION BY host ORDER BY observed_at ASC, capture_id ASC) AS seq, COUNT(*) OVER (PARTITION BY host) AS host_total FROM captures ORDER BY host, seq",
+    ),
+    ordered("SELECT UPPER(site) || ':' || LOWER(host) AS label, pages FROM hosts ORDER BY label"),
+    unordered("SELECT host, pages, captures FROM hosts WHERE pages > 0"),
+    unordered("SELECT DISTINCT site FROM captures"),
+    unordered("SELECT url, format FROM captures WHERE has_body AND NOT flagged"),
+    unordered_with_booleans(
+        "SELECT url, http_status >= 400 AS is_error FROM captures",
+        &["is_error"],
+    ),
+    unordered("SELECT capture_id, name, text FROM dom WHERE name = 'h2'"),
+    unordered("SELECT target_host, fragment FROM links WHERE fragment IS NOT NULL"),
+    unordered("SELECT path, raw FROM json WHERE kind = 'number'"),
+    unordered("SELECT capture_id, row_index, raw FROM csv"),
+    unordered("SELECT capture_id, parse_error FROM documents"),
 ];
 
 fn hex(bytes: &[u8]) -> String {
@@ -835,8 +854,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn format_utc_rfc3339(nanos: i64) -> String {
-    assert_eq!(nanos % NANOS_PER_SECOND, 0);
-    let secs = nanos / NANOS_PER_SECOND;
+    let secs = nanos.div_euclid(NANOS_PER_SECOND);
+    let subsec = nanos.rem_euclid(NANOS_PER_SECOND);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let hour = rem / 3_600;
@@ -852,7 +871,21 @@ fn format_utc_rfc3339(nanos: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { y + 1 } else { y };
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    if subsec == 0 {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    } else if subsec % 1_000_000 == 0 {
+        format!(
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+            subsec / 1_000_000
+        )
+    } else if subsec % 1_000 == 0 {
+        format!(
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:06}Z",
+            subsec / 1_000
+        )
+    } else {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{subsec:09}Z")
+    }
 }
 
 fn format_from_str(name: &str) -> Format {
@@ -875,7 +908,7 @@ fn site_for_url(url: &str) -> String {
 
 fn record_fetch(store: &mut Store, fetch: &Fetch, rows_built: bool) -> StoredCapture {
     let part = Part::whole_site(&site_for_url(fetch.url));
-    let at = (EPOCH_SECONDS + fetch.second) * NANOS_PER_SECOND;
+    let at = (EPOCH_SECONDS + fetch.second) * NANOS_PER_SECOND + fetch.nanos;
     let mut record = CaptureRecord::new(fetch.url, at, fetch.crawl);
     if let Some(requested) = fetch.requested {
         record.requested_url = requested.to_owned();
@@ -1447,36 +1480,55 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
     conn
 }
 
-#[derive(Clone, Debug)]
-enum RefCell {
-    Exact(Value),
-    IntOrBool(i64),
-}
-
-fn query_sqlite(conn: &Connection, sql: &str) -> (Vec<String>, Vec<Vec<RefCell>>) {
+fn query_sqlite(
+    conn: &Connection,
+    sql: &str,
+    bool_columns: &[&str],
+) -> (Vec<String>, Vec<Vec<Value>>) {
     let mut stmt = conn.prepare(sql).unwrap();
     let count = stmt.column_count();
     let columns: Vec<String> = (0..count)
         .map(|index| stmt.column_name(index).unwrap().to_owned())
         .collect();
-    let decltypes: Vec<Option<String>> = stmt
+    for expected_bool in bool_columns {
+        assert!(
+            columns.iter().any(|column| column == expected_bool),
+            "declared boolean column `{expected_bool}` not found in `{sql}` columns {columns:?}"
+        );
+    }
+    let is_bool_column: Vec<bool> = stmt
         .columns()
-        .map(|column| column.decl_type().map(str::to_ascii_uppercase))
+        .enumerate()
+        .map(|(index, column)| {
+            column
+                .decl_type()
+                .is_some_and(|decl| decl.eq_ignore_ascii_case("BOOLEAN"))
+                || bool_columns.contains(&columns[index].as_str())
+        })
         .collect();
     let rows = stmt
         .query_map([], |row| {
             let mut cells = Vec::with_capacity(count);
-            for (index, decl) in decltypes.iter().enumerate() {
+            for (index, &is_bool) in is_bool_column.iter().enumerate() {
                 let cell = match row.get_ref(index)? {
-                    ValueRef::Null => RefCell::Exact(Value::Null),
-                    ValueRef::Integer(number) => match decl.as_deref() {
-                        Some("BOOLEAN") => RefCell::Exact(Value::Boolean(number != 0)),
-                        None => RefCell::IntOrBool(number),
-                        Some(_) => RefCell::Exact(Value::Integer(number)),
-                    },
-                    ValueRef::Real(number) => RefCell::Exact(Value::Float(number)),
+                    ValueRef::Null => Value::Null,
+                    ValueRef::Integer(number) => {
+                        if is_bool {
+                            match number {
+                                0 => Value::Boolean(false),
+                                1 => Value::Boolean(true),
+                                other => panic!(
+                                    "non-boolean integer {other} in boolean column `{}` for `{sql}`",
+                                    columns[index]
+                                ),
+                            }
+                        } else {
+                            Value::Integer(number)
+                        }
+                    }
+                    ValueRef::Real(number) => Value::Float(number),
                     ValueRef::Text(bytes) => {
-                        RefCell::Exact(Value::Text(String::from_utf8(bytes.to_vec()).unwrap()))
+                        Value::Text(String::from_utf8(bytes.to_vec()).unwrap())
                     }
                     ValueRef::Blob(_) => panic!("unexpected blob from sqlite for {sql}"),
                 };
@@ -1505,32 +1557,15 @@ async fn query_owc(
     (answer.columns, rows)
 }
 
-fn cells_match(actual: &Value, expected: &RefCell) -> bool {
+fn cells_match(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
-        (Value::Null, RefCell::Exact(Value::Null)) => true,
-        (Value::Boolean(a), RefCell::Exact(Value::Boolean(b))) => a == b,
-        (Value::Boolean(a), RefCell::IntOrBool(b)) => i64::from(*a) == *b,
-        (Value::Integer(a), RefCell::Exact(Value::Integer(b))) => a == b,
-        (Value::Integer(a), RefCell::IntOrBool(b)) => a == b,
-        (Value::Float(a), RefCell::Exact(Value::Float(b))) => {
-            (a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-9
-        }
-        (Value::Text(a), RefCell::Exact(Value::Text(b))) => a == b,
+        (Value::Null, Value::Null) => true,
+        (Value::Boolean(a), Value::Boolean(b)) => a == b,
+        (Value::Integer(a), Value::Integer(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => (a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-9,
+        (Value::Text(a), Value::Text(b)) => a == b,
         _ => false,
     }
-}
-
-fn resolve_ref_row(bool_columns: &[bool], expected: &[RefCell]) -> Vec<Value> {
-    bool_columns
-        .iter()
-        .zip(expected)
-        .map(|(&is_bool, cell)| match (is_bool, cell) {
-            (true, RefCell::IntOrBool(0)) => Value::Boolean(false),
-            (true, RefCell::IntOrBool(1)) => Value::Boolean(true),
-            (_, RefCell::IntOrBool(n)) => Value::Integer(*n),
-            (_, RefCell::Exact(v)) => v.clone(),
-        })
-        .collect()
 }
 
 fn value_cmp(a: &Value, b: &Value) -> Ordering {
@@ -1569,7 +1604,7 @@ fn assert_results_match(
     owc_cols: &[String],
     owc_rows: &[Vec<Value>],
     ref_cols: &[String],
-    ref_rows: &[Vec<RefCell>],
+    ref_rows: &[Vec<Value>],
 ) {
     assert_eq!(
         owc_cols, ref_cols,
@@ -1598,24 +1633,14 @@ fn assert_results_match(
             }
         }
     } else {
-        let bool_columns: Vec<bool> = (0..owc_cols.len())
-            .map(|col| {
-                owc_rows
-                    .iter()
-                    .any(|row| matches!(row[col], Value::Boolean(_)))
-            })
-            .collect();
         let mut owc_sorted = owc_rows.to_vec();
         owc_sorted.sort_by(|a, b| row_cmp(a, b));
-        let mut ref_sorted: Vec<Vec<Value>> = ref_rows
-            .iter()
-            .map(|row| resolve_ref_row(&bool_columns, row))
-            .collect();
+        let mut ref_sorted = ref_rows.to_vec();
         ref_sorted.sort_by(|a, b| row_cmp(a, b));
         for (row_index, (actual, expected)) in owc_sorted.iter().zip(&ref_sorted).enumerate() {
             for (col_index, (a, e)) in actual.iter().zip(expected).enumerate() {
                 assert!(
-                    cells_match(a, &RefCell::Exact(e.clone())),
+                    cells_match(a, e),
                     "unordered mismatch for `{sql}` at sorted row {row_index}, column `{}` ({col_index}):\n  owc: {a:?}\n  ref: {e:?}\n  all owc sorted: {owc_sorted:?}\n  all ref sorted: {ref_sorted:?}",
                     owc_cols[col_index],
                 );
@@ -1629,6 +1654,18 @@ async fn queries_return_the_same_answers_as_sqlite_on_the_same_corpus() {
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let (captures, peer) = build_corpus(dir.path(), &readers).await;
+    let subsecond: Vec<&StoredCapture> = captures
+        .iter()
+        .filter(|capture| {
+            capture.record.url == "https://example.com/subsecond" && capture.record.flag.is_none()
+        })
+        .collect();
+    assert_eq!(subsecond.len(), 2);
+    assert!(
+        subsecond[0].record.observed_at < subsecond[1].record.observed_at
+            && subsecond[0].capture_id < subsecond[1].capture_id,
+        "subsecond captures must have earlier.capture_id < later.capture_id so truncating nanoseconds changes pages selection"
+    );
     let parts = snapshot(dir.path()).unwrap();
     let example = parts
         .iter()
@@ -1659,7 +1696,7 @@ async fn queries_return_the_same_answers_as_sqlite_on_the_same_corpus() {
 
     for case in QUERIES {
         let (owc_cols, owc_rows) = query_owc(dir.path(), case.sql, &readers).await;
-        let (ref_cols, ref_rows) = query_sqlite(&conn, case.sql);
+        let (ref_cols, ref_rows) = query_sqlite(&conn, case.sql, case.bool_columns);
         assert_results_match(
             case.sql,
             case.ordered,
