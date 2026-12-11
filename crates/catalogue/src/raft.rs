@@ -403,7 +403,11 @@ impl<D: Disk> Raft<D> {
             message.reject_hint,
             message.request_snapshot,
         ];
-        if numbers.iter().any(|number| *number >= MOST_NUMBER) || message.term == 0 {
+        if numbers.iter().any(|number| *number >= MOST_NUMBER)
+            || message.term == 0
+            || message.priority != 0
+            || message.deprecated_priority != 0
+        {
             return Err(Refused::Numbers);
         }
         let last = raw.raft.raft_log.last_index();
@@ -1150,6 +1154,36 @@ mod tests {
             Err(Refused::Numbers),
             "a whole copy asked for past the end"
         );
+    }
+
+    #[test]
+    fn a_vote_request_with_a_priority_never_reaches_a_fresh_librarian() {
+        let mut pair = Pair::new(3, 1);
+        let (raft, book) = &mut pair.members[1];
+        assert_eq!(raft.term(), 0);
+        for (priority, deprecated) in [(-1, 0), (0, 1)] {
+            let mut ask = Message::default();
+            ask.set_msg_type(MessageType::MsgRequestPreVote);
+            ask.from = 1;
+            ask.to = 2;
+            ask.term = 1;
+            ask.priority = priority;
+            ask.deprecated_priority = deprecated;
+            assert_eq!(
+                raft.receive(1, &encode(&ask), false, book),
+                Err(Refused::Numbers)
+            );
+        }
+        let mut ask = Message::default();
+        ask.set_msg_type(MessageType::MsgRequestPreVote);
+        ask.from = 1;
+        ask.to = 2;
+        ask.term = 1;
+        assert_eq!(
+            raft.receive(1, &encode(&ask), false, book),
+            Ok(MessageType::MsgRequestPreVote)
+        );
+        assert!(raft.ready(book).is_ok(), "the librarian still runs");
     }
 
     #[test]
