@@ -86,7 +86,9 @@ fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
             .is_some_and(|(_, size)| size + length > file_bytes)
         {
             drop(file.take());
-            let _ = fs::rename(&newest, folder.join(OLDER));
+            if fs::rename(&newest, folder.join(OLDER)).is_err() {
+                continue;
+            }
             file = OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -241,6 +243,21 @@ mod tests {
         assert!(numbers.len() > 1_000 / older.lines().next().unwrap().len());
         let first = numbers[0];
         assert_eq!(numbers, (first..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_failed_swap_of_the_files_keeps_the_newest_lines() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join(OLDER)).unwrap();
+        let diary = Diary::open_with(folder.path(), 1_000);
+        for number in 0..50 {
+            diary.write(Line::new("counted").number("number", number));
+        }
+        drop(diary);
+        let newest = fs::read_to_string(folder.path().join(NEWEST)).unwrap();
+        let first: serde_json::Value =
+            serde_json::from_str(newest.lines().next().unwrap()).unwrap();
+        assert_eq!(first["number"], 0);
     }
 
     #[test]
