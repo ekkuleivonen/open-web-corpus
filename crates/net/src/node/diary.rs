@@ -9,6 +9,7 @@ use crate::identity::{format_peer_id, owc_peer_id};
 use crate::membership::PendingStateOp;
 use crate::reach::Reach;
 use crate::state_proto::STATE_RESP_ITEMS;
+use crate::work::{WorkError, WorkMessage};
 
 pub(super) struct Seen {
     reach: [Reach; 3],
@@ -128,6 +129,52 @@ pub(super) fn state_answer(
     line.text("peer", peer_text(peer))
         .text("part", part)
         .took(took)
+}
+
+fn work(what: &str, peer: String, named: &WorkMessage, took: Duration, problem: Option<&str>) -> Line {
+    let mut line = Line::new(what)
+        .text("peer", peer)
+        .number("kind", u64::from(named.kind));
+    for (key, id) in [
+        ("crawl_request", &named.crawl_request),
+        ("crawl", &named.crawl),
+        ("lease", &named.lease),
+    ] {
+        if let Some(id) = id {
+            line = line.text(key, id);
+        }
+    }
+    match problem {
+        Some(problem) => line.text("problem", problem),
+        None => line,
+    }
+    .took(took)
+}
+
+pub(super) fn work_asked(
+    target: &[u8; 32],
+    named: &WorkMessage,
+    took: Duration,
+    result: &Result<WorkMessage, WorkError>,
+) -> Line {
+    let (what, problem) = match result {
+        Ok(_) => ("work_answered", None),
+        Err(WorkError::TimedOut) => ("work_timed_out", None),
+        Err(error @ (WorkError::Busy(_) | WorkError::Refused(_))) => {
+            ("work_refused", Some(error.to_string()))
+        }
+        Err(error) => ("work_failed", Some(error.to_string())),
+    };
+    work(what, format_peer_id(target), named, took, problem.as_deref())
+}
+
+pub(super) fn work_handled(
+    peer: &PeerId,
+    named: &WorkMessage,
+    took: Duration,
+    problem: Option<&str>,
+) -> Line {
+    work("work_handled", peer_text(peer), named, took, problem)
 }
 
 #[cfg(test)]

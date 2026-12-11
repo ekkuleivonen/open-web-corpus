@@ -236,7 +236,7 @@ impl StateResponse {
 #[derive(Clone, Default)]
 pub(crate) struct StateCodec;
 
-async fn read_framed<T, Dec>(io: &mut T, max_bytes: usize) -> io::Result<Dec>
+pub(crate) async fn read_framed<T, Dec>(io: &mut T, max_bytes: usize) -> io::Result<Dec>
 where
     T: AsyncRead + Unpin + Send,
     Dec: for<'b> Decode<'b, ()>,
@@ -247,7 +247,7 @@ where
     if len == 0 || len > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("state frame length {len} exceeds {max_bytes}"),
+            format!("frame length {len} exceeds {max_bytes}"),
         ));
     }
     let mut buf = vec![0u8; len];
@@ -256,7 +256,7 @@ where
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
 }
 
-async fn write_framed<T, Enc>(io: &mut T, value: &Enc, max_bytes: usize) -> io::Result<()>
+pub(crate) async fn write_framed<T, Enc>(io: &mut T, value: &Enc, max_bytes: usize) -> io::Result<()>
 where
     T: AsyncWrite + Unpin + Send,
     Enc: Encode<()>,
@@ -265,7 +265,7 @@ where
     if bytes.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("state frame length {} exceeds {max_bytes}", bytes.len()),
+            format!("frame length {} exceeds {max_bytes}", bytes.len()),
         ));
     }
     let len = (bytes.len() as u32).to_be_bytes();
