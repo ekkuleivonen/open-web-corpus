@@ -86,11 +86,19 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 
     pub async fn fetch(&self, url: &Url) -> Capture {
-        let capture = Capture::new(url, request_headers());
+        let asked = Instant::now();
+        let mut capture = self.fetch_in_turn(url, asked).await;
+        capture.took = asked.elapsed().saturating_sub(capture.waited);
+        capture
+    }
+
+    async fn fetch_in_turn(&self, url: &Url, asked: Instant) -> Capture {
+        let mut capture = Capture::new(url, request_headers());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return capture.flagged(Flag::Refused);
         };
         let slot = self.sites.slot(&site).await;
+        capture.waited = asked.elapsed();
         let addresses = match self.addresses(url).await {
             Ok(addresses) => addresses,
             Err(Unreachable::Refused) => {
@@ -358,11 +366,14 @@ mod tests {
     async fn a_name_that_does_not_resolve_slows_the_site_down() {
         let fetcher = fetcher(&[]);
         let start = tokio::time::Instant::now();
+        let mut waited = Vec::new();
         for _ in 0..3 {
             let capture = fetcher.fetch(&url("http://example.com/")).await;
             assert_eq!(capture.flag, Some(Flag::NetworkError));
+            waited.push(capture.waited.as_secs());
         }
         assert_eq!(start.elapsed(), Duration::from_secs(2 + 4));
+        assert_eq!(waited, [0, 2, 4]);
     }
 
     #[tokio::test(start_paused = true)]
