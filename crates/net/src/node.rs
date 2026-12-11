@@ -495,6 +495,12 @@ enum Command {
     #[cfg(test)]
     CloseAllListeners { reply: oneshot::Sender<()> },
     #[cfg(test)]
+    ReportObserved {
+        peer: PeerId,
+        observed: Multiaddr,
+        reply: oneshot::Sender<(u64, bool)>,
+    },
+    #[cfg(test)]
     HoldRegisterResponses {
         hold: bool,
         reply: oneshot::Sender<()>,
@@ -1169,6 +1175,17 @@ impl NetHandle {
             .commands
             .send(Command::DisconnectPeer { peer, reply: tx });
         let _ = rx.await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn report_observed(&self, peer: PeerId, observed: Multiaddr) -> (u64, bool) {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.client.commands.send(Command::ReportObserved {
+            peer,
+            observed,
+            reply: tx,
+        });
+        rx.await.unwrap()
     }
 
     #[cfg(test)]
@@ -2996,6 +3013,34 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     Some(Command::TotalConnections { reply }) => {
                         let total: usize = state.peer_addrs.values().map(HashMap::len).sum();
                         let _ = reply.send(total);
+                    }
+                    #[cfg(test)]
+                    Some(Command::ReportObserved { peer, observed, reply }) => {
+                        let inbound = state.peer_addrs.get(&peer).and_then(|conns| {
+                            conns
+                                .keys()
+                                .find(|id| !state.outbound_connections.contains_key(id))
+                                .copied()
+                        });
+                        if let Some(connection_id) = inbound {
+                            let info = identify::Info {
+                                public_key: libp2p::identity::Keypair::generate_ed25519().public(),
+                                protocol_version: String::new(),
+                                agent_version: String::new(),
+                                listen_addrs: Vec::new(),
+                                protocols: Vec::new(),
+                                observed_addr: observed.clone(),
+                                signed_peer_record: None,
+                            };
+                            apply_identify_info(
+                                &mut swarm, &mut state, &config, &policy, &mut igd, &status_tx,
+                                connection_id, peer, info,
+                            );
+                        }
+                        let _ = reply.send((
+                            state.family_obs_gen(IpFamily::V4),
+                            state.candidates.get(&observed).is_some(),
+                        ));
                     }
                     #[cfg(test)]
                     Some(Command::DisconnectPeer { peer, reply }) => {
@@ -5425,9 +5470,8 @@ fn apply_identify_info<P: DialPolicy>(
                 }
             }
         }
-    } else if state.is_neighbour(&peer_id)
-        && let Some(&remote_ip) = state.connection_remote_ips.get(&connection_id)
-        && let Ok((_, obs_ip)) =
+    } else if let Some(&remote_ip) = state.connection_remote_ips.get(&connection_id)
+        && let Ok((clean_addr, obs_ip)) =
             parse_direct_quic_addr(&info.observed_addr.to_string(), None, policy)
         && IpFamily::of(obs_ip) == IpFamily::of(remote_ip)
     {
@@ -5436,8 +5480,14 @@ fn apply_identify_info<P: DialPolicy>(
             .last_observed_ip_by_peer
             .insert((family, peer_id), obs_ip)
             .is_some_and(|prev_ip| prev_ip != obs_ip);
-        if wan_changed {
-            outside_ip_changed(state, config, igd, family, now);
+        if state.is_neighbour(&peer_id) {
+            if wan_changed {
+                outside_ip_changed(state, config, igd, family, now);
+            }
+            state
+                .candidates
+                .upsert(clean_addr, obs_ip, CandidateSource::Observed, now);
+            changed = true;
         }
     }
     start_due_probes(swarm, state, config, now);
