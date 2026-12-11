@@ -1,6 +1,7 @@
 use std::fs::File;
-use std::io::{self, Write};
-use std::path::Path;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use arrow_buffer::Buffer;
 use arrow_ipc::reader::StreamDecoder;
@@ -40,8 +41,11 @@ impl<W: Durable> OpenFile<W> {
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        let written = to_batch(rows)
-            .and_then(|batch| self.writer.write(&batch))
+        let written = rows
+            .iter()
+            .try_for_each(|row| {
+                to_batch(std::slice::from_ref(row)).and_then(|batch| self.writer.write(&batch))
+            })
             .and_then(|()| self.writer.flush())
             .map_err(io::Error::other)
             .and_then(|()| self.writer.get_mut().make_durable());
@@ -111,87 +115,180 @@ fn cut_or_damaged(bytes: &[u8], at: usize) -> Ending {
     }
 }
 
-fn split_messages(bytes: &[u8]) -> (Vec<&[u8]>, Ending) {
-    let mut messages = Vec::new();
-    let mut at = 0;
-    loop {
-        let rest = &bytes[at..];
-        if rest.is_empty() {
-            return (messages, Ending::Whole);
-        }
-        if rest.len() >= 8 && rest[..4] == CONTINUATION && rest[4..8] == [0; 4] {
-            let after_end = (rest[8..].is_empty()).then_some(Ending::Whole);
-            return (
-                messages,
-                after_end.unwrap_or_else(|| {
-                    Ending::Damaged(format!("bytes follow the end of the stream at byte {at}"))
-                }),
-            );
-        }
-        match complete_message_at(bytes, at) {
-            Some(length) => {
-                messages.push(&rest[..length]);
-                at += length;
-            }
-            None => return (messages, cut_or_damaged(bytes, at)),
-        }
-    }
-}
-
 const END_OF_STREAM: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
 
-fn as_the_store_writes(batches: &[Vec<Row>]) -> io::Result<Vec<u8>> {
+static SCHEMA_MESSAGE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    StreamWriter::try_new(Vec::new(), &SCHEMA)
+        .and_then(|mut writer| {
+            writer.flush()?;
+            Ok(writer.get_ref().clone())
+        })
+        .expect("the schema of an open file can be written")
+});
+
+fn as_the_store_writes(rows: &[Row]) -> io::Result<Vec<u8>> {
     let mut writer = StreamWriter::try_new(Vec::new(), &SCHEMA).map_err(io::Error::other)?;
-    for rows in batches {
-        writer
-            .write(&to_batch(rows).map_err(io::Error::other)?)
-            .map_err(io::Error::other)?;
-    }
+    writer
+        .write(&to_batch(rows).map_err(io::Error::other)?)
+        .map_err(io::Error::other)?;
     writer.flush().map_err(io::Error::other)?;
-    Ok(writer.get_ref().clone())
+    Ok(writer.get_ref()[SCHEMA_MESSAGE.len()..].to_vec())
+}
+
+pub struct OpenReader {
+    file: File,
+    path: PathBuf,
+    at: u64,
+    end: u64,
+    decoder: StreamDecoder,
+    with_documents: bool,
+    ending: Option<Ending>,
+}
+
+impl OpenReader {
+    pub fn open(path: &Path, limit: Option<u64>, with_documents: bool) -> io::Result<OpenReader> {
+        let mut file = File::open(path)?;
+        let length = file.metadata()?.len();
+        let end = limit.map_or(length, |limit| limit.min(length));
+        let mut start = vec![0; SCHEMA_MESSAGE.len().min(end as usize)];
+        file.read_exact(&mut start)?;
+        let mut reader = OpenReader {
+            file,
+            path: path.to_owned(),
+            at: 0,
+            end,
+            decoder: StreamDecoder::new(),
+            with_documents,
+            ending: None,
+        };
+        let schema = &*SCHEMA_MESSAGE;
+        if start != schema[..start.len()] {
+            reader.ending = Some(Ending::Damaged(format!(
+                "{} does not start the way the store writes it",
+                path.display()
+            )));
+            return Ok(reader);
+        }
+        if start.len() < schema.len() {
+            reader.ending = Some(Ending::CutShort);
+            return Ok(reader);
+        }
+        reader
+            .decoder
+            .decode(&mut Buffer::from(start))
+            .map_err(io::Error::other)?;
+        reader.at = schema.len() as u64;
+        Ok(reader)
+    }
+
+    pub fn resume_at(&mut self, offset: u64) {
+        if self.ending.is_none() && offset > self.at {
+            self.at = offset.min(self.end);
+        }
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.at
+    }
+
+    pub fn ending(&self) -> Option<&Ending> {
+        self.ending.as_ref()
+    }
+
+    fn read_at(&mut self, at: u64, length: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; length];
+        self.file.seek(SeekFrom::Start(at))?;
+        self.file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn broken_at(&mut self, at: u64) -> io::Result<Ending> {
+        let rest = self.read_at(at, (self.end - at) as usize)?;
+        Ok(cut_or_damaged(&rest, 0))
+    }
+
+    fn message(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let left = self.end - self.at;
+        if left < 8 {
+            return Ok(None);
+        }
+        let prefix = self.read_at(self.at, 8)?;
+        if prefix[..4] != CONTINUATION {
+            return Ok(None);
+        }
+        let size = u64::from(u32::from_le_bytes(
+            prefix[4..8].try_into().expect("4 bytes"),
+        ));
+        if size == 0 || 8 + size > left {
+            return Ok(None);
+        }
+        let header = self.read_at(self.at, (8 + size) as usize)?;
+        let Some(length) = arrow_ipc::root_as_message(&header[8..])
+            .ok()
+            .and_then(|message| u64::try_from(message.bodyLength()).ok())
+            .and_then(|body| body.checked_add(8 + size))
+            .filter(|&length| length <= left)
+        else {
+            return Ok(None);
+        };
+        self.read_at(self.at, length as usize).map(Some)
+    }
+
+    pub fn next_rows(&mut self) -> io::Result<Option<Vec<Row>>> {
+        if self.ending.is_some() {
+            return Ok(None);
+        }
+        let left = self.end - self.at;
+        if left == 0 {
+            self.ending = Some(Ending::Whole);
+            return Ok(None);
+        }
+        if left >= 8 && self.read_at(self.at, 8)? == END_OF_STREAM {
+            self.ending = Some(if left == 8 {
+                Ending::Finished
+            } else {
+                Ending::Damaged(format!("{} has bytes after its end", self.path.display()))
+            });
+            return Ok(None);
+        }
+        let Some(message) = self.message()? else {
+            self.ending = Some(self.broken_at(self.at)?);
+            return Ok(None);
+        };
+        let decoded = self
+            .decoder
+            .decode(&mut Buffer::from(message.clone()))
+            .ok()
+            .flatten()
+            .and_then(|batch| from_batch(&batch));
+        let Some(mut rows) = decoded else {
+            self.ending = Some(self.broken_at(self.at)?);
+            return Ok(None);
+        };
+        if as_the_store_writes(&rows)? != message {
+            self.ending = Some(Ending::Damaged(format!(
+                "{} is not laid out the way the store writes it",
+                self.path.display()
+            )));
+            return Ok(None);
+        }
+        self.at += message.len() as u64;
+        if !self.with_documents {
+            for row in &mut rows {
+                row.document = None;
+            }
+        }
+        Ok(Some(rows))
+    }
 }
 
 pub fn read_open_file(path: &Path) -> io::Result<Contents> {
-    let bytes = std::fs::read(path)?;
-    let (messages, _) = split_messages(&bytes);
-    let mut decoder = StreamDecoder::new();
-    let mut schema_read = false;
+    let mut reader = OpenReader::open(path, None, true)?;
     let mut batches = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
-        let mut buffer = Buffer::from(message.to_vec());
-        match decoder
-            .decode(&mut buffer)
-            .map(|batch| batch.as_ref().map(from_batch))
-        {
-            Ok(None) if index == 0 => schema_read = true,
-            Ok(Some(Some(rows))) if index > 0 => batches.push(rows),
-            _ => break,
-        }
+    while let Some(rows) = reader.next_rows()? {
+        batches.push(rows);
     }
-    let written = as_the_store_writes(&batches)?;
-    let ending = if !schema_read {
-        if written.starts_with(&bytes) {
-            Ending::CutShort
-        } else {
-            cut_or_damaged(&bytes, 0)
-        }
-    } else if !bytes.starts_with(&written) {
-        Ending::Damaged(format!(
-            "{} is not laid out the way the store writes it",
-            path.display()
-        ))
-    } else {
-        let rest = &bytes[written.len()..];
-        if rest.is_empty() {
-            Ending::Whole
-        } else if rest == END_OF_STREAM {
-            Ending::Finished
-        } else if rest.starts_with(&END_OF_STREAM) {
-            Ending::Damaged(format!("{} has bytes after its end", path.display()))
-        } else {
-            cut_or_damaged(&bytes, written.len())
-        }
-    };
+    let ending = reader.ending.take().unwrap_or(Ending::Whole);
     Ok(Contents { batches, ending })
 }
 

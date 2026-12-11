@@ -5,7 +5,7 @@ use tokio::time::timeout;
 
 async fn answer(sql: &str, limits: QueryLimits) -> Result<usize, String> {
     let dir = tempfile::tempdir().unwrap();
-    let mut answer = ask(dir.path(), sql, limits).await?;
+    let mut answer = ask(dir.path(), sql, limits, &owc_store::Readers::new()).await?;
     let mut rows = 0;
     while let Some(batch) = answer.next_rows().await {
         rows += batch?.len();

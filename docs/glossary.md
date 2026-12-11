@@ -357,6 +357,13 @@ The secret each peer makes on its first run and never shares. It signs that peer
 - **It is not** the member key, which signs what the member does. A peer holds both.
 - **Use instead of:** node key, machine key, peer private key.
 
+## Piece folder
+
+A rows folder for a few captures of an open file, up to 64, written by the rows builder while the open file grows, so that their rows can be queried before it seals. It is finished when it appears and never changes. When the open file seals, its pieces are merged into the segment's rows folder.
+
+- **It is not** kept: it is deleted once the segment's rows folder is complete and no query can still be reading it, and every piece is deleted when the store opens.
+- **Use instead of:** partial rows, live rows, delta.
+
 ## Quorum
 
 More than half. A site's active bookkeeper must be able to reach at least one of the other two, making two of three, before it hands out work or passes on a removal. Two of the three are also what it takes to replace a stuck active bookkeeper, or to bring in a new third. The two sides of a split cannot both have a quorum, so a split network never has two bookkeepers acting for one site.
@@ -407,7 +414,7 @@ The short signed list of member ids that admins have removed from a network.
 
 ## Rows folder
 
-The folder beside a segment that holds the rows its holder built from it, as each capture was written to the open file or when the segment arrived: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. Each holder builds its own.
+The folder beside a segment that holds the rows its holder built from it, merged from piece folders or parsed from the segment: one Parquet file for each of `documents`, `dom`, `links`, `json` and `csv`, named by the segment and the parser version. Each holder builds its own.
 
 - **It is not** part of the segment. It is never copied or signed, and it can always be built again from the segment.
 - **Use instead of:** index, sidecar, derived file.

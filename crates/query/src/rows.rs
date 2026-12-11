@@ -19,7 +19,10 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
 };
-use owc_store::{Part, RowsTable, documents_schema, read_document_batches, read_rows_batches};
+use owc_store::{
+    DocumentsOf, Part, ReaderGuard, RowsTable, documents_schema, read_document_batches,
+    read_rows_batches,
+};
 use tokio::sync::mpsc;
 
 const MAX_OPEN_SEGMENTS: usize = 4;
@@ -27,7 +30,11 @@ const BATCH_SIZE: usize = 4096;
 const DOCUMENT_BATCH_SIZE: usize = 256;
 const CHANNEL_BATCHES: usize = 2;
 
-pub fn rows_table(table: RowsTable, folders: Vec<PathBuf>) -> Arc<dyn TableProvider> {
+pub fn rows_table(
+    table: RowsTable,
+    folders: Vec<PathBuf>,
+    guard: &Arc<ReaderGuard>,
+) -> Arc<dyn TableProvider> {
     let schema = table.schema();
     if folders.is_empty() {
         return Arc::new(EmptyTable::new(schema));
@@ -36,25 +43,26 @@ pub fn rows_table(table: RowsTable, folders: Vec<PathBuf>) -> Arc<dyn TableProvi
         kind: TableKind::Rows(table),
         schema,
         items: folders.into_iter().map(Item::Folder).collect(),
+        guard: Arc::clone(guard),
     })
 }
 
-pub fn documents_table(segments: Vec<(Part, PathBuf, PathBuf)>) -> Arc<dyn TableProvider> {
+pub fn documents_table(
+    sources: Vec<(Part, DocumentsOf)>,
+    guard: &Arc<ReaderGuard>,
+) -> Arc<dyn TableProvider> {
     let schema = documents_schema();
-    if segments.is_empty() {
+    if sources.is_empty() {
         return Arc::new(EmptyTable::new(schema));
     }
     Arc::new(RowsProvider {
         kind: TableKind::Documents,
         schema,
-        items: segments
+        items: sources
             .into_iter()
-            .map(|(part, segment, folder)| Item::Document {
-                part,
-                segment,
-                folder,
-            })
+            .map(|(part, of)| Item::Document { part, of })
             .collect(),
+        guard: Arc::clone(guard),
     })
 }
 
@@ -76,11 +84,7 @@ impl TableKind {
 #[derive(Clone, Debug)]
 enum Item {
     Folder(PathBuf),
-    Document {
-        part: Part,
-        segment: PathBuf,
-        folder: PathBuf,
-    },
+    Document { part: Part, of: DocumentsOf },
 }
 
 #[derive(Debug)]
@@ -88,6 +92,7 @@ struct RowsProvider {
     kind: TableKind,
     schema: SchemaRef,
     items: Vec<Item>,
+    guard: Arc<ReaderGuard>,
 }
 
 #[async_trait]
@@ -129,6 +134,7 @@ impl TableProvider for RowsProvider {
             limit,
             partitions,
             properties,
+            guard: Arc::clone(&self.guard),
         }))
     }
 }
@@ -141,6 +147,7 @@ struct RowsExec {
     limit: Option<usize>,
     partitions: Vec<Vec<Item>>,
     properties: Arc<PlanProperties>,
+    guard: Arc<ReaderGuard>,
 }
 
 impl DisplayAs for RowsExec {
@@ -200,9 +207,11 @@ impl ExecutionPlan for RowsExec {
         let projection = self.projection.clone();
         let limit = self.limit;
         let (sender, receiver) = mpsc::channel(CHANNEL_BATCHES);
+        let guard = Arc::clone(&self.guard);
         tokio::task::spawn_blocking(move || {
             let mut remaining = limit;
             for item in items {
+                guard.readers().wait_while_paused();
                 if remaining == Some(0) || sender.is_closed() {
                     return;
                 }
@@ -268,18 +277,11 @@ fn open_batches(
                 folder, table, projection, batch_size,
             )?))
         }
-        (
-            TableKind::Documents,
-            Item::Document {
-                part,
-                segment,
-                folder,
-            },
-        ) => {
+        (TableKind::Documents, Item::Document { part, of }) => {
             let batch_size =
                 limit.map_or(DOCUMENT_BATCH_SIZE, |left| left.min(DOCUMENT_BATCH_SIZE));
             Ok(Box::new(read_document_batches(
-                part, segment, folder, projection, batch_size,
+                part, of, projection, batch_size,
             )?))
         }
         _ => unreachable!("item kind always matches table kind"),

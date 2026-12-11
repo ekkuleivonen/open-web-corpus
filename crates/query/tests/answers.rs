@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use owc_parse::{Format, ParseLimits, parse};
 use owc_query::{QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Store, build_missing_rows, header};
+use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows, header};
 use url::Url;
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
@@ -434,7 +434,13 @@ fn store_with_one_open_capture(dir: &Path) {
 }
 
 async fn whole(data: &Path, question: &str) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
-    let mut answer = ask(data, question, QueryLimits::of_this_machine().unwrap()).await?;
+    let mut answer = ask(
+        data,
+        question,
+        QueryLimits::of_this_machine().unwrap(),
+        &Readers::new(),
+    )
+    .await?;
     let mut rows = Vec::new();
     while let Some(batch) = answer.next_rows().await {
         rows.extend(batch?);
@@ -907,6 +913,7 @@ async fn the_text_of_a_deep_page_comes_in_batches_of_bounded_size() {
             dir.path(),
             question,
             QueryLimits::of_this_machine().unwrap(),
+            &Readers::new(),
         )
         .await
         .unwrap();
