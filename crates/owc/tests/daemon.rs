@@ -798,3 +798,74 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
         assert!(stopping.elapsed() < Duration::from_secs(5));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let data = dir.path().to_path_buf();
+    let fetcher = server.fetcher();
+    let daemon =
+        tokio::spawn(
+            async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
+        );
+    wait_ready(dir.path()).await;
+
+    let mut reports = Vec::new();
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .crawls(
+            vec![CrawlArgs {
+                pattern: pattern_for(&server, "big.test/*"),
+                from: None,
+                limit: Some(2),
+            }],
+            |_| {},
+            |report| reports.push(report),
+        )
+        .await
+        .unwrap();
+    let mut rows = 0;
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .sql(
+            "SELECT 'asked-in-secret' AS x, url FROM captures".to_owned(),
+            |answer| rows += answer.rows.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+    let refused = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .sql("SELECT * FROM asked_in_secret".to_owned(), |_| {})
+        .await;
+    assert!(refused.is_err());
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+
+    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
+    assert!(!diary.contains("secret"), "{diary}");
+    let lines: Vec<serde_json::Value> = diary
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let what: Vec<&str> = lines
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(what.first(), Some(&"peer_started"));
+    assert_eq!(what.last(), Some(&"peer_stopped"));
+    let requested = lines
+        .iter()
+        .filter(|line| line["what"] == "request" && line["crawl"] == reports[0].crawl.as_str())
+        .count();
+    assert_eq!(requested, 2, "{diary}");
+}
