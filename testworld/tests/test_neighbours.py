@@ -115,12 +115,10 @@ class ChangedAddress(WorldTest):
                       for line in world.diary("laptop-1")):
             self.assertLess(time.monotonic(), deadline, "laptop-1 signed no announcement on its new address")
             time.sleep(0.2)
-        changed = time.monotonic()
         wait_for_all(world, ["laptop-1", "open-1", "open-2"], hold_the_same(3),
                      "open-1 and open-2 hold laptop-1's new announcement", 30.0)
         newest = [line for line in world.diary("laptop-1") if line["what"] == "announcement_signed"][-1]
         self.assertIn(new_ip, newest["addresses"])
-        print(f"others held the new address {time.monotonic() - changed:.1f}s after it was signed")
 
         world.mend()
         deadline = time.monotonic() + 20.0
