@@ -79,6 +79,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [49. JSON rows, from documents and from scripts in pages](049-json-rows.md)
 - [50. CSV and TSV are read strictly](050-csv-and-tsv.md)
 - [57. Rows are kept beside each segment](057-rows-beside-segments.md)
+- [70. Parts are sorted stretches of a site, split past 1 GiB](070-part-size-and-splitting.md)
 
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 
@@ -89,6 +90,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [56. `hosts` is worked out when asked](056-hosts-is-worked-out-when-asked.md)
 - [58. Three limits on a query](058-query-limits.md)
 - [59. Flags, and the flagger](059-the-flagger.md)
+- [71. How a query learns every part it needs](071-finding-every-part.md)
 
 **[removal](../architecture/removal.md)**: how content is removed
 
