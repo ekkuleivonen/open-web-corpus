@@ -1281,10 +1281,10 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         .map(|(peer_id, muxer), _| (peer_id, StreamMuxerBox::new(muxer)))
         .boxed();
 
-    let identify = identify::Behaviour::new(identify::Config::new(
-        IDENTIFY_PROTOCOL.to_owned(),
-        keypair.public(),
-    ));
+    let identify = identify::Behaviour::new(
+        identify::Config::new(IDENTIFY_PROTOCOL.to_owned(), keypair.public())
+            .with_interval(config.reach_recheck_interval),
+    );
     let ping = ping::Behaviour::new(ping::Config::new().with_interval(config.ping_interval));
     let probe = ProbeBehaviour::new();
     let line = request_response::Behaviour::with_codec(
@@ -6975,12 +6975,12 @@ fn handle_inbound_state_request(
                 changed = true;
             }
             let (added_removals, _) = state.membership.apply_removal_envelopes(&request.removals);
-            let added_requests = if !request.access_requests.is_empty()
+            let takes_requests = !request.access_requests.is_empty()
                 && state.membership.is_local_admin()
                 && (caller_is_admin
                     || (request.access_requests.len() <= 1
-                        && state.membership.allow_request_forward(peer, Instant::now())))
-            {
+                        && state.membership.allow_request_forward(peer, Instant::now())));
+            let added_requests = if takes_requests {
                 state
                     .membership
                     .apply_request_envelopes(&request.access_requests)
@@ -6988,6 +6988,32 @@ fn handle_inbound_state_request(
             } else {
                 Vec::new()
             };
+            let already_approved: Vec<SignedEnvelope> = if takes_requests {
+                request
+                    .access_requests
+                    .iter()
+                    .filter_map(|envelope| {
+                        SignedAccessRequest::from_envelope(envelope.clone()).ok()
+                    })
+                    .filter_map(|asked| state.membership.state.approval(&asked.member_id()))
+                    .map(|approval| approval.envelope().clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !already_approved.is_empty() {
+                send_state_request(
+                    swarm,
+                    state,
+                    peer,
+                    StateRequest::push(News {
+                        approvals: already_approved,
+                        ..News::default()
+                    }),
+                    PendingStateOp::Push,
+                    0,
+                );
+            }
             if !added_requests.is_empty() {
                 changed = true;
             }

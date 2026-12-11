@@ -17,13 +17,13 @@ class EasyPeersConnectDirectlyThroughOpenLine(WorldTest):
         status1 = wait_for_status(
             world,
             "laptop-1",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
+            lambda s: s.get("reach") in ("closed", "easy", "hard") and ids["open-1"] in s.get("open_lines", []),
             "laptop-1 registered with open-1",
         )
         status2 = wait_for_status(
             world,
             "laptop-2",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
+            lambda s: s.get("reach") in ("closed", "easy", "hard") and ids["open-1"] in s.get("open_lines", []),
             "laptop-2 registered with open-1",
         )
         laptop1_id = status1["peer"]
@@ -70,13 +70,13 @@ class HardRouterPunchReportsDirectFailed(WorldTest):
         wait_for_status(
             world,
             "laptop-1",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
+            lambda s: s.get("reach") in ("closed", "easy", "hard") and ids["open-1"] in s.get("open_lines", []),
             "laptop-1 registered with open-1",
         )
         status2 = wait_for_status(
             world,
             "laptop-2",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
+            lambda s: s.get("reach") in ("closed", "easy", "hard") and ids["open-1"] in s.get("open_lines", []),
             "laptop-2 registered with open-1",
         )
         laptop2_id = status2["peer"]

@@ -143,15 +143,18 @@ impl LoopState {
                     .next()
                     .map(|addr| addr.with(Protocol::P2p(peer)))
             })
+            .filter(|addr| {
+                let normalized = strip_p2p(addr);
+                !self
+                    .open_peer_candidates
+                    .iter()
+                    .any(|seed| strip_p2p(seed) == normalized)
+            })
             .collect();
         announced.shuffle(&mut self.rng);
-        for seed in &self.open_peer_candidates {
-            let normalized = strip_p2p(seed);
-            if !announced.iter().any(|addr| strip_p2p(addr) == normalized) {
-                announced.push(seed.clone());
-            }
-        }
-        announced
+        let mut candidates = self.open_peer_candidates.clone();
+        candidates.extend(announced);
+        candidates
     }
 }
 
