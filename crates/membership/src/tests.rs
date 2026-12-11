@@ -5,6 +5,10 @@ use std::thread;
 
 use minicbor::bytes::{ByteArray, ByteVec};
 
+use crate::announcement::{
+    ANNOUNCEMENT_LABEL, AnnouncedOffer, AnnouncementPayload, Announcements, Kept,
+    MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCEMENT_BYTES, SignedAnnouncement,
+};
 use crate::keys::{MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey};
 use crate::state::{ChainApplyOutcome, NetworkState, RecordChange, validate_transition};
 use crate::storage::{
@@ -674,4 +678,136 @@ fn owner_signed_fork_beats_non_owner_admin_even_with_larger_member_id() {
         state_admin_first.latest_record().unwrap().fingerprint(),
         owner_demotes_admin.fingerprint()
     );
+}
+
+fn announcement_of(
+    state: &NetworkState,
+    peer: &PeerKey,
+    member: [u8; 32],
+    pass: &PeerPass,
+    number: u64,
+) -> AnnouncementPayload {
+    AnnouncementPayload {
+        network_id: ByteArray::from(state.network_id()),
+        peer_id: ByteArray::from(peer.public()),
+        member_id: ByteArray::from(member),
+        number,
+        reach: "open".to_owned(),
+        addrs: vec!["/ip4/30.77.0.5/udp/4001/quic-v1".to_owned()],
+        holders: Vec::new(),
+        offer: AnnouncedOffer::default(),
+        storage_used: 0,
+        pass: pass.clone(),
+    }
+}
+
+#[test]
+fn only_a_newer_announcement_signed_by_its_peer_with_a_valid_pass_is_kept() {
+    let (owner, peer, mut state, pass) = genesis_network();
+    let mut held = Announcements::new(16);
+
+    let first = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 5),
+        &peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(first.clone(), &state).unwrap(), Kept::Newer);
+    assert_eq!(held.keep(first, &state).unwrap(), Kept::NotNewer);
+    let older = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 4),
+        &peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(older, &state).unwrap(), Kept::NotNewer);
+    assert_eq!(held.get(&peer.public()).unwrap().number(), 5);
+
+    let mut forged = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 9),
+        &peer,
+    )
+    .unwrap()
+    .envelope()
+    .clone();
+    let other = PeerKey::generate().unwrap();
+    forged.signature = ByteArray::from(other.sign(b"anything"));
+    assert!(SignedAnnouncement::from_envelope(forged).is_err());
+
+    let stranger = PeerKey::generate().unwrap();
+    let not_its_pass = SignedAnnouncement::sign(
+        announcement_of(&state, &stranger, owner.public(), &pass, 1),
+        &stranger,
+    )
+    .unwrap();
+    assert!(held.keep(not_its_pass, &state).is_err());
+
+    let other_member = MemberKey::generate().unwrap();
+    let wrong_member = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, other_member.public(), &pass, 10),
+        &peer,
+    )
+    .unwrap();
+    assert!(held.keep(wrong_member, &state).is_err());
+
+    let member = MemberKey::generate().unwrap();
+    let member_peer = PeerKey::generate().unwrap();
+    let approval = state.approve_member(member.public(), 200, &owner).unwrap();
+    state.add_approval(approval.clone()).unwrap();
+    let member_pass = PeerPass::sign(&approval, member_peer.public(), &member).unwrap();
+    let theirs = SignedAnnouncement::sign(
+        announcement_of(&state, &member_peer, member.public(), &member_pass, 1),
+        &member_peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(theirs, &state).unwrap(), Kept::Newer);
+    let removal = state.remove_member(member.public(), 300, &owner).unwrap();
+    state.add_removal(removal).unwrap();
+    assert_eq!(held.forget_member(&member.public()), 1);
+    let after_removal = SignedAnnouncement::sign(
+        announcement_of(&state, &member_peer, member.public(), &member_pass, 2),
+        &member_peer,
+    )
+    .unwrap();
+    assert!(held.keep(after_removal, &state).is_err());
+    assert!(held.get(&member_peer.public()).is_none());
+}
+
+#[test]
+fn an_announcement_too_large_or_past_the_limit_is_not_kept() {
+    let (owner, peer, state, pass) = genesis_network();
+    let mut payload = announcement_of(&state, &peer, owner.public(), &pass, 1);
+    payload.addrs = vec!["x".repeat(MAX_ANNOUNCED_ADDR_CHARS + 1)];
+    assert!(SignedAnnouncement::sign(payload.clone(), &peer).is_err());
+    let envelope = SignedEnvelope::sign(ANNOUNCEMENT_LABEL, encode_cbor(&payload), |message| {
+        peer.sign(message)
+    });
+    assert!(SignedAnnouncement::from_envelope(envelope).is_err());
+    let mut padded = announcement_of(&state, &peer, owner.public(), &pass, 1);
+    padded.offer.cores = Some(1);
+    let mut bytes = encode_cbor(&padded);
+    bytes.resize(MAX_ANNOUNCEMENT_BYTES + 1, 0);
+    let envelope = SignedEnvelope::sign(ANNOUNCEMENT_LABEL, bytes, |message| peer.sign(message));
+    assert!(SignedAnnouncement::from_envelope(envelope).is_err());
+
+    let mut held = Announcements::new(1);
+    let first = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 1),
+        &peer,
+    )
+    .unwrap();
+    held.keep(first, &state).unwrap();
+    let second_peer = PeerKey::generate().unwrap();
+    let approval = state.approval(&owner.public()).unwrap().clone();
+    let second_pass = PeerPass::sign(&approval, second_peer.public(), &owner).unwrap();
+    let second = SignedAnnouncement::sign(
+        announcement_of(&state, &second_peer, owner.public(), &second_pass, 1),
+        &second_peer,
+    )
+    .unwrap();
+    assert!(held.keep(second, &state).is_err());
+    let newer_first = SignedAnnouncement::sign(
+        announcement_of(&state, &peer, owner.public(), &pass, 2),
+        &peer,
+    )
+    .unwrap();
+    assert_eq!(held.keep(newer_first, &state).unwrap(), Kept::Newer);
 }
