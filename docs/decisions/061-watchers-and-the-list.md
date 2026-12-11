@@ -18,7 +18,7 @@ The list of reliable peers ([decision 43](043-reliable-peers-ranking.md)) decide
 
 **Every peer works out the list.** Every peer holds the notes ([decision 66](066-every-peer-announces-itself.md)), and runs the ranking of decision 43 on them. It is the same rule for the whole network, so peers that hold the same notes get the same list. No watcher signs the list in a round of its own: what a watcher publishes is its note.
 
-**Peers that hold different notes notice.** Every message about a site's catalogue names the number and the fingerprint of the list it was worked out from. Two peers whose lists differ swap the notes they hold, and then they agree.
+**Peers that hold different notes notice.** Every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. Two peers whose lists differ swap the notes they hold, and then they agree.
 
 **The list changes only with two-thirds of the notes.** A new list is worked out only when notes from at least two-thirds of the shift's watchers are there: two of three, five of seven. This is what keeps a split network safe. A side that holds only a few of the watchers would otherwise find every peer on the other side offline, make a list of its own and pick librarians of its own for every site, and so would the other side, and every site would be fetched at twice its rate. With the rule, at most one side can have notes from two-thirds of the watchers, so only one side makes a new list. The other keeps the list it had. A split that lasts for days can still go wrong, and that is named below.
 

@@ -25,7 +25,7 @@ The same topic names group the [decisions](../decisions/README.md) and label the
 - **Proposed**: our current design choice. Change it if testing finds something better.
 - **Open**: not yet solved. Open questions are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a), and each stage's "scope and exit test" issue lists the ones it needs settled.
 
-Named technologies are proposed starting points, not commitments.
+Named technologies are proposed starting points, not commitments, unless a decision names one.
 
 ## Parts list
 
@@ -43,7 +43,7 @@ What has to be built, in the order it is first needed. "Reuse" means an existing
 | 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
 | 9 | Direct connections between peers: making a peer open, and open lines for those that are not | [networking](networking.md) | Build on libp2p | N1a |
 | 10 | Network record, member list, member keys, member ids and membership passes | [admin](admin.md) | Build | N1a |
-| 11 | Crawl request notes, librarians, frontier, boards and leases, per site | [crawling](crawling.md) | Build | N1a |
+| 11 | Crawl request notes, shelves and their librarians, and the frontier, boards and leases of each site | [crawling](crawling.md) | Build | N1a |
 | 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
 | 13 | Parts and segments, placement, two holders before a capture is confirmed, copies in pieces, topping up and repair | [storage](storage.md) | Build | N1a |
 | 14 | Distributed queries: work at holders, merging at the asking peer | [queries](queries.md) | Build on DataFusion | N1b |
