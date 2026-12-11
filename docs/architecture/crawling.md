@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, which sites a peer works on, librarians, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48, 53, 56, 62, 63]
+decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48, 53, 56, 61, 62, 63]
 ---
 
 # Crawling
@@ -12,7 +12,7 @@ How a member's crawl request becomes captures: what can be asked for, who hands 
 
 One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
-**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, straight to the three librarians of the site it names. It is not sent to every peer. The member waits only for their receipt, not for the crawl. If fewer than two of the three can be reached, the peer keeps the note and tries again until two have it. *(Proposed: the retry.)* A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
+**A crawl request.** A member requests an address pattern, and their peer sends a crawl request note, signed with the member key, straight to the three librarians of the site it names. It is not sent to every peer. The member waits only for their receipt, not for the crawl. If fewer than two of the three can be reached, the peer keeps the note and tries again until two have it, or all of them where a site has fewer than three. *(Proposed: the retry.)* A pattern is always written the same way, and `*` matches anything, including slashes. *(Decided: always a pattern, with an optional page cap. Proposed: the details.)*
 
 - `*.example.com/*`: every page on every host of the site, including `example.com` itself.
 - `example.com/*`: every page on that one host.
@@ -73,20 +73,20 @@ The members who asked for a site are in `crawl_requests`. How many sites link to
 - Each takeover raises a turn number, and a librarian refuses entries from an earlier turn. A new active librarian first takes from the other one any entries it lacks. *(Proposed)*
 - A standby that fell behind asks for the entries after its last one. A newcomer, or one too far behind, takes a whole copy. *(Proposed)*
 
-**Quorum.** A librarian hands out work only once one of the site's other librarians has written it down: two of three, which is a quorum, the rule clusters of servers use. The two sides of a split cannot both hold two of three, and a librarian that has been replaced gets nothing confirmed. So if the network splits, at most one side keeps handing out work, from the first moment, and the site's crawl pauses on the other until they can reach each other again. *(Decided)*
+**Quorum.** A librarian hands out work only once one of the site's other librarians has written it down: two of three, which is a quorum, the rule clusters of servers use. The two sides of a split cannot both hold two of three, and a librarian that has been replaced gets nothing confirmed. So if the network splits, at most one side keeps handing out work, from the first moment, and the site's crawl pauses on the other until they can reach each other again. Where a network has fewer than three reliable peers, a site has the librarians there are: one works alone, and two need each other. *(Decided: see decisions 26 and 63. Proposed: fewer than three.)*
 
 Two of the three can also act together. Both waits are settings in the network record. *(Decided: see decision 26.)*
 
 - **A stuck active librarian is replaced.** The next in line takes over when the two standbys cannot reach the active one, or when they see in their copy of the catalogue that it has handed out no work for ten minutes while pages wait. A full disk or a fault can leave a librarian online and doing nothing, and this covers it.
-- **A missing librarian is replaced.** When one of the three has not answered for an hour, the other two bring in the next peer in the site's ranking whose member has none of the three, with a note that both sign, and give it a copy of the catalogue. Nobody chooses the newcomer, and any peer that sees the note accepts it. If the missing one comes back while it is still on the list of reliable peers, it copies the catalogue and takes its place again, and the newcomer steps out. The site keeps working throughout, because two of three answer.
+- **A missing librarian is replaced.** When one of the three has not answered for an hour, the other two bring in the next peer in the site's ranking whose member has none of the three, or the next peer of any member where there is no such peer, with a note that both sign, and give it a copy of the catalogue. Nobody chooses the newcomer, and any peer that sees the note accepts it. If the missing one comes back while it is still on the list of reliable peers, it copies the catalogue and takes its place again, and the newcomer steps out. The site keeps working throughout, because two of three answer.
 - **An overloaded active librarian steps back.** Keeping catalogues counts against a peer's bandwidth offer like its other work. An active librarian that is over its offer hands the role to the next in line and stays on as a standby. If all three are over theirs, the site is crawled as fast as they can carry.
 - **One librarian alone does neither of the first two.** It cannot tell whether the other two are gone or whether it is the one cut off.
 
 **Reading needs no quorum.** Any one of the three says which peers hold a site. An old answer does no harm: a holder that is gone does not answer, and the asking peer tries another. *(Decided)*
 
-**Losing two at once.** If two of a site's librarians are lost within the same hour, the one that is left cannot bring anyone in. The crawl pauses, and it keeps the catalogue. The next list of reliable peers, or the one after, leaves the lost ones out: within about 12 hours, as long as lists are being voted in. The new librarians take the catalogue from the one that is left, and the crawl carries on. *(Proposed)*
+**Losing two at once.** If two of a site's librarians are lost within the same hour, the one that is left cannot bring anyone in. The crawl pauses, and it keeps the catalogue. The next list of reliable peers, or the one after, leaves the lost ones out: within about 12 hours, as long as lists are being voted in. The new librarians take the catalogue from the one that is left, and the crawl carries on. *(Decided: see decision 26. Proposed: how long it takes.)*
 
-**Losing all three.** If all of a site's librarians are lost within the same hour, its catalogue is lost with them. Its running crawl ends and has to be requested again, and the peers holding its parts report them to the new librarians, once a list has left the lost ones out. *(Proposed)*
+**Losing all three.** If all of a site's librarians are lost within the same hour, its catalogue is lost with them. Its running crawl ends and has to be requested again, and the peers holding its parts report them to the new librarians, once a list has left the lost ones out. *(Decided: see decision 26. Proposed: how the holders report their parts.)*
 
 **Rate limits.** Two apply to every fetch. *(Decided)*
 

@@ -1,7 +1,7 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23, 28]
+decisions: [1, 2, 18, 21, 22, 23, 28, 61]
 ---
 
 # Project

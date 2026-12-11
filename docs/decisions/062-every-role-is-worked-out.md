@@ -17,6 +17,8 @@ The network will have more roles over time: librarians and watchers now, and lat
 
 Every peer that holds the same list gets the same answer, so nobody is elected and nobody is appointed. A site that was never crawled has librarians the moment someone asks for it.
 
+**Between lists, a role can move by a signed note.** When one of a site's librarians is gone, the other two bring in the next peer in the same ranking, with a note that both sign (decision 26). The list still gives the three to ask first, any of them shows the note, and the next list that leaves the lost one out gives the same answer by itself.
+
 **The list names only the reliable peers,** each with its score and what it offers. It names no roles. So it stays small however many sites and roles a network has.
 
 **A new role is one new rule.** It says what the role is for, what it costs a peer, how many peers hold it, and whether they must belong to different members. A role that costs bandwidth favours the peers that offer more of it, as the librarians' ranking does, and what each reliable peer offers is on the list. The watchers, the vote and the list do not change.

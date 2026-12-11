@@ -192,7 +192,7 @@ A reliable peer doing a chore for one site: keeping its catalogue. That means ke
 
 ## List of reliable peers
 
-The numbered list that names a network's reliable peers, each with its score and what it offers. There is one for each shift. Nobody writes it: a fixed rule works it out from the watchers' notes, and it counts once at least two-thirds of the shift's watchers have signed it. Every peer works out who holds each role from it, such as a site's librarians, and every message about a site's catalogue names the number and the fingerprint of the list it was worked out from. If most of the reliable peers are lost at once, an owner restarts it by signing a new first list.
+The numbered list that names a network's reliable peers, each with its score and what it offers. One is in force for each shift. Nobody writes it: a fixed rule works it out from the watchers' notes, and it counts once at least two-thirds of the shift's watchers have signed it. Every peer works out who holds each role from it, such as a site's librarians, and every message about a site's catalogue names the number and the fingerprint of the list it was worked out from. If so many reliable peers are lost at once that no list can be voted in, an owner restarts it by signing a new first list.
 
 - **It is not** the member list, which names everyone an admin approved. It is not part of the network record either, and it names no roles: those are worked out from it.
 - **Use instead of:** core list, validator set, roster.
@@ -310,7 +310,7 @@ A peer that other peers can call. The program tries to make every peer one witho
 
 ## Owner
 
-An admin who can also change the settings in the network record, take the admin role away from an admin, make an admin an owner, and restart the list of reliable peers after most of them were lost at once. Whoever starts a network is its first owner, and a network can have many.
+An admin who can also change the settings in the network record, take the admin role away from an admin, make an admin an owner, and restart the list of reliable peers when so many of them are lost at once that no list can be voted in. Whoever starts a network is its first owner, and a network can have many.
 
 - **It is not** a role anyone can take away. An owner can only step down. An owner does not own the corpus either.
 - **Use instead of:** founder, superadmin, root.
@@ -456,7 +456,7 @@ What the reliable peers hold for everyone: the network record, the member list, 
 
 ## Shift
 
-The stretch of time one list of reliable peers is in force, 6 hours to start with. Shifts are numbered. Each has its own watchers, and at its end they vote on the list for the next one.
+A numbered stretch of time, 6 hours to start with. Each shift has its own watchers, and at its end they vote on the list of reliable peers for the next one. One list is in force for a shift, and it stays for the next when a vote fails.
 
 - **It is not** a lease, which is a few seconds of one peer's work on one site.
 - **Use instead of:** term, epoch, round, period.
@@ -497,7 +497,7 @@ The rule that decides whether a response is kept: its document must have no cont
 
 ## Watcher
 
-A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, from different members, worked out from the shift's number and the list of reliable peers. At the end of the shift each one works out the next list from the notes and signs it, and the list counts once at least two-thirds of them have signed the same one.
+A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, from different members where there are that many members, worked out from the shift's number and the list of reliable peers. At the end of the shift the watchers swap their notes, each one works out the next list and signs it once, and the list counts once at least two-thirds of them have signed the same one.
 
 - **It is not** someone who chooses. A fixed rule turns the notes into the list, and anyone can work it out again. It is not an admin's role either: admins have no part in it.
 - **Use instead of:** recruiter, monitor, validator, witness, prober.

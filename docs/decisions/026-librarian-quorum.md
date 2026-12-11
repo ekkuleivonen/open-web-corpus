@@ -13,7 +13,7 @@ A site has three librarians, which belong to three different members: the first 
 Two of the three can also act together:
 
 - **Replace the active one.** When the two standbys cannot reach the active librarian, or see in their copy of the catalogue that it has handed out no work for ten minutes while pages wait, the next in line takes over. So a librarian that is online but stuck is replaced like one that is gone.
-- **Bring in a new third.** When one of the three has not answered for an hour, the other two bring in the next peer in the site's ranking whose member has none of the three, with a note that both sign, and give it a copy of the catalogue. Nobody chooses the newcomer, and any peer can check the note. If the missing one comes back while it is still on the list of reliable peers, it copies the catalogue and takes its place again.
+- **Bring in a new third.** When one of the three has not answered for an hour, the other two bring in the next peer in the site's ranking whose member has none of the three, or the next peer of any member where there is no such peer, with a note that both sign, and give it a copy of the catalogue. Nobody chooses the newcomer, and any peer can check the note. If the missing one comes back while it is still on the list of reliable peers, it copies the catalogue and takes its place again.
 
 The active librarian can also step back by itself: when keeping catalogues takes it over its bandwidth offer, it hands the role to the next in line and stays on as a standby.
 
