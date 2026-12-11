@@ -4529,3 +4529,88 @@ async fn one_peer_cannot_make_another_hold_or_pass_on_without_bound() {
         handle.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn an_open_peer_swaps_a_neighbour_for_another_now_and_then() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0xA0..0xA4).collect();
+    let mut peers = Vec::new();
+    let mut seed = Vec::new();
+    for &byte in &bytes {
+        let mut config = neighbour_config(byte, seed.clone());
+        config.neighbours = 1;
+        if byte == bytes[1] {
+            config.swap_interval = Duration::from_millis(300);
+            config.diary = owc_diary::Diary::open(folder.path());
+        }
+        let handle = start_with_policy(config, policy.clone()).await.unwrap();
+        if seed.is_empty() {
+            seed = vec![handle.status().listen_addresses[0].parse().unwrap()];
+        }
+        peers.push(handle);
+    }
+    let swapped = diary_lines(folder.path(), "neighbour_swapped", 2).await;
+    let picked = diary_lines(folder.path(), "neighbour_picked", 3).await;
+    let distinct: HashSet<&str> = picked
+        .iter()
+        .map(|line| line["peer"].as_str().unwrap())
+        .collect();
+    assert!(distinct.len() >= 2, "{picked:?} {swapped:?}");
+    for handle in peers {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_is_not_open_is_reached_by_its_peer_id_through_the_open_peer_in_its_announcement()
+ {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (open1, addr1, open2, _addr2) = start_verified_open_pair(0xB1, 0xB2, policy.clone()).await;
+    let mut closed_cfg = neighbour_config(0xB3, vec![addr1]);
+    closed_cfg.listen = vec!["/ip4/127.0.0.2/udp/0/quic-v1".parse().unwrap()];
+    closed_cfg.target_open_lines = 1;
+    let closed = start_with_policy(closed_cfg, policy).await.unwrap();
+    wait_status(
+        &closed,
+        |status| status.reach == Reach::Closed && status.open_lines.len() == 1,
+        "closed peer holds a line",
+        Duration::from_secs(5),
+    )
+    .await;
+    let target = owc_id_for_byte(0xB3);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let how = open2.client().announced(target).await.unwrap();
+        if how.is_some_and(|how| how.reach == "closed" && how.holders.len() == 1) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the announcement never named the line"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        open2
+            .client()
+            .connected_peer_members()
+            .await
+            .unwrap()
+            .iter()
+            .all(|(peer, _)| *peer != target)
+    );
+    open2.client().reach_peer(target).await.unwrap();
+    assert!(
+        open2
+            .client()
+            .connected_peer_members()
+            .await
+            .unwrap()
+            .iter()
+            .any(|(peer, _)| *peer == target)
+    );
+    for handle in [closed, open2, open1] {
+        handle.shutdown().await.unwrap();
+    }
+}
