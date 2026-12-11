@@ -5,31 +5,1598 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Open Web Corpus</title>
   <meta name="description" content="A shared, queryable copy of the public web, run on its members' computers.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000000' stroke='%23262626'/%3E%3Ctext x='16' y='20' text-anchor='middle' font-family='system-ui,sans-serif' font-size='10' font-weight='700' fill='%23f5f5f5'%3EOWC%3C/text%3E%3C/svg%3E">
   <style>
     :root {
-      color-scheme: light dark;
+      color-scheme: dark;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+
+      --bg: #000000;
+      --panel: #0a0a0a;
+      --table-header: #0d0d0d;
+      --fg: #f5f5f5;
+      --muted: #8a8a8e;
+      --dim: #525257;
+      --border: rgba(255, 255, 255, 0.11);
+      --border-soft: rgba(255, 255, 255, 0.07);
+      --hover: rgba(255, 255, 255, 0.05);
+      --active: rgba(255, 255, 255, 0.08);
+      --tag-bg: rgba(255, 255, 255, 0.05);
+
+      --success: #10b981;
+      --success-fg: #34d399;
+      --warning: #f59e0b;
+      --warning-fg: #fbbf24;
+      --info: #3b82f6;
+      --info-fg: #60a5fa;
     }
+
+    @keyframes owc-cell {
+      0%, 100% { opacity: 0.1; }
+      45% { opacity: 0.65; }
+    }
+
+    @keyframes owc-row-in {
+      from { opacity: 0; transform: translateY(3px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      border-color: var(--border);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
     body {
-      font-family: system-ui, -apple-system, sans-serif;
-      max-width: 40rem;
-      margin: 4rem auto;
-      padding: 0 1.25rem;
-      line-height: 1.6;
+      min-height: 100vh;
+      position: relative;
+      overflow-x: hidden;
     }
+
+    .hero-stage {
+      position: relative;
+      overflow: hidden;
+    }
+
+    .mesh-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
+      mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+    }
+
+    .hero-vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(ellipse 46% 52% at 50% 42%, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 58%, rgba(0, 0, 0, 0) 100%);
+    }
+
+    @media (max-width: 599px) {
+      .hero-vignette {
+        background: radial-gradient(ellipse 78% 20% at 50% 19%, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 58%, rgba(0, 0, 0, 0) 100%);
+      }
+    }
+
+    main {
+      position: relative;
+      z-index: 1;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px 72px;
+    }
+
+    .hero {
+      position: relative;
+      z-index: 2;
+      text-align: center;
+      padding: clamp(72px, 11vh, 128px) 0 64px;
+    }
+
+    .logo-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 24px;
+      color: rgba(245, 245, 245, 0.9);
+    }
+
+    .logo-svg {
+      height: 14px;
+      width: auto;
+      display: block;
+    }
+
     h1 {
-      font-size: 1.75rem;
-      margin-bottom: 0.5rem;
+      margin: 0 auto 18px;
+      max-width: 14ch;
+      font-size: clamp(40px, 6.2vw, 68px);
+      line-height: 1.04;
+      letter-spacing: -0.04em;
+      font-weight: 650;
+      color: var(--fg);
     }
-    p {
-      margin: 0.75rem 0;
+
+    .sub {
+      margin: 0 auto 28px;
+      max-width: 50ch;
+      font-size: 16px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .cta-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .cta-primary {
+      margin-bottom: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 20px;
+      border-radius: 9px;
+      background: #f5f5f5;
+      color: #0a0a0a;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(255, 255, 255, 0.08);
+      transition: opacity 0.12s ease, transform 0.08s ease;
+    }
+
+    .cta-primary:hover {
+      opacity: 0.9;
+    }
+
+    .cta-primary:active {
+      transform: scale(0.98);
+    }
+
+    .cta-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--muted);
+      text-decoration: none;
+      transition: color 0.12s ease;
+    }
+
+    .cta-secondary:hover {
+      color: var(--fg);
+    }
+
+    .cta-secondary svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .meta-line {
+      margin-top: 18px;
+      font-size: 12px;
+      color: var(--dim);
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .meta-line a {
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .meta-line a:hover {
+      color: var(--fg);
+    }
+
+    :focus-visible {
+      outline: 2px solid rgba(255, 255, 255, 0.45);
+      outline-offset: 2px;
+    }
+
+    .window-shell {
+      position: relative;
+      z-index: 2;
+      max-width: 1020px;
+      margin: 0 auto;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: #050505;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.07),
+        0 0 0 1px rgba(0, 0, 0, 0.8),
+        0 -24px 90px -40px rgba(255, 255, 255, 0.12),
+        0 30px 90px rgba(0, 0, 0, 0.9);
+      overflow: hidden;
+    }
+
+    .window-shell::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 12%;
+      right: 12%;
+      height: 1px;
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0));
+      pointer-events: none;
+      z-index: 3;
+    }
+
+    .app-layout {
+      display: grid;
+      grid-template-columns: 196px minmax(0, 1fr) 212px;
+      min-height: 456px;
+    }
+
+    .sidebar {
+      border-right: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      padding: 12px 8px;
+    }
+
+    .sidebar-brand {
+      height: 30px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .sidebar-brand svg {
+      height: 11px;
+      width: auto;
+      color: var(--fg);
+    }
+
+    .net-pill {
+      height: 28px;
+      padding: 0 10px;
+      margin-bottom: 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border-soft);
+      background: rgba(255, 255, 255, 0.025);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--fg);
+    }
+
+    .net-pill span:last-child {
+      font-size: 10px;
+      color: var(--dim);
+    }
+
+    .side-nav {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 2px;
+    }
+
+    .side-btn {
+      width: 100%;
+      height: 28px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.1s ease, color 0.1s ease;
+    }
+
+    .side-btn:hover {
+      background: var(--hover);
+      color: var(--fg);
+    }
+
+    .side-btn[aria-current="page"] {
+      background: var(--active);
+      color: var(--fg);
+    }
+
+    .side-btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      opacity: 0.8;
+    }
+
+    .side-count {
+      margin-left: auto;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.7;
+    }
+
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--bg);
+    }
+
+    .screen-head {
+      height: 46px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .screen-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    .screen-sub {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.2;
+      margin-top: 2px;
+    }
+
+    .run-btn {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid #f5f5f5;
+      background: #f5f5f5;
+      color: #0a0a0a;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 550;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .run-btn kbd {
+      font-family: var(--font-sans);
+      font-size: 10.5px;
+      font-weight: 400;
+      opacity: 0.55;
+    }
+
+    .sql-box {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.58;
+      font-variant-numeric: tabular-nums;
+      overflow-x: auto;
+      margin: 0;
+    }
+
+    .sql-box .kw { color: var(--fg); font-weight: 600; }
+    .sql-box .str { color: var(--success-fg); }
+    .sql-box .num { color: var(--warning-fg); }
+    .sql-box .op { color: var(--muted); }
+
+    .table-area {
+      flex: 1;
+      overflow-x: auto;
+      background: var(--bg);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 11.5px;
+    }
+
+    th {
+      height: 26px;
+      padding: 0 12px;
+      text-align: left;
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--muted);
+      background: var(--table-header);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    td {
+      height: 30px;
+      padding: 5px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+
+    tbody tr:hover td {
+      background: var(--hover);
+    }
+
+    tbody tr.arrival {
+      animation: owc-row-in 220ms ease-out both;
+    }
+
+    th.num, td.num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    td.mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    td.muted {
+      color: var(--muted);
+    }
+
+    .inspector {
+      border-left: 1px solid var(--border);
+      background: var(--panel);
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .insp-heading {
+      padding: 0 8px 4px;
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--dim);
+    }
+
+    .tbl-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 1px;
+    }
+
+    .tbl-btn {
+      width: 100%;
+      height: 26px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      transition: background 0.1s ease, color 0.1s ease;
+    }
+
+    .tbl-btn:hover {
+      background: var(--hover);
+      color: var(--fg);
+    }
+
+    .tbl-btn[aria-pressed="true"] {
+      background: var(--active);
+      color: var(--fg);
+    }
+
+    .tbl-cols {
+      font-family: var(--font-sans);
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--dim);
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--tag-bg);
+      padding: 0 5px;
+      font-size: 10px;
+      line-height: 1.6;
+      color: var(--muted);
+      margin-left: 6px;
+    }
+
+    .state {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .dot-ok { background: var(--success); }
+    .dot-warn { background: var(--warning); }
+    .dot-info { background: var(--info); }
+    .dot-idle { background: var(--dim); }
+
+    .tiles {
+      display: inline-flex;
+      gap: 3px;
+      align-items: center;
+    }
+
+    .tile {
+      width: 5px;
+      height: 5px;
+      border-radius: 1.5px;
+      background: var(--fg);
+      opacity: 0.14;
+    }
+
+    .tile.on { opacity: 0.72; }
+    .tile.pulse { animation: owc-cell 3s ease-in-out infinite; }
+
+    .status-bar {
+      height: 26px;
+      padding: 0 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    .status-div {
+      width: 1px;
+      height: 9px;
+      background: var(--border);
+      flex-shrink: 0;
+    }
+
+    .status-right {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    @media (max-width: 1024px) {
+      .app-layout {
+        grid-template-columns: 176px minmax(0, 1fr);
+      }
+      .inspector {
+        display: none;
+      }
+    }
+
+    @media (max-width: 720px) {
+      main {
+        padding: 0 16px 48px;
+      }
+      .hero {
+        padding: 56px 0 40px;
+      }
+      .app-layout {
+        grid-template-columns: minmax(0, 1fr);
+        min-height: 360px;
+      }
+      .sidebar {
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        overflow-x: auto;
+      }
+      .sidebar-brand, .net-pill {
+        display: none;
+      }
+      .side-nav {
+        display: flex;
+        gap: 4px;
+      }
+      .side-btn {
+        width: auto;
+      }
     }
   </style>
 </head>
 <body>
-  <main>
-    <h1>Open Web Corpus</h1>
-    <p>A shared, queryable copy of the public web, run on its members' computers.</p>
-    <p><a href="https://github.com/ekkuleivonen/open-web-corpus">GitHub</a></p>
-  </main>
+  <div class="hero-stage" id="heroStage">
+    <canvas class="mesh-canvas" id="meshCanvas" aria-hidden="true"></canvas>
+    <div class="hero-vignette" aria-hidden="true"></div>
+
+    <main>
+      <section class="hero">
+        <div class="logo-wrap">
+          <svg class="logo-svg" viewBox="82 -1510 4951 1530" fill="currentColor" role="img" aria-label="Open Web Corpus">
+            <path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/>
+          </svg>
+        </div>
+
+        <h1>A shared, queryable copy of the public web.</h1>
+        <p class="sub">Run on its members' computers. Crawl sites together and query millions of pages in SQL, without building a crawler first.</p>
+
+        <div class="cta-stack">
+          <a class="cta-primary" href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/overview.md">Read the overview</a>
+          <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus">
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+            <span>View source on GitHub ↗</span>
+          </a>
+          <div class="meta-line">
+            <span>Design stage · network not live yet</span>
+            <span>·</span>
+            <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">Schema</a>
+            <span>·</span>
+            <a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Discussions</a>
+          </div>
+        </div>
+      </section>
+
+      <div class="window-shell" aria-label="Open Web Corpus desktop app preview">
+        <div class="app-layout">
+          <aside class="sidebar">
+            <div class="sidebar-brand">
+              <svg viewBox="82 -1510 4951 1530" fill="currentColor" aria-hidden="true">
+                <path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/>
+              </svg>
+            </div>
+            <div class="net-pill">
+              <span>main</span>
+              <span>▾</span>
+            </div>
+            <ul class="side-nav">
+              <li>
+                <button type="button" class="side-btn" data-screen="query" aria-current="page">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M5 6l2 2-2 2M8.5 10H11"/></svg>
+                  <span>Query</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" class="side-btn" data-screen="crawls">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="4" height="4" rx="1"/><rect x="10" y="9.5" width="4" height="4" rx="1"/><path d="M6 4.5h2a2 2 0 0 1 2 2v3"/></svg>
+                  <span>Crawls</span>
+                  <span class="side-count">2</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" class="side-btn" data-screen="peers">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="6" y="2" width="4" height="3.5" rx="1"/><rect x="2" y="10.5" width="4" height="3.5" rx="1"/><rect x="10" y="10.5" width="4" height="3.5" rx="1"/><path d="M8 5.5V8M4 10.5V8h8v2.5"/></svg>
+                  <span>Peers</span>
+                  <span class="side-count">4</span>
+                </button>
+              </li>
+            </ul>
+          </aside>
+
+          <div class="center-pane">
+            <div class="screen-head">
+              <div>
+                <div class="screen-title" id="screenTitle">Query</div>
+                <div class="screen-sub" id="screenSub">Read-only SQL over everything the network holds</div>
+              </div>
+              <button type="button" class="run-btn" id="actionBtn">Run <kbd>⌘↩</kbd></button>
+            </div>
+            <pre class="sql-box" id="sqlBox"></pre>
+            <div class="table-area" id="tableArea"></div>
+          </div>
+
+          <aside class="inspector" aria-label="Corpus tables">
+            <div>
+              <div class="insp-heading">Corpus</div>
+              <ul class="tbl-list">
+                <li><button type="button" class="tbl-btn" data-table="hosts" aria-pressed="true"><span>hosts</span><span class="tbl-cols">8</span></button></li>
+                <li><button type="button" class="tbl-btn" data-table="pages" aria-pressed="false"><span>pages</span><span class="tbl-cols">7</span></button></li>
+                <li><button type="button" class="tbl-btn" data-table="captures" aria-pressed="false"><span>captures</span><span class="tbl-cols">19</span></button></li>
+                <li><button type="button" class="tbl-btn" data-table="documents" aria-pressed="false"><span>documents</span><span class="tbl-cols">3</span></button></li>
+              </ul>
+            </div>
+            <div>
+              <div class="insp-heading">Parsed</div>
+              <ul class="tbl-list">
+                <li><button type="button" class="tbl-btn" data-table="dom" aria-pressed="false"><span>dom</span><span class="tbl-cols">15</span></button></li>
+                <li><button type="button" class="tbl-btn" data-table="links" aria-pressed="false"><span>links</span><span class="tbl-cols">7</span></button></li>
+                <li><button type="button" class="tbl-btn" data-table="json" aria-pressed="false"><span>json</span><span class="tbl-cols">9</span></button></li>
+              </ul>
+            </div>
+          </aside>
+        </div>
+
+        <div class="status-bar">
+          <span class="state"><span class="dot dot-ok"></span>Peer running</span>
+          <span class="status-div"></span>
+          <span>main</span>
+          <span class="status-div"></span>
+          <span>12 peers connected</span>
+          <span class="status-div"></span>
+          <span>2 crawls running</span>
+          <span class="status-div"></span>
+          <span>Reach: open</span>
+          <span class="status-right">
+            <span class="dot dot-warn"></span>
+            <span>Sample data</span>
+          </span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const stage = document.getElementById("heroStage");
+      const canvas = document.getElementById("meshCanvas");
+      const ctx = canvas.getContext("2d");
+
+      const peerSeeds = [
+        [0.05, 0.08, true],
+        [0.14, 0.14, false],
+        [0.08, 0.24, true],
+        [0.19, 0.27, true],
+        [0.04, 0.38, false],
+        [0.15, 0.41, true],
+        [0.23, 0.10, true],
+        [0.24, 0.32, false],
+        [0.09, 0.53, true],
+        [0.21, 0.51, false],
+        [0.35, 0.07, false],
+        [0.49, 0.03, true],
+        [0.65, 0.045, false],
+        [0.74, 0.11, true],
+        [0.85, 0.065, true],
+        [0.95, 0.16, false],
+        [0.73, 0.30, false],
+        [0.82, 0.24, true],
+        [0.93, 0.31, true],
+        [0.78, 0.39, true],
+        [0.91, 0.46, false],
+        [0.86, 0.56, true],
+        [0.96, 0.58, false]
+      ];
+      const narrowSkip = [3, 7, 9, 16, 17, 22];
+      const narrowPlace = { 8: [0.19, 390], 11: [0.56, 60], 15: [0.97, 282], 18: [0.88, 380], 21: [0.82, 448] };
+
+      let width = 0;
+      let height = 0;
+      let narrow = false;
+      let drawOrder = [];
+      const cam = { x: 0, y: 0 };
+      let peers = [];
+      let edges = [];
+      let adj = [];
+      let edgeIndex = {};
+      let edgeHeat = [];
+      let packets = [];
+      let rings = [];
+      let time = 0;
+      let lastFrame = 0;
+      let builtWidth = -1;
+      let rafId = 0;
+      let visible = true;
+      let crawlTimers = [0.9, 2.3];
+      let queryTimer = 1.8;
+      let queryRunning = false;
+      let lastAsker = -1;
+      const mouse = { x: -9999, y: -9999 };
+      const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      function rand(a, b) {
+        return a + Math.random() * (b - a);
+      }
+
+      function shuffled(list) {
+        const out = list.slice();
+        for (let i = out.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const t = out[i];
+          out[i] = out[j];
+          out[j] = t;
+        }
+        return out;
+      }
+
+      function smoothstep(a, b, x) {
+        const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+      }
+
+      function approach(current, target, rate, dt) {
+        return current + (target - current) * (1 - Math.exp(-rate * dt));
+      }
+
+      function pairKey(i, j) {
+        return i < j ? i + ":" + j : j + ":" + i;
+      }
+
+      function buildMesh() {
+        if (peers.length === 0) {
+          peers = peerSeeds.map(function (s, idx) {
+            return {
+              x: 0,
+              y: 0,
+              bx: 0,
+              by: 0,
+              seed: idx,
+              reliable: s[2],
+              jx: rand(-0.02, 0.02),
+              jy: idx === 13 || idx === 14 ? rand(-0.008, 0.008) : rand(-0.02, 0.02),
+              enterJitter: rand(-0.15, 0.15),
+              tint: rand(0.8, 1.15),
+              z: rand(0, 1),
+              depth: 1,
+              far: 1,
+              breath: rand(0, 6.28),
+              breathRate: 6.28 / rand(7, 12),
+              amp: rand(0.8, 1.4),
+              wx: rand(0, 6.28),
+              wr: 6.28 / rand(40, 60),
+              tasks: 0,
+              idleSince: rand(-4, 0),
+              fx: rand(0.09, 0.16),
+              fy: rand(0.08, 0.14),
+              px: rand(0, 6.28),
+              py: rand(0, 6.28),
+              sleepRate: 6.28 / rand(42, 78),
+              sleepPhase: rand(0, 6.28),
+              asleep: false,
+              awake: 1,
+              act: 0,
+              shown: 0,
+              holdUntil: 0,
+              hold: 0,
+              hov: 0,
+              on: true
+            };
+          });
+        }
+        const fieldH = Math.min(height, 1260);
+        peers.forEach(function (p) {
+          p.on = !(narrow && narrowSkip.indexOf(p.seed) !== -1);
+          const place = narrow && narrowPlace[p.seed];
+          p.bx = place ? place[0] * width : (peerSeeds[p.seed][0] + p.jx) * width;
+          p.by = place ? place[1] : Math.max(26, (peerSeeds[p.seed][1] + p.jy) * fieldH);
+          p.enter = 0.25 + (0.5 - Math.abs(p.bx / width - 0.5)) * 1.8 + p.enterJitter;
+          p.x = p.bx;
+          p.y = p.by;
+        });
+
+        const live = [];
+        peers.forEach(function (p, i) { if (p.on) live.push(i); });
+        edges = [];
+        edgeIndex = {};
+        adj = peers.map(function () { return []; });
+        function dist(i, j) {
+          return Math.hypot(peers[i].bx - peers[j].bx, peers[i].by - peers[j].by);
+        }
+        function grazes(i, j) {
+          const ax = peers[i].bx, ay = peers[i].by;
+          const dx = peers[j].bx - ax, dy = peers[j].by - ay;
+          const len2 = dx * dx + dy * dy || 1;
+          return live.some(function (m) {
+            if (m === i || m === j) return false;
+            const t = ((peers[m].bx - ax) * dx + (peers[m].by - ay) * dy) / len2;
+            if (t <= 0.05 || t >= 0.95) return false;
+            return Math.hypot(ax + dx * t - peers[m].bx, ay + dy * t - peers[m].by) < 20;
+          });
+        }
+        function link(i, j) {
+          const k = pairKey(i, j);
+          if (k in edgeIndex) return;
+          edgeIndex[k] = edges.length;
+          adj[i].push(j);
+          adj[j].push(i);
+          edges.push([i, j]);
+        }
+        const maxDist = Math.max(Math.min(width, 1380) * 0.21, 150);
+        const near = {};
+        const cand = {};
+        function nbrs(i) {
+          return live.filter(function (j) { return cand[pairKey(i, j)]; });
+        }
+        live.forEach(function (i) {
+          near[i] = live
+            .filter(function (j) { return j !== i && !grazes(i, j); })
+            .sort(function (a, b) { return dist(i, a) - dist(i, b); });
+          const degree = narrowPlace[peers[i].seed] || (!narrow && peers[i].reliable) ? 3 : 2;
+          near[i]
+            .filter(function (j) { return dist(i, j) < maxDist; })
+            .slice(0, degree)
+            .forEach(function (j) { cand[pairKey(i, j)] = [i, j]; });
+        });
+        live.forEach(function (i) {
+          for (let k = 0; nbrs(i).length < 2 && k < near[i].length; k++) {
+            cand[pairKey(i, near[i][k])] = [i, near[i][k]];
+          }
+        });
+        Object.keys(cand)
+          .sort(function (x, y) { return dist(cand[y][0], cand[y][1]) - dist(cand[x][0], cand[x][1]); })
+          .forEach(function (key) {
+            const i = cand[key][0];
+            const j = cand[key][1];
+            if (nbrs(i).length <= 2 || nbrs(j).length <= 2) return;
+            const direct = dist(i, j);
+            const bypass = nbrs(i).some(function (m) {
+              return m !== j && cand[pairKey(m, j)] && dist(i, m) + dist(m, j) <= direct * 1.15;
+            });
+            if (bypass) delete cand[key];
+          });
+        function crosses(e, f) {
+          if (e[0] === f[0] || e[0] === f[1] || e[1] === f[0] || e[1] === f[1]) return false;
+          function side(p, q, r) {
+            return (peers[q].bx - peers[p].bx) * (peers[r].by - peers[p].by) - (peers[q].by - peers[p].by) * (peers[r].bx - peers[p].bx);
+          }
+          return side(e[0], e[1], f[0]) * side(e[0], e[1], f[1]) < 0 && side(f[0], f[1], e[0]) * side(f[0], f[1], e[1]) < 0;
+        }
+        Object.keys(cand)
+          .sort(function (x, y) { return dist(cand[y][0], cand[y][1]) - dist(cand[x][0], cand[x][1]); })
+          .forEach(function (key) {
+            const e = cand[key];
+            if (nbrs(e[0]).length <= 2 || nbrs(e[1]).length <= 2) return;
+            const crossed = Object.keys(cand).some(function (other) {
+              return other !== key && crosses(e, cand[other]);
+            });
+            if (crossed) delete cand[key];
+          });
+        Object.keys(cand).forEach(function (key) { link(cand[key][0], cand[key][1]); });
+        const group = {};
+        live.forEach(function (i) { group[i] = i; });
+        function find(i) {
+          while (group[i] !== i) i = group[i] = group[group[i]];
+          return i;
+        }
+        edges.forEach(function (e) { group[find(e[0])] = find(e[1]); });
+        for (;;) {
+          let best = null;
+          for (let a = 0; a < live.length; a++) {
+            for (let b = a + 1; b < live.length; b++) {
+              const i = live[a];
+              const j = live[b];
+              if (find(i) === find(j)) continue;
+              const d = dist(i, j);
+              if (!best || d < best[2]) best = [i, j, d];
+            }
+          }
+          if (!best) break;
+          link(best[0], best[1]);
+          group[find(best[0])] = find(best[1]);
+        }
+        edgeHeat = edges.map(function () { return 0; });
+        packets = [];
+        peers.forEach(function (p) {
+          p.tasks = 0;
+          p.asking = false;
+        });
+        queryRunning = false;
+        drawOrder = live.slice().sort(function (i, j) { return peers[j].z - peers[i].z; });
+      }
+
+      function available(i) {
+        const p = peers[i];
+        return p.on && !p.asleep && p.awake > 0.98;
+      }
+
+      function engage(list) {
+        list.forEach(function (i) {
+          peers[i].tasks += 1;
+          peers[i].idleSince = time;
+        });
+        return function () {
+          list.forEach(function (i) {
+            peers[i].tasks = Math.max(0, peers[i].tasks - 1);
+            peers[i].idleSince = time;
+          });
+        };
+      }
+
+      function pickIdle(candidates) {
+        if (candidates.length === 0) return -1;
+        const idle = candidates
+          .map(function (i) { return [i, time - peers[i].idleSince]; })
+          .sort(function (a, b) { return b[1] - a[1]; })
+          .slice(0, Math.max(1, Math.ceil(candidates.length / 2)));
+        return idle[Math.floor(Math.random() * idle.length)][0];
+      }
+
+      function send(from, to, kind, delay, weight, onArrive) {
+        const d = Math.hypot(peers[from].bx - peers[to].bx, peers[from].by - peers[to].by);
+        packets.push({
+          from: from,
+          to: to,
+          kind: kind,
+          weight: weight,
+          edge: edgeIndex[pairKey(from, to)],
+          t: 0,
+          wait: delay,
+          dur: (narrow ? Math.max(0.18, Math.min(1.5, d / 200)) : Math.max(0.45, Math.min(1.5, d / 300))) * rand(0.8, 1.25) * (kind === "result" ? 1.08 : 1),
+          ease: rand(0.42, 0.58),
+          onArrive: onArrive
+        });
+      }
+
+      function hold(i, seconds) {
+        peers[i].holdUntil = Math.max(peers[i].holdUntil, time + seconds);
+      }
+
+      function spawnCrawl() {
+        const keep = rand(3.5, 6);
+        const candidates = [];
+        for (let i = 0; i < peers.length; i++) {
+          if (available(i) && peers[i].tasks === 0) candidates.push(i);
+        }
+        const src = pickIdle(candidates);
+        if (src < 0) return;
+        const holders = shuffled(adj[src].filter(available)).slice(0, 2);
+        if (holders.length === 0) return;
+        const build = rand(0.35, 0.5);
+        const release = engage([src].concat(holders));
+        let pending = holders.length;
+        peers[src].build = build;
+        peers[src].buildStart = time;
+        holders.forEach(function (dst, k) {
+          send(src, dst, "copy", build + k * rand(0, 0.06), 1, function () {
+            hold(dst, keep);
+            pending -= 1;
+            if (pending === 0) release();
+          });
+        });
+        peers[src].holdAt = time + build;
+        peers[src].keep = keep;
+      }
+
+      function spawnDistributedQuery() {
+        if (peers.length === 0) return;
+        const pool = [];
+        for (let i = 0; i < peers.length; i++) {
+          if (available(i) && i !== lastAsker && adj[i].filter(available).length >= 2) pool.push(i);
+        }
+        const flank = pool.filter(function (i) { return peers[i].bx < width * 0.2 || peers[i].bx > width * 0.8; });
+        const asker = pickIdle(lastAsker === -1 && flank.length > 0 ? flank : pool);
+        if (asker < 0) return;
+        queryRunning = true;
+        lastAsker = asker;
+
+        const seen = new Set([asker]);
+        const root = { peer: asker, parent: null, children: [], waiting: 0, weight: 1 };
+        const deep = Math.random() < (narrow ? 0.2 : 0.4);
+        function grow(node, count, depth) {
+          if (depth === 0) return;
+          shuffled(adj[node.peer].filter(function (n) { return available(n) && !seen.has(n); }))
+            .sort(function (a, b) { return (peers[b].holdUntil > time) - (peers[a].holdUntil > time); })
+            .slice(0, count)
+            .forEach(function (n) {
+              seen.add(n);
+              node.children.push({ peer: n, parent: node, children: [], waiting: 0, weight: 1 });
+            });
+          node.children.forEach(function (child) {
+            grow(child, depth === 3 ? 2 : 1 + Math.round(Math.random()), depth - 1);
+          });
+        }
+        grow(root, 2 + Math.round(Math.random()), deep ? 3 : 2);
+        if (seen.size < 4) {
+          queryRunning = false;
+          queryTimer = 0.4;
+          return;
+        }
+        const release = engage(Array.from(seen));
+
+        function reply(node, pause) {
+          send(node.peer, node.parent.peer, "result", pause, node.weight, function () {
+            node.parent.weight += node.weight;
+            node.parent.waiting -= 1;
+            peers[node.parent.peer].act = Math.max(peers[node.parent.peer].act, 0.8);
+            if (node.parent.waiting === 0) finish(node.parent);
+          });
+        }
+
+        function finish(node) {
+          if (node.parent) {
+            reply(node, rand(0.28, 0.42));
+          } else {
+            peers[node.peer].act = 1;
+            peers[node.peer].asking = false;
+            rings.push({ peer: node.peer, t: 0, dur: narrow ? 1.2 : 1.6 });
+            release();
+            queryRunning = false;
+            queryTimer = Math.random() < 0.17 ? rand(3, 4) : rand(0.4, 1.0);
+          }
+        }
+
+        function ask(node) {
+          node.waiting = node.children.length;
+          if (node.waiting === 0) {
+            peers[node.peer].act = Math.max(peers[node.peer].act, 0.65);
+            reply(node, rand(0.2, 0.6) + (Math.random() < 0.1 ? 1 : 0));
+            return;
+          }
+          node.children.forEach(function (child, k) {
+            send(node.peer, child.peer, "ask", rand(0.08, 0.16) + k * rand(0.06, 0.14), 1, function () {
+              peers[child.peer].act = Math.max(peers[child.peer].act, 0.6);
+              ask(child);
+            });
+          });
+        }
+
+        peers[asker].act = 1;
+        peers[asker].asking = true;
+        ask(root);
+      }
+
+      function step(dt) {
+        time += dt;
+
+        let hovered = -1;
+        let bestDist = 48;
+        const drift = narrow ? 0.45 : 1;
+        const pointing = mouse.x > -9000;
+        const sway = 0.25 * Math.sin(time * 0.05);
+        cam.x = approach(cam.x, pointing ? (mouse.x / width - 0.5) * 2 : sway, 2.5, dt);
+        cam.y = approach(cam.y, pointing ? (mouse.y / Math.min(height, 900) - 0.5) * 2 : sway * 0.4, 2.5, dt);
+        for (let i = 0; i < peers.length; i++) {
+          const p = peers[i];
+          const near = 1 - p.z;
+          const sleepy = !p.reliable && Math.sin(time * p.sleepRate + p.sleepPhase) > 0.55;
+          p.asleep = sleepy && p.tasks === 0;
+          p.awake = approach(p.awake, p.asleep ? 0 : 1, 1.6, dt);
+          const amp = p.amp * drift * (0.6 + 0.4 * near);
+          const wx = Math.sin(time * p.wr + p.wx) * 3.5 * drift;
+          const wy = Math.cos(time * p.wr * 0.8 + p.wx) * 2.8 * drift;
+          p.x = p.bx + wx - cam.x * (1 + 5 * near) * drift + (Math.sin(time * p.fx * 4.4 + p.px) * 2.2 + Math.sin(time * p.fy * 1.9 + p.py) * 1.1) * amp;
+          p.y = p.by + wy - cam.y * (1 + 3 * near) * drift + (Math.cos(time * p.fy * 4.4 + p.py) * 2.2 + Math.cos(time * p.fx * 1.6 + p.px) * 1.1) * amp;
+          if (p.holdAt && time >= p.holdAt) {
+            hold(i, p.keep);
+            p.holdAt = 0;
+          }
+          if (p.build && time - p.buildStart < p.build) {
+            p.act = Math.max(p.act, 0.85 * smoothstep(0, p.build, time - p.buildStart));
+          }
+          p.shown = approach(p.shown, p.act, p.act > p.shown ? 22 : 5, dt);
+          p.act = Math.max(p.asking ? 0.4 : 0, p.act - dt * 1.0);
+          p.hold = approach(p.hold, time < p.holdUntil ? 1 : 0, time < p.holdUntil ? 6 : 1, dt);
+          if (p.on) {
+            const d = Math.hypot(p.x - mouse.x, p.y - mouse.y);
+            if (d < bestDist) {
+              bestDist = d;
+              hovered = i;
+            }
+          }
+        }
+        for (let i = 0; i < peers.length; i++) {
+          peers[i].hov = approach(peers[i].hov, hovered === i ? 1 : 0, 9, dt);
+        }
+
+        for (let k = 0; k < crawlTimers.length; k++) {
+          crawlTimers[k] -= dt;
+          if (crawlTimers[k] <= 0) {
+            spawnCrawl();
+            const roll = Math.random();
+            crawlTimers[k] = roll < 0.15 ? rand(0.5, 0.8) : roll < 0.3 ? rand(6, 8) : rand(2.6, 4.4);
+          }
+        }
+        if (!queryRunning) {
+          queryTimer -= dt;
+          if (queryTimer <= 0) spawnDistributedQuery();
+          if (!queryRunning && queryTimer <= 0) queryTimer = 0.5;
+        }
+
+        for (let i = 0; i < edgeHeat.length; i++) edgeHeat[i] = 0;
+        const next = [];
+        for (let i = 0; i < packets.length; i++) {
+          const pk = packets[i];
+          if (pk.wait > 0) {
+            pk.wait -= dt;
+            next.push(pk);
+            continue;
+          }
+          pk.t += dt / pk.dur;
+          if (pk.t >= 1) {
+            if (pk.onArrive) pk.onArrive();
+          } else {
+            if (pk.edge !== undefined) {
+              edgeHeat[pk.edge] = Math.max(edgeHeat[pk.edge], Math.sin(Math.PI * pk.t));
+            }
+            next.push(pk);
+          }
+        }
+        packets = next;
+
+        rings = rings.filter(function (r) {
+          r.t += dt / r.dur;
+          return r.t < 1;
+        });
+      }
+
+      function packetLook(pk) {
+        if (pk.kind === "copy") return { alpha: 0.58, size: 3.2, trail: 8, square: true };
+        if (pk.kind === "ask") return { alpha: 0.36, size: 1.2, trail: 8, square: false };
+        const w = Math.min(1, (pk.weight - 1) / 4);
+        return { alpha: 0.62 + w * 0.1, size: 1.4 + w * 0.6, trail: 16, square: false };
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, width, height);
+        for (let i = 0; i < peers.length; i++) {
+          peers[i].seen = smoothstep(0, 1.1, time - peers[i].enter);
+          peers[i].far = 1 - 0.42 * peers[i].z;
+          peers[i].depth = 1 - 0.22 * peers[i].z;
+        }
+
+        ctx.lineWidth = 1;
+        for (let i = 0; i < edges.length; i++) {
+          const a = peers[edges[i][0]];
+          const b = peers[edges[i][1]];
+          const presence = 0.4 + 0.6 * Math.min(a.awake, b.awake);
+          const lift = edgeHeat[i] * 0.08;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          const fade = (a.far + b.far) / 2;
+          ctx.strokeStyle = "rgba(255, 255, 255, " + (Math.min(0.17, (narrow ? 0.11 : 0.09) * a.tint * presence * fade + lift) * Math.min(a.seen, b.seen)).toFixed(3) + ")";
+          ctx.stroke();
+        }
+
+        for (let i = 0; i < rings.length; i++) {
+          const r = rings[i];
+          const p = peers[r.peer];
+          const e = 1 - Math.pow(1 - r.t, 3);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, (5 + e * (narrow ? 11 : 24)) * p.depth, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(245, 245, 245, " + (0.32 * p.far * smoothstep(0, 0.12, r.t) * Math.pow(1 - r.t, 1.5)).toFixed(3) + ")";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+
+        for (let i = 0; i < packets.length; i++) {
+          const pk = packets[i];
+          if (pk.wait > 0) continue;
+          const a = peers[pk.from];
+          const b = peers[pk.to];
+          const s = packetLook(pk);
+          const e = (1 - pk.ease) * pk.t + pk.ease * (pk.t * pk.t * (3 - 2 * pk.t));
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const px = a.x + dx * e;
+          const py = a.y + dy * e;
+          const tail = Math.min(s.trail, len * e);
+          const alpha = s.alpha * (a.far + (b.far - a.far) * e) * smoothstep(0, 0.1, pk.t) * (1 - smoothstep(0.94, 1, pk.t));
+          const tx = px - (dx / len) * tail;
+          const ty = py - (dy / len) * tail;
+
+          const grad = ctx.createLinearGradient(tx, ty, px, py);
+          grad.addColorStop(0, "rgba(245, 245, 245, 0)");
+          grad.addColorStop(1, "rgba(245, 245, 245, " + (alpha * 0.7).toFixed(3) + ")");
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(px, py);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = pk.kind === "ask" ? 0.8 : 1.1;
+          ctx.stroke();
+
+          const size = s.size * (a.depth + (b.depth - a.depth) * e) * (1 - 0.4 * smoothstep(0.9, 1, pk.t));
+          ctx.fillStyle = "rgba(245, 245, 245, " + alpha.toFixed(3) + ")";
+          if (s.square) {
+            ctx.fillRect(px - size / 2, py - size / 2, size, size);
+          } else {
+            ctx.beginPath();
+            ctx.arc(px, py, size, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        for (let k = 0; k < drawOrder.length; k++) {
+          const p = peers[drawOrder[k]];
+          const base = (p.reliable ? 0.4 : 0.36) + Math.sin(time * p.breathRate + p.breath) * 0.04;
+          const alpha = p.seen * Math.min(0.92, (0.45 + 0.55 * p.awake) * (base * p.far + p.shown * 0.45 + p.hold * 0.28) + p.hov * 0.3);
+          ctx.fillStyle = "rgba(245, 245, 245, " + alpha.toFixed(3) + ")";
+          if (p.reliable) {
+            const size = 4.5 * p.depth + p.shown * 1.2 + p.hold * (narrow ? 1 : 1.5) + p.hov * 0.5;
+            ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size);
+          } else {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 2.2 * p.depth + p.shown * 0.7 + p.hold * 0.75 + p.hov * 0.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+
+      function resize() {
+        const rect = stage.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = rect.width;
+        height = rect.height;
+        narrow = width < 600;
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (width !== builtWidth) {
+          builtWidth = width;
+          buildMesh();
+        }
+        if (reducedMotion) time = 2;
+        draw();
+      }
+
+      function loop(now) {
+        const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 1 / 60;
+        lastFrame = now;
+        step(dt);
+        draw();
+        if (visible && !reducedMotion) {
+          rafId = requestAnimationFrame(loop);
+        }
+      }
+
+      function pointerAt(e) {
+        if (e.pointerType === "touch") return;
+        const rect = stage.getBoundingClientRect();
+        mouse.x = e.clientX - rect.left;
+        mouse.y = e.clientY - rect.top;
+      }
+
+      stage.addEventListener("pointermove", pointerAt);
+      stage.addEventListener("pointerleave", function () {
+        mouse.x = -9999;
+        mouse.y = -9999;
+      });
+
+      if (window.ResizeObserver) {
+        new ResizeObserver(resize).observe(stage);
+      } else {
+        window.addEventListener("resize", resize);
+      }
+      resize();
+
+      if (!reducedMotion) {
+        if (window.IntersectionObserver) {
+          new IntersectionObserver(function (entries) {
+            visible = entries[0].isIntersecting;
+            cancelAnimationFrame(rafId);
+            if (visible) {
+              lastFrame = 0;
+              rafId = requestAnimationFrame(loop);
+            }
+          }).observe(stage);
+        } else {
+          rafId = requestAnimationFrame(loop);
+        }
+      }
+
+      const tableViews = {
+        hosts: {
+          sql: '<span class="kw">SELECT</span> site<span class="op">,</span> host<span class="op">,</span> pages<span class="op">,</span> last_observed_at\n<span class="kw">FROM</span> hosts\n<span class="kw">ORDER BY</span> pages <span class="kw">DESC</span>\n<span class="kw">LIMIT</span> <span class="num">4</span><span class="op">;</span>',
+          cols: ["site", "host", "pages", "last_observed_at"],
+          numCols: [2],
+          rows: [
+            ["gov.uk", "www.gov.uk", "610,033", "2026-12-06 03:40"],
+            ["ycombinator.com", "news.ycombinator.com", "150,000", "2026-12-01 22:31"],
+            ["python.org", "docs.python.org", "48,210", "2026-12-04 09:12"],
+            ["ietf.org", "datatracker.ietf.org", "31,840", "2026-12-05 14:05"]
+          ]
+        },
+        pages: {
+          sql: '<span class="kw">SELECT</span> url<span class="op">,</span> capture_id<span class="op">,</span> observed_at<span class="op">,</span> last_attempt_http_status\n<span class="kw">FROM</span> pages\n<span class="kw">WHERE</span> site <span class="op">=</span> <span class="str">\'northharbor.example\'</span>\n<span class="kw">ORDER BY</span> url<span class="op">;</span>',
+          cols: ["url", "capture_id", "observed_at", "last_attempt_http_status"],
+          numCols: [3],
+          rows: [
+            ["https://northharbor.example/schedule", "a91d4c08", "2026-11-18 08:13", "200"],
+            ["https://northharbor.example/storage", "7e2b91f4", "2026-11-18 08:14", "200"],
+            ["https://northharbor.example/tariffs", "c4f8a1e2", "2026-11-18 08:12", "403"]
+          ]
+        },
+        captures: {
+          sql: '<span class="kw">SELECT</span> capture_id<span class="op">,</span> url<span class="op">,</span> http_status<span class="op">,</span> flagged<span class="op">,</span> flags\n<span class="kw">FROM</span> captures\n<span class="kw">WHERE</span> url <span class="op">=</span> <span class="str">\'https://northharbor.example/tariffs\'</span>\n<span class="kw">ORDER BY</span> observed_at<span class="op">;</span>',
+          cols: ["capture_id", "url", "http_status", "flagged", "flags"],
+          numCols: [2],
+          rows: [
+            ["c4f8a1e2", "https://northharbor.example/tariffs", "200", "false", "[]"],
+            ["9b12d07f", "https://northharbor.example/tariffs", "403", "true", '["http_error","blocked"]']
+          ]
+        },
+        documents: {
+          sql: '<span class="kw">SELECT</span> c<span class="op">.</span>url<span class="op">,</span> c<span class="op">.</span>format<span class="op">,</span> d<span class="op">.</span>parse_error\n<span class="kw">FROM</span> documents d\n<span class="kw">JOIN</span> captures c <span class="kw">USING</span> <span class="op">(</span>capture_id<span class="op">)</span>\n<span class="kw">WHERE</span> d<span class="op">.</span>parse_error <span class="kw">IS NOT NULL</span><span class="op">;</span>',
+          cols: ["url", "format", "parse_error"],
+          numCols: [],
+          rows: [
+            ["https://archive.example/export.csv", "csv", "document_malformed"],
+            ["https://bigfeed.example/sitemap.xml", "xml", "parse_memory_exceeded"]
+          ]
+        },
+        dom: {
+          sql: '<span class="kw">SELECT</span> p<span class="op">.</span>url<span class="op">,</span> d<span class="op">.</span>node_index<span class="op">,</span> d<span class="op">.</span>name<span class="op">,</span> d<span class="op">.</span>text\n<span class="kw">FROM</span> dom d\n<span class="kw">JOIN</span> pages p <span class="kw">USING</span> <span class="op">(</span>capture_id<span class="op">)</span>\n<span class="kw">WHERE</span> p<span class="op">.</span>site <span class="op">=</span> <span class="str">\'northharbor.example\'</span> <span class="kw">AND</span> d<span class="op">.</span>name <span class="op">=</span> <span class="str">\'h2\'</span><span class="op">;</span>',
+          cols: ["url", "node_index", "name", "text"],
+          numCols: [1],
+          rows: [
+            ["https://northharbor.example/storage", "12", "h2", "Cold storage per pallet: EUR 38 / week"],
+            ["https://northharbor.example/tariffs", "12", "h2", "Standard 20ft container: EUR 145"]
+          ]
+        },
+        links: {
+          sql: '<span class="kw">SELECT</span> raw_href<span class="op">,</span> anchor_text<span class="op">,</span> target_host\n<span class="kw">FROM</span> links\n<span class="kw">WHERE</span> capture_id <span class="op">=</span> <span class="str">\'c4f8a1e2\'</span>\n<span class="kw">ORDER BY</span> node_index<span class="op">;</span>',
+          cols: ["raw_href", "anchor_text", "target_host"],
+          numCols: [],
+          rows: [
+            ["/schedule#winter", "Winter berth schedule", "northharbor.example"],
+            ["/storage", "Cold storage rates", "northharbor.example"],
+            ["https://portauthority.example/notices", "Port notices", "portauthority.example"]
+          ]
+        },
+        json: {
+          sql: '<span class="kw">SELECT</span> path<span class="op">,</span> kind<span class="op">,</span> raw\n<span class="kw">FROM</span> json\n<span class="kw">WHERE</span> capture_id <span class="op">=</span> <span class="str">\'c4f8a1e2\'</span>\n<span class="kw">ORDER BY</span> value_index<span class="op">;</span>',
+          cols: ["path", "kind", "raw"],
+          numCols: [],
+          rows: [
+            ['["name"]', "string", '"20ft container"'],
+            ['["price"]', "number", "145"],
+            ['["currency"]', "string", '"EUR"']
+          ]
+        }
+      };
+
+      const screenTitle = document.getElementById("screenTitle");
+      const screenSub = document.getElementById("screenSub");
+      const actionBtn = document.getElementById("actionBtn");
+      const sqlBox = document.getElementById("sqlBox");
+      const tableArea = document.getElementById("tableArea");
+      const sideButtons = Array.from(document.querySelectorAll("[data-screen]"));
+      const tableButtons = Array.from(document.querySelectorAll("[data-table]"));
+
+      let activeScreen = "query";
+      let activeTable = "hosts";
+
+      function esc(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      }
+
+      function renderTable(cols, rows, numCols) {
+        const head = "<thead><tr>" + cols.map(function (c, i) {
+          return "<th" + (numCols.indexOf(i) !== -1 ? ' class="num"' : "") + ">" + esc(c) + "</th>";
+        }).join("") + "</tr></thead>";
+
+        const body = "<tbody>" + rows.map(function (row, idx) {
+          return '<tr class="arrival" style="animation-delay:' + (idx * 18) + 'ms;">' + row.map(function (cell, i) {
+            const isNum = numCols.indexOf(i) !== -1;
+            const isDate = cell.indexOf("2026-") === 0;
+            const cls = isNum ? ' class="num"' : (isDate ? ' class="mono muted"' : ' class="mono"');
+            return "<td" + cls + ">" + esc(cell) + "</td>";
+          }).join("") + "</tr>";
+        }).join("") + "</tbody>";
+
+        return "<table>" + head + body + "</table>";
+      }
+
+      function tileBar(filled, working) {
+        let s = '<span class="tiles">';
+        for (let i = 0; i < 8; i++) {
+          const cls = i < filled ? "tile on" : (working && i === filled ? "tile pulse" : "tile");
+          s += '<span class="' + cls + '"></span>';
+        }
+        return s + "</span>";
+      }
+
+      function renderScreen() {
+        sideButtons.forEach(function (btn) {
+          if (btn.getAttribute("data-screen") === activeScreen) {
+            btn.setAttribute("aria-current", "page");
+          } else {
+            btn.removeAttribute("aria-current");
+          }
+        });
+
+        tableButtons.forEach(function (btn) {
+          btn.setAttribute("aria-pressed", String(activeScreen === "query" && btn.getAttribute("data-table") === activeTable));
+        });
+
+        if (activeScreen === "query") {
+          const v = tableViews[activeTable];
+          screenTitle.textContent = "Query";
+          screenSub.textContent = "Read-only SQL over everything the network holds";
+          actionBtn.style.display = "inline-flex";
+          sqlBox.style.display = "block";
+          sqlBox.innerHTML = v.sql;
+          tableArea.innerHTML = renderTable(v.cols, v.rows, v.numCols);
+        } else if (activeScreen === "crawls") {
+          screenTitle.textContent = "Crawls";
+          screenSub.textContent = "Shared crawl requests across the network";
+          actionBtn.style.display = "none";
+          sqlBox.style.display = "none";
+          tableArea.innerHTML =
+            '<table><thead><tr><th>Pattern</th><th>State</th><th>Progress</th><th class="num">Captured</th><th>Requested</th></tr></thead><tbody>' +
+            '<tr class="arrival"><td class="mono">*.gov.uk/*</td><td><span class="state"><span class="dot dot-info"></span>crawling</span></td><td>' + tileBar(5, true) + '</td><td class="num">610,033</td><td class="mono muted">2026-12-06</td></tr>' +
+            '<tr class="arrival" style="animation-delay:18ms;"><td class="mono">docs.python.org/3/*</td><td><span class="state"><span class="dot dot-info"></span>crawling</span></td><td>' + tileBar(3, true) + '</td><td class="num">48,210</td><td class="mono muted">2026-12-06</td></tr>' +
+            '<tr class="arrival" style="animation-delay:36ms;"><td class="mono">news.ycombinator.com/*</td><td><span class="state"><span class="dot dot-ok"></span>done</span></td><td>' + tileBar(8, false) + '</td><td class="num">150,000</td><td class="mono muted">2026-12-01</td></tr>' +
+            '<tr class="arrival" style="animation-delay:54ms;"><td class="mono">*.northharbor.example/*</td><td><span class="state"><span class="dot dot-ok"></span>done</span></td><td>' + tileBar(8, false) + '</td><td class="num">412</td><td class="mono muted">2026-11-18</td></tr>' +
+            '</tbody></table>';
+        } else {
+          screenTitle.textContent = "Peers";
+          screenSub.textContent = "Your computers in main";
+          actionBtn.style.display = "none";
+          sqlBox.style.display = "none";
+          tableArea.innerHTML =
+            '<table><thead><tr><th>Peer</th><th>State</th><th>Reach</th><th class="num">Storage</th><th>Doing</th></tr></thead><tbody>' +
+            '<tr class="arrival"><td class="mono">p_7f3a…c91e<span class="tag">this computer</span></td><td><span class="state"><span class="dot dot-ok"></span>online</span></td><td>open</td><td class="num">42.6 GiB</td><td class="muted">crawling www.gov.uk</td></tr>' +
+            '<tr class="arrival" style="animation-delay:18ms;"><td class="mono">p_2b91…04ad</td><td><span class="state"><span class="dot dot-ok"></span>online</span></td><td>open</td><td class="num">180.0 GiB</td><td class="muted">serving queries</td></tr>' +
+            '<tr class="arrival" style="animation-delay:36ms;"><td class="mono">p_8e44…71bc</td><td><span class="state"><span class="dot dot-ok"></span>online</span></td><td>easy</td><td class="num">24.0 GiB</td><td class="muted">crawling docs.python.org</td></tr>' +
+            '<tr class="arrival" style="animation-delay:54ms;"><td class="mono">p_5c10…f380</td><td><span class="state"><span class="dot dot-idle"></span>offline</span></td><td>hard</td><td class="num">16.2 GiB</td><td class="muted">last seen 3h ago</td></tr>' +
+            '</tbody></table>';
+        }
+      }
+
+      sideButtons.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          activeScreen = btn.getAttribute("data-screen");
+          renderScreen();
+        });
+      });
+
+      tableButtons.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          activeScreen = "query";
+          activeTable = btn.getAttribute("data-table");
+          renderScreen();
+        });
+      });
+
+      actionBtn.addEventListener("click", function () {
+        if (!reducedMotion) spawnDistributedQuery();
+        renderScreen();
+      });
+
+      renderScreen();
+    })();
+  </script>
 </body>
 </html>
