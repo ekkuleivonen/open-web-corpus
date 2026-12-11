@@ -54,7 +54,7 @@ It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri li
 Each screen becomes real once its control command exists. Planned, each with an issue:
 
 - A Start button when no peer is running, which runs `owc peer start` (#136).
-- Installers that bundle `owc` and update it with the desktop app (#137).
+- Putting the bundled `owc` on `PATH` from macOS installers and updating both together (#137; `make desktop-build` and release installers already bundle the matching `owc` sidecar).
 - Changing what this computer's peer offers (#138).
 - A view of the network itself (#139).
 - Windows, which needs the local control transport (#84).

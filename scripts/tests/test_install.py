@@ -166,6 +166,33 @@ class InstallScriptTest(unittest.TestCase):
             self.assertIn("checksum mismatch", result.stderr)
             self.assertFalse((install_dir / "owc").exists())
 
+    def test_rejects_unrunnable_binary_without_replacing_existing(self):
+        archive = make_archive(b"#!/bin/sh\nexit 23\n")
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            install_dir = Path(tmp) / "bin"
+            install_dir.mkdir(parents=True)
+            existing = install_dir / "owc"
+            existing.write_bytes(b"#!/bin/sh\necho 'owc 0.0.9'\n")
+            existing.chmod(0o755)
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(install_dir),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                }
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("could not run", result.stderr)
+            out = subprocess.run([str(existing), "--version"], capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), "owc 0.0.9")
+
     def test_rejects_unsupported_platform(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.run_installer(

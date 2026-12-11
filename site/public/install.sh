@@ -84,13 +84,18 @@ main() {
     fail "archive $archive did not contain owc"
   fi
 
+  chmod 755 "${tmp}/owc"
+  if ! installed_version="$("${tmp}/owc" --version)"; then
+    fail "downloaded owc binary could not run on this system"
+  fi
+
   mkdir -p "$INSTALL_DIR"
   cp "${tmp}/owc" "${INSTALL_DIR}/owc.tmp.$$"
   chmod 755 "${INSTALL_DIR}/owc.tmp.$$"
   mv "${INSTALL_DIR}/owc.tmp.$$" "${INSTALL_DIR}/owc"
 
   printf 'Installed owc to %s/owc\n' "$INSTALL_DIR"
-  "${INSTALL_DIR}/owc" --version || true
+  printf '%s\n' "$installed_version"
 
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;

@@ -1801,16 +1801,36 @@
 
       const copyInstallBtn = document.getElementById("copyInstallBtn");
       const installCmd = document.getElementById("installCmd");
-      if (copyInstallBtn && installCmd && navigator.clipboard) {
+      if (copyInstallBtn && installCmd) {
         let copyReset = 0;
+        function setCopyLabel(label) {
+          copyInstallBtn.textContent = label;
+          window.clearTimeout(copyReset);
+          copyReset = window.setTimeout(function () {
+            copyInstallBtn.textContent = "Copy";
+          }, 1600);
+        }
+        function selectCommand() {
+          const range = document.createRange();
+          range.selectNodeContents(installCmd);
+          const selection = window.getSelection();
+          if (selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          setCopyLabel("Selected");
+        }
         copyInstallBtn.addEventListener("click", function () {
-          navigator.clipboard.writeText(installCmd.textContent || "").then(function () {
-            copyInstallBtn.textContent = "Copied";
-            window.clearTimeout(copyReset);
-            copyReset = window.setTimeout(function () {
-              copyInstallBtn.textContent = "Copy";
-            }, 1600);
-          });
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(installCmd.textContent || "").then(
+              function () {
+                setCopyLabel("Copied");
+              },
+              selectCommand
+            );
+          } else {
+            selectCommand();
+          }
         });
       }
 
