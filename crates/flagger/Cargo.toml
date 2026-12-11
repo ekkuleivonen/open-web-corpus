@@ -11,9 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-owc-store = { version = "0.1.0", path = "../store" }
+owc-store = { path = "../store" }
 
 [dev-dependencies]
-owc-parse = { version = "0.1.0", path = "../parse" }
+owc-parse = { path = "../parse" }
 serde_json = "1.0.156"
 url = "2.5.9"

@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, crawls, which sites a peer works on, librarians, leases, rate limits and quorum."
-decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48, 53, 56, 61, 62, 63, 64, 65, 66, 67, 68]
+decisions: [2, 7, 8, 9, 10, 26, 29, 30, 32, 35, 36, 37, 40, 41, 42, 43, 48, 53, 56, 61, 62, 63, 64, 65, 66, 67, 68, 70]
 ---
 
 # Crawling
@@ -20,7 +20,7 @@ One consequence: a crawl request for a domain that hosts many people's sites, su
 - `en.wikipedia.org/wiki/*/world`: a wildcard in the middle.
 - `example.com/foo/bar/12`: a pattern with no `*` matches only itself, so it is one page, fetched once.
 
-The site is worked out from the pattern. `--from` names a page to start from. `--limit` caps how many pages a crawl request captures, and the network record sets a ceiling no crawl request can exceed. A member can also request a file of patterns, one per line, each with its own limit if needed, up to 10,000 lines at a time. Single addresses are just patterns without a `*`, so there is only one kind of crawl request. Crawl requests are the only way anything enters the corpus. Every crawl request is scheduled at once; how soon it comes back depends on how busy the network is. *(Decided)*
+The site is worked out from the pattern. A pattern that starts with `*.` is allowed only when the name that follows is neither all suffix (such as `co.uk`, `com` or `localhost`) nor an IP address; bare `co.uk/*` without `*.` still maps to the site `co.uk` (decisions 56 and 70). `--from` names a page to start from. `--limit` caps how many pages a crawl request captures, and the network record sets a ceiling no crawl request can exceed. A member can also request a file of patterns, one per line, each with its own limit if needed, up to 10,000 lines at a time. Single addresses are just patterns without a `*`, so there is only one kind of crawl request. Crawl requests are the only way anything enters the corpus. Every crawl request is scheduled at once; how soon it comes back depends on how busy the network is. *(Decided)*
 
 **A crawl.** Each crawl request is served by one crawl. Where it starts: *(Decided)*
 

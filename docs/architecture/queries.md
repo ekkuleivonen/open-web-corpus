@@ -1,7 +1,7 @@
 ---
 topic: queries
 summary: "The tables, SQL, how a query is spread across peers, and its limits."
-decisions: [13, 19, 26, 27, 31, 37, 45, 49, 53, 56, 57, 65, 66]
+decisions: [13, 19, 26, 27, 31, 37, 45, 49, 53, 56, 57, 58, 65, 66, 67, 70, 71]
 ---
 
 # Queries
@@ -52,9 +52,13 @@ A query may use half of the memory its peer offers, take 2 minutes, and send 80 
 
 **Who sees a query.** A query is signed with the member key, and goes straight to the librarians and the holders it needs. Each of them sees the part it answers, the member id, and the network address of the peer that asked. Queries are in no table, so nobody else sees them. *(Decided: see decision 37.)*
 
-**What only your peer can do.** Plan the query, find out which parts hold the data, merge the partial results, finish joins between data held in different places, sort the final answer, and enforce the limits. There is no central server: for any one query, the only meeting points are your own peer and the librarians of the sites it touches, who say which peers hold which parts.
+**What only your peer can do.** Plan the query, find out which parts hold the data, merge the partial results, finish joins between data held in different places, sort the final answer, and enforce the limits. There is no central server: for any one query, the only meeting points are your own peer and the librarians of the shelves it touches, who say which peers hold which parts.
 
-**Finding the holders.** Any one of a site's three librarians answers, active or not, because an old answer does no harm (decision 26): a standby may be a few entries behind, a holder that is gone does not answer, and your peer tries another. Your peer remembers the answer and goes straight to the holders next time, and asks a librarian again only when a remembered holder does not answer. So a query needs a librarian only the first time it touches a site. What must never be out of date is the list of a site's parts: a part your peer does not know of would be left out without a word. How that is ruled out is open. *(Decided: any of the three, and remembering. Open: the list of parts.)*
+**Finding the holders.** When a peer needs a site's parts and holders, it asks the active librarian of that site's shelf first, and falls back to the standbys if it does not answer: reading needs no quorum (decision 26). Your peer checks that the returned parts form an unbroken chain from start to end with no gap and no overlap, remembers the answer (never remembering "site not found"), and on later queries goes straight to the holders whose stretch overlaps the query's `site`, `host` or address prefix within one host.
+
+Every query to a holder names the exact stretch it expects, and a holder answers only for stretches it holds in the committed catalogue, refusing any other stretch as not held. A holder that was away answers no query until it has checked its parts against the shelf's catalogue. On a refusal, or when no remembered holder answers, your peer refreshes the site's parts from the shelf's librarians, checks the new chain for gaps, and queries the new parts; a refreshed list that still names a just-refused stretch does not count, so your peer tries another librarian and fails loudly if none is newer.
+
+A whole-corpus query on the corpus tables that names no site checks that the peer's local map of shelves has no gap, asks one librarian of each shelf (refreshing the map of shelves if a librarian refuses the expected shelf stretch as not held), checks every site's parts for gaps, and queries a holder for each part. A query that names no site and reads only catalogue tables (`crawl_requests` or `leases`) asks one librarian for each shelf and contacts no holder of the corpus. *(Decided: see decision 71.)*
 
 **When the result would be too big.** A query stops as soon as it is known to need more rows at your peer than its limit allows, and says at least how much it needed, so the query can be narrowed. *(Decided. On one peer, the limit is the 80 MiB of answer of decision 58.)*
 
@@ -65,9 +69,9 @@ A query may use half of the memory its peer offers, take 2 minutes, and send 80 
 **Reliability.**
 
 - If the first holder asked is slow, your peer asks another holder of the same part and takes whichever answers first.
-- If no holder of some needed part can be reached, the query fails loudly, with a message naming what it could not reach. It never returns partial rows as if they were complete, and it does not wait. *(Decided)*
+- If no librarian of a needed shelf or no holder of some needed part can be reached, the query fails loudly, with a message naming what it could not reach. It never returns partial rows as if they were complete, and it does not wait. *(Decided: see decision 71.)*
 
-**Speed.** Expect seconds to minutes. A query that names sites is the fastest. A query that names no site reaches every holder in the network, is the slowest, and fails if any one part cannot be reached, so on a large network it is expected to be rare. A new capture can be queried as soon as a holder of its part has written it to its open file, within seconds of its fetch (decision 33). In `documents`, `dom`, `links`, `json` and `csv` it also waits for its rows, which are built as it is written (decision 57). While a crawl runs, two holders of a part can answer a moment apart. How many seconds it takes is measured in stage N1b. *(Decided)*
+**Speed.** Expect seconds to minutes. A query that names sites is the fastest. A query on the corpus tables that names no site reads every part in the corpus, is the slowest, and fails if any one part cannot be reached, so on a large network it is expected to be rare. A query that names no site and reads `crawl_requests` or `leases` asks one librarian for each shelf and no holder of the corpus. A new capture can be queried as soon as a holder of its part has written it to its open file, within seconds of its fetch (decision 33). In `documents`, `dom`, `links`, `json` and `csv` it also waits for its rows, which are built as it is written (decision 57). While a crawl runs, two holders of a part can answer a moment apart. How many seconds it takes is measured in stage N1b. *(Decided)*
 
 ## Weaknesses accepted on purpose
 
