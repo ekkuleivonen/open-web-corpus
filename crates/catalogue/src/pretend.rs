@@ -1005,9 +1005,9 @@ impl World {
                 }
             }
             Event::Answer { to, from, answer } => {
-                let place = self.who_is(&to);
-                if !self.cut(Who::Librarian(from), place) {
-                    match place {
+                let who = self.who_is(&to);
+                if !self.cut(Who::Librarian(from), who) {
+                    match who {
                         Who::Member => {
                             if let Answer::Receipt { crawl_request, .. } = answer {
                                 self.receipts.insert(crawl_request);
