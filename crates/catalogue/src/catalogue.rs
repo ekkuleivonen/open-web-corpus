@@ -196,7 +196,15 @@ impl Crawl {
             || other_scheme(address).is_some_and(|other| self.seen.contains(other.as_str()))
     }
 
-    fn push(&mut self, address: Url, linked: String, follows: Option<ByteArray<32>>, keep: bool, role: Role, front: bool) {
+    fn push(
+        &mut self,
+        address: Url,
+        linked: String,
+        follows: Option<ByteArray<32>>,
+        keep: bool,
+        role: Role,
+        front: bool,
+    ) {
         if keep {
             self.seen.insert(address.to_string());
             self.admitted += 1;
@@ -400,7 +408,8 @@ impl Catalogue {
 
     pub fn active_of(&self, turn: u64) -> Option<PeerId> {
         let line = self.line();
-        line.get((turn % line.len().max(1) as u64) as usize).copied()
+        line.get((turn % line.len().max(1) as u64) as usize)
+            .copied()
     }
 
     pub fn crawl(&self, id: &str) -> Option<&Crawl> {
@@ -729,7 +738,14 @@ mod tests {
             "http://example.com/b" => links(&["https://example.com/b"], &["https://example.com/b"]),
             _ => links(&[], &[]),
         });
-        assert_eq!(second, ["http://example.com/a", "http://example.com/b", "http://example.com/"]);
+        assert_eq!(
+            second,
+            [
+                "http://example.com/a",
+                "http://example.com/b",
+                "http://example.com/"
+            ]
+        );
         let third = log.fetch_all(|_| links(&[], &[]));
         assert_eq!(third, ["https://example.com/b"]);
         assert_eq!(log.crawl().items[4].follows, Some([9; 32].into()));
@@ -741,7 +757,11 @@ mod tests {
         let mut log = Log::new(request("example.com/*", Some(3)));
         log.fetch_all(|_| {
             links(
-                &["https://example.com/a", "https://example.com/b", "https://example.com/c"],
+                &[
+                    "https://example.com/a",
+                    "https://example.com/b",
+                    "https://example.com/c",
+                ],
                 &[],
             )
         });
@@ -761,7 +781,11 @@ mod tests {
                 jumps: Vec::new(),
             });
             let next = log.fetch_all(|_| links(&["https://example.com/docs/2"], &[]));
-            let expected: &[&str] = if fallback { &["https://example.com/"] } else { &[] };
+            let expected: &[&str] = if fallback {
+                &["https://example.com/"]
+            } else {
+                &[]
+            };
             assert_eq!(next, expected, "{pattern}");
         }
     }
@@ -796,6 +820,9 @@ mod tests {
         let copy: Catalogue = minicbor::decode(&bytes).unwrap();
         assert_eq!(copy, log.catalogue);
         assert!(log.crawl().left_out);
-        assert_eq!(log.crawl().waiting.iter().copied().collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(
+            log.crawl().waiting.iter().copied().collect::<Vec<_>>(),
+            [2, 3]
+        );
     }
 }

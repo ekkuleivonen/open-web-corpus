@@ -6,8 +6,8 @@ use minicbor::{Decode, Encode};
 use crate::catalogue::{Catalogue, How, ItemState};
 use crate::librarian::Librarian;
 use crate::types::{
-    Answer, Ask, CrawlRequest, GiveBack, LeaseGiven, LeaseId, Out, Outcome, Pace, PeerId,
-    Settings, Talk, Time, Why,
+    Answer, Ask, CrawlRequest, GiveBack, LeaseGiven, LeaseId, Out, Outcome, Pace, PeerId, Settings,
+    Talk, Time, Why,
 };
 
 pub const SITE: &str = "site.test";
@@ -19,7 +19,7 @@ impl Dice {
         Dice(seed ^ 0x9e37_79b9_7f4a_7c15)
     }
 
-    pub fn next(&mut self) -> u64 {
+    pub fn roll(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -28,7 +28,7 @@ impl Dice {
     }
 
     pub fn below(&mut self, bound: u64) -> u64 {
-        if bound == 0 { 0 } else { self.next() % bound }
+        if bound == 0 { 0 } else { self.roll() % bound }
     }
 
     pub fn between(&mut self, low: u64, high: u64) -> u64 {
@@ -186,11 +186,26 @@ enum Input {
 }
 
 enum Event {
-    Talk { to: usize, from: PeerId, bytes: Vec<u8> },
-    Input { to: usize, from: PeerId, bytes: Vec<u8> },
-    Answer { to: PeerId, from: usize, bytes: Vec<u8> },
+    Talk {
+        to: usize,
+        from: PeerId,
+        bytes: Vec<u8>,
+    },
+    Input {
+        to: usize,
+        from: PeerId,
+        bytes: Vec<u8>,
+    },
+    Answer {
+        to: PeerId,
+        from: usize,
+        bytes: Vec<u8>,
+    },
     Tick(usize),
-    PeerWake { peer: usize, epoch: u64 },
+    PeerWake {
+        peer: usize,
+        epoch: u64,
+    },
     Member,
     Fault(Fault),
 }
@@ -287,14 +302,32 @@ impl Report {
                 problems.push(what);
             }
         };
-        check(self.two_captures > 0, format!("{} pages captured twice", self.two_captures));
-        check(self.lost_accepted > 0, format!("{} accepted returns lost", self.lost_accepted));
-        check(self.rate_exceeded, format!("the site's rate was exceeded: {}", Pace(self.most_pace)));
-        check(self.leased_twice > 0, format!("{} addresses held by two live leases", self.leased_twice));
-        check(self.fetched_after_due > 0, format!("{} fetches after a lease ran out", self.fetched_after_due));
+        check(
+            self.two_captures > 0,
+            format!("{} pages captured twice", self.two_captures),
+        );
+        check(
+            self.lost_accepted > 0,
+            format!("{} accepted returns lost", self.lost_accepted),
+        );
+        check(
+            self.rate_exceeded,
+            format!("the site's rate was exceeded: {}", Pace(self.most_pace)),
+        );
+        check(
+            self.leased_twice > 0,
+            format!("{} addresses held by two live leases", self.leased_twice),
+        );
+        check(
+            self.fetched_after_due > 0,
+            format!("{} fetches after a lease ran out", self.fetched_after_due),
+        );
         check(
             self.unconfirmed_leases > 0,
-            format!("{} leases handed out that the final catalogue does not hold", self.unconfirmed_leases),
+            format!(
+                "{} leases handed out that the final catalogue does not hold",
+                self.unconfirmed_leases
+            ),
         );
         problems
     }
@@ -400,7 +433,13 @@ impl World {
                 epoch: 0,
             });
             let offset = world.dice.below(1_000);
-            world.schedule(offset, Event::PeerWake { peer: index, epoch: 0 });
+            world.schedule(
+                offset,
+                Event::PeerWake {
+                    peer: index,
+                    epoch: 0,
+                },
+            );
         }
         world
     }
@@ -486,7 +525,7 @@ impl World {
         }
     }
 
-    fn to_librarian(&mut self, to: usize, from: PeerId, input: Input) {
+    fn send_input(&mut self, to: usize, from: PeerId, input: Input) {
         if self.dice.chance(self.setup.drop_per_mille) {
             return;
         }
@@ -617,7 +656,7 @@ impl World {
                 if !waiting.is_empty() {
                     for request in waiting {
                         for to in 0..self.setup.librarians + self.setup.spares {
-                            self.to_librarian(to, MEMBER, Input::Request(request.clone()));
+                            self.send_input(to, MEMBER, Input::Request(request.clone()));
                         }
                     }
                     let at = self.now + 2_000;
@@ -692,7 +731,7 @@ impl World {
         };
         let to = peer.guess;
         self.peers[index].state = PeerState::Asking;
-        self.to_librarian(to, self.peers[index].id, Input::Ask(ask));
+        self.send_input(to, self.peers[index].id, Input::Ask(ask));
         let at = self.now + self.setup.answer_wait;
         self.wake_peer(index, at);
     }
@@ -703,7 +742,7 @@ impl World {
         };
         let back = back.clone();
         let to = self.peers[index].guess;
-        self.to_librarian(to, self.peers[index].id, Input::GiveBack(back));
+        self.send_input(to, self.peers[index].id, Input::GiveBack(back));
         let at = self.now + self.setup.answer_wait;
         self.wake_peer(index, at);
     }
@@ -745,7 +784,10 @@ impl World {
                         self.report.fetched_after_due += 1;
                     }
                     self.report.fetches += 1;
-                    *self.fetch_log.entry((crawl, path_of(&address))).or_default() += 1;
+                    *self
+                        .fetch_log
+                        .entry((crawl, path_of(&address)))
+                        .or_default() += 1;
                     let at = self.now + gap;
                     self.wake_peer(index, at);
                 } else {
@@ -810,7 +852,9 @@ impl World {
         match (&self.peers[index].state, answer) {
             (PeerState::Asking, Answer::Lease(given)) => self.receive_lease(index, given),
             (PeerState::Asking, Answer::Refused { why, .. }) => match why {
-                Why::NotActive { active: Some(active) } => {
+                Why::NotActive {
+                    active: Some(active),
+                } => {
                     if let Some(guess) = self.librarian_index(&active) {
                         self.peers[index].guess = guess;
                     }
@@ -831,20 +875,29 @@ impl World {
                     self.wake_peer(index, at);
                 }
             },
-            (PeerState::Returning { back }, Answer::Accepted { lease, .. }) if back.lease == lease => {
+            (PeerState::Returning { back }, Answer::Accepted { lease, .. })
+                if back.lease == lease =>
+            {
                 self.accepted.push(lease);
                 self.peers[index].state = PeerState::Idle;
                 let now = self.now;
                 self.wake_peer(index, now);
             }
-            (PeerState::Returning { back }, Answer::RefusedLate { lease, .. }) if back.lease == lease => {
+            (PeerState::Returning { back }, Answer::RefusedLate { lease, .. })
+                if back.lease == lease =>
+            {
                 self.report.refused_late += 1;
                 self.peers[index].state = PeerState::Idle;
                 let now = self.now;
                 self.wake_peer(index, now);
             }
-            (PeerState::Returning { back }, Answer::Refused { work, why }) if work.lease == Some(back.lease) => {
-                if let Why::NotActive { active: Some(active) } = why {
+            (PeerState::Returning { back }, Answer::Refused { work, why })
+                if work.lease == Some(back.lease) =>
+            {
+                if let Why::NotActive {
+                    active: Some(active),
+                } = why
+                {
                     if let Some(guess) = self.librarian_index(&active) {
                         self.peers[index].guess = guess;
                     }
@@ -904,7 +957,8 @@ impl World {
                 }
             }
             for lease in catalogue.leases.values() {
-                if lease.crawl != crawl.id || lease.ended.map(|end| end.how) != Some(How::Returned) {
+                if lease.crawl != crawl.id || lease.ended.map(|end| end.how) != Some(How::Returned)
+                {
                     continue;
                 }
                 for index in &lease.captured {

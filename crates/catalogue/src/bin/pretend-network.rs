@@ -40,10 +40,19 @@ fn main() -> ExitCode {
     println!("finished: {}", report.finished);
     println!("took: {:.1} s", report.took as f64 / 1000.0);
     println!("captured: {} of {}", report.captured, report.expected);
-    println!("leases: {}, ran out: {}, refused late: {}", report.leases, report.ran_out, report.refused_late);
-    println!("fetches: {}, pages fetched twice: {}", report.fetches, report.fetched_twice);
+    println!(
+        "leases: {}, ran out: {}, refused late: {}",
+        report.leases, report.ran_out, report.refused_late
+    );
+    println!(
+        "fetches: {}, pages fetched twice: {}",
+        report.fetches, report.fetched_twice
+    );
     println!("pages with two captures: {}", report.two_captures);
-    println!("most pace out at once: {}", owc_catalogue::Pace(report.most_pace));
+    println!(
+        "most pace out at once: {}",
+        owc_catalogue::Pace(report.most_pace)
+    );
     println!("rate exceeded: {}", report.rate_exceeded);
     println!("steps: {}", report.steps);
     let problems = report.problems();

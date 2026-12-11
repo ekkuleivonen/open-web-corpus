@@ -120,8 +120,17 @@ mod tests {
             posting("refused.test", 2, 0),
             posting("older.test", 3, 50),
         ];
-        let set = |sites: &[&str]| sites.iter().map(|site| site.to_string()).collect::<BTreeSet<_>>();
-        let (own, working, refused) = (set(&["mine.test"]), set(&["busy.test"]), set(&["refused.test"]));
+        let set = |sites: &[&str]| {
+            sites
+                .iter()
+                .map(|site| site.to_string())
+                .collect::<BTreeSet<_>>()
+        };
+        let (own, working, refused) = (
+            set(&["mine.test"]),
+            set(&["busy.test"]),
+            set(&["refused.test"]),
+        );
         let picker = Picker {
             own_sites: &own,
             working: &working,

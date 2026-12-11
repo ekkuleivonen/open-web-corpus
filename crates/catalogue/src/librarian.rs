@@ -6,8 +6,8 @@ use owc_crawl::Pattern;
 use crate::catalogue::{Catalogue, How};
 use crate::rules::{self, Comer, Posting, SiteNow};
 use crate::types::{
-    Answer, Ask, Catchup, Change, Copy, CrawlRequest, Entry, Fetch, GiveBack, LeaseGiven,
-    LeaseId, MemberId, Out, Pace, PeerId, Position, Settings, Talk, Time, Why, Work,
+    Answer, Ask, Catchup, Change, Copy, CrawlRequest, Entry, Fetch, GiveBack, LeaseGiven, LeaseId,
+    MemberId, Out, Pace, PeerId, Position, Settings, Talk, Time, Why, Work,
 };
 
 struct Active {
@@ -179,7 +179,6 @@ impl Librarian {
         self.write(now, Change::TurnBegan, None, outs);
     }
 
-
     fn contains(&self, position: Position) -> bool {
         if position == self.base {
             return true;
@@ -314,8 +313,10 @@ impl Librarian {
         }
         let acted = active.acted;
         active.counts_from.retain(|_, from| acted < *from);
-        let (ready, waiting): (Vec<_>, Vec<_>) =
-            active.held.drain(..).partition(|(number, _)| *number <= acted);
+        let (ready, waiting): (Vec<_>, Vec<_>) = active
+            .held
+            .drain(..)
+            .partition(|(number, _)| *number <= acted);
         active.held = waiting;
         outs.extend(ready.into_iter().map(|(_, out)| out));
     }
@@ -418,8 +419,7 @@ impl Librarian {
         entries: Vec<Entry>,
         outs: &mut Vec<Out>,
     ) {
-        if turn < self.turn || (turn == self.turn && self.voted.1 != from && self.voted.0 == turn)
-        {
+        if turn < self.turn || (turn == self.turn && self.voted.1 != from && self.voted.0 == turn) {
             outs.push(Out::Talk {
                 to: from,
                 talk: Talk::Refuse {
@@ -473,8 +473,7 @@ impl Librarian {
     }
 
     fn on_whole(&mut self, now: Time, from: PeerId, turn: u64, copy: Copy, outs: &mut Vec<Out>) {
-        if turn < self.turn || (turn == self.turn && self.voted.0 == turn && self.voted.1 != from)
-        {
+        if turn < self.turn || (turn == self.turn && self.voted.0 == turn && self.voted.1 != from) {
             outs.push(Out::Talk {
                 to: from,
                 talk: Talk::Refuse {
@@ -548,7 +547,8 @@ impl Librarian {
     }
 
     fn stuck(&self, now: Time) -> bool {
-        self.catalogue.has_waiting() && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
+        self.catalogue.has_waiting()
+            && now.saturating_sub(self.work_mark) >= self.settings.stuck_wait
     }
 
     fn judges_active_lost(&self, now: Time) -> bool {
@@ -560,7 +560,14 @@ impl Librarian {
         }
     }
 
-    fn on_takeover(&mut self, now: Time, from: PeerId, turn: u64, last: Position, outs: &mut Vec<Out>) {
+    fn on_takeover(
+        &mut self,
+        now: Time,
+        from: PeerId,
+        turn: u64,
+        last: Position,
+        outs: &mut Vec<Out>,
+    ) {
         let refuse = Out::Talk {
             to: from,
             talk: Talk::Refuse {
@@ -636,12 +643,8 @@ impl Librarian {
                     }
                 }
             }
-            Some(Catchup::Whole(copy)) => {
-                if copy.last > self.last {
-                    self.take_copy(*copy, now);
-                }
-            }
-            None => {}
+            Some(Catchup::Whole(copy)) if copy.last > self.last => self.take_copy(*copy, now),
+            _ => {}
         }
         if self.last < last {
             if turn > self.turn {
@@ -818,9 +821,10 @@ impl Librarian {
             return;
         }
         let line = self.line();
-        let back = self.first_line.iter().copied().find(|peer| {
-            !line.contains(peer) && !self.gone(*peer, now, self.settings.beat * 3)
-        });
+        let back =
+            self.first_line.iter().copied().find(|peer| {
+                !line.contains(peer) && !self.gone(*peer, now, self.settings.beat * 3)
+            });
         if let Some(back) = back
             && let Some(stand_in) = line
                 .iter()
@@ -1035,9 +1039,13 @@ impl Librarian {
                 .rate
                 .thousandths()
                 .saturating_sub(self.catalogue.out_pace(now));
-            let Some(terms) =
-                rules::lease_terms(free, most, crawl.waiting.len() as u64, comers, &self.settings)
-            else {
+            let Some(terms) = rules::lease_terms(
+                free,
+                most,
+                crawl.waiting.len() as u64,
+                comers,
+                &self.settings,
+            ) else {
                 return;
             };
             let items: Vec<u32> = crawl
@@ -1155,7 +1163,12 @@ impl Librarian {
                 );
             }
             None if now >= lease.due_at => {
-                self.write(now, Change::LeaseRanOut { lease: back.lease }, None, &mut outs);
+                self.write(
+                    now,
+                    Change::LeaseRanOut { lease: back.lease },
+                    None,
+                    &mut outs,
+                );
                 self.write(
                     now,
                     Change::LeaseRefusedLate { lease: back.lease },
@@ -1290,12 +1303,21 @@ mod tests {
 
     impl Hand {
         fn new(settings: Settings) -> Hand {
-            let ranking: Vec<(PeerId, MemberId)> =
-                (0..4).map(|index| ([index + 1; 32], [index + 11; 32])).collect();
+            let ranking: Vec<(PeerId, MemberId)> = (0..4)
+                .map(|index| ([index + 1; 32], [index + 11; 32]))
+                .collect();
             let librarians = ranking
                 .iter()
                 .map(|(me, _)| {
-                    Librarian::new(*me, "example.com", ranking.clone(), 3, settings.clone(), Pace::per_second(5), 0)
+                    Librarian::new(
+                        *me,
+                        "example.com",
+                        ranking.clone(),
+                        3,
+                        settings.clone(),
+                        Pace::per_second(5),
+                        0,
+                    )
                 })
                 .collect();
             let mut hand = Hand {
@@ -1390,7 +1412,9 @@ mod tests {
                 crate::types::Outcome::Fetched {
                     flagged: false,
                     capture: None,
-                    links: (0..9).map(|page| format!("https://example.com/{page}")).collect(),
+                    links: (0..9)
+                        .map(|page| format!("https://example.com/{page}"))
+                        .collect(),
                     jumps: Vec::new(),
                 };
                 given.fetches.len()
@@ -1485,7 +1509,9 @@ mod tests {
             outcomes: vec![crate::types::Outcome::Fetched {
                 flagged: false,
                 capture: None,
-                links: (0..30).map(|page| format!("https://example.com/{page}")).collect(),
+                links: (0..30)
+                    .map(|page| format!("https://example.com/{page}"))
+                    .collect(),
                 jumps: Vec::new(),
             }],
         };
@@ -1493,7 +1519,13 @@ mod tests {
         assert_eq!(leases(&librarian.ask(5, ask(4))).len(), 1);
         assert!(matches!(
             &librarian.ask(6, ask(4))[..],
-            [Out::Answer { answer: Answer::Refused { why: Why::HoldsLease, .. }, .. }]
+            [Out::Answer {
+                answer: Answer::Refused {
+                    why: Why::HoldsLease,
+                    ..
+                },
+                ..
+            }]
         ));
     }
 
@@ -1508,7 +1540,13 @@ mod tests {
         };
         assert!(matches!(
             &librarian.ask(2, cautious(4))[..],
-            [Out::Answer { answer: Answer::Refused { why: Why::SiteMinimum, .. }, .. }]
+            [Out::Answer {
+                answer: Answer::Refused {
+                    why: Why::SiteMinimum,
+                    ..
+                },
+                ..
+            }]
         ));
         assert_eq!(leases(&librarian.ask(3, cautious(7))).len(), 1);
     }

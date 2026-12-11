@@ -22,7 +22,10 @@ fn all_pages(world: &World) -> BTreeSet<String> {
 }
 
 fn assert_sound(report: &Report, what: &str) {
-    assert!(report.finished, "{what}: the crawl did not finish: {report:?}");
+    assert!(
+        report.finished,
+        "{what}: the crawl did not finish: {report:?}"
+    );
     assert_eq!(report.problems(), Vec::<String>::new(), "{what}");
 }
 
@@ -63,7 +66,10 @@ fn a_librarian_cut_off_from_quorum_hands_out_nothing() {
         (&[1, 1, 0, 0], &[2]),
         (&[0, 1, 2, 3], &[0, 1, 2]),
     ];
-    for ((groups, alone), seed) in cuts.into_iter().flat_map(|cut| (0..3).map(move |seed| (cut, seed))) {
+    for ((groups, alone), seed) in cuts
+        .into_iter()
+        .flat_map(|cut| (0..3).map(move |seed| (cut, seed)))
+    {
         let mut setup = Setup::new(seed, 150, 4);
         setup.rate = Pace::per_second(2);
         let (world, report) = crawl(setup, |world| {
@@ -124,7 +130,11 @@ fn every_rule_holds_across_seeds_with_drops_delays_kills_and_cuts() {
 fn ten_peers_and_one_peer_capture_the_same_pages() {
     for seed in [1, 2, 3] {
         for (pattern, from, limit) in [
-            (format!("{SITE}/p/1*"), Some(format!("https://{SITE}/")), None),
+            (
+                format!("{SITE}/p/1*"),
+                Some(format!("https://{SITE}/")),
+                None,
+            ),
             (whole_site(), None, Some(37)),
         ] {
             let pages = |peers| {
@@ -137,7 +147,10 @@ fn ten_peers_and_one_peer_capture_the_same_pages() {
             let (one, ten) = (pages(1), pages(10));
             match limit {
                 None => {
-                    assert!(!one.contains(&format!("{SITE}/")), "the start does not match");
+                    assert!(
+                        !one.contains(&format!("{SITE}/")),
+                        "the start does not match"
+                    );
                     assert!(one.len() > 10, "{one:?}");
                     assert_eq!(one, ten, "seed {seed}, {pattern}");
                 }
@@ -182,7 +195,10 @@ fn two_librarians_bring_in_a_third_and_the_missing_one_takes_its_place_again() {
     world.request(0, &whole_site(), None, None);
     world.fault(5_000, Fault::KillLibrarian(2));
     while world.now < 40_000 && world.step() {}
-    assert!(world.best().line().contains(&world.librarian(3).me()), "the spare was brought in");
+    assert!(
+        world.best().line().contains(&world.librarian(3).me()),
+        "the spare was brought in"
+    );
     assert_eq!(world.librarian(3).catalogue(), world.best());
     world.fault(world.now, Fault::KillLibrarian(0));
     while world.now < 80_000 && world.step() {}
@@ -192,8 +208,14 @@ fn two_librarians_bring_in_a_third_and_the_missing_one_takes_its_place_again() {
     assert_sound(&report, "a third brought in, then the active killed");
     assert_eq!(report.pages, all_pages(&world));
     let line = world.best().line();
-    assert!(line.contains(&world.librarian(2).me()), "the missing one is back");
-    assert!(!line.contains(&world.librarian(3).me()), "the stand-in stepped out");
+    assert!(
+        line.contains(&world.librarian(2).me()),
+        "the missing one is back"
+    );
+    assert!(
+        !line.contains(&world.librarian(3).me()),
+        "the stand-in stepped out"
+    );
 }
 
 #[test]
