@@ -1977,11 +1977,7 @@ fn pick_observer_conn(
         })
         .map(|(&cid, info)| (cid, info))
         .collect();
-    if kept_only
-        && matching
-            .iter()
-            .any(|(_, info)| kept.contains(&info.peer_id))
-    {
+    if kept_only {
         matching.retain(|(_, info)| kept.contains(&info.peer_id));
     }
     matching.sort_by_key(|(cid, info)| {

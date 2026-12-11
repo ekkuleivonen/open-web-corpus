@@ -1161,9 +1161,16 @@ async fn reversed_event_order_succeeds_and_fail_success_fail_resets_counter() {
     let mut obs1_cfg = test_config(102, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new());
     obs1_cfg.verifier_probe_timeout = Duration::from_millis(180);
     let obs1 = start_with_policy(obs1_cfg, policy.clone()).await.unwrap();
-    let mut obs2_cfg = test_config(103, "/ip4/127.0.0.11/udp/0/quic-v1", Vec::new());
+    let mut obs2_cfg = test_config(
+        103,
+        "/ip4/127.0.0.11/udp/0/quic-v1",
+        vec![obs1.status().listen_addresses[0].parse().unwrap()],
+    );
     obs2_cfg.verifier_probe_timeout = Duration::from_millis(180);
     let obs2 = start_with_policy(obs2_cfg, policy.clone()).await.unwrap();
+    for observer in [&obs1, &obs2] {
+        wait_reach(observer, Reach::Open, Duration::from_secs(5)).await;
+    }
     let sock1 = socket_addr_from_multiaddr(&obs1.status().listen_addresses[0]);
     let sock2 = socket_addr_from_multiaddr(&obs2.status().listen_addresses[0]);
 
@@ -5552,4 +5559,34 @@ async fn reaching_a_peer_that_is_not_open_calls_its_line_holders_only_at_address
     peer.shutdown().await.unwrap();
     observer.shutdown().await.unwrap();
     assert_eq!(counted, (0, 8));
+}
+
+#[tokio::test]
+async fn a_peer_with_no_neighbours_does_not_keep_a_connection_open_to_check_its_reach_again() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let configure = |byte, seeds| {
+        let mut config = neighbour_config(byte, seeds);
+        config.neighbours = 0;
+        config.accepted_neighbours = 0;
+        config.idle_connection_timeout = Duration::from_millis(600);
+        config.reach_recheck_interval = Duration::from_millis(200);
+        config.failed_recheck_interval = Duration::from_millis(200);
+        config.compare_interval = Duration::from_millis(150);
+        config.ping_interval = Duration::from_secs(60);
+        config
+    };
+    let first = start_with_policy(configure(0x61, Vec::new()), policy.clone())
+        .await
+        .unwrap();
+    let addr = first.status().listen_addresses[0].parse().unwrap();
+    let second = start_with_policy(configure(0x62, vec![addr]), policy)
+        .await
+        .unwrap();
+    wait_reach(&second, Reach::Open, Duration::from_secs(10)).await;
+    sleep(Duration::from_secs(4)).await;
+    let status = second.status();
+    second.shutdown().await.unwrap();
+    first.shutdown().await.unwrap();
+    assert_eq!(status.connected_peers, 0, "{status:?}");
+    assert_eq!(status.reach, Reach::Open);
 }
