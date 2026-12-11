@@ -6,9 +6,11 @@ use std::thread;
 use minicbor::bytes::{ByteArray, ByteVec};
 
 use crate::announcement::{
-    ANNOUNCEMENT_LABEL, AnnouncedOffer, AnnouncementPayload, Announcements, Kept,
-    MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCEMENT_BYTES, SignedAnnouncement,
+    ANNOUNCEMENT_LABEL, AnnouncedOffer, AnnouncementPayload, Announcements, Change, Kept,
+    MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCEMENT_BYTES, MAX_NUMBER_AHEAD_MILLIS, SignedAnnouncement,
+    next_number, unix_millis,
 };
+use crate::announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog, load_announcements};
 use crate::keys::{MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey};
 use crate::state::{ChainApplyOutcome, NetworkState, RecordChange, validate_transition};
 use crate::storage::{
@@ -810,4 +812,144 @@ fn an_announcement_too_large_or_past_the_limit_is_not_kept() {
     )
     .unwrap();
     assert_eq!(held.keep(newer_first, &state).unwrap(), Kept::Newer);
+}
+
+struct Signer {
+    owner: MemberKey,
+    state: NetworkState,
+    approval: SignedMemberApproval,
+}
+
+impl Signer {
+    fn new() -> Signer {
+        let (owner, _, state, _) = genesis_network();
+        let approval = state.approval(&owner.public()).unwrap().clone();
+        Signer {
+            owner,
+            state,
+            approval,
+        }
+    }
+
+    fn sign(&self, peer: &PeerKey, number: u64) -> SignedAnnouncement {
+        let pass = PeerPass::sign(&self.approval, peer.public(), &self.owner).unwrap();
+        SignedAnnouncement::sign(
+            announcement_of(&self.state, peer, self.owner.public(), &pass, number),
+            peer,
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn the_fingerprint_kept_up_to_date_is_the_one_of_the_same_announcements_held_from_the_start() {
+    let signer = Signer::new();
+    let [first, second, third] = [0x31, 0x32, 0x33].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut changed = Announcements::new(16);
+    for (peer, number) in [(&first, 1), (&second, 1), (&third, 4), (&first, 7)] {
+        changed
+            .keep(signer.sign(peer, number), &signer.state)
+            .unwrap();
+    }
+    changed.forget(&second.public());
+
+    let mut fresh = Announcements::new(16);
+    for (peer, number) in [(&third, 4), (&first, 7)] {
+        fresh
+            .keep(signer.sign(peer, number), &signer.state)
+            .unwrap();
+    }
+    assert_eq!(changed.fingerprint(), fresh.fingerprint());
+    let mut fewer = Announcements::new(16);
+    fewer.keep(signer.sign(&first, 7), &signer.state).unwrap();
+    assert_ne!(fewer.fingerprint(), fresh.fingerprint());
+    let mut older = Announcements::new(16);
+    for (peer, number) in [(&third, 4), (&first, 6)] {
+        older
+            .keep(signer.sign(peer, number), &signer.state)
+            .unwrap();
+    }
+    assert_ne!(older.fingerprint(), fresh.fingerprint());
+}
+
+fn kept(announcement: &SignedAnnouncement) -> Change {
+    Change::Kept {
+        peer: announcement.peer_id(),
+        envelope: announcement.envelope().clone(),
+    }
+}
+
+fn loaded_numbers(dir: &std::path::Path) -> Vec<([u8; 32], u64)> {
+    let mut numbers: Vec<([u8; 32], u64)> = load_announcements(dir)
+        .unwrap()
+        .into_iter()
+        .map(|envelope| {
+            let announcement = SignedAnnouncement::from_envelope(envelope).unwrap();
+            (announcement.peer_id(), announcement.number())
+        })
+        .collect();
+    numbers.sort();
+    numbers
+}
+
+#[test]
+fn the_log_gives_back_the_newest_of_each_announcement_and_none_forgotten_however_often_it_changed()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let [first, second, busy, late] =
+        [0x41, 0x42, 0x43, 0x44].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap();
+    log.write(&[
+        kept(&signer.sign(&first, 1)),
+        kept(&signer.sign(&second, 1)),
+        kept(&signer.sign(&first, 2)),
+        Change::Forgot(second.public()),
+    ])
+    .unwrap();
+    let busy_announcement = signer.sign(&busy, 9);
+    for _ in 0..1_100 {
+        log.write(&[kept(&busy_announcement)]).unwrap();
+        assert!(log.entries() <= 2 * 2 + 1024 + 1, "{}", log.entries());
+    }
+    drop(log);
+    let mut expected = vec![(first.public(), 2), (busy.public(), 9)];
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+
+    let path = dir.path().join("shared").join(ANNOUNCEMENTS_LOG);
+    let mut torn = fs::read(&path).unwrap();
+    torn.extend_from_slice(&[0, 0, 1, 0, 0xA2]);
+    fs::write(&path, &torn).unwrap();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+    let mut log = AnnouncementLog::open(dir.path()).unwrap();
+    log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
+    drop(log);
+    expected.push((late.public(), 3));
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+}
+
+#[test]
+fn a_number_far_ahead_of_the_clock_is_refused_and_a_peer_starts_again_from_its_own_clock() {
+    let signer = Signer::new();
+    let peer = PeerKey::from_secret([0x51; 32]);
+    let mut held = Announcements::new(16);
+    let far = unix_millis() + MAX_NUMBER_AHEAD_MILLIS + 60_000;
+    assert!(held.keep(signer.sign(&peer, far), &signer.state).is_err());
+    let near = unix_millis() + MAX_NUMBER_AHEAD_MILLIS - 60_000;
+    assert_eq!(
+        held.keep(signer.sign(&peer, near), &signer.state).unwrap(),
+        Kept::Newer
+    );
+
+    let clock = 1_000_000;
+    assert_eq!(next_number(None, clock), clock);
+    assert_eq!(next_number(Some(clock - 5), clock), clock);
+    assert_eq!(next_number(Some(clock + 10), clock), clock + 11);
+    assert_eq!(
+        next_number(Some(clock + MAX_NUMBER_AHEAD_MILLIS), clock),
+        clock
+    );
+    assert_eq!(next_number(Some(u64::MAX), clock), clock);
 }

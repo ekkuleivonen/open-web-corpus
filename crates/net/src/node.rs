@@ -2558,7 +2558,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         }
     }
 
-    let persist = PersistHandle::start(config.membership.dir.clone());
+    let persist = PersistHandle::start(config.membership.dir.clone(), config.diary.clone());
     let (persist_commit_tx, mut persist_commit_rx) =
         mpsc::unbounded_channel::<LocalMutationCommit>();
     let membership = MembershipRuntime::new(config.membership.clone(), config.max_announcements);
@@ -2682,6 +2682,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
 
     loop {
         seen.note(&state, &config.diary);
+        persist.persist_announcements(&mut state.membership.announcements);
         tokio::select! {
             joined = igd.wait_in_flight(), if igd.is_running() => {
                 let was_initial = !state.igd_done;
@@ -2835,7 +2836,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
             _ = sweep_tick.tick() => {
                 let now = Instant::now();
                 sweep_expired(&mut swarm, &mut state, &config, &status_tx, now);
-                announce::refresh(&mut swarm, &mut state, &config, &persist, now);
+                if announce::refresh(&mut swarm, &mut state, &config, now) {
+                    state.emit_status(&status_tx);
+                }
                 announce::resume_pulls(&mut swarm, &mut state, now);
             }
             command = commands.recv() => {
@@ -3306,7 +3309,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     }
                     Some(Command::SetOffer { offer, storage_used }) => {
                         state.herald.set(offer, storage_used);
-                        announce::refresh(&mut swarm, &mut state, &config, &persist, Instant::now());
+                        if announce::refresh(&mut swarm, &mut state, &config, Instant::now()) {
+                            state.emit_status(&status_tx);
+                        }
                     }
                     Some(Command::LookUp { target, reply }) => {
                         let connected = wire_peer_id(target)
@@ -5605,9 +5610,7 @@ fn apply_local_mutation_commit(
                 let _ = reply.send(Err(error.to_string()));
                 return;
             }
-            if state.membership.announcements.forget_member(&member_id) > 0 {
-                persist.persist_announcements(&state.membership.announcements);
-            }
+            state.membership.announcements.forget_member(&member_id);
             if persist.has_dir() {
                 persist.persist_shared(&state.membership.state);
             }
@@ -7048,9 +7051,6 @@ fn handle_inbound_state_request(
             }
             if changed {
                 persist.persist_shared(&state.membership.state);
-                if !added_removals.is_empty() {
-                    persist.persist_announcements(&state.membership.announcements);
-                }
                 push_state_to_peers(
                     swarm,
                     state,
@@ -7078,7 +7078,7 @@ fn handle_inbound_state_request(
                 state.announcements_heard += request.announcements.len();
             }
             if !request.announcements.is_empty() {
-                announce::take_in(swarm, state, persist, peer, &request.announcements);
+                announce::take_in(swarm, state, peer, &request.announcements);
             }
             state.emit_status(status_tx);
         }
@@ -7177,7 +7177,7 @@ fn handle_outbound_state_response(
         } => {
             if response.kind == STATE_RESP_ITEMS {
                 let items: Vec<_> = response.items.into_iter().take(MAX_PUSH_ITEMS).collect();
-                let refused = announce::take_in(swarm, state, persist, peer, &items);
+                let refused = announce::take_in(swarm, state, peer, &items);
                 answered(diary::items_problem(STATE_RESP_ITEMS, refused));
                 state.emit_status(status_tx);
                 announce::fetch_next(swarm, state, peer, rest, next, pages);

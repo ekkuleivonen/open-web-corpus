@@ -13,6 +13,7 @@ pub const MAX_ANNOUNCEMENTS: usize = 100_000;
 pub const MAX_ANNOUNCED_ADDRS: usize = 8;
 pub const MAX_ANNOUNCED_HOLDERS: usize = 4;
 pub const MAX_ANNOUNCED_ADDR_CHARS: usize = 128;
+pub const MAX_NUMBER_AHEAD_MILLIS: u64 = 24 * 60 * 60 * 1000;
 pub const ANNOUNCED_REACHES: [&str; 5] = ["unknown", "open", "easy", "hard", "closed"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -186,16 +187,71 @@ impl SignedAnnouncement {
     }
 }
 
+pub fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+pub fn next_number(held: Option<u64>, clock: u64) -> u64 {
+    match held {
+        Some(held) if held < clock.saturating_add(MAX_NUMBER_AHEAD_MILLIS) => (held + 1).max(clock),
+        _ => clock,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
     Newer,
     NotNewer,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Kept {
+        peer: [u8; 32],
+        envelope: SignedEnvelope,
+    },
+    Forgot([u8; 32]),
+}
+
+#[derive(Debug)]
 pub struct Announcements {
     by_peer: BTreeMap<[u8; 32], SignedAnnouncement>,
     limit: usize,
+    sum: [u64; 4],
+    changes: Vec<Change>,
+}
+
+fn part_of_fingerprint(peer_id: &[u8; 32], number: u64) -> [u64; 4] {
+    let mut bytes = [0u8; 40];
+    bytes[..32].copy_from_slice(peer_id);
+    bytes[32..].copy_from_slice(&number.to_be_bytes());
+    let hash = sha256(&bytes);
+    std::array::from_fn(|limb| {
+        let start = 24 - limb * 8;
+        u64::from_be_bytes(hash[start..start + 8].try_into().unwrap())
+    })
+}
+
+fn add(sum: &mut [u64; 4], part: [u64; 4]) {
+    let mut carry = false;
+    for (limb, value) in sum.iter_mut().zip(part) {
+        let (first, over_first) = limb.overflowing_add(value);
+        let (second, over_second) = first.overflowing_add(u64::from(carry));
+        *limb = second;
+        carry = over_first || over_second;
+    }
+}
+
+fn subtract(sum: &mut [u64; 4], part: [u64; 4]) {
+    let mut borrow = false;
+    for (limb, value) in sum.iter_mut().zip(part) {
+        let (first, under_first) = limb.overflowing_sub(value);
+        let (second, under_second) = first.overflowing_sub(u64::from(borrow));
+        *limb = second;
+        borrow = under_first || under_second;
+    }
 }
 
 impl Announcements {
@@ -203,6 +259,8 @@ impl Announcements {
         Announcements {
             by_peer: BTreeMap::new(),
             limit,
+            sum: [0; 4],
+            changes: Vec::new(),
         }
     }
 
@@ -237,25 +295,63 @@ impl Announcements {
             }
             _ => {}
         }
+        if announcement.number() > unix_millis().saturating_add(MAX_NUMBER_AHEAD_MILLIS) {
+            return Err(MembershipError::new(
+                "announcement number is too far ahead of this peer's clock",
+            ));
+        }
         announcement.check(state)?;
-        self.by_peer.insert(peer_id, announcement);
+        add(
+            &mut self.sum,
+            part_of_fingerprint(&peer_id, announcement.number()),
+        );
+        self.changes.push(Change::Kept {
+            peer: peer_id,
+            envelope: announcement.envelope().clone(),
+        });
+        if let Some(old) = self.by_peer.insert(peer_id, announcement) {
+            subtract(&mut self.sum, part_of_fingerprint(&peer_id, old.number()));
+        }
         Ok(Kept::Newer)
     }
 
+    pub fn forget(&mut self, peer_id: &[u8; 32]) -> bool {
+        self.changes.push(Change::Forgot(*peer_id));
+        let Some(old) = self.by_peer.remove(peer_id) else {
+            return false;
+        };
+        subtract(&mut self.sum, part_of_fingerprint(peer_id, old.number()));
+        true
+    }
+
+    pub fn forget_where(&mut self, gone: impl Fn(&SignedAnnouncement) -> bool) -> usize {
+        let doomed: Vec<[u8; 32]> = self
+            .by_peer
+            .iter()
+            .filter(|(_, announcement)| gone(announcement))
+            .map(|(peer_id, _)| *peer_id)
+            .collect();
+        for peer_id in &doomed {
+            self.forget(peer_id);
+        }
+        doomed.len()
+    }
+
     pub fn forget_member(&mut self, member_id: &[u8; 32]) -> usize {
-        let before = self.by_peer.len();
-        self.by_peer
-            .retain(|_, announcement| announcement.member_id() != *member_id);
-        before - self.by_peer.len()
+        self.forget_where(|announcement| announcement.member_id() == *member_id)
+    }
+
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
-        let mut bytes = Vec::with_capacity(self.by_peer.len() * 40);
-        for (peer_id, announcement) in &self.by_peer {
-            bytes.extend_from_slice(peer_id);
-            bytes.extend_from_slice(&announcement.number().to_be_bytes());
+        let mut bytes = [0u8; 32];
+        for (limb, value) in self.sum.iter().enumerate() {
+            let start = 24 - limb * 8;
+            bytes[start..start + 8].copy_from_slice(&value.to_be_bytes());
         }
-        sha256(&bytes)
+        bytes
     }
 
     pub fn numbers_after(

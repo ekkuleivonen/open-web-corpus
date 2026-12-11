@@ -4750,3 +4750,105 @@ async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_
         handle.shutdown().await.unwrap();
     }
 }
+
+fn removed_members_announcement(config: &mut NetConfig) -> SignedEnvelope {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let member = MemberKey::from_secret([0x3D; 32]);
+    let peer = PeerKey::from_secret([0x3E; 32]);
+    let state = &mut config.membership.state;
+    let approval = state.approve_member(member.public(), 2, &owner).unwrap();
+    state.add_approval(approval.clone()).unwrap();
+    let payload = AnnouncementPayload {
+        network_id: ByteArray::from(state.network_id()),
+        peer_id: ByteArray::from(peer.public()),
+        member_id: ByteArray::from(member.public()),
+        number: 1,
+        reach: "unknown".to_owned(),
+        addrs: Vec::new(),
+        holders: Vec::new(),
+        offer: AnnouncedOffer::default(),
+        storage_used: 0,
+        pass: PeerPass::sign(&approval, peer.public(), &member).unwrap(),
+    };
+    let removal = state.remove_member(member.public(), 3, &owner).unwrap();
+    state.add_removal(removal).unwrap();
+    SignedAnnouncement::sign(payload, &peer)
+        .unwrap()
+        .envelope()
+        .clone()
+}
+
+#[tokio::test]
+async fn announcements_loaded_at_start_are_checked_again_and_what_is_dropped_stays_dropped() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0xE1, Vec::new());
+    config.membership.dir = Some(folder.path().to_path_buf());
+    let removed = removed_members_announcement(&mut config);
+    let kept = many_announcements(0..1);
+    let changes: Vec<owc_membership::Change> = [&removed, &kept[0]]
+        .into_iter()
+        .map(|envelope| owc_membership::Change::Kept {
+            peer: SignedAnnouncement::from_envelope(envelope.clone())
+                .unwrap()
+                .peer_id(),
+            envelope: envelope.clone(),
+        })
+        .collect();
+    owc_membership::AnnouncementLog::open(folder.path())
+        .unwrap()
+        .write(&changes)
+        .unwrap();
+    config.membership.announcements = owc_membership::load_announcements(folder.path()).unwrap();
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    wait_status(
+        &peer,
+        |status| status.announcements == 2,
+        "its own and the one that passes its checks",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(
+        peer.client()
+            .announcement_number(PeerKey::from_secret([0x3E; 32]).public())
+            .await
+            .unwrap(),
+        None
+    );
+    peer.shutdown().await.unwrap();
+    let mut saved: Vec<[u8; 32]> = owc_membership::load_announcements(folder.path())
+        .unwrap()
+        .into_iter()
+        .map(|envelope| {
+            SignedAnnouncement::from_envelope(envelope)
+                .unwrap()
+                .peer_id()
+        })
+        .collect();
+    saved.sort();
+    let mut expected = vec![
+        owc_id_for_byte(0xE1),
+        SignedAnnouncement::from_envelope(kept[0].clone())
+            .unwrap()
+            .peer_id(),
+    ];
+    expected.sort();
+    assert_eq!(saved, expected);
+}
+
+#[tokio::test]
+async fn a_failure_to_save_the_announcements_is_written_in_the_diary() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join("shared"), b"not a folder").unwrap();
+    let mut config = neighbour_config(0xE2, Vec::new());
+    config.membership.dir = Some(data.path().to_path_buf());
+    config.diary = owc_diary::Diary::open(folder.path());
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let lines = diary_lines(folder.path(), "announcements_not_saved", 1).await;
+    assert!(lines[0]["problem"].as_str().unwrap().contains("shared"));
+    peer.shutdown().await.unwrap();
+}

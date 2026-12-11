@@ -1,4 +1,5 @@
 mod announcement;
+mod announcement_log;
 mod keys;
 mod state;
 mod storage;
@@ -8,9 +9,11 @@ mod types;
 
 pub use announcement::{
     ANNOUNCED_REACHES, ANNOUNCEMENT_LABEL, AnnouncedHolder, AnnouncedOffer, AnnouncementPayload,
-    Announcements, HowToReach, Kept, MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCED_ADDRS,
-    MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_ANNOUNCEMENTS, SignedAnnouncement,
+    Announcements, Change, HowToReach, Kept, MAX_ANNOUNCED_ADDR_CHARS, MAX_ANNOUNCED_ADDRS,
+    MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENT_BYTES, MAX_ANNOUNCEMENTS, MAX_NUMBER_AHEAD_MILLIS,
+    SignedAnnouncement, next_number, unix_millis,
 };
+pub use announcement_log::{ANNOUNCEMENTS_LOG, AnnouncementLog, load_announcements};
 pub use keys::{
     IdError, MEMBER_KEY_FILE, MemberKey, PEER_KEY_FILE, PeerKey, atomic_write, format_id, parse_id,
     sha256, signature_holds, sync_dir,
@@ -21,8 +24,8 @@ pub use state::{
 };
 pub use storage::{
     LoadedMembership, PASS_FILE, SHARED_DIR, TRUST_FILE, TrustAnchor, create_network,
-    has_membership, initialize_join, load_announcements, load_membership, load_pass_optional,
-    load_trust, save_announcements, save_pass, save_shared_state, save_trust,
+    has_membership, initialize_join, load_membership, load_pass_optional, load_trust, save_pass,
+    save_shared_state, save_trust,
 };
 pub use types::{
     ACCESS_REQUEST_LABEL, APPROVAL_LABEL, AccessRequestPayload, MAX_ADMINS, MAX_COPIES,

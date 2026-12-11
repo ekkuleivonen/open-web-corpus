@@ -1,18 +1,19 @@
 use std::collections::BTreeSet;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use libp2p::PeerId;
 use libp2p::swarm::Swarm;
 use minicbor::bytes::ByteArray;
 use owc_diary::Line;
 use owc_membership::{
-    AnnouncedHolder, AnnouncedOffer, AnnouncementPayload, HowToReach, MAX_ANNOUNCED_ADDRS,
+    AnnouncedHolder, AnnouncedOffer, AnnouncementPayload, HowToReach, Kept, MAX_ANNOUNCED_ADDRS,
     MAX_ANNOUNCED_HOLDERS, MAX_ANNOUNCEMENTS, PeerKey, SignedAnnouncement, SignedEnvelope,
+    next_number, unix_millis,
 };
 use tokio::time::Instant;
 
 use super::{Behaviour, LoopState, NetConfig, push_state_to_peers, send_state_request};
-use crate::membership::{PendingStateOp, PersistHandle};
+use crate::membership::PendingStateOp;
 use crate::reach::Reach;
 use crate::state_proto::{MAX_NUMBERS_PAGE, MAX_PUSH_ITEMS, News, StateRequest, StateResponse};
 
@@ -85,24 +86,17 @@ impl LoopState {
     }
 }
 
-fn unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
-}
-
 pub(super) fn refresh(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     config: &NetConfig,
-    persist: &PersistHandle,
     now: Instant,
-) {
+) -> bool {
     if state.membership.self_removed {
-        return;
+        return false;
     }
     let Some(pass) = state.membership.pass.clone() else {
-        return;
+        return false;
     };
     let how = state.how_to_reach();
     let member = state.membership.local_member_id();
@@ -125,12 +119,13 @@ pub(super) fn refresh(
             .signed_at
             .is_none_or(|at| now >= at + config.shift);
     if !changed && !storage_due {
-        return;
+        return false;
     }
-    let number = held
-        .as_ref()
-        .map_or(0, |own| own.number.saturating_add(1))
-        .max(unix_millis());
+    let held_number = held.as_ref().map(|own| own.number);
+    let number = next_number(held_number, unix_millis());
+    if held_number.is_some_and(|held| held >= number) {
+        state.membership.announcements.forget(&state.local_owc_id);
+    }
     let payload = AnnouncementPayload {
         network_id: ByteArray::from(state.membership.state.network_id()),
         peer_id: ByteArray::from(state.local_owc_id),
@@ -144,19 +139,17 @@ pub(super) fn refresh(
         pass,
     };
     let Ok(signed) = SignedAnnouncement::sign(payload, &state.herald.key) else {
-        return;
+        return false;
     };
     let envelope = signed.envelope().clone();
-    if state
+    let kept = state
         .membership
         .announcements
-        .keep(signed.clone(), &state.membership.state)
-        .is_err()
-    {
-        return;
+        .keep(signed.clone(), &state.membership.state);
+    if kept != Ok(Kept::Newer) {
+        return false;
     }
     state.herald.signed_at = Some(now);
-    persist.persist_announcements(&state.membership.announcements);
     config.diary.write(
         Line::new("announcement_signed")
             .number("number", number)
@@ -171,18 +164,17 @@ pub(super) fn refresh(
             ..News::default()
         },
     );
+    true
 }
 
 pub(super) fn take_in(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
-    persist: &PersistHandle,
     from: PeerId,
     envelopes: &[SignedEnvelope],
 ) -> usize {
     let (newer, refused) = state.membership.keep_announcements(envelopes);
     if !newer.is_empty() {
-        persist.persist_announcements(&state.membership.announcements);
         push_state_to_peers(
             swarm,
             state,

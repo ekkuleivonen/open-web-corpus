@@ -5,7 +5,6 @@ use std::path::Path;
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
-use crate::announcement::Announcements;
 use crate::keys::{MemberKey, PeerKey, atomic_write};
 use crate::state::NetworkState;
 use crate::types::{
@@ -21,7 +20,6 @@ pub const RECORDS_FILE: &str = "records.cbor";
 pub const MEMBERS_FILE: &str = "members.cbor";
 pub const REMOVALS_FILE: &str = "removals.cbor";
 pub const REQUESTS_FILE: &str = "requests.cbor";
-pub const ANNOUNCEMENTS_FILE: &str = "announcements.cbor";
 const INIT_LOCK_FILE: &str = "membership.lock";
 
 const MAX_STATE_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -323,21 +321,6 @@ pub fn save_shared_state(dir: &Path, state: &NetworkState) -> Result<(), String>
     save_envelopes(&shared_dir.join(REQUESTS_FILE), &requests)?;
 
     Ok(())
-}
-
-pub fn save_announcements(dir: &Path, announcements: &Announcements) -> Result<(), String> {
-    let shared_dir = dir.join(SHARED_DIR);
-    fs::create_dir_all(&shared_dir)
-        .map_err(|error| format!("{}: {error}", shared_dir.display()))?;
-    let envelopes: Vec<SignedEnvelope> = announcements
-        .iter()
-        .map(|announcement| announcement.envelope().clone())
-        .collect();
-    save_envelopes(&shared_dir.join(ANNOUNCEMENTS_FILE), &envelopes)
-}
-
-pub fn load_announcements(dir: &Path) -> Result<Vec<SignedEnvelope>, String> {
-    load_envelopes(&dir.join(SHARED_DIR).join(ANNOUNCEMENTS_FILE))
 }
 
 fn save_envelopes(path: &Path, envelopes: &[SignedEnvelope]) -> Result<(), String> {

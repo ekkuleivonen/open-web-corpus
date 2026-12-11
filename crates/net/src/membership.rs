@@ -8,10 +8,11 @@ use libp2p::request_response::OutboundRequestId;
 use libp2p::swarm::ConnectionId;
 use libp2p::{PeerId, identify};
 use minicbor::bytes::ByteArray;
+use owc_diary::{Diary, Line};
 use owc_membership::{
-    Announcements, Kept, MemberKey, MemberRole, NetworkState, PeerPass, SignedAccessRequest,
-    SignedAnnouncement, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
-    SignedRemovedMember, TrustAnchor, encode_cbor, save_announcements, save_pass,
+    AnnouncementLog, Announcements, Change, Kept, MemberKey, MemberRole, NetworkState, PeerPass,
+    SignedAccessRequest, SignedAnnouncement, SignedEnvelope, SignedMemberApproval,
+    SignedNetworkRecord, SignedRemovedMember, TrustAnchor, encode_cbor, save_pass,
     save_shared_state, save_trust,
 };
 use tokio::sync::{Notify, oneshot};
@@ -157,7 +158,7 @@ struct PersistSlots {
     pass: Option<PeerPass>,
     trust: Option<TrustAnchor>,
     shared: Option<NetworkState>,
-    announcements: Option<Announcements>,
+    announcements: Vec<Change>,
     waiters: Vec<oneshot::Sender<Result<(), String>>>,
     closed: bool,
 }
@@ -168,7 +169,7 @@ pub(crate) struct PersistHandle {
 }
 
 impl PersistHandle {
-    pub(crate) fn start(dir: Option<PathBuf>) -> PersistHandle {
+    pub(crate) fn start(dir: Option<PathBuf>, diary: Diary) -> PersistHandle {
         let Some(dir) = dir else {
             return PersistHandle {
                 shared: None,
@@ -178,13 +179,14 @@ impl PersistHandle {
         let shared = Arc::new((Mutex::new(PersistSlots::default()), Notify::new()));
         let worker_shared = Arc::clone(&shared);
         let task = tokio::spawn(async move {
+            let mut log: Option<AnnouncementLog> = None;
             loop {
                 let (pass, trust, state, announcements, waiters, closed) = {
                     let mut guard = worker_shared.0.lock().unwrap();
                     let pass = guard.pass.take();
                     let trust = guard.trust.take();
                     let state = guard.shared.take();
-                    let announcements = guard.announcements.take();
+                    let announcements = std::mem::take(&mut guard.announcements);
                     let waiters = std::mem::take(&mut guard.waiters);
                     let closed = guard.closed;
                     (pass, trust, state, announcements, waiters, closed)
@@ -192,13 +194,39 @@ impl PersistHandle {
                 if pass.is_none()
                     && trust.is_none()
                     && state.is_none()
-                    && announcements.is_none()
+                    && announcements.is_empty()
                     && waiters.is_empty()
                 {
                     if closed {
                         break;
                     }
                     worker_shared.1.notified().await;
+                    continue;
+                }
+                if !announcements.is_empty() {
+                    let dir = dir.clone();
+                    let taken = log.take();
+                    let (kept_log, outcome) = tokio::task::spawn_blocking(move || {
+                        let mut open = match taken {
+                            Some(open) => open,
+                            None => match AnnouncementLog::open(&dir) {
+                                Ok(open) => open,
+                                Err(error) => return (None, Err(error)),
+                            },
+                        };
+                        match open.write(&announcements) {
+                            Ok(()) => (Some(open), Ok(())),
+                            Err(error) => (None, Err(error)),
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|error| (None, Err(format!("persist task failed: {error}"))));
+                    log = kept_log;
+                    if let Err(problem) = outcome {
+                        diary.write(Line::new("announcements_not_saved").text("problem", problem));
+                    }
+                }
+                if pass.is_none() && trust.is_none() && state.is_none() && waiters.is_empty() {
                     continue;
                 }
                 let dir = dir.clone();
@@ -211,9 +239,6 @@ impl PersistHandle {
                     }
                     if let Some(trust) = trust {
                         save_trust(&dir, &trust)?;
-                    }
-                    if let Some(announcements) = announcements {
-                        save_announcements(&dir, &announcements)?;
                     }
                     Ok(())
                 })
@@ -242,10 +267,14 @@ impl PersistHandle {
         }
     }
 
-    pub(crate) fn persist_announcements(&self, announcements: &Announcements) {
+    pub(crate) fn persist_announcements(&self, announcements: &mut Announcements) {
+        let changes = announcements.take_changes();
+        if changes.is_empty() {
+            return;
+        }
         if let Some(shared) = &self.shared {
             let mut guard = shared.0.lock().unwrap();
-            guard.announcements = Some(announcements.clone());
+            guard.announcements.extend(changes);
             shared.1.notify_one();
         }
     }
@@ -339,10 +368,18 @@ pub(crate) struct MembershipRuntime {
 impl MembershipRuntime {
     pub(crate) fn new(config: NetMembershipConfig, limit: usize) -> MembershipRuntime {
         let mut announcements = Announcements::new(limit);
+        let mut refused = Vec::new();
         for envelope in &config.announcements {
             if let Ok(announcement) = SignedAnnouncement::from_envelope(envelope.clone()) {
-                let _ = announcements.keep(announcement, &config.state);
+                let peer = announcement.peer_id();
+                if announcements.keep(announcement, &config.state).is_err() {
+                    refused.push(peer);
+                }
             }
+        }
+        announcements.take_changes();
+        for peer in refused {
+            announcements.forget(&peer);
         }
         let local_member_id = config.member_key.public();
         let self_removed = config.state.is_removed(&local_member_id);
