@@ -1,6 +1,6 @@
 use std::fmt::{self, Display, Write as _};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -108,12 +108,22 @@ fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
 }
 
 fn append(path: &PathBuf) -> Option<(File, u64)> {
-    let file = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)
         .ok()?;
-    let size = file.metadata().ok()?.len();
+    let mut size = file.metadata().ok()?.len();
+    if size > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1)).ok()?;
+        file.read_exact(&mut last).ok()?;
+        if last != *b"\n" {
+            file.write_all(b"\n").ok()?;
+            size += 1;
+        }
+    }
     Some((file, size))
 }
 
@@ -243,6 +253,18 @@ mod tests {
         assert!(numbers.len() > 1_000 / older.lines().next().unwrap().len());
         let first = numbers[0];
         assert_eq!(numbers, (first..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_line_after_a_half_written_one_starts_on_its_own() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join(NEWEST), "{\"time\":\"2026-").unwrap();
+        let diary = Diary::open_with(folder.path(), 1_000);
+        diary.write(Line::new("after"));
+        drop(diary);
+        let newest = fs::read_to_string(folder.path().join(NEWEST)).unwrap();
+        let last: serde_json::Value = serde_json::from_str(newest.lines().last().unwrap()).unwrap();
+        assert_eq!(last["what"], "after");
     }
 
     #[test]
