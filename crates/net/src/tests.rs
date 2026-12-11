@@ -4692,6 +4692,14 @@ async fn a_newcomer_takes_the_announcements_of_the_first_peer_it_reaches_before_
 }
 
 fn many_announcements(range: std::ops::Range<u32>) -> Vec<SignedEnvelope> {
+    many_announcements_at(range, "unknown", Vec::new())
+}
+
+fn many_announcements_at(
+    range: std::ops::Range<u32>,
+    reach: &str,
+    addrs: Vec<String>,
+) -> Vec<SignedEnvelope> {
     let owner = MemberKey::from_secret([0xA5; 32]);
     let state = shared_test_membership([0x01; 32]).state;
     let approval = state.approval(&owner.public()).unwrap();
@@ -4705,8 +4713,8 @@ fn many_announcements(range: std::ops::Range<u32>) -> Vec<SignedEnvelope> {
                 peer_id: ByteArray::from(peer.public()),
                 member_id: ByteArray::from(owner.public()),
                 number: 1,
-                reach: "unknown".to_owned(),
-                addrs: Vec::new(),
+                reach: reach.to_owned(),
+                addrs: addrs.clone(),
                 holders: Vec::new(),
                 offer: AnnouncedOffer::default(),
                 storage_used: 0,
@@ -5428,4 +5436,56 @@ async fn a_peer_with_a_free_place_picks_another_without_letting_a_neighbour_go()
         handle.shutdown().await.unwrap();
     }
     assert_eq!(swapped, 0);
+}
+
+#[tokio::test]
+async fn the_rest_after_a_failed_call_doubles_while_the_announcement_stays_the_same() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let secret = [0x70; 32];
+    let held = vec![open_at(secret, 1, vec![unused_quic_addr()])];
+    let (peer, observer) = start_open_with(0x2A, held, policy, folder.path(), |config| {
+        config.neighbours = 1;
+    })
+    .await;
+    let id = PeerKey::from_secret(secret).public();
+    let started = Instant::now();
+    while diary_count(folder.path(), "connect_failed", &id) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(20)).await;
+    }
+    sleep(Duration::from_secs(7)).await;
+    let failures = diary_count(folder.path(), "connect_failed", &id);
+    peer.shutdown().await.unwrap();
+    observer.shutdown().await.unwrap();
+    assert_eq!(failures, 2);
+}
+
+#[tokio::test]
+async fn a_peer_with_a_free_place_does_not_go_through_every_announcement_to_pick() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = many_announcements_at(
+        0..5_000,
+        "open",
+        vec!["/ip4/10.0.0.5/udp/4001/quic-v1".to_owned()],
+    );
+    let (peer, observer) = start_open_with(
+        0x3A,
+        held,
+        AllowIps::of(&["127.0.0.1"]),
+        folder.path(),
+        |config| config.line_maintain_interval = Duration::from_millis(10),
+    )
+    .await;
+    let mut took = Vec::new();
+    for _ in 0..21 {
+        let started = Instant::now();
+        number_held(&peer, 0x3A).await;
+        took.push(started.elapsed());
+        sleep(Duration::from_millis(5)).await;
+    }
+    peer.shutdown().await.unwrap();
+    observer.shutdown().await.unwrap();
+    took.sort();
+    assert!(took[10] < Duration::from_millis(100), "{took:?}");
 }

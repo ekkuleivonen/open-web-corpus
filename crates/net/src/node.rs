@@ -1836,7 +1836,7 @@ impl LoopState {
         if self.membership.self_removed
             || self.membership.pass.is_none()
             || config.target_open_lines == 0
-            || (self.open_peer_candidates.is_empty() && self.open_announced(now).is_empty())
+            || (self.open_peer_candidates.is_empty() && !self.neighbours.has_pickable())
             || self.reach == Reach::Open
         {
             return false;
@@ -2204,7 +2204,7 @@ fn maintain_open_lines(
     }
 
     let mut needed = target - in_flight;
-    let candidates = state.line_candidates(now);
+    let candidates = state.line_candidates();
     for candidate in candidates {
         if needed == 0 {
             break;
@@ -2673,6 +2673,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         },
         reach: Reach::Unknown,
     };
+    state.note_all_announcements(Instant::now());
 
     if !state.membership.self_removed {
         if should_map && let Some(port) = ipv4_port {
@@ -2719,7 +2720,9 @@ async fn run_loop<P: DialPolicy + Unpin>(
 
     loop {
         seen.note(&state, &config.diary);
-        persist.persist_announcements(state.membership.announcements.take_changes());
+        let changes = state.membership.announcements.take_changes();
+        state.note_announcements(&changes, Instant::now());
+        persist.persist_announcements(changes);
         tokio::select! {
             joined = igd.wait_in_flight(), if igd.is_running() => {
                 let was_initial = !state.igd_done;
