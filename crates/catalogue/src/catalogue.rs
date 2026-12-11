@@ -31,7 +31,7 @@ pub enum ItemState {
     Done,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, Encode, Decode)]
 pub struct Item {
     #[n(0)]
     pub address: String,
@@ -48,6 +48,28 @@ pub struct Item {
     #[cbor(skip)]
     ticket: u32,
 }
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Item) -> bool {
+        (
+            &self.address,
+            &self.linked,
+            self.follows,
+            self.keep,
+            self.role,
+            self.state,
+        ) == (
+            &other.address,
+            &other.linked,
+            other.follows,
+            other.keep,
+            other.role,
+            other.state,
+        )
+    }
+}
+
+impl Eq for Item {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Ending {
@@ -993,5 +1015,380 @@ impl<'b, C> Decode<'b, C> for Catalogue {
             catalogue.sites.insert(name, site);
         }
         Ok(catalogue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dice::Dice;
+
+    const SITE: &str = "example.com";
+
+    fn request(id: &str, pattern: &str, limit: Option<u64>) -> CrawlRequest {
+        CrawlRequest {
+            id: id.to_owned(),
+            pattern: pattern.to_owned(),
+            from: None,
+            limit,
+            member: [7; 32].into(),
+            requested_at: 0,
+        }
+    }
+
+    struct Log {
+        catalogue: Catalogue,
+        index: u64,
+    }
+
+    impl Log {
+        fn new(request: CrawlRequest) -> Log {
+            let mut log = Log {
+                catalogue: Catalogue::new(Pace::per_second(5), 1_000_000),
+                index: 0,
+            };
+            assert!(log.apply(Change::CrawlStarted { request }));
+            log
+        }
+
+        fn apply(&mut self, change: Change) -> bool {
+            self.index += 1;
+            self.catalogue.apply(
+                self.index,
+                &Entry {
+                    at: self.index,
+                    change,
+                },
+            )
+        }
+
+        fn crawl(&self) -> &Crawl {
+            &self.catalogue.sites[SITE].crawls[0]
+        }
+
+        fn hand(&mut self, peer: u8, items: Vec<u32>) -> Option<LeaseId> {
+            let handed = self.apply(Change::LeaseHanded {
+                site: SITE.to_owned(),
+                crawl: self.crawl().id.clone(),
+                peer: [peer; 32].into(),
+                items,
+                pace: Pace::per_second(1),
+                lasts: 60_000,
+                ask: 1,
+            });
+            handed.then_some(self.index)
+        }
+
+        fn fetch_all(&mut self, found: impl Fn(&str) -> Outcome) -> Vec<String> {
+            let items: Vec<u32> = self.crawl().waiting_items().collect();
+            let addresses: Vec<String> = items
+                .iter()
+                .map(|index| self.crawl().items[*index as usize].address.clone())
+                .collect();
+            let lease = self.hand(2, items).expect("handed");
+            let outcomes = addresses.iter().map(|address| found(address)).collect();
+            assert!(self.apply(Change::LeaseReturned {
+                site: SITE.to_owned(),
+                lease,
+                outcomes,
+            }));
+            addresses
+        }
+
+        fn round_trip(&self) -> Option<Catalogue> {
+            Catalogue::from_bytes(&self.catalogue.to_bytes())
+        }
+    }
+
+    fn links(links: &[&str], jumps: &[&str]) -> Outcome {
+        Outcome::Fetched {
+            flagged: false,
+            capture: Some([9; 32].into()),
+            links: links.iter().map(|link| link.to_string()).collect(),
+            jumps: jumps.iter().map(|jump| jump.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn links_skip_the_other_scheme_but_a_jump_to_it_is_followed_once() {
+        let mut log = Log::new(request("r", "example.com/*", None));
+        log.fetch_all(|_| {
+            links(
+                &[
+                    "http://example.com/a",
+                    "https://example.com/a",
+                    "https://EXAMPLE.com:443/a#top",
+                    "http://example.com/b",
+                    "https://other.test/x",
+                ],
+                &["http://example.com/"],
+            )
+        });
+        let second = log.fetch_all(|address| match address {
+            "http://example.com/b" => links(&["https://example.com/b"], &["https://example.com/b"]),
+            _ => links(&[], &[]),
+        });
+        assert_eq!(
+            second,
+            [
+                "http://example.com/a",
+                "http://example.com/b",
+                "http://example.com/"
+            ]
+        );
+        let third = log.fetch_all(|_| links(&[], &[]));
+        assert_eq!(third, ["https://example.com/b"]);
+        assert_eq!(log.crawl().items[4].follows, Some([9; 32].into()));
+        assert_eq!(log.crawl().ended, Some((Ending::Finished, log.index)));
+    }
+
+    #[test]
+    fn a_capped_crawl_admits_no_more_than_its_limit_and_ends_capped() {
+        let mut log = Log::new(request("r", "example.com/*", Some(3)));
+        log.fetch_all(|_| {
+            links(
+                &[
+                    "https://example.com/a",
+                    "https://example.com/b",
+                    "https://example.com/c",
+                ],
+                &[],
+            )
+        });
+        log.fetch_all(|_| links(&["https://example.com/d"], &[]));
+        assert_eq!(log.crawl().captured, 3);
+        assert_eq!(log.crawl().ended, Some((Ending::Capped, log.index)));
+    }
+
+    #[test]
+    fn a_flagged_start_falls_back_to_the_front_page_only_for_a_pattern_with_a_wildcard() {
+        for (pattern, fallback) in [("example.com/docs/*", true), ("example.com/docs/1", false)] {
+            let mut log = Log::new(request("r", pattern, None));
+            log.fetch_all(|_| Outcome::Fetched {
+                flagged: true,
+                capture: None,
+                links: Vec::new(),
+                jumps: Vec::new(),
+            });
+            let next = if log.crawl().waiting() > 0 {
+                log.fetch_all(|_| links(&["https://example.com/docs/2"], &[]))
+            } else {
+                Vec::new()
+            };
+            let expected: &[&str] = if fallback {
+                &["https://example.com/"]
+            } else {
+                &[]
+            };
+            assert_eq!(next, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_lease_that_runs_out_puts_its_addresses_first_and_one_out_of_order_is_not_handed_twice() {
+        let mut log = Log::new(request("r", "example.com/*", None));
+        let found: Vec<String> = (0..6)
+            .map(|page| format!("https://example.com/{page}"))
+            .collect();
+        let found: Vec<&str> = found.iter().map(String::as_str).collect();
+        log.fetch_all(|_| links(&found, &[]));
+        let first = log.hand(3, vec![3, 4]).expect("from the middle");
+        let second = log.hand(4, vec![1, 2]).expect("from the front");
+        assert!(log.hand(5, vec![4, 5]).is_none(), "one address already out");
+        assert!(log.apply(Change::LeaseRanOut {
+            site: SITE.to_owned(),
+            lease: first,
+        }));
+        assert!(!log.apply(Change::LeaseRanOut {
+            site: SITE.to_owned(),
+            lease: first,
+        }));
+        assert_eq!(
+            log.crawl().waiting_items().collect::<Vec<_>>(),
+            [3, 4, 5, 6]
+        );
+        assert!(log.hand(5, vec![3, 4]).is_some());
+        assert_eq!(log.crawl().waiting_items().collect::<Vec<_>>(), [5, 6]);
+        let site = &log.catalogue.sites[SITE];
+        assert_eq!(site.out.len(), 2);
+        assert_eq!(site.out_pace(), 2_000);
+        assert!(site.out.contains_key(&second));
+        assert_eq!(log.round_trip(), Some(log.catalogue.clone()));
+    }
+
+    #[test]
+    fn an_entry_that_does_not_fit_the_catalogue_changes_nothing() {
+        let mut log = Log::new(request("r", "example.com/*", None));
+        log.fetch_all(|_| links(&["https://example.com/a", "https://example.com/b"], &[]));
+        let before = log.catalogue.clone();
+        let lease = |site: &str, crawl: &str, items: Vec<u32>| Change::LeaseHanded {
+            site: site.to_owned(),
+            crawl: crawl.to_owned(),
+            peer: [2; 32].into(),
+            items,
+            pace: Pace::per_second(1),
+            lasts: 60_000,
+            ask: 1,
+        };
+        let changes = [
+            lease(SITE, "r", vec![99]),
+            lease(SITE, "r", vec![1, 1]),
+            lease(SITE, "r", vec![0]),
+            lease(SITE, "r", vec![]),
+            lease(SITE, "nothing", vec![1]),
+            lease("other.test", "r", vec![1]),
+            Change::LeaseReturned {
+                site: SITE.to_owned(),
+                lease: 1,
+                outcomes: Vec::new(),
+            },
+            Change::LeaseRanOut {
+                site: SITE.to_owned(),
+                lease: 77,
+            },
+            Change::RequestJoined {
+                crawl: "nothing".to_owned(),
+                request: request("s", "example.com/*", None),
+            },
+            Change::CrawlStarted {
+                request: request("r", "example.com/*", None),
+            },
+            Change::CrawlStarted {
+                request: request("t", "example.com/*", Some(0)),
+            },
+            Change::CrawlStarted {
+                request: CrawlRequest {
+                    from: Some("ftp://example.com/".to_owned()),
+                    ..request("u", "example.com/*", None)
+                },
+            },
+        ];
+        for change in changes {
+            assert!(!log.apply(change.clone()), "{change:?}");
+            assert_eq!(log.catalogue, before, "{change:?}");
+        }
+        assert!(log.hand(2, vec![1]).is_some());
+        let held = log.catalogue.clone();
+        assert!(
+            log.hand(2, vec![2]).is_none(),
+            "a peer holds one lease for a site"
+        );
+        assert_eq!(log.catalogue, held);
+    }
+
+    fn sound() -> Log {
+        let mut log = Log::new(request("r", "example.com/*", None));
+        log.fetch_all(|_| {
+            links(
+                &[
+                    "https://example.com/a",
+                    "https://example.com/b",
+                    "https://example.com/c",
+                ],
+                &[],
+            )
+        });
+        log.hand(3, vec![1, 2]).expect("handed");
+        assert!(log.apply(Change::CrawlStarted {
+            request: request("q", "other.test/*", None),
+        }));
+        log
+    }
+
+    fn site(catalogue: &mut Catalogue) -> &mut Site {
+        catalogue.sites.get_mut(SITE).unwrap()
+    }
+
+    fn refused(what: &str, spoil: impl FnOnce(&mut Catalogue)) {
+        let mut catalogue = sound().catalogue;
+        spoil(&mut catalogue);
+        assert_eq!(Catalogue::from_bytes(&catalogue.to_bytes()), None, "{what}");
+    }
+
+    #[test]
+    fn a_catalogue_from_another_peer_that_does_not_hold_together_is_refused() {
+        assert!(sound().round_trip().is_some());
+        refused("an item past the end", |c| {
+            site(c).crawls[0].items.truncate(2);
+        });
+        refused("one address twice in a lease", |c| {
+            site(c).out.values_mut().next().unwrap().items.push(1);
+        });
+        refused("an item leased by no lease", |c| {
+            site(c).crawls[0].items[3].state = ItemState::Leased(999);
+        });
+        refused("a lease whose item is not leased to it", |c| {
+            site(c).crawls[0].items[1].state = ItemState::Done;
+        });
+        refused("a pace that overflows", |c| {
+            site(c).out.values_mut().next().unwrap().pace = Pace(u64::MAX);
+        });
+        refused("a site with no pace", |c| site(c).rate = Pace(0));
+        refused("an ended crawl with pages left", |c| {
+            site(c).crawls[0].ended = Some((Ending::Finished, 1));
+        });
+        refused("a lease that is out and ended", |c| {
+            let (id, lease) = site(c)
+                .out
+                .iter()
+                .next()
+                .map(|(i, l)| (*i, l.clone()))
+                .unwrap();
+            site(c).ended.insert(id, lease);
+        });
+        refused("a crawl under another site's name", |c| {
+            let other = c.sites.remove("other.test").unwrap();
+            c.sites.insert("elsewhere.test".to_owned(), other);
+        });
+        refused("one crawl request twice", |c| {
+            let mut copy = c.sites["other.test"].crawls[0].clone();
+            copy.requests[0].id = "r".to_owned();
+            copy.id = "r".to_owned();
+            c.sites.get_mut("other.test").unwrap().crawls[0] = copy;
+        });
+    }
+
+    #[test]
+    fn corrupted_bytes_never_panic_and_what_decodes_holds_together() {
+        let bytes = sound().catalogue.to_bytes();
+        let entry = minicbor::to_vec(Entry {
+            at: 1,
+            change: Change::LeaseReturned {
+                site: SITE.to_owned(),
+                lease: 3,
+                outcomes: vec![links(&["https://example.com/x"], &[])],
+            },
+        })
+        .unwrap();
+        let mut dice = Dice::new(5);
+        let mut decoded = 0;
+        for round in 0..3_000 {
+            let source = if round % 2 == 0 { &bytes } else { &entry };
+            let mut spoiled = source.clone();
+            for _ in 0..=dice.below(3) {
+                if spoiled.is_empty() {
+                    break;
+                }
+                let at = dice.below(spoiled.len() as u64) as usize;
+                match dice.below(3) {
+                    0 => spoiled[at] = dice.roll() as u8,
+                    1 => spoiled.truncate(at),
+                    _ => spoiled.insert(at, dice.roll() as u8),
+                }
+            }
+            if let Some(catalogue) = Catalogue::from_bytes(&spoiled) {
+                decoded += 1;
+                assert_eq!(
+                    Catalogue::from_bytes(&catalogue.to_bytes()),
+                    Some(catalogue)
+                );
+            }
+            if let Some(entry) = Entry::decode_sound(&spoiled) {
+                let mut log = sound();
+                log.catalogue.apply(50, &entry);
+                assert!(log.round_trip().is_some());
+            }
+        }
+        assert!(decoded > 0);
     }
 }
