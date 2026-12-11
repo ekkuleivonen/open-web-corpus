@@ -532,7 +532,7 @@ A reliable peer doing a chore for one shift: asking every peer whether it is the
 
 ## Work request
 
-What one peer asks another about crawl work, such as asking for a lease or watching a board, and the answer it gets. It names the work it is about: its crawl request, its crawl and its lease, each once it exists. It goes straight between the two peers, and is answered once.
+What one peer asks another about crawl work, such as asking for a lease or watching a board. It names the work it is about: its crawl request, its crawl and its lease, each once it exists. It goes straight between the two peers, and gets one answer, which is not itself a work request.
 
 - **It is not** a crawl request, which is a member's signed note asking for a crawl, nor a note, which is signed and passed on to the peers that need it. It is not a query either.
-- **Use instead of:** work message, RPC, call, job request.
+- **Use instead of:** RPC, job request.
