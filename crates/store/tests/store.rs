@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use owc_store::{CaptureRecord, Part, Store};
+use owc_store::{CaptureRecord, OpenRecords, Part, Store};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
 fn part() -> Part {
@@ -261,6 +261,9 @@ fn verify_finds_captures_missing_from_the_end() {
     store.seal(&part()).unwrap();
     record_pages(&mut store, &[("/b", 2)]);
     store.seal(&part()).unwrap();
+    for sealed in files(dir.path(), "open-") {
+        fs::remove_file(sealed).unwrap();
+    }
     fs::remove_file(files(dir.path(), "segment-").pop().unwrap()).unwrap();
     assert!(store.verify().is_err());
 }
@@ -326,6 +329,11 @@ fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
     store.seal(&part()).unwrap();
     record_pages(&mut store, &[("/c", 2)]);
     drop(store);
+    let mut open = files(dir.path(), "open-");
+    open.pop();
+    for sealed in open {
+        fs::remove_file(sealed).unwrap();
+    }
     fs::remove_file(files(dir.path(), "segment-").pop().unwrap()).unwrap();
     assert!(Store::open(dir.path()).is_err());
     assert_eq!(files(dir.path(), "open-").len(), 1);
@@ -516,4 +524,61 @@ fn a_finished_file_whose_last_length_runs_past_its_end_is_damage() {
     fs::write(&open, &bytes).unwrap();
     assert!(Store::open(dir.path()).is_err());
     assert_eq!(fs::read(&open).unwrap(), bytes);
+}
+
+#[test]
+fn a_file_being_written_reads_to_its_last_whole_capture_and_on_from_there_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
+    let open = files(dir.path(), "open-").pop().unwrap();
+    let two = fs::metadata(&open).unwrap().len() as usize;
+    record_pages(&mut store, &[("/c", 1)]);
+    drop(store);
+    let whole = fs::read(&open).unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let live = copy.path().join(open.file_name().unwrap());
+    fs::write(&live, &whole[..two + (whole.len() - two) / 2]).unwrap();
+    let mut records = OpenRecords::open(&part(), &live, None, true).unwrap();
+    let mut seen = Vec::new();
+    while let Some(message) = records.next_message().unwrap() {
+        seen.extend(message.into_iter().map(|stored| stored.sequence));
+    }
+    assert_eq!(seen, [1, 2]);
+    let offset = records.offset();
+    fs::write(&live, &whole).unwrap();
+    let mut records = OpenRecords::open(&part(), &live, None, true).unwrap();
+    records.resume_at(offset, 3);
+    let rest = records.next_message().unwrap().unwrap();
+    assert_eq!(rest[0].record.url, "https://example.com/c");
+    assert!(records.next_message().unwrap().is_none());
+    let misnamed = copy
+        .path()
+        .join(open.file_name().unwrap().to_string_lossy().replacen(
+            "open-00000000000000000001",
+            "open-00000000000000000005",
+            1,
+        ));
+    fs::write(&misnamed, &whole).unwrap();
+    let mut records = OpenRecords::open(&part(), &misnamed, None, true).unwrap();
+    assert!(records.next_message().is_err());
+}
+
+#[test]
+fn a_kept_open_file_is_counted_once_and_a_newer_one_still_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
+    store.seal(&part()).unwrap();
+    record_pages(&mut store, &[("/c", 1)]);
+    assert_eq!(files(dir.path(), "open-").len(), 2);
+    assert_eq!(
+        urls(&store),
+        [
+            "https://example.com/a",
+            "https://example.com/b",
+            "https://example.com/c"
+        ]
+    );
+    assert_eq!(store.verify().unwrap(), 3);
 }

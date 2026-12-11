@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use minicbor::bytes::ByteArray;
 
 use crate::disk::{make_dirs, sync_dir};
-use crate::open::{Ending, OpenFile, read_open_file};
+use crate::open::{Ending, OpenFile, OpenReader, read_open_file};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::rows::{Row, RowRef};
@@ -45,7 +45,7 @@ pub struct Store {
     lock: File,
     run: String,
     segment_bytes: u64,
-    sealed: Option<Sender<()>>,
+    changed: Option<Sender<()>>,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
 }
@@ -56,7 +56,7 @@ impl Drop for Store {
     }
 }
 
-fn corrupt(what: String) -> io::Error {
+pub(crate) fn corrupt(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
@@ -125,7 +125,7 @@ fn open_file_name(first: u64, run: &str, carries_through: u64) -> String {
     format!("open-{first:020}-{run}-{carries_through:020}.arrows")
 }
 
-fn carries_through(path: &Path) -> io::Result<u64> {
+pub(crate) fn carries_through(path: &Path) -> io::Result<u64> {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_suffix(".arrows"))
@@ -134,7 +134,30 @@ fn carries_through(path: &Path) -> io::Result<u64> {
         .ok_or_else(|| corrupt(format!("{} is not an open file's name", path.display())))
 }
 
-fn open_files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn open_file_first(path: &Path) -> Option<u64> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix("open-")?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+pub(crate) fn live_open_files(dir: &Path, sealed_through: u64) -> io::Result<Vec<PathBuf>> {
+    Ok(open_files_in(dir)?
+        .into_iter()
+        .filter(|path| open_file_first(path).is_some_and(|first| first > sealed_through))
+        .collect())
+}
+
+pub(crate) fn is_piece(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("rows-v") && name.contains("-piece-"))
+}
+
+pub(crate) fn open_files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| {
@@ -147,7 +170,7 @@ fn open_files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
+pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
     let root = dir.join("parts");
     let mut parts = Vec::new();
     if !root.is_dir() {
@@ -244,7 +267,7 @@ impl Store {
             lock,
             run: format!("{:x}p{}", started.as_nanos(), std::process::id()),
             segment_bytes,
-            sealed: None,
+            changed: None,
             parts: BTreeMap::new(),
             broken: false,
         };
@@ -263,8 +286,14 @@ impl Store {
         self.key.secret()
     }
 
-    pub fn tell_when_sealed(&mut self, sealed: Sender<()>) {
-        self.sealed = Some(sealed);
+    pub fn tell_when_changed(&mut self, changed: Sender<()>) {
+        self.changed = Some(changed);
+    }
+
+    fn tell(&self) {
+        if let Some(changed) = &self.changed {
+            let _ = changed.send(());
+        }
     }
 
     pub fn parts(&self) -> Vec<Part> {
@@ -283,7 +312,7 @@ impl Store {
         let dir = self.part_dir(part);
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|extension| extension == "tmp") {
+            if path.extension().is_some_and(|extension| extension == "tmp") || is_piece(&path) {
                 if path.is_dir() {
                     fs::remove_dir_all(path)?;
                 } else {
@@ -302,7 +331,8 @@ impl Store {
             }
             sealed_through = name.last;
         }
-        let mut sealed_ids: Option<HashMap<u64, [u8; 32]>> = None;
+        let mut sealed_ids: HashMap<u64, [u8; 32]> = HashMap::new();
+        let mut loaded: HashSet<usize> = HashSet::new();
         let mut kept: Vec<Row> = Vec::new();
         let leftovers = open_files_in(&dir)?;
         let mut damaged: Option<String> = None;
@@ -337,11 +367,12 @@ impl Store {
                 let expected = sealed_through + kept.len() as u64 + 1;
                 if row.sequence < expected {
                     let known = if row.sequence <= sealed_through {
-                        let ids = match &mut sealed_ids {
-                            Some(ids) => ids,
-                            None => sealed_ids.insert(Store::checked_sealed_ids(part, &segments)?),
-                        };
-                        ids.get(&row.sequence).copied()
+                        let at = segments.partition_point(|(name, _)| name.last < row.sequence);
+                        if loaded.insert(at) {
+                            let (name, path) = &segments[at];
+                            sealed_ids.extend(Store::checked_segment_ids(part, name, path)?);
+                        }
+                        sealed_ids.get(&row.sequence).copied()
                     } else {
                         kept.get((row.sequence - sealed_through - 1) as usize)
                             .map(|kept| kept.capture_id)
@@ -367,9 +398,7 @@ impl Store {
                 } else if kept
                     .iter()
                     .any(|earlier| earlier.capture_id == row.capture_id)
-                    || sealed_ids
-                        .as_ref()
-                        .is_some_and(|ids| ids.values().any(|id| *id == row.capture_id))
+                    || sealed_ids.values().any(|id| *id == row.capture_id)
                 {
                     return Err(corrupt(format!(
                         "{part} holds capture {} twice",
@@ -417,25 +446,25 @@ impl Store {
         Ok(state)
     }
 
-    fn checked_sealed_ids(
+    fn checked_segment_ids(
         part: &Part,
-        segments: &[(SegmentName, PathBuf)],
-    ) -> io::Result<HashMap<u64, [u8; 32]>> {
-        let mut ids = HashMap::new();
-        for (name, path) in segments {
-            let rows = read_segment(path, true)?;
-            if SegmentName::of(&rows).as_ref() != Some(name) {
-                return Err(corrupt(format!(
-                    "{} does not hold the captures its name says",
-                    path.display()
-                )));
-            }
-            for (offset, row) in rows.iter().enumerate() {
-                check_row(row, part, name.first + offset as u64, true).map_err(corrupt)?;
-                ids.insert(row.sequence, row.capture_id);
-            }
+        name: &SegmentName,
+        path: &Path,
+    ) -> io::Result<Vec<(u64, [u8; 32])>> {
+        let rows = read_segment(path, true)?;
+        if SegmentName::of(&rows).as_ref() != Some(name) {
+            return Err(corrupt(format!(
+                "{} does not hold the captures its name says",
+                path.display()
+            )));
         }
-        Ok(ids)
+        rows.iter()
+            .enumerate()
+            .map(|(offset, row)| {
+                check_row(row, part, name.first + offset as u64, true).map_err(corrupt)?;
+                Ok((row.sequence, row.capture_id))
+            })
+            .collect()
     }
 
     pub fn record(
@@ -509,6 +538,7 @@ impl Store {
         open.append(std::slice::from_ref(&row))?;
         state.next += 1;
         state.open_bytes += size;
+        self.tell();
         Ok(Kept {
             capture_id: row.capture_id,
             sequence: row.sequence,
@@ -541,12 +571,8 @@ impl Store {
         }
         let rows = contents.rows();
         let name = write_segment(&dir, &rows, default_compression())?;
-        fs::remove_file(&path)?;
-        sync_dir(&dir)?;
         state.open_bytes = 0;
-        if let Some(sealed) = &self.sealed {
-            let _ = sealed.send(());
-        }
+        self.tell();
         Ok(Some(name.file_name()))
     }
 
@@ -575,7 +601,9 @@ impl Store {
             })
         };
         let dir = self.part_dir(part);
-        for (name, path) in segments_in(&dir)? {
+        let segments = segments_in(&dir)?;
+        let sealed_through = segments.last().map_or(0, |(name, _)| name.last);
+        for (name, path) in segments {
             let sealed = read_segment(&path, with_documents)?;
             if SegmentName::of(&sealed).as_ref() != Some(&name) {
                 return Err(corrupt(format!(
@@ -585,19 +613,16 @@ impl Store {
             }
             sealed.into_iter().try_for_each(&mut check)?;
         }
-        for path in open_files_in(&dir)? {
-            let contents = read_open_file(&path)?;
-            if !matches!(contents.ending, Ending::Whole | Ending::Finished) {
+        for path in live_open_files(&dir, sealed_through)? {
+            let mut reader = OpenReader::open(&path, None, with_documents)?;
+            while let Some(rows) = reader.next_rows()? {
+                rows.into_iter().try_for_each(&mut check)?;
+            }
+            if !matches!(reader.ending(), Some(Ending::Whole | Ending::Finished)) {
                 return Err(corrupt(format!(
                     "{} does not read back whole",
                     path.display()
                 )));
-            }
-            for mut row in contents.rows() {
-                if !with_documents {
-                    row.document = None;
-                }
-                check(row)?;
             }
         }
         Ok(count)

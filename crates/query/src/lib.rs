@@ -26,7 +26,10 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
-use owc_store::{Part, RowsTable, documents_schema, rows_folder, sealed_records, sealed_segments};
+use owc_store::{
+    DocumentsOf, OpenRecords, Part, ReaderGuard, Readers, RowsTable, SealedRows, Stored,
+    documents_schema, sealed_records, snapshot,
+};
 use sysinfo::System;
 use tokio::time::{Instant, timeout_at};
 
@@ -107,6 +110,7 @@ pub struct Answer {
     batches: SendableRecordBatchStream,
     limits: QueryLimits,
     deadline: Instant,
+    _guard: Arc<ReaderGuard>,
 }
 
 impl Answer {
@@ -189,11 +193,70 @@ fn schema_of<Row>(columns: &[Column<Row>]) -> SchemaRef {
     ))
 }
 
+const CAPTURES_BATCH: usize = 1024;
+const CAPTURES_AT_ONCE: usize = 4;
+
+#[derive(Clone, Debug)]
+enum CapturesOf {
+    Segment(Part, PathBuf),
+    Open(Part, PathBuf, u64),
+}
+
 #[derive(Debug)]
 struct CapturesPartition {
-    part: Part,
-    path: PathBuf,
+    items: Vec<CapturesOf>,
     schema: SchemaRef,
+    guard: Arc<ReaderGuard>,
+}
+
+fn captures_batch(
+    part: &Part,
+    stored: Vec<Stored>,
+    schema: &SchemaRef,
+) -> Result<RecordBatch, DataFusionError> {
+    let rows: Vec<Capture> = stored
+        .into_iter()
+        .map(|stored| Capture::new(part.clone(), stored))
+        .collect();
+    let arrays = CAPTURES.iter().map(|column| column.array(&rows)).collect();
+    Ok(RecordBatch::try_new(Arc::clone(schema), arrays)?)
+}
+
+fn send_captures(
+    item: &CapturesOf,
+    schema: &SchemaRef,
+    sender: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataFusionError>>,
+) -> std::io::Result<bool> {
+    let send = |part: &Part, stored: Vec<Stored>| {
+        let batch = captures_batch(part, stored, schema);
+        sender.blocking_send(batch).is_ok()
+    };
+    match item {
+        CapturesOf::Segment(part, path) => {
+            let mut stored = sealed_records(part, path)?;
+            while !stored.is_empty() {
+                let rest = stored.split_off(stored.len().min(CAPTURES_BATCH));
+                if !send(part, stored) {
+                    return Ok(false);
+                }
+                stored = rest;
+            }
+        }
+        CapturesOf::Open(part, path, length) => {
+            let mut records = OpenRecords::open(part, path, Some(*length), false)?;
+            let mut stored = Vec::new();
+            while let Some(message) = records.next_message()? {
+                stored.extend(message);
+                if stored.len() >= CAPTURES_BATCH && !send(part, std::mem::take(&mut stored)) {
+                    return Ok(false);
+                }
+            }
+            if !stored.is_empty() && !send(part, stored) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 impl PartitionStream for CapturesPartition {
@@ -202,47 +265,54 @@ impl PartitionStream for CapturesPartition {
     }
 
     fn execute(&self, _context: Arc<TaskContext>) -> SendableRecordBatchStream {
-        let part = self.part.clone();
-        let path = self.path.clone();
+        let items = self.items.clone();
         let schema = Arc::clone(&self.schema);
-        let batch = async move {
-            tokio::task::spawn_blocking(move || read_captures(part, path, schema))
-                .await
-                .map_err(|error| DataFusionError::External(Box::new(error)))?
-        };
+        let guard = Arc::clone(&self.guard);
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            for item in &items {
+                match send_captures(item, &schema, &sender) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => {
+                        let _ =
+                            sender.blocking_send(Err(DataFusionError::External(Box::new(error))));
+                        return;
+                    }
+                }
+            }
+        });
+        let stream = futures::stream::unfold(receiver, |mut receiver| async move {
+            receiver.recv().await.map(|item| (item, receiver))
+        });
         Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.schema),
-            futures::stream::once(batch),
+            stream,
         ))
     }
 }
 
-fn read_captures(
-    part: Part,
-    path: PathBuf,
-    schema: SchemaRef,
-) -> Result<RecordBatch, DataFusionError> {
-    let rows: Vec<Capture> = sealed_records(&part, &path)
-        .map_err(|error| DataFusionError::External(Box::new(error)))?
-        .into_iter()
-        .map(|stored| Capture::new(part.clone(), stored))
-        .collect();
-    let arrays = CAPTURES.iter().map(|column| column.array(&rows)).collect();
-    Ok(RecordBatch::try_new(schema, arrays)?)
-}
-
-fn captures_table(segments: Vec<(Part, PathBuf)>) -> Result<Arc<dyn TableProvider>, String> {
+fn captures_table(
+    items: Vec<CapturesOf>,
+    guard: &Arc<ReaderGuard>,
+) -> Result<Arc<dyn TableProvider>, String> {
     let schema = schema_of(CAPTURES);
-    if segments.is_empty() {
+    if items.is_empty() {
         return Ok(Arc::new(EmptyTable::new(schema)));
     }
-    let partitions = segments
+    let count = items.len().min(CAPTURES_AT_ONCE);
+    let mut shares = vec![Vec::new(); count];
+    for (index, item) in items.into_iter().enumerate() {
+        shares[index % count].push(item);
+    }
+    let partitions = shares
         .into_iter()
-        .map(|(part, path)| {
+        .map(|items| {
             Arc::new(CapturesPartition {
-                part,
-                path,
+                items,
                 schema: Arc::clone(&schema),
+                guard: Arc::clone(guard),
             }) as Arc<dyn PartitionStream>
         })
         .collect();
@@ -251,25 +321,46 @@ fn captures_table(segments: Vec<(Part, PathBuf)>) -> Result<Arc<dyn TableProvide
     ))
 }
 
-async fn corpus(data: &Path, memory: usize) -> Result<SessionContext, String> {
-    let segments = sealed_segments(data).map_err(|error| format!("reading the store: {error}"))?;
-    let documents: Vec<(Part, PathBuf, PathBuf)> = segments
-        .iter()
-        .filter_map(|(part, path)| {
-            rows_folder(path).map(|folder| (part.clone(), path.clone(), folder))
-        })
-        .collect();
-    let folders: Vec<PathBuf> = documents
-        .iter()
-        .map(|(_, _, folder)| folder.clone())
-        .collect();
+async fn corpus(
+    data: &Path,
+    memory: usize,
+    guard: &Arc<ReaderGuard>,
+) -> Result<SessionContext, String> {
+    let parts = snapshot(data).map_err(|error| format!("reading the store: {error}"))?;
+    let mut captures = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
+    for files in parts {
+        for sealed in files.sealed {
+            captures.push(CapturesOf::Segment(
+                files.part.clone(),
+                sealed.segment.clone(),
+            ));
+            match &sealed.rows {
+                SealedRows::Folder(folder) => folders.push(folder.clone()),
+                SealedRows::Pieces(pieces) => {
+                    folders.extend(pieces.iter().map(|piece| piece.folder.clone()))
+                }
+            }
+            documents.push((files.part.clone(), DocumentsOf::Sealed(sealed)));
+        }
+        for open in files.open {
+            captures.push(CapturesOf::Open(
+                files.part.clone(),
+                open.path.clone(),
+                open.length,
+            ));
+            folders.extend(open.pieces.iter().map(|piece| piece.folder.clone()));
+            documents.push((files.part.clone(), DocumentsOf::Open(open)));
+        }
+    }
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
-        ("captures", captures_table(segments)?),
-        ("documents", documents_table(documents)),
-        ("dom", Arc::new(DomTable::new(folders.clone()))),
+        ("captures", captures_table(captures, guard)?),
+        ("documents", documents_table(documents, guard)),
+        ("dom", Arc::new(DomTable::new(folders.clone(), guard))),
     ];
     for table in ROWS_TABLES {
-        base.push((table.name(), rows_table(table, folders.clone())));
+        base.push((table.name(), rows_table(table, folders.clone(), guard)));
     }
     let runtime = RuntimeEnvBuilder::new()
         .with_memory_limit(memory, 1.0)
@@ -321,9 +412,15 @@ fn only_questions() -> SQLOptions {
         .with_allow_statements(false)
 }
 
-pub async fn ask(data: &Path, sql: &str, limits: QueryLimits) -> Result<Answer, String> {
+pub async fn ask(
+    data: &Path,
+    sql: &str,
+    limits: QueryLimits,
+    readers: &Arc<Readers>,
+) -> Result<Answer, String> {
     let deadline = Instant::now() + limits.time;
-    timeout_at(deadline, planned(data, sql, limits, deadline))
+    let guard = readers.enter();
+    timeout_at(deadline, planned(data, sql, limits, deadline, guard))
         .await
         .unwrap_or_else(|_| Err(limits.time_exceeded()))
 }
@@ -333,8 +430,9 @@ async fn planned(
     sql: &str,
     limits: QueryLimits,
     deadline: Instant,
+    guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let context = corpus(data, limits.memory).await?;
+    let context = corpus(data, limits.memory, &guard).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -354,6 +452,7 @@ async fn planned(
         batches,
         limits,
         deadline,
+        _guard: guard,
     })
 }
 

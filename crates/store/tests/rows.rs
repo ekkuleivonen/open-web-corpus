@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
-    CaptureRecord, Part, RowsBuilder, RowsTable, Store, build_missing_rows, build_rows_folder,
-    read_document_batches, read_rows_batches, rows_folder,
+    CaptureRecord, DocumentsOf, Part, Readers, RowsBuilder, RowsTable, Sealed, SealedRows, Store,
+    build_missing_rows, build_rows_folder, read_document_batches, read_rows_batches, rows_folder,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -158,8 +158,10 @@ csv
 fn a_segment_sealed_when_the_open_file_fills_gets_its_rows_from_the_builder() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open_with(dir.path(), 100).unwrap();
-    let builder = RowsBuilder::start(dir.path().to_owned(), program(), |error| panic!("{error}"));
-    store.tell_when_sealed(builder.waker());
+    let builder = RowsBuilder::start(dir.path().to_owned(), program(), Readers::new(), |error| {
+        panic!("{error}")
+    });
+    store.tell_when_changed(builder.waker());
     keep(
         &mut store,
         "/a",
@@ -343,10 +345,18 @@ fn read_document_batches_splits_large_documents_by_byte_budget() {
     let segment = seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
     let folder = rows_folder(&segment).unwrap();
-    let batches: Vec<_> = read_document_batches(&part(), &segment, &folder, None, 256)
-        .unwrap()
-        .map(|batch| batch.unwrap())
-        .collect();
+    let batches: Vec<_> = read_document_batches(
+        &part(),
+        &DocumentsOf::Sealed(Sealed {
+            segment: segment.clone(),
+            rows: SealedRows::Folder(folder.clone()),
+        }),
+        None,
+        256,
+    )
+    .unwrap()
+    .map(|batch| batch.unwrap())
+    .collect();
     assert!(
         batches.len() > 1,
         "expected byte-bounded batches, got {}",

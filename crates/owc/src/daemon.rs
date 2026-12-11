@@ -27,7 +27,7 @@ use owc_net::{
 };
 use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
-use owc_store::{RowsBuilder, Store};
+use owc_store::{Readers, RowsBuilder, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -73,6 +73,7 @@ struct ConnectionContext {
     write_timeout: Duration,
     stop_tx: mpsc::UnboundedSender<UnixStream>,
     crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
+    readers: Arc<Readers>,
 }
 
 struct CrawlSubmission {
@@ -188,10 +189,16 @@ where
             return Err(format!("{}: {error}", data.display()));
         }
     };
-    let rows_builder = RowsBuilder::start(data.clone(), program.clone(), |error| {
-        eprintln!("owc: building rows: {error}");
-    });
-    store.tell_when_sealed(rows_builder.waker());
+    let readers = Readers::new();
+    let rows_builder = RowsBuilder::start(
+        data.clone(),
+        program.clone(),
+        Arc::clone(&readers),
+        |error| {
+            eprintln!("owc: building rows: {error}");
+        },
+    );
+    store.tell_when_changed(rows_builder.waker());
     let crawl_store = Arc::new(CrawlStore::new(store, program));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
@@ -216,6 +223,7 @@ where
         write_timeout,
         stop_tx: stop_tx.clone(),
         crawl_req_tx: crawl_req_tx.clone(),
+        readers,
     };
 
     tokio::pin!(shutdown);
@@ -423,6 +431,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         write_timeout,
         stop_tx,
         crawl_req_tx,
+        readers,
     } = ctx;
     let request: Request = match timeout(
         write_timeout,
@@ -555,7 +564,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
-            let answering = send_answer(&mut writer, &data, request.sql);
+            let answering = send_answer(&mut writer, &data, request.sql, &readers);
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_PUNCH => {
@@ -692,8 +701,9 @@ async fn send_answer(
     writer: &mut (impl AsyncWrite + Unpin),
     data: &std::path::Path,
     sql: Option<String>,
+    readers: &Arc<Readers>,
 ) {
-    let last = match send_rows(writer, data, sql).await {
+    let last = match send_rows(writer, data, sql, readers).await {
         Ok(()) => Response::answer_done(),
         Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
         Err(None) => return,
@@ -705,10 +715,11 @@ async fn send_rows(
     writer: &mut (impl AsyncWrite + Unpin),
     data: &std::path::Path,
     sql: Option<String>,
+    readers: &Arc<Readers>,
 ) -> Result<(), Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
     let limits = QueryLimits::offering(Offer::load(data)?.memory_bytes)?;
-    let mut answer = owc_query::ask(data, &sql, limits).await?;
+    let mut answer = owc_query::ask(data, &sql, limits, readers).await?;
     let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {
         for row in rows? {
