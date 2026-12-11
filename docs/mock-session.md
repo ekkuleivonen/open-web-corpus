@@ -35,8 +35,7 @@ What will this computer offer? Press Enter to accept each default.
 With these, this computer will fetch from about 5 sites at once.
 
 Which sites may this computer fetch and keep? 0 means no minimum.
-  sites that at least this many other sites link to  [0]:
-  sites that at least this many members asked for    [0]:
+  sites that at least this many members asked for  [0]:
 This computer will work on every site. Your own crawl requests always run on your own computers.
 
 A note for the admins, who you are or why you want to join (optional, up to 280 characters):
@@ -50,7 +49,7 @@ Other peers can call this computer: your router opened a port when asked.
 Access request sent to owc-main. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the two site minimums, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimums here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the request's note, if given, and nothing else (decision 55). There is no email: `owc status` is how you hear back.*
+*Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the site minimum, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimum here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the request's note, if given, and nothing else (decision 55). There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
@@ -243,13 +242,13 @@ asking_members
 (1 row, 0.1 s)
 ```
 
-*Guesses: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimums, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's bookkeeper looks for more holders on a regular round, and finds them as more sites link to it and more members ask for it.*
+*Guesses: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimum, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's bookkeeper looks for more holders on a regular round, and finds them as more members ask for it.*
 
 ## 11. Which sites this computer works on
 
 ```
-$ owc peer offer --linking-sites 10 --asking-members 3
-This computer now works only on sites that at least 10 other sites link to and at least 3 members have asked for.
+$ owc peer offer --asking-members 3
+This computer now works only on sites that at least 3 members have asked for.
 Your own crawl requests still run here.
 It holds parts of 4 sites that no longer qualify. It gives up each one once another peer has it.
 ```

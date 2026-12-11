@@ -50,14 +50,14 @@ What a site puts between a fetch and its page to keep programs out, such as a "p
 
 A reliable peer doing a chore for one site: keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that belong to different members. A peer that offers more bandwidth comes up more often, and so keeps more sites' books. The active one works only while it has a quorum, and two of the three can replace it or bring in a new third.
 
-- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimums: it holds a site's list of addresses, never its pages. It has no say over content or membership.
+- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a bookkeeper for some sites, whatever its site minimum: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** coordinator, leader, tracker, scheduler, master.
 
 ## Capability
 
 Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, and rendering pages in a browser.
 
-- **It is not** a choice a peer makes. A member does every kind of work its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one. Which sites a peer works on is a different thing: its site minimums.
+- **It is not** a choice a peer makes. A member does every kind of work its network does, or does not join. Whether a peer has a browser it can use is a fact about the machine, like its memory, and work that needs one goes to peers that have one. Which sites a peer works on is a different thing: its site minimum.
 - **Use instead of:** feature, option, mode.
 
 ## Capture
@@ -262,7 +262,7 @@ The fingerprint of version 1 of a network's signed network record. Every later v
 
 ## Network record
 
-The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimums, the number of copies, the settings for the reliable peers, admins and owners. Its owners change the settings.
+The signed, numbered configuration of a network: name, rules, capabilities, limits, resource minimums and defaults, default site minimum, the number of copies, the settings for the reliable peers, admins and owners. Its owners change the settings.
 
 - **It is not** part of the program. Each network writes its own. It is not the list of reliable peers either, which is published by itself every few hours.
 - **Use instead of:** config, manifest, charter, constitution, genesis file.
@@ -461,9 +461,9 @@ A registered domain, such as `example.com`, with every host under it. Crawl requ
 - **It is not** a host. `shop.example.com` is a host of the site `example.com`. It is not always one publisher's website either: a domain that hosts many people's pages, such as `wordpress.com`, is one site.
 - **Use instead of:** domain, website.
 
-## Site minimums
+## Site minimum
 
-The two numbers that say which sites a peer fetches and keeps: how many other sites must link to a site, and how many members must have asked for a crawl of it. A site must meet both. 0 means no minimum, and both are 0 by default, which is every site. A member sets them for each of their peers.
+The number that says which sites a peer fetches and keeps: how many members must have asked for a crawl of a site. 0 means no minimum, and it is 0 by default, which is every site. A member sets it for each of their peers.
 
 - **It is not** a list of sites, and nobody else sets it. It does not stop a crawl either: a member's own peers always take the member's own crawl requests. It is not the minimum resources, which say what a peer must offer.
 - **Use instead of:** whitelist, allowlist, risk level, site filter.
