@@ -13,12 +13,16 @@ fn pages_at(pace: u64, settings: &Settings) -> u64 {
     pace.saturating_mul(settings.lease_length) / 1_000_000
 }
 
-pub fn room(site: &SiteNow, settings: &Settings) -> u64 {
+fn peers_with_room(free_pace: u64, settings: &Settings) -> u64 {
     let peer = settings.peer_pace.thousandths().max(1);
-    let whole = site.free_pace / peer;
-    let part = u64::from(pages_at(site.free_pace % peer, settings) > 0);
+    let whole = free_pace / peer;
+    let part = u64::from(pages_at(free_pace % peer, settings) > 0);
+    whole + part
+}
+
+pub fn room(site: &SiteNow, settings: &Settings) -> u64 {
     let by_pages = site.waiting.div_ceil(settings.lease_pages.max(1));
-    (whole + part).min(by_pages)
+    peers_with_room(site.free_pace, settings).min(by_pages)
 }
 
 pub fn posting(name: &str, site: &SiteNow, settings: &Settings, waited: Time) -> Option<Posting> {
@@ -84,7 +88,7 @@ pub fn lease_terms(
         .min(asked.thousandths())
         .min(settings.peer_pace.thousandths());
     let fit = pages_at(pace, settings);
-    let share = waiting.div_ceil(comers.max(1));
+    let share = waiting.div_ceil(comers.max(peers_with_room(free_pace, settings)).max(1));
     let pages = fit.min(settings.lease_pages).min(share);
     (pages > 0).then_some(Terms {
         pace: Pace(pace),
@@ -166,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lease_fits_the_free_pace_and_shares_the_waiting_pages_among_the_peers_that_came() {
+    fn a_lease_fits_the_free_pace_and_shares_the_waiting_pages_among_the_peers_there_is_room_for() {
         let settings = Settings::default();
         let terms = |free, waiting, comers| {
             lease_terms(free, Pace::per_second(9), waiting, comers, &settings)
@@ -176,5 +180,10 @@ mod tests {
         assert_eq!(terms(250, 100, 1), Some((250, 15)));
         assert_eq!(terms(10, 100, 1), None);
         assert_eq!(terms(5_000, 6, 4), Some((1_000, 2)));
+        assert_eq!(
+            terms(5_000, 20, 1),
+            Some((1_000, 4)),
+            "one peer that came alone takes a share of the room, not every page"
+        );
     }
 }

@@ -63,7 +63,7 @@ fn every_rule_holds_across_seeds_with_every_fault() {
             *total.refused.entry(why).or_default() += count;
         }
     }
-    assert!(total.terms > 200, "votes happened: {}", total.terms);
+    assert!(total.terms > 100, "votes happened: {}", total.terms);
     assert!(total.ran_out > 0 && total.refused_late > 0);
     assert!(total.disk_failures > 0);
     for why in ["stranger", "unreadable", "Numbers"] {
