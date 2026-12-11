@@ -12,7 +12,7 @@ use libp2p::request_response::{self, Message, ProtocolSupport};
 use libp2p::swarm::{Swarm, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, quic};
 use tokio::net::UdpSocket;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -38,6 +38,7 @@ use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
 use crate::state_proto::{STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, StateRequest};
+use crate::work::{IncomingWork, WorkError, WorkMessage};
 
 #[derive(Clone)]
 struct AllowIps(HashSet<IpAddr>);
@@ -3332,4 +3333,358 @@ async fn local_mutation_returns_error_when_disk_persist_fails() {
 
     let _ = node.shutdown().await;
     let _ = std::fs::remove_file(&blocked);
+}
+
+fn work_message(crawl: &str, body: &[u8]) -> WorkMessage {
+    WorkMessage {
+        crawl_request: Some("request-1".to_owned()),
+        crawl: Some(crawl.to_owned()),
+        lease: None,
+        kind: 7,
+        body: body.to_vec(),
+    }
+}
+
+async fn next_work(work: &mut mpsc::Receiver<IncomingWork>) -> IncomingWork {
+    timeout(Duration::from_secs(5), work.recv())
+        .await
+        .expect("no work came")
+        .expect("work channel closed")
+}
+
+async fn start_work_pair(
+    holder_byte: u8,
+    asker_byte: u8,
+    capacity: Option<usize>,
+    asker_diary: owc_diary::Diary,
+) -> (NetHandle, NetHandle, Option<mpsc::Receiver<IncomingWork>>) {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut holder_cfg = test_config(holder_byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    let receiver = capacity.map(|capacity| {
+        let (sender, receiver) = mpsc::channel(capacity);
+        holder_cfg.work_requests = Some(sender);
+        receiver
+    });
+    let holder = start_with_policy(holder_cfg, policy.clone()).await.unwrap();
+    let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
+    let mut asker_cfg = test_config(asker_byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    asker_cfg.diary = asker_diary;
+    let asker = start_with_policy(asker_cfg, policy).await.unwrap();
+    asker.dial(holder_addr).await.unwrap();
+    (holder, asker, receiver)
+}
+
+#[tokio::test]
+async fn closed_peer_reached_by_call_back_keeps_answering_work_past_the_idle_time() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (open1, addr1, open2, _addr2) = start_verified_open_pair(0xE1, 0xE2, policy.clone()).await;
+
+    let idle = Duration::from_millis(350);
+    let (sender, mut work) = mpsc::channel(4);
+    let mut closed_cfg = test_config(0xE3, "/ip4/127.0.0.2/udp/0/quic-v1", vec![addr1.clone()]);
+    closed_cfg.idle_connection_timeout = idle;
+    closed_cfg.ping_interval = Duration::from_secs(60);
+    closed_cfg.line_renew_interval = Duration::from_millis(120);
+    closed_cfg.line_maintain_interval = Duration::from_millis(100);
+    closed_cfg.target_open_lines = 1;
+    closed_cfg.work_requests = Some(sender);
+    let closed = start_with_policy(closed_cfg, policy).await.unwrap();
+    let _ = wait_status(
+        &closed,
+        |status| status.reach == Reach::Closed && status.open_lines.len() == 1,
+        "closed peer line registered",
+        Duration::from_secs(5),
+    )
+    .await;
+
+    open2
+        .client()
+        .request_callback(addr1, owc_id_for_byte(0xE3))
+        .await
+        .unwrap();
+
+    let asker = open2.client();
+    let waiting = tokio::spawn(async move {
+        asker
+            .ask_work(
+                owc_id_for_byte(0xE3),
+                work_message("crawl-1", b"first"),
+                Duration::from_secs(10),
+            )
+            .await
+    });
+    let incoming = next_work(&mut work).await;
+    assert_eq!(incoming.peer, owc_id_for_byte(0xE2));
+    assert_eq!(incoming.message, work_message("crawl-1", b"first"));
+    sleep(idle * 3).await;
+    incoming.answer(work_message("crawl-1", b"answer"));
+    assert_eq!(
+        waiting.await.unwrap(),
+        Ok(work_message("crawl-1", b"answer"))
+    );
+
+    sleep(idle / 2).await;
+    let asker = open2.client();
+    let again = tokio::spawn(async move {
+        asker
+            .ask_work(
+                owc_id_for_byte(0xE3),
+                work_message("crawl-1", b"second"),
+                Duration::from_secs(10),
+            )
+            .await
+    });
+    next_work(&mut work)
+        .await
+        .answer(work_message("crawl-1", b"again"));
+    assert_eq!(again.await.unwrap(), Ok(work_message("crawl-1", b"again")));
+
+    sleep(idle * 4).await;
+    assert_eq!(
+        open2
+            .client()
+            .ask_work(
+                owc_id_for_byte(0xE3),
+                work_message("crawl-1", b"late"),
+                Duration::from_secs(1),
+            )
+            .await,
+        Err(WorkError::NotConnected)
+    );
+
+    closed.shutdown().await.unwrap();
+    open2.shutdown().await.unwrap();
+    open1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn waiting_work_times_out_at_the_callers_limit_and_unanswered_work_frees_its_place() {
+    let folder = std::env::temp_dir().join(format!("owc-work-diary-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let diary = owc_diary::Diary::open(&folder);
+    let (holder, asker, work) = start_work_pair(0xE4, 0xE5, Some(4), diary.clone()).await;
+    let mut work = work.unwrap();
+    let client = asker.client();
+
+    let limit = Duration::from_millis(300);
+    let started = Instant::now();
+    let result = client
+        .ask_work(owc_id_for_byte(0xE4), work_message("crawl-2", b"secret body"), limit)
+        .await;
+    assert_eq!(result, Err(WorkError::TimedOut));
+    assert!(started.elapsed() < limit * 3, "took {:?}", started.elapsed());
+    let held = next_work(&mut work).await;
+
+    let asker_client = client.clone();
+    let dropped = tokio::spawn(async move {
+        asker_client
+            .ask_work(
+                owc_id_for_byte(0xE4),
+                work_message("crawl-2", b"dropped"),
+                Duration::from_secs(5),
+            )
+            .await
+    });
+    drop(next_work(&mut work).await);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap(),
+        Err(WorkError::Busy(_))
+    ));
+
+    held.answer(work_message("crawl-2", b"too late"));
+    let asker_client = client.clone();
+    let answered = tokio::spawn(async move {
+        asker_client
+            .ask_work(
+                owc_id_for_byte(0xE4),
+                work_message("crawl-2", b"next"),
+                Duration::from_secs(5),
+            )
+            .await
+    });
+    next_work(&mut work)
+        .await
+        .answer(work_message("crawl-2", b"done"));
+    assert_eq!(
+        answered.await.unwrap(),
+        Ok(work_message("crawl-2", b"done"))
+    );
+
+    diary.close();
+    let written = std::fs::read_to_string(folder.join(owc_diary::NEWEST)).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    let whats: Vec<String> = written
+        .lines()
+        .filter(|line| line.contains("\"work_"))
+        .map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(line["crawl"], "crawl-2");
+            assert_eq!(line["crawl_request"], "request-1");
+            assert_eq!(line["kind"], 7);
+            line["what"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(whats, ["work_timed_out", "work_refused", "work_answered"]);
+    assert!(!written.contains("secret"));
+
+    asker.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn work_is_refused_as_busy_without_holding_up_the_peer() {
+    let (no_holder, asker, _) = start_work_pair(0xE6, 0xE7, None, owc_diary::Diary::default()).await;
+    assert!(matches!(
+        asker
+            .client()
+            .ask_work(owc_id_for_byte(0xE6), work_message("crawl-3", b"a"), Duration::from_secs(2))
+            .await,
+        Err(WorkError::Busy(_))
+    ));
+    asker.shutdown().await.unwrap();
+    no_holder.shutdown().await.unwrap();
+
+    let (holder, asker, work) = start_work_pair(0xE8, 0xE9, Some(1), owc_diary::Diary::default()).await;
+    let client = asker.client();
+    let first = tokio::spawn(async move {
+        client
+            .ask_work(owc_id_for_byte(0xE8), work_message("crawl-3", b"b"), Duration::from_secs(5))
+            .await
+    });
+    sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    assert!(matches!(
+        asker
+            .client()
+            .ask_work(owc_id_for_byte(0xE8), work_message("crawl-3", b"c"), Duration::from_secs(5))
+            .await,
+        Err(WorkError::Busy(_))
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        timeout(Duration::from_secs(1), holder.client().connected_peer_members())
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    drop(work);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), first).await.unwrap().unwrap(),
+        Err(WorkError::Busy(_))
+    ));
+    assert!(matches!(
+        asker
+            .client()
+            .ask_work(owc_id_for_byte(0xE8), work_message("crawl-3", b"d"), Duration::from_secs(2))
+            .await,
+        Err(WorkError::Busy(_))
+    ));
+
+    asker.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unauthenticated_peer_gets_no_work_through() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (sender, mut work) = mpsc::channel(4);
+    let mut cfg_a = test_config(0xEA, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    cfg_a.auth_timeout = Duration::from_secs(2);
+    cfg_a.work_requests = Some(sender);
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg_b = test_config(0xEB, "/ip4/127.0.0.1/udp/0/quic-v1", vec![addr_a]);
+    cfg_b.skip_auto_handshake = true;
+    cfg_b.auth_timeout = Duration::from_secs(5);
+    let node_b = start_with_policy(cfg_b, policy).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+
+    assert!(matches!(
+        node_b
+            .send_raw_work_unauth(wire_id_for_byte(0xEA), work_message("crawl-4", b"x"))
+            .await,
+        Err(WorkError::Refused(_))
+    ));
+    assert!(work.try_recv().is_err());
+
+    let _ = node_b.shutdown().await;
+    let _ = node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn removed_members_peer_gets_no_more_work_through() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let (owner, peer_a, mut state_a, pass_a) = test_owner_bundle(0xF1, 0xF2, "work-net");
+    let bob = MemberKey::from_secret([0xF3; 32]);
+    let peer_bob = PeerKey::from_secret([0xF4; 32]);
+    let bob_approval = state_a.approve_member(bob.public(), 400, &owner).unwrap();
+    let bob_pass = PeerPass::sign(&bob_approval, peer_bob.public(), &bob).unwrap();
+
+    let (sender, mut work) = mpsc::channel(4);
+    let mut cfg_a = NetConfig::new(
+        peer_a.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: owner.clone(),
+            pass: Some(pass_a),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: state_a.clone(),
+            fetch_full_state: true,
+        },
+    );
+    cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_a.enable_igd = false;
+    cfg_a.work_requests = Some(sender);
+    let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
+    let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
+
+    let mut cfg_bob = NetConfig::new(
+        peer_bob.secret(),
+        NetMembershipConfig {
+            dir: None,
+            member_key: bob.clone(),
+            pass: Some(bob_pass),
+            pending_request: None,
+            seeds: Vec::new(),
+            state: NetworkState::from_anchor(state_a.network_id(), [owner.public()]),
+            fetch_full_state: false,
+        },
+    );
+    cfg_bob.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    cfg_bob.enable_igd = false;
+    let node_bob = start_with_policy(cfg_bob, policy).await.unwrap();
+    node_bob.dial(addr_a).await.unwrap();
+
+    let holder_id = peer_a.public();
+    let bob_client = node_bob.client();
+    let waiting = tokio::spawn(async move {
+        bob_client
+            .ask_work(holder_id, work_message("crawl-5", b"before"), Duration::from_secs(10))
+            .await
+    });
+    let incoming = next_work(&mut work).await;
+    assert_eq!(incoming.member, bob.public());
+
+    node_a.client().remove_member(bob.public(), 401).await.unwrap();
+    assert!(matches!(
+        timeout(Duration::from_secs(3), waiting).await.unwrap().unwrap(),
+        Err(WorkError::Failed(_))
+    ));
+    incoming.answer(work_message("crawl-5", b"for nobody"));
+    assert_eq!(
+        node_bob
+            .client()
+            .ask_work(holder_id, work_message("crawl-5", b"after"), Duration::from_secs(2))
+            .await,
+        Err(WorkError::NotConnected)
+    );
+    assert!(work.try_recv().is_err());
+
+    let _ = node_bob.shutdown().await;
+    let _ = node_a.shutdown().await;
 }
