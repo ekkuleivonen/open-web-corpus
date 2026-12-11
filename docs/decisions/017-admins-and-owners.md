@@ -12,7 +12,7 @@ Whoever starts a network is its first **owner**.
 
 **Admins** approve requests to join, remove members (decision 37), remove content (decision 15), and make other members admins. What a member has done is public under their member id, so an admin can read it before making them one.
 
-**Owners** are admins who can do four things more: change the settings in the network record, take the admin role away from an admin, make an admin an owner, and restart the list of reliable peers when so many of them are lost at once that no list can be voted in ([decision 61](061-watchers-and-the-vote.md)). A network can have many owners.
+**Owners** are admins who can do four things more: change the settings in the network record, take the admin role away from an admin, make an admin an owner, and restart the list of reliable peers when so many of them are lost at once that the list can no longer change ([decision 61](061-watchers-and-the-list.md)). A network can have many owners.
 
 - An admin cannot remove a member who is an admin or an owner.
 - Nobody can remove an owner. An owner can only step down, and at least one owner must remain: the last owner cannot step down until they make another admin an owner.

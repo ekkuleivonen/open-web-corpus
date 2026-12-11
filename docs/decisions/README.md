@@ -23,8 +23,9 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [34. Every capture is signed](034-signed-captures.md)
 - [37. A member has a key of their own](037-member-key.md)
 - [43. The reliable peers are the top of a ranking](043-reliable-peers-ranking.md)
-- [61. Watchers measure, and a vote makes the list](061-watchers-and-the-vote.md)
+- [61. Watchers measure, and every peer works out the list](061-watchers-and-the-list.md)
 - [62. Every role is worked out from the list](062-every-role-is-worked-out.md)
+- [66. Every peer announces itself, and every peer holds the announcements](066-every-peer-announces-itself.md)
 
 **[admin](../architecture/admin.md)**: a network's configuration, admins and membership
 

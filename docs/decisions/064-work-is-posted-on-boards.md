@@ -39,6 +39,7 @@ Proposed, the details:
 - A lease is about 20 addresses and lasts about a minute.
 - A free peer watches up to a few dozen boards, picked at random, and all of them where a network has no more than that.
 - A librarian takes the peers that came in the order they came.
+- A peer watches a board by asking and waiting. It asks the reliable peer to say when its board differs from the one the peer last saw. The reliable peer answers at once when it does, and after half a minute when it does not, and the peer asks again. So a reliable peer keeps no list of who is watching, and a peer that sleeps stops asking. The waiting question also keeps the connection between the two open.
 
 Weaknesses named, and not built against:
 

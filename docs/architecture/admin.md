@@ -55,7 +55,7 @@ An owner is an admin who can do four things more. *(Decided: see decision 17.)*
 - The lists of admins and owners are in the network record. Peers accept a change to either list only when it is signed by someone the table allows.
 - **Nobody can remove an owner. An owner can only step down, and at least one owner must remain.** The last owner cannot step down until they make another admin an owner. So a network can have many owners, can never lock itself with zero owners, and can outlive its first, who makes others owners and steps down.
 - An owner who steps down is still an admin. *(Proposed)*
-- **Admins and owners have no part in who does the network's chores.** Watchers measure which peers are online, and fixed rules pick every role from that (see [peers](peers.md)). The one exception is the restart: when so many reliable peers are lost at once that no list can be voted in, the network cannot recover by itself, and an owner signs a new first list of reliable peers. *(Decided: see decision 61.)*
+- **Admins and owners have no part in who does the network's chores.** Watchers measure which peers are online, and fixed rules pick every role from that (see [peers](peers.md)). The one exception is the restart: when so many reliable peers are lost at once that the list can no longer change, the network cannot recover by itself, and an owner signs a new first list of reliable peers. *(Decided: see decision 61.)*
 
 ## Weaknesses accepted on purpose
 

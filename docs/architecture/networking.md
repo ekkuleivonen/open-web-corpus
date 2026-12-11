@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 65]
+decisions: [37, 38, 42, 65, 66]
 ---
 
 # Networking
@@ -17,14 +17,14 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 | A site your peer fetches from | Your network address, and how the request presented itself. Not your member id, or which member asked for the crawl. A site may respond by blocking that address or by showing it more "prove you are human" checks, which also affects ordinary browsing from the same connection. |
 | Your internet provider | That you run OWC, and which sites your peer fetches from. Not what your peer and other peers say to each other. |
 | A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it keeps that site's catalogue, a query if it holds the data. |
-| Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer, what they fetched and the leases they took. Not your queries, which are in no table. Not your network address either, unless their peer connects to yours. |
+| Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer, what they fetched and the leases they took. Not your queries, which are in no table. And how to reach your peers, from their announcements: the network address of a peer that is open, and for one that is not, the open peers that hold its lines. |
 | An admin or an owner | What any member sees, and your access request with the request's note, if you wrote one. |
 | Someone outside the network | Nothing from the network. A peer answers only peers that show a pass, except for a newcomer's bounded access request and approval check for a network id. |
 
 **Your network address.** Two kinds of onlooker learn it.
 
 - **Sites always see it.** A fetch comes from the member's own connection, and nothing in the network changes that. A member who does not want their home address used runs their peer somewhere else, or behind a VPN of their own. Sites block such addresses more often, so those peers will fail more of their share.
-- **Other peers see it too.** Peers connect directly, so every peer yours exchanges data with learns its network address, beside its peer id and its member id. That shows which internet provider you use and roughly where you are, and that you run OWC. *(Decided: see decision 38.)*
+- **Other peers see it too.** Peers connect directly, so every peer yours exchanges data with learns its network address, beside its peer id and its member id. An open peer's network address is also in its announcement, which every peer holds (decision 66). That shows which internet provider you use and roughly where you are, and that you run OWC. *(Decided: see decision 38.)*
 
 **What passes between two peers is encrypted,** so the networks in between see that the two talk, and not what they say. *(Proposed)*
 
@@ -58,7 +58,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 - **Two-observer classification.** When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections in the same observation generation, deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
 - **Address-restricted filtering caveat.** Dialing back from a fresh ephemeral port defeats port-restricted NAT conntrack entries, but does not defeat an address-restricted firewall that allows unsolicited packets from any port on an observer IP the peer already contacted. Stronger verification would require a third-party verifier IP the peer has never contacted, which is deferred until seen in real networks. Likewise, distinct observer IPs provide measurement diversity rather than protection against a dishonest operator.
 - **Periodic re-checks and silent router reboot recovery.** Verified addresses are re-checked periodically across rotating observers. A single unreachable result triggers a fast confirmation retry; two consecutive unreachable results withdraw the external address (while inconclusive outcomes such as observer disconnect, path mismatch or overload never demote `open`). When an open peer loses `open`, it notifies any peer whose line it held so those peers fail over at once. If a router reboots silently and drops its UPnP mapping, withdrawing the mapped IPv4 candidate triggers serialized, generation-tagged UPnP rediscovery and remapping (even if IPv6 remains `open`), and `owc peer stop` removes the recovered mapping cleanly. Failed candidates are also re-checked periodically so manual port forwarding or a newly opened firewall promotes a peer to `open`.
-- **Announcing reach.** A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Open peers are directly callable and will publish their reach in the `peers` table once shared state is built (Parts 15–16).
+- **Announcing reach.** A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Every peer also puts how to reach it in its announcement, which every peer holds (decision 66): its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach.
 
 **A changed address.** Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
 
@@ -87,5 +87,5 @@ Named, and not built against until they are seen. *(Decided)*
 
 | Weakness | What we would do if it is misused |
 |---|---|
-| A member can learn the network address behind any member id, by having their peer connect to one of that member's peers. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
+| A member can learn the network address behind any member id: from the announcement of a peer that is open, or by having their peer connect to one that is not. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
 | An open peer on a home connection has a public address that others depend on. Someone with a grudge can flood it, and take the household's connection down with it. | Say so before a peer becomes open, and let a member keep theirs closed. |
