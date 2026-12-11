@@ -1157,3 +1157,44 @@ fn a_rewrite_that_fails_after_the_new_file_took_the_old_name_loses_no_later_save
     expected.sort();
     assert_eq!(loaded_numbers(dir.path()), expected);
 }
+
+#[test]
+fn a_lower_number_saved_after_a_higher_one_does_not_replace_it_when_the_log_is_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let peer = PeerKey::from_secret([0x4B; 32]);
+    let late = signer.sign(&peer, 1);
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&[kept(&signer.sign(&peer, 2))]).unwrap();
+    for _ in 0..1_100 {
+        log.write(&[kept(&late)]).unwrap();
+    }
+    assert!(log.entries() < 1_100);
+    drop(log);
+    assert_eq!(loaded_numbers(dir.path()), vec![(peer.public(), 2)]);
+}
+
+#[test]
+fn a_rewrite_that_fails_at_start_keeps_what_was_read_and_is_tried_again_at_the_next_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let signer = Signer::new();
+    let [busy, late] = [0x4C, 0x4D].map(|byte| PeerKey::from_secret([byte; 32]));
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = log.write(&vec![kept(&signer.sign(&busy, 9)); 1_100]);
+    drop(log);
+    let opened = AnnouncementLog::open(dir.path());
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_err());
+    let (mut log, held) = opened.unwrap();
+    assert_eq!(
+        held.iter()
+            .map(SignedAnnouncement::number)
+            .collect::<Vec<_>>(),
+        vec![9]
+    );
+    log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
+    assert_eq!(log_frames(dir.path()).len(), 2);
+}

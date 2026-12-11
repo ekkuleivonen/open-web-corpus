@@ -179,7 +179,7 @@ impl AnnouncementLog {
         };
         log.mend()?;
         if log.worth_rewriting() {
-            log.rewrite()?;
+            let _ = log.rewrite();
         }
         Ok((log, scan.held.into_values().collect()))
     }
@@ -236,14 +236,20 @@ impl AnnouncementLog {
         for (change, (offset, length)) in changes.iter().zip(placed) {
             match change {
                 Change::Kept { peer, number, .. } => {
-                    self.saved.insert(
-                        *peer,
-                        Saved {
-                            number: *number,
-                            offset,
-                            length,
-                        },
-                    );
+                    if self
+                        .saved
+                        .get(peer)
+                        .is_none_or(|saved| saved.number < *number)
+                    {
+                        self.saved.insert(
+                            *peer,
+                            Saved {
+                                number: *number,
+                                offset,
+                                length,
+                            },
+                        );
+                    }
                 }
                 Change::Forgot(peer) => {
                     self.saved.remove(peer);
