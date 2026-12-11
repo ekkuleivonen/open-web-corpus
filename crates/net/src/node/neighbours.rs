@@ -280,7 +280,7 @@ pub(super) fn tend(
     let room = state.neighbours.picked.len() + state.neighbours.asking.len() < config.neighbours;
     if swap_due || room {
         let mut candidates = candidates(state, now);
-        if swap_due && !candidates.is_empty() {
+        if swap_due && !room && !candidates.is_empty() {
             let picked: Vec<PeerId> = state.neighbours.picked.iter().copied().collect();
             if let Some(&peer) = picked.choose(&mut state.rng) {
                 state.neighbours.picked.remove(&peer);
@@ -342,10 +342,17 @@ fn start_from_seeds(
         match connected {
             Some(peer) => {
                 let free = !state.neighbours.picked.contains(&peer)
+                    && !state.neighbours.accepted.contains(&peer)
                     && !state.neighbours.asking.contains_key(&peer)
                     && !state.neighbours.resting.contains_key(&peer)
                     && state.membership.authenticated_peers.contains_key(&peer);
-                if free {
+                let asked = state
+                    .neighbours
+                    .asking
+                    .values()
+                    .filter(|asking| asking.asked)
+                    .count();
+                if free && state.neighbours.picked.len() + asked < config.neighbours {
                     ask(swarm, state, config, peer, Vec::new(), now);
                 }
             }
@@ -508,6 +515,14 @@ pub(super) fn answered(
             if state.neighbours.accepted.contains(&peer) && !picks_first(state, &peer) {
                 return;
             }
+            if state.neighbours.picked.len() >= config.neighbours {
+                state
+                    .neighbours
+                    .resting
+                    .insert(peer, now + config.swap_interval);
+                let_go(swarm, state, config, peer, "neighbour_let_go");
+                return;
+            }
             state.neighbours.accepted.remove(&peer);
             state.neighbours.picked.insert(peer);
             config
@@ -549,10 +564,6 @@ pub(super) fn asked_by(state: &mut LoopState, config: &NetConfig, peer: PeerId) 
         return StateResponse::accepted();
     }
     if state.neighbours.picked.contains(&peer) {
-        if !picks_first(state, &peer) {
-            state.neighbours.picked.remove(&peer);
-            state.neighbours.accepted.insert(peer);
-        }
         return StateResponse::accepted();
     }
     if state.neighbours.accepted.len() >= config.accepted_neighbours {

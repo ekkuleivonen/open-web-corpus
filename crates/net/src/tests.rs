@@ -5290,3 +5290,142 @@ async fn an_admin_that_only_accepted_a_neighbour_pulls_an_approval_it_missed_whe
         handle.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_neighbour_this_peer_picked_stays_picked_when_it_asks_back_and_no_limit_is_passed() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut bytes = [0x31, 0x32, 0x33];
+    bytes.sort_by_key(|byte| owc_id_for_byte(*byte));
+    let mut others = Vec::new();
+    let mut addrs = Vec::new();
+    for byte in &bytes[..2] {
+        let mut config = neighbour_config(*byte, Vec::new());
+        config.neighbours = 0;
+        let handle = start_with_policy(config, policy.clone()).await.unwrap();
+        addrs.push(
+            handle.status().listen_addresses[0]
+                .parse::<Multiaddr>()
+                .unwrap(),
+        );
+        others.push(handle);
+    }
+    let mut config = neighbour_config(bytes[2], vec![addrs[0].clone()]);
+    config.neighbours = 1;
+    config.accepted_neighbours = 0;
+    let peer = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &peer,
+        |status| status.neighbours.len() == 1,
+        "picked one",
+        Duration::from_secs(10),
+    )
+    .await;
+    let picked = peer.status().neighbours[0].clone();
+    let index = bytes[..2]
+        .iter()
+        .position(|byte| format_peer_id(&owc_id_for_byte(*byte)) == picked)
+        .unwrap();
+    let response = others[index]
+        .send_raw_state(wire_id_for_byte(bytes[2]), StateRequest::neighbour())
+        .await
+        .unwrap();
+    assert_eq!(response.kind, crate::state_proto::STATE_RESP_ACCEPTED);
+    let other = 1 - index;
+    others[index]
+        .send_raw_state(
+            wire_id_for_byte(bytes[2]),
+            push_of(vec![open_at(
+                [bytes[other]; 32],
+                1,
+                vec![addrs[other].to_string()],
+            )]),
+        )
+        .await
+        .unwrap();
+    sleep(Duration::from_secs(2)).await;
+    let status = peer.status();
+    peer.shutdown().await.unwrap();
+    for other in others {
+        other.shutdown().await.unwrap();
+    }
+    assert_eq!(status.neighbours, vec![picked]);
+}
+
+#[tokio::test]
+async fn a_peer_with_one_place_asks_only_one_of_its_starting_peers() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut seeds = Vec::new();
+    let mut addrs = Vec::new();
+    for byte in [0x34, 0x35] {
+        let mut config = neighbour_config(byte, Vec::new());
+        config.neighbours = 0;
+        let handle = start_with_policy(config, policy.clone()).await.unwrap();
+        addrs.push(
+            handle.status().listen_addresses[0]
+                .parse::<Multiaddr>()
+                .unwrap(),
+        );
+        seeds.push(handle);
+    }
+    let mut config = neighbour_config(0x36, addrs);
+    config.neighbours = 1;
+    let peer = start_with_policy(config, policy).await.unwrap();
+    wait_until_connected(&peer, 2).await;
+    wait_status(
+        &peer,
+        |status| !status.neighbours.is_empty(),
+        "picked one",
+        Duration::from_secs(10),
+    )
+    .await;
+    sleep(Duration::from_secs(1)).await;
+    let mine = peer.status().neighbours.len();
+    let theirs: usize = seeds
+        .iter()
+        .map(|seed| seed.status().neighbours.len())
+        .sum();
+    peer.shutdown().await.unwrap();
+    for seed in seeds {
+        seed.shutdown().await.unwrap();
+    }
+    assert_eq!((mine, theirs), (1, 1));
+}
+
+#[tokio::test]
+async fn a_peer_with_a_free_place_picks_another_without_letting_a_neighbour_go() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(0x37, Vec::new());
+    config.neighbours = 0;
+    let first = start_with_policy(config, policy.clone()).await.unwrap();
+    let first_addr: Multiaddr = first.status().listen_addresses[0].parse().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x38, vec![first_addr.clone()]);
+    config.neighbours = 2;
+    config.accepted_neighbours = 0;
+    config.swap_interval = Duration::from_millis(50);
+    config.diary = owc_diary::Diary::open(folder.path());
+    let peer = start_with_policy(config, policy.clone()).await.unwrap();
+    wait_status(
+        &peer,
+        |status| status.neighbours.len() == 1,
+        "picked the first",
+        Duration::from_secs(10),
+    )
+    .await;
+    sleep(Duration::from_millis(500)).await;
+    let mut config = neighbour_config(0x39, vec![first_addr]);
+    config.neighbours = 1;
+    let second = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &peer,
+        |status| status.neighbours.len() == 2,
+        "picked the second as well",
+        Duration::from_secs(10),
+    )
+    .await;
+    let swapped = diary_count(folder.path(), "neighbour_swapped", &owc_id_for_byte(0x37));
+    for handle in [peer, second, first] {
+        handle.shutdown().await.unwrap();
+    }
+    assert_eq!(swapped, 0);
+}
