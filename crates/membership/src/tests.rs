@@ -1135,3 +1135,25 @@ fn an_access_request_is_answered_with_an_approval_only_for_an_approved_member_of
             .is_none()
     );
 }
+
+#[test]
+fn a_rewrite_that_fails_after_the_new_file_took_the_old_name_loses_no_later_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let signer = Signer::new();
+    let [busy, late] = [0x49, 0x4A].map(|byte| PeerKey::from_secret([byte; 32]));
+    let busy_announcement = signer.sign(&busy, 9);
+    let mut log = AnnouncementLog::open(dir.path()).unwrap().0;
+    log.write(&vec![kept(&busy_announcement); 1_000]).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o300)).unwrap();
+    let failed = log.write(&vec![kept(&busy_announcement); 100]);
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(log_frames(dir.path()).len(), 1);
+    log.write(&[kept(&signer.sign(&late, 3))]).unwrap();
+    drop(log);
+    let mut expected = vec![(busy.public(), 9), (late.public(), 3)];
+    expected.sort();
+    assert_eq!(loaded_numbers(dir.path()), expected);
+}

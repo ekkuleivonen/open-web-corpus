@@ -39,6 +39,7 @@ pub struct AnnouncementLog {
     file: File,
     end: u64,
     torn: bool,
+    unsynced_rename: bool,
     entries: usize,
     saved: HashMap<[u8; 32], Saved>,
     rewritten_at: Option<Instant>,
@@ -171,6 +172,7 @@ impl AnnouncementLog {
             file,
             end: scan.end,
             torn: scan.end < scan.length,
+            unsynced_rename: false,
             entries: scan.entries,
             saved: scan.saved,
             rewritten_at: None,
@@ -202,7 +204,18 @@ impl AnnouncementLog {
         self.entries > 2 * self.saved.len() + SPARE_ENTRIES
     }
 
+    fn sync_rename(&mut self) -> Result<(), String> {
+        if !self.unsynced_rename {
+            return Ok(());
+        }
+        sync_dir(self.path.parent().unwrap_or(Path::new(".")))
+            .map_err(|error| self.failed(error))?;
+        self.unsynced_rename = false;
+        Ok(())
+    }
+
     pub fn write(&mut self, changes: &[Change]) -> Result<(), String> {
+        self.sync_rename()?;
         self.mend()?;
         let mut bytes = Vec::new();
         let mut placed = Vec::with_capacity(changes.len());
@@ -282,15 +295,15 @@ impl AnnouncementLog {
             .flush()
             .and_then(|()| writer.get_ref().sync_all())
             .map_err(|error| self.failed(error))?;
+        let file = open_append(&temporary)?;
         fs::rename(&temporary, &self.path).map_err(|error| self.failed(error))?;
-        sync_dir(self.path.parent().unwrap_or(Path::new(".")))
-            .map_err(|error| self.failed(error))?;
-        self.file = open_append(&self.path)?;
+        self.file = file;
         self.saved = moved;
         self.entries = self.saved.len();
         self.end = end;
         self.rewritten_at = Some(Instant::now());
-        Ok(())
+        self.unsynced_rename = true;
+        self.sync_rename()
     }
 
     pub fn entries(&self) -> usize {
