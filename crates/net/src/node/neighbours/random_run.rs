@@ -910,6 +910,25 @@ fn a_failed_call_counts_against_the_announcement_it_was_made_for_only() {
     assert!(run.peers[0].pickable.contains(&id));
 }
 
+#[test]
+fn a_call_whose_connection_closed_before_authentication_is_not_held_against_the_announcement_later()
+{
+    let mut run = Run::new(0);
+    run.world.busy = false;
+    run.world.reach[0] = Reach::Open;
+    run.world.held[0].insert(1, (1, true));
+    run.note(0, 1);
+    let now = run.world.now;
+    run.with(0, |peer, sim, limits| peer.tend(sim, limits, now));
+    assert_eq!(run.world.calls.len(), 1);
+    let id = run.world.ids[1];
+    run.with(0, |peer, sim, limits| {
+        peer.on_disconnected(sim, limits, id, now)
+    });
+    run.peers[0].dial_failed(&run.limits, id, Some(1), now);
+    assert!(run.peers[0].tried.is_empty());
+}
+
 fn two_open_peers_that_hold_each_other() -> Run {
     let mut run = Run::new(0);
     run.world.busy = false;

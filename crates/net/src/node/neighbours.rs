@@ -619,6 +619,7 @@ impl Neighbours {
     }
 
     fn on_disconnected(&mut self, env: &mut impl Env, limits: &Limits, peer: PeerId, now: Instant) {
+        self.called.remove(&peer);
         self.accepted.remove(&peer);
         if self.asking.remove(&peer).is_some() {
             self.resting.insert(peer, now + limits.dial_cooldown);
