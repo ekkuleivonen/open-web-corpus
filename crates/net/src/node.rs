@@ -3964,9 +3964,6 @@ fn handle_swarm_event<P: DialPolicy>(
                     .send(Err("connection closed before authentication".to_owned()));
             }
             if !state.has_normal_connection(&peer_id) {
-                state
-                    .last_observed_ip_by_peer
-                    .retain(|(_, peer), _| *peer != peer_id);
                 state.address_heard_at.remove(&peer_id);
                 state.membership.authenticated_peers.remove(&peer_id);
                 state.membership.syncing_peers.remove(&peer_id);
