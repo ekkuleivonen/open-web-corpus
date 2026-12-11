@@ -1029,6 +1029,7 @@ impl Librarian {
                 return;
             };
             let most = active.comers[index].ask.most_pace;
+            let comers = active.comers.len() as u64;
             let Some(crawl) = self
                 .catalogue
                 .crawls
@@ -1042,7 +1043,7 @@ impl Librarian {
                 .thousandths()
                 .saturating_sub(self.catalogue.out_pace(now));
             let Some(terms) =
-                rules::lease_terms(free, most, crawl.waiting.len() as u64, &self.settings)
+                rules::lease_terms(free, most, crawl.waiting.len() as u64, comers, &self.settings)
             else {
                 return;
             };

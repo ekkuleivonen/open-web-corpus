@@ -91,6 +91,8 @@ pub struct Crawl {
 impl PartialEq for Crawl {
     fn eq(&self, other: &Crawl) -> bool {
         self.stored() == other.stored()
+            && (self.admitted, self.captured, self.leased, &self.seen)
+                == (other.admitted, other.captured, other.leased, &other.seen)
     }
 }
 
@@ -356,7 +358,7 @@ pub struct Lease {
     #[n(6)]
     pub ended: Option<LeaseEnd>,
     #[n(7)]
-    pub captured: u64,
+    pub captured: Vec<u32>,
     #[n(8)]
     pub new_links: u64,
 }
@@ -520,7 +522,7 @@ impl Catalogue {
                         handed_at: at,
                         due_at: *due_at,
                         ended: None,
-                        captured: 0,
+                        captured: Vec::new(),
                         new_links: 0,
                     },
                 );
@@ -582,7 +584,7 @@ impl Catalogue {
             return;
         };
         let admitted_before = running.admitted;
-        let mut captured = 0;
+        let mut captured = Vec::new();
         let mut back = Vec::new();
         for (index, outcome) in items.iter().zip(outcomes) {
             if !running.take_back(*index, lease) {
@@ -601,7 +603,7 @@ impl Catalogue {
                     let (keep, role) = (item.keep, item.role);
                     if keep {
                         running.captured += 1;
-                        captured += 1;
+                        captured.push(*index);
                     }
                     let follows = if keep { *capture } else { None };
                     for link in links {

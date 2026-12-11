@@ -78,12 +78,19 @@ pub struct Terms {
     pub pages: u64,
 }
 
-pub fn lease_terms(free_pace: u64, asked: Pace, waiting: u64, settings: &Settings) -> Option<Terms> {
+pub fn lease_terms(
+    free_pace: u64,
+    asked: Pace,
+    waiting: u64,
+    comers: u64,
+    settings: &Settings,
+) -> Option<Terms> {
     let pace = free_pace
         .min(asked.thousandths())
         .min(settings.peer_pace.thousandths());
     let fit = pace * settings.lease_length / 1_000_000;
-    let pages = fit.min(settings.lease_pages).min(waiting);
+    let share = waiting.div_ceil(comers.max(1));
+    let pages = fit.min(settings.lease_pages).min(share);
     (pages > 0).then_some(Terms {
         pace: Pace(pace),
         pages,

@@ -170,6 +170,8 @@ pub enum Fault {
     RevivePeer(usize),
     FreezePeer(usize, Time),
     SetRate(Pace),
+    Stick(usize),
+    StepBack(usize),
 }
 
 #[derive(Clone, Debug, Encode, Decode)]
@@ -221,6 +223,7 @@ impl Ord for Scheduled {
 struct LibrarianNode {
     librarian: Librarian,
     alive: bool,
+    stuck: bool,
 }
 
 enum PeerState {
@@ -375,6 +378,7 @@ impl World {
             world.librarians.push(LibrarianNode {
                 librarian,
                 alive: true,
+                stuck: false,
             });
             let offset = world.dice.below(world.setup.tick);
             world.schedule(offset, Event::Tick(index));
@@ -508,6 +512,18 @@ impl World {
         self.librarians[index].librarian.catalogue()
     }
 
+    pub fn holds_lease(&self, peer: usize) -> bool {
+        self.peers[peer].alive && matches!(self.peers[peer].state, PeerState::Fetching { .. })
+    }
+
+    pub fn alive(&self, librarian: usize) -> bool {
+        self.librarians[librarian].alive
+    }
+
+    pub fn site(&self) -> &PretendSite {
+        &self.site
+    }
+
     pub fn handed(&self) -> &[(Time, usize, LeaseId)] {
         &self.handed
     }
@@ -556,7 +572,7 @@ impl World {
                 }
             }
             Event::Input { to, from, bytes } => {
-                if self.librarians[to].alive {
+                if self.librarians[to].alive && !self.librarians[to].stuck {
                     let input: Input = minicbor::decode(&bytes).expect("input decodes");
                     let now = self.now;
                     let librarian = &mut self.librarians[to].librarian;
@@ -635,6 +651,11 @@ impl World {
             }
             Fault::FreezePeer(index, until) => {
                 self.peers[index].frozen_until = until;
+            }
+            Fault::Stick(index) => self.librarians[index].stuck = true,
+            Fault::StepBack(index) => {
+                let outs = self.librarians[index].librarian.step_back(now);
+                self.send_outs(index, outs);
             }
             Fault::SetRate(rate) => {
                 self.setup.rate = rate;
@@ -877,13 +898,11 @@ impl World {
                 if lease.crawl != crawl.id || lease.ended.map(|end| end.how) != Some(How::Returned) {
                     continue;
                 }
-                for index in &lease.items {
+                for index in &lease.captured {
                     let item = &crawl.items[*index as usize];
-                    if item.keep {
-                        *captures
-                            .entry((crawl.id.clone(), path_of(&item.address)))
-                            .or_default() += 1;
-                    }
+                    *captures
+                        .entry((crawl.id.clone(), path_of(&item.address)))
+                        .or_default() += 1;
                 }
             }
         }
