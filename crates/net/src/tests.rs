@@ -4189,6 +4189,15 @@ fn announcement_by(byte: u8, number: u64, addrs: Vec<String>) -> SignedEnvelope 
 }
 
 fn announcement_with_secret(secret: [u8; 32], number: u64, addrs: Vec<String>) -> SignedEnvelope {
+    announcement_storing(secret, number, addrs, 0)
+}
+
+fn announcement_storing(
+    secret: [u8; 32],
+    number: u64,
+    addrs: Vec<String>,
+    storage_used: u64,
+) -> SignedEnvelope {
     let owner = MemberKey::from_secret([0xA5; 32]);
     let peer = PeerKey::from_secret(secret);
     let membership = shared_test_membership(secret);
@@ -4201,7 +4210,7 @@ fn announcement_with_secret(secret: [u8; 32], number: u64, addrs: Vec<String>) -
         addrs,
         holders: Vec::new(),
         offer: AnnouncedOffer::default(),
-        storage_used: 0,
+        storage_used,
         pass: membership.pass.unwrap(),
     };
     SignedAnnouncement::sign(payload, &peer)
@@ -5819,11 +5828,12 @@ async fn a_peer_announces_a_change_of_its_storage_alone_only_once_a_shift() {
     let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
         .await
         .unwrap();
-    let mut first = None;
-    while first.is_none() {
-        first = number_held(&peer, 0x7D).await;
+    while number_held(&peer, 0x7D).await.is_none() {
         sleep(Duration::from_millis(20)).await;
     }
+    peer.client().set_offer(AnnouncedOffer::default(), 50);
+    sleep(Duration::from_millis(500)).await;
+    let first = number_held(&peer, 0x7D).await;
     peer.client().set_offer(AnnouncedOffer::default(), 100);
     sleep(Duration::from_millis(500)).await;
     let within_the_shift = number_held(&peer, 0x7D).await;
@@ -5842,4 +5852,60 @@ async fn a_peer_announces_a_change_of_its_storage_alone_only_once_a_shift() {
     assert_eq!(within_the_shift, first);
     assert!(after_the_shift > first);
     assert!(changed_offer > after_the_shift);
+}
+
+fn saved_storage(folder: &std::path::Path, byte: u8) -> Option<u64> {
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(copy.path().join("shared")).unwrap();
+    let log = std::path::Path::new("shared").join(owc_membership::ANNOUNCEMENTS_LOG);
+    std::fs::copy(folder.join(&log), copy.path().join(&log)).unwrap();
+    owc_membership::AnnouncementLog::open(copy.path())
+        .unwrap()
+        .1
+        .into_iter()
+        .find(|announcement| announcement.peer_id() == owc_id_for_byte(byte))
+        .map(|announcement| announcement.payload().storage_used)
+}
+
+#[tokio::test]
+async fn a_peer_started_again_announces_its_last_storage_until_it_has_measured_and_then_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x7E, Vec::new());
+    hold_from_start(
+        &mut config,
+        folder.path(),
+        vec![announcement_storing(
+            [0x7E; 32],
+            1,
+            vec![unused_quic_addr()],
+            500,
+        )],
+    );
+    let offer = AnnouncedOffer {
+        cores: Some(2),
+        ..AnnouncedOffer::default()
+    };
+    config.offer = offer.clone();
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let started = Instant::now();
+    while number_held(&peer, 0x7E).await == Some(1) {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(20)).await;
+    }
+    sleep(Duration::from_millis(1_500)).await;
+    let before_measuring = saved_storage(folder.path(), 0x7E);
+    let signed_for_the_offer = number_held(&peer, 0x7E).await;
+    peer.client().set_offer(offer.clone(), 700);
+    sleep(Duration::from_millis(500)).await;
+    let measured = number_held(&peer, 0x7E).await;
+    peer.client().set_offer(offer, 800);
+    sleep(Duration::from_millis(500)).await;
+    let measured_again = number_held(&peer, 0x7E).await;
+    peer.shutdown().await.unwrap();
+    assert_eq!(before_measuring, Some(500));
+    assert!(measured > signed_for_the_offer);
+    assert_eq!(measured_again, measured);
+    assert_eq!(saved_storage(folder.path(), 0x7E), Some(700));
 }

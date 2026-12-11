@@ -25,7 +25,8 @@ const LONGEST_PULL_REST: Duration = Duration::from_secs(10 * 60);
 pub(super) struct Herald {
     key: PeerKey,
     offer: AnnouncedOffer,
-    storage_used: u64,
+    storage_used: Option<u64>,
+    storage_signed: bool,
     signed_at: Option<Instant>,
     first_pull: Option<PeerId>,
     caught_up: bool,
@@ -53,7 +54,8 @@ impl Herald {
         Herald {
             key: PeerKey::from_secret(secret),
             offer,
-            storage_used: 0,
+            storage_used: None,
+            storage_signed: false,
             signed_at: None,
             first_pull: None,
             caught_up: false,
@@ -67,7 +69,7 @@ impl Herald {
 
     pub(super) fn set(&mut self, offer: AnnouncedOffer, storage_used: u64) {
         self.offer = offer;
-        self.storage_used = storage_used;
+        self.storage_used = Some(storage_used);
     }
 }
 
@@ -145,13 +147,21 @@ pub(super) fn refresh(
             || own.pass != pass
             || *own.member_id != member
     });
-    let storage_due = held
+    let storage_used = state
+        .herald
+        .storage_used
+        .or(held.as_ref().map(|own| own.storage_used))
+        .unwrap_or(0);
+    let storage_differs = held
         .as_ref()
-        .is_some_and(|own| own.storage_used != state.herald.storage_used)
-        && state
-            .herald
-            .signed_at
-            .is_none_or(|at| now >= at + config.shift);
+        .is_some_and(|own| own.storage_used != storage_used);
+    state.herald.storage_signed |= state.herald.storage_used.is_some() && !storage_differs;
+    let storage_due = storage_differs
+        && (!state.herald.storage_signed
+            || state
+                .herald
+                .signed_at
+                .is_none_or(|at| now >= at + config.shift));
     if !changed && !storage_due {
         return false;
     }
@@ -169,7 +179,7 @@ pub(super) fn refresh(
         addrs: how.addrs,
         holders: how.holders,
         offer: state.herald.offer.clone(),
-        storage_used: state.herald.storage_used,
+        storage_used,
         pass,
     };
     let Ok(signed) = SignedAnnouncement::sign(payload, &state.herald.key) else {
@@ -184,6 +194,7 @@ pub(super) fn refresh(
         return false;
     }
     state.herald.signed_at = Some(now);
+    state.herald.storage_signed |= state.herald.storage_used.is_some();
     config.diary.write(
         Line::new("announcement_signed")
             .number("number", number)
