@@ -20,7 +20,7 @@ lint:
 	cargo clippy --workspace --all-targets -- -D warnings
 
 slow-test:
-	cargo test --release --workspace -- --ignored --nocapture
+	CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
 
 fingerprint-test:
 	cargo test -p owc-parse --test fingerprints --test process --test misbehaving
