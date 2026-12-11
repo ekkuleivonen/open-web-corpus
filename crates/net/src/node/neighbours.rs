@@ -9,7 +9,7 @@ use libp2p::swarm::Swarm;
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::{Multiaddr, PeerId};
 use owc_diary::Line;
-use owc_membership::{Change, SignedAnnouncement};
+use owc_membership::{AnnouncedHolder, Change, SignedAnnouncement};
 use rand::seq::{IndexedRandom, SliceRandom};
 use tokio::time::Instant;
 
@@ -353,6 +353,27 @@ impl LoopState {
                 .neighbours
                 .may_dial(vec![strip_p2p(addr)], now)
                 .is_empty()
+    }
+
+    pub(super) fn callable_holders(
+        &mut self,
+        holders: &[AnnouncedHolder],
+        now: Instant,
+    ) -> Vec<Multiaddr> {
+        let mut via = Vec::new();
+        for holder in holders {
+            let Ok(peer) = wire_peer_id(*holder.peer_id) else {
+                continue;
+            };
+            let addrs = self.callable(peer, &holder.addrs);
+            let addrs = if self.has_normal_connection(&peer) {
+                addrs
+            } else {
+                self.neighbours.may_dial(addrs, now)
+            };
+            via.extend(addrs.into_iter().map(|addr| addr.with(Protocol::P2p(peer))));
+        }
+        via
     }
 
     pub(super) fn may_dial(&mut self, addrs: Vec<Multiaddr>, now: Instant) -> Vec<Multiaddr> {

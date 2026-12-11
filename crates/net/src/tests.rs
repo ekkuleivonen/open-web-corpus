@@ -5489,3 +5489,67 @@ async fn a_peer_with_a_free_place_does_not_go_through_every_announcement_to_pick
     took.sort();
     assert!(took[10] < Duration::from_millis(100), "{took:?}");
 }
+
+fn reached_through(secret: [u8; 32], holders: Vec<(PeerKey, String)>) -> SignedEnvelope {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let peer = PeerKey::from_secret(secret);
+    let membership = shared_test_membership(secret);
+    let payload = AnnouncementPayload {
+        network_id: ByteArray::from(membership.state.network_id()),
+        peer_id: ByteArray::from(peer.public()),
+        member_id: ByteArray::from(owner.public()),
+        number: 1,
+        reach: "easy".to_owned(),
+        addrs: Vec::new(),
+        holders: holders
+            .into_iter()
+            .map(|(holder, addr)| owc_membership::AnnouncedHolder {
+                peer_id: ByteArray::from(holder.public()),
+                addrs: vec![addr],
+            })
+            .collect(),
+        offer: AnnouncedOffer::default(),
+        storage_used: 0,
+        pass: membership.pass.unwrap(),
+    };
+    SignedAnnouncement::sign(payload, &peer)
+        .unwrap()
+        .envelope()
+        .clone()
+}
+
+#[tokio::test]
+async fn reaching_a_peer_that_is_not_open_calls_its_line_holders_only_at_addresses_it_may_call_and_only_so_often()
+ {
+    let folder = tempfile::tempdir().unwrap();
+    let private = PeerKey::from_secret([0x7A; 32]);
+    let dead = PeerKey::from_secret([0x7B; 32]);
+    let target = [0x7C; 32];
+    let held = vec![reached_through(
+        target,
+        vec![
+            (
+                PeerKey::from_secret([0x7A; 32]),
+                "/ip4/10.0.0.5/udp/4001/quic-v1".to_owned(),
+            ),
+            (PeerKey::from_secret([0x7B; 32]), unused_quic_addr()),
+        ],
+    )];
+    let (peer, observer) = start_open_with(
+        0x3C,
+        held,
+        AllowIps::of(&["127.0.0.1"]),
+        folder.path(),
+        |config| config.neighbours = 0,
+    )
+    .await;
+    let target = PeerKey::from_secret(target).public();
+    for _ in 0..12 {
+        assert!(peer.client().reach_peer(target).await.is_err());
+    }
+    let calls = |key: &PeerKey| diary_count(folder.path(), "connect_failed", &key.public());
+    let counted = (calls(&private), calls(&dead));
+    peer.shutdown().await.unwrap();
+    observer.shutdown().await.unwrap();
+    assert_eq!(counted, (0, 8));
+}

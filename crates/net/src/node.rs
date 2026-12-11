@@ -959,27 +959,25 @@ impl NetClient {
                 )),
             };
         }
-        let mut last = ConnectError::NotHeld("the announcement names no open peer".to_owned());
-        for holder in &how.holders {
-            let Ok(holder_peer) = wire_peer_id(*holder.peer_id) else {
-                continue;
+        let mut last = if how.holders.is_empty() {
+            ConnectError::NotHeld("the announcement names no open peer".to_owned())
+        } else {
+            ConnectError::NotHeld(
+                "no open peer in the announcement is at an address this peer may call now"
+                    .to_owned(),
+            )
+        };
+        for via in looked.via {
+            let tried = if looked.open_here {
+                self.request_callback(via, target)
+                    .await
+                    .map_err(ConnectError::HolderUnavailable)
+            } else {
+                self.request_punch(via, target).await
             };
-            for addr in &holder.addrs {
-                let Ok((addr, _)) = parse_direct_quic_addr_raw(addr, Some(holder_peer)) else {
-                    continue;
-                };
-                let via = addr.with(Protocol::P2p(holder_peer));
-                let tried = if looked.open_here {
-                    self.request_callback(via, target)
-                        .await
-                        .map_err(ConnectError::HolderUnavailable)
-                } else {
-                    self.request_punch(via, target).await
-                };
-                match tried {
-                    Ok(()) => return Ok(()),
-                    Err(error) => last = error,
-                }
+            match tried {
+                Ok(()) => return Ok(()),
+                Err(error) => last = error,
             }
         }
         Err(last)
@@ -1000,6 +998,7 @@ struct LookedUp {
     open_here: bool,
     how: Option<HowToReach>,
     open_at: Vec<Multiaddr>,
+    via: Vec<Multiaddr>,
     number: Option<u64>,
 }
 
@@ -3361,12 +3360,19 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         let connected = wire_peer_id(target)
                             .is_ok_and(|peer| state.membership.authenticated_peers.contains_key(&peer));
                         let held = state.membership.announcements.get(&target);
+                        let how = held.map(|announcement| announcement.payload().how_to_reach());
+                        let number = held.map(|announcement| announcement.number());
+                        let via = how
+                            .as_ref()
+                            .map(|how| state.callable_holders(&how.holders, Instant::now()))
+                            .unwrap_or_default();
                         let _ = reply.send(LookedUp {
                             connected,
                             open_here: state.reach == Reach::Open,
-                            how: held.map(|announcement| announcement.payload().how_to_reach()),
+                            how,
                             open_at: state.announced_open(&target),
-                            number: held.map(|announcement| announcement.number()),
+                            via,
+                            number,
                         });
                     }
                     Some(Command::DialPeer { target, addrs, reply }) => {
