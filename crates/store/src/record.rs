@@ -43,6 +43,8 @@ pub struct CaptureRecord {
     pub fingerprint: Option<ByteArray<32>>,
     #[n(16)]
     pub peer: ByteArray<32>,
+    #[n(17)]
+    pub response_time: Option<u64>,
 }
 
 impl CaptureRecord {
@@ -65,6 +67,7 @@ impl CaptureRecord {
             byte_length: None,
             fingerprint: None,
             peer: ByteArray::from([0; 32]),
+            response_time: None,
         }
     }
 
@@ -108,6 +111,7 @@ mod tests {
         record.byte_length = Some(5);
         record.fingerprint = Some(ByteArray::from(sha256(b"hello")));
         record.peer = ByteArray::from([9; 32]);
+        record.response_time = Some(250);
         record
     }
 

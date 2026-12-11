@@ -40,6 +40,12 @@ pub const CAPTURES: &[Column<Capture>] = &[
     }),
     Column::Text("redirect_url", |c| c.stored.record.redirect_url.clone()),
     Column::Timestamp("observed_at", |c| Some(c.stored.record.observed_at)),
+    Column::Integer("response_time", |c| {
+        c.stored
+            .record
+            .response_time
+            .and_then(|millis| i64::try_from(millis).ok())
+    }),
     Column::Integer("http_status", |c| {
         c.stored.record.http_status.map(i64::from)
     }),

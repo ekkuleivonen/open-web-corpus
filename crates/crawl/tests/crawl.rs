@@ -361,3 +361,32 @@ async fn crawling_a_pattern_again_after_it_finished_is_a_new_crawl_that_fetches_
         assert_eq!(urls.len() as u64, first.captured);
     }
 }
+
+#[tokio::test]
+async fn a_capture_says_how_long_its_whole_answer_took() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    server
+        .crawl(&mut peer, "slow.test/trickle?bytes=5&interval=0.1", None, CEILING)
+        .await
+        .unwrap();
+    let captures = peer.stored("slow.test");
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].record.byte_length, Some(5));
+    let millis = captures[0].record.response_time.unwrap();
+    assert!((400..2_000).contains(&millis), "{millis}");
+}
+
+#[tokio::test]
+async fn a_capture_with_no_answer_says_nothing_about_how_long_it_took() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    server
+        .crawl(&mut peer, "slow.test/reset-at-once", None, CEILING)
+        .await
+        .unwrap();
+    let captures = peer.stored("slow.test");
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].record.flag.as_deref(), Some("network_error"));
+    assert_eq!(captures[0].record.response_time, None);
+}

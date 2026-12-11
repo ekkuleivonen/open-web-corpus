@@ -230,6 +230,9 @@ fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
     record.media_type = capture.media_type.clone();
     record.format = capture.format.map(|format| format.as_str().to_owned());
     record.byte_length = capture.byte_length;
+    record.response_time = capture
+        .http_status
+        .map(|_| u64::try_from(capture.took.as_millis()).unwrap_or(u64::MAX));
     record
 }
 
