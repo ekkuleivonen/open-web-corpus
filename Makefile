@@ -1,12 +1,12 @@
 PYTHON ?= python3
 
-WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-diaries world-test
+WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-diaries world-kill world-start world-cut world-mend world-test
 
 .PHONY: run-test-server test lint slow-test fingerprint-test fingerprints flags query-answers desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 
-export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS TEST KEEP BUILD
+export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS SIDE OTHER_SIDE WITHOUT_SERVER TEST KEEP BUILD
 
 run-test-server:
 	$(PYTHON) -m testserver

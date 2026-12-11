@@ -68,6 +68,35 @@ def diaries():
     print("in a test: self.world.diaries()", file=sys.stderr)
 
 
+def peers(name):
+    return [peer for peer in setting(name).replace(",", " ").split() if peer]
+
+
+def kill():
+    peer = setting("PEER", "laptop-1")
+    the_world().must_be_up().kill_peer(peer)
+    print(f"in a test: self.world.kill_peer({peer!r})", file=sys.stderr)
+
+
+def start():
+    peer = setting("PEER", "laptop-1")
+    the_world().must_be_up().start_again(peer)
+    print(f"in a test: self.world.start_again({peer!r})", file=sys.stderr)
+
+
+def cut():
+    world = the_world().must_be_up()
+    side, other_side, without_server = peers("SIDE"), peers("OTHER_SIDE"), peers("WITHOUT_SERVER")
+    world.cut(side, other_side, without_server)
+    shown = [repr(side)] + [f"{name}={value!r}" for name, value in [("other_side", other_side), ("without_server", without_server)] if value]
+    print(f"in a test: self.world.cut({', '.join(shown)})", file=sys.stderr)
+
+
+def mend():
+    the_world().must_be_up().mend()
+    print("in a test: self.world.mend()", file=sys.stderr)
+
+
 def test():
     arguments = ["testworld", "discover", "--start-directory", str(ROOT / "testworld" / "tests"),
                  "--top-level-directory", str(ROOT), "--buffer", "--verbose"]
@@ -77,7 +106,7 @@ def test():
 
 
 COMMANDS = {"up": up, "down": down, "status": status, "owc": owc, "logs": logs, "requests": requests,
-            "diaries": diaries, "test": test}
+            "diaries": diaries, "kill": kill, "start": start, "cut": cut, "mend": mend, "test": test}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
