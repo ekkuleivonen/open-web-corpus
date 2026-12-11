@@ -238,7 +238,7 @@ One row per peer: what its newest announcement says, with what the watchers meas
 | `member` | text | The member id of the member it belongs to |
 | `reach` | text | How other peers can connect to it: `open`, `easy`, `hard`, or `closed` (when not open and not yet classified as `easy` or `hard`) |
 | `storage_offered` | integer | Storage it offers |
-| `storage_used` | integer | Storage it is using |
+| `storage_used` | integer | Storage it is using, as its announcement last said |
 | `bandwidth_offered` | integer | Bandwidth it offers per day |
 | `cores` | integer | Processor cores it offers |
 | `memory` | integer | Memory it offers |
@@ -248,7 +248,6 @@ One row per peer: what its newest announcement says, with what the watchers meas
 | `last_seen` | timestamp | When it was last online |
 | `has_browser` | boolean | Whether it has a browser it can use |
 | `min_asking_members` | integer | Its site minimum: how many members must have asked for a site before it works on it |
-| `captures_made` | integer | Fetches it has made |
 
 ### `members`
 

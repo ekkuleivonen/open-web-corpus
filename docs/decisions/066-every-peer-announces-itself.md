@@ -15,9 +15,10 @@ To take a lease, a peer has to reach a site's librarian. To work out who that is
 - who it is: its peer id and its member id
 - how to reach it: its network addresses if it is an open peer, or the open peers that hold its lines if it is not, and its reach
 - what it offers: storage, bandwidth, cores, memory, whether it has a browser it can use, and its site minimum
+- how much storage it is using
 - a number that goes up with each announcement, so the newest one wins
 
-It signs a new one at once whenever any of this changes, such as its network address.
+It signs a new one at once whenever how to reach it or what it offers changes, such as its network address. For the storage it is using alone, it signs a new one no more than once a shift. *(Proposed: once a shift.)*
 
 **Every peer holds every announcement.** A peer passes on each new announcement to the peers it is connected to, as it does the rest of the shared state, and keeps the newest one of every peer. So a peer that needs to reach another looks it up, and a changed address is known across the network within seconds. A librarian whose address changes is not missing for hours.
 
@@ -27,7 +28,9 @@ It signs a new one at once whenever any of this changes, such as its network add
 
 **What it costs.** An announcement is about half a kilobyte. Ten thousand peers come to about 5 MB on each peer, and a trickle of changes.
 
-**The `peers` table** has one row for each peer's newest announcement, with what the watchers measured beside it.
+**The `peers` table** has one row for each peer's newest announcement, with what the watchers measured beside it. Every peer holds both, so any peer answers it. How many fetches a peer has made is not in it: that is counted from `captures`.
+
+**Every member can see how to reach every peer.** An open peer's network address is in its announcement, beside its member id. Before, a member learned it by having their peer connect. We do not claim anonymity ([decision 37](037-member-key.md)), and we say so in [networking](../architecture/networking.md).
 
 Weaknesses named, and not built against:
 

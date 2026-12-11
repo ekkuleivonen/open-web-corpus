@@ -15,7 +15,7 @@ A site's three librarians each keep a copy of its catalogue, and one of them is 
 **What it gives.**
 
 - **A takeover loses nothing.** Every entry that was acted on is held by two of the three, so any two of them have it between them. The site misses no link, and no lease is handed out twice.
-- **A replaced librarian can do nothing.** Once the standbys have replaced the active one, they confirm nothing more from it. A librarian that is cut off, and still believes it is active, hands out no work. So a split network never fetches a site at twice its rate, not even for a moment.
+- **A replaced librarian can do nothing.** Once the standbys have replaced the active one, they confirm nothing more from it. A librarian that is cut off, and still believes it is active, hands out no work. So while both sides of a split network hold the same list of reliable peers, a site is never fetched at twice its rate, not even for a moment.
 - **The quorum is checked with every entry.** "Can reach another librarian" means that another one has just confirmed.
 
 **What it costs.** One exchange with a standby for each lease, not for each page. A lease covers about a minute of fetching, and the active librarian prepares the next leases while peers work. So a site is fetched as fast as before, and only the first page of a crawl waits.

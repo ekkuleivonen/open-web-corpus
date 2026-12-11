@@ -35,7 +35,7 @@ A member who can approve requests to join, remove members, remove content and ma
 
 ## Announcement
 
-A short statement a peer signs about itself: its peer id and member id, how to reach it, what it offers, and a number that goes up so the newest one wins. A peer signs a new one whenever any of it changes. Every peer holds the newest announcement of every peer, and `peers` has one row for each.
+A short statement a peer signs about itself: its peer id and member id, how to reach it, what it offers and how much storage it is using, and a number that goes up so the newest one wins. A peer signs a new one whenever any of it changes. Every peer holds the newest announcement of every peer, and `peers` has one row for each.
 
 - **It is not** a note from a watcher, which says what another peer saw of it. A peer's time online is never in its own announcement.
 - **Use instead of:** advertisement, peer record, heartbeat, profile.
@@ -208,7 +208,7 @@ A short-lived permission to fetch a few pages of one site, at a set pace. A peer
 
 A reliable peer doing a chore for one site: keeping its catalogue. That means keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each site has three, from three different members, one active and the others standing by. They are worked out from the site's name and the list of reliable peers, with no election: the first three in the site's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more sites' catalogues. The active one acts on a change only once a standby has written it down, and two of the three can replace it or bring in a new third.
 
-- **It is not** a third kind of peer, and it is not chosen by anyone. Every reliable peer is a librarian for some sites, whatever its site minimum: it holds a site's list of addresses, never its pages. It has no say over content or membership.
+- **It is not** a third kind of peer, and it is not chosen by anyone. A reliable peer is a librarian for some sites whatever its site minimum, and open peers come first: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** bookkeeper, coordinator, leader, tracker, scheduler, master.
 
 ## List of reliable peers
@@ -525,7 +525,7 @@ The rule that decides whether a response is kept: its document must have no cont
 
 ## Watcher
 
-A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, from different members where there are that many members, worked out from the shift's number and the list of reliable peers. At the end of the shift each watcher publishes its note. Every peer works out the next list from the notes, once notes from at least two-thirds of the shift's watchers are there.
+A reliable peer doing a chore for one shift: asking every peer whether it is there, at random moments, and signing a note of what it saw. A shift has up to seven, no more than two from one member where there are enough members, worked out from the shift's number and the list of reliable peers. At the end of the shift each watcher publishes its note. Every peer works out the next list from the notes, once notes from at least two-thirds of the shift's watchers are there.
 
 - **It is not** someone who chooses. A fixed rule turns the notes into the list, and anyone can work it out again. It does not sign or vote on the list either. And it is not an admin's role: admins have no part in it.
 - **Use instead of:** recruiter, monitor, validator, witness, prober.

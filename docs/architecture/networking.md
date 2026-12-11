@@ -17,14 +17,14 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 | A site your peer fetches from | Your network address, and how the request presented itself. Not your member id, or which member asked for the crawl. A site may respond by blocking that address or by showing it more "prove you are human" checks, which also affects ordinary browsing from the same connection. |
 | Your internet provider | That you run OWC, and which sites your peer fetches from. Not what your peer and other peers say to each other. |
 | A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it keeps that site's catalogue, a query if it holds the data. |
-| Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer, what they fetched and the leases they took. Not your queries, which are in no table. Not your network address either, unless their peer connects to yours. |
+| Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer, what they fetched and the leases they took. Not your queries, which are in no table. And how to reach your peers, from their announcements: the network address of a peer that is open, and for one that is not, the open peers that hold its lines. |
 | An admin or an owner | What any member sees, and your access request with the request's note, if you wrote one. |
 | Someone outside the network | Nothing from the network. A peer answers only peers that show a pass, except for a newcomer's bounded access request and approval check for a network id. |
 
 **Your network address.** Two kinds of onlooker learn it.
 
 - **Sites always see it.** A fetch comes from the member's own connection, and nothing in the network changes that. A member who does not want their home address used runs their peer somewhere else, or behind a VPN of their own. Sites block such addresses more often, so those peers will fail more of their share.
-- **Other peers see it too.** Peers connect directly, so every peer yours exchanges data with learns its network address, beside its peer id and its member id. That shows which internet provider you use and roughly where you are, and that you run OWC. *(Decided: see decision 38.)*
+- **Other peers see it too.** Peers connect directly, so every peer yours exchanges data with learns its network address, beside its peer id and its member id. An open peer's network address is also in its announcement, which every peer holds (decision 66). That shows which internet provider you use and roughly where you are, and that you run OWC. *(Decided: see decision 38.)*
 
 **What passes between two peers is encrypted,** so the networks in between see that the two talk, and not what they say. *(Proposed)*
 
@@ -87,5 +87,5 @@ Named, and not built against until they are seen. *(Decided)*
 
 | Weakness | What we would do if it is misused |
 |---|---|
-| A member can learn the network address behind any member id, by having their peer connect to one of that member's peers. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
+| A member can learn the network address behind any member id: from the announcement of a peer that is open, or by having their peer connect to one that is not. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
 | An open peer on a home connection has a public address that others depend on. Someone with a grudge can flood it, and take the household's connection down with it. | Say so before a peer becomes open, and let a member keep theirs closed. |
