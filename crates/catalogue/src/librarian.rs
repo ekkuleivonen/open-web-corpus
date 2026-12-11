@@ -1582,7 +1582,7 @@ impl<D: Disk> Librarian<D> {
             .and_then(|comers| comers.remove(chosen))
             .expect("chosen from the comers");
         let lease = self.raft.last_index() + 1;
-        let lasts = self.settings.lease_length;
+        let lasts = terms.lasts;
         let given = LeaseGiven {
             site: name.to_owned(),
             crawl: crawl_id.clone(),
@@ -1798,13 +1798,17 @@ mod tests {
         }
 
         fn ask(&mut self, peer: u8, number: u64, minimum: u64) -> Vec<Answer> {
+            self.ask_at(peer, number, minimum, Pace::per_second(1))
+        }
+
+        fn ask_at(&mut self, peer: u8, number: u64, minimum: u64, pace: Pace) -> Vec<Answer> {
             self.send(
                 [peer; 32],
                 Input::Ask(Ask {
                     peer: [peer; 32].into(),
                     member: [peer; 32].into(),
                     minimum,
-                    most_pace: Pace::per_second(1),
+                    most_pace: pace,
                     site: "example.com".to_owned(),
                     number,
                     none_from: None,
@@ -1967,6 +1971,22 @@ mod tests {
         let given = lease(&one.ask(30, 1, 0));
         assert_eq!(given.pace, Pace(500));
         assert!(one.librarian.postings(one.now).is_empty());
+    }
+
+    #[test]
+    fn a_peer_too_slow_for_a_whole_lease_gets_one_address_and_holds_up_nobody() {
+        let mut one = One::new();
+        one.request("a", 7, |_| {});
+        let start = lease(&one.ask(30, 1, 0));
+        one.give_back(30, &start, 30);
+        assert!(one.ask_at(31, 1, 0, Pace(0)).is_empty());
+        let slow = lease(&one.ask_at(32, 1, 0, Pace(1)));
+        assert_eq!(
+            (slow.fetches.len(), slow.pace, slow.lasts),
+            (1, Pace(1), 1_060_000)
+        );
+        let next = lease(&one.ask(33, 1, 0));
+        assert!(next.fetches.len() > 1, "{next:?}");
     }
 
     #[test]

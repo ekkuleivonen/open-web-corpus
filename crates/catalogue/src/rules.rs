@@ -75,6 +75,7 @@ pub fn may_fetch(ask: &Ask, members: &BTreeSet<MemberId>) -> bool {
 pub struct Terms {
     pub pace: Pace,
     pub pages: u64,
+    pub lasts: Time,
 }
 
 pub fn lease_terms(
@@ -84,15 +85,28 @@ pub fn lease_terms(
     comers: u64,
     settings: &Settings,
 ) -> Option<Terms> {
-    let pace = free_pace
-        .min(asked.thousandths())
-        .min(settings.peer_pace.thousandths());
-    let fit = pages_at(pace, settings);
+    let room = free_pace.min(settings.peer_pace.thousandths());
+    let pace = room.min(asked.thousandths());
     let share = waiting.div_ceil(comers.max(peers_with_room(free_pace, settings)).max(1));
-    let pages = fit.min(settings.lease_pages).min(share);
-    (pages > 0).then_some(Terms {
-        pace: Pace(pace),
-        pages,
+    let pages = pages_at(room, settings)
+        .min(settings.lease_pages)
+        .min(share);
+    if pages == 0 || pace == 0 {
+        return None;
+    }
+    let fit = pages_at(pace, settings);
+    Some(if fit > 0 {
+        Terms {
+            pace: Pace(pace),
+            pages: pages.min(fit),
+            lasts: settings.lease_length,
+        }
+    } else {
+        Terms {
+            pace: Pace(pace),
+            pages: 1,
+            lasts: settings.lease_length + Pace(pace).gap(),
+        }
     })
 }
 
@@ -176,6 +190,7 @@ mod tests {
             lease_terms(free, Pace::per_second(9), waiting, comers, &settings)
                 .map(|terms| (terms.pace.thousandths(), terms.pages))
         };
+
         assert_eq!(terms(5_000, 100, 1), Some((1_000, 20)));
         assert_eq!(terms(250, 100, 1), Some((250, 15)));
         assert_eq!(terms(10, 100, 1), None);

@@ -323,7 +323,7 @@ pub enum Input {
 impl Input {
     pub fn is_sound(&self) -> bool {
         match self {
-            Input::Ask(ask) => text_is_sound(&ask.site) && ask.most_pace.thousandths() <= MOST_PACE,
+            Input::Ask(ask) => text_is_sound(&ask.site) && ask.most_pace.is_sound(),
             Input::GiveBack(back) => {
                 text_is_sound(&back.site)
                     && text_is_sound(&back.crawl)
