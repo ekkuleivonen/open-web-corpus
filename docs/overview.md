@@ -113,7 +113,7 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 
 | Hard part | Our position |
 |---|---|
-| **Many machines, one polite crawler.** Peers in many homes crawl the same site at once. | Each site has a few bookkeeper peers, one active and the others standing by, that keep its to-do list and hand out the work at the network's rate. The active one must be able to reach another, so a network split in two cannot double a site's load. This is built first, at home, because nothing else matters if it fails. |
+| **Many machines, one polite crawler.** Peers in many homes crawl the same site at once. | Each site has a few librarian peers, one active and the others standing by, that keep its to-do list and hand out the work at the network's rate. The active one acts only once another has written the change down, so a network split in two cannot double a site's load. This is built first, at home, because nothing else matters if it fails. |
 | **Data that outlives its peers.** Volunteers come and go. | Each piece is kept on several peers. The copies that must survive sit on reliable peers and are replaced when one is lost. There are two kinds of peer, reliable and not, and no others. |
 | **One query, many machines.** A one-row answer about a million pages must not need a million pages. | The peers that hold the data compute, and send back as little as they can. Bulk export works, and only very large exports are refused. |
 | **Latency.** Every crawl request is scheduled at once, but shares capacity and each site's rate limit with everyone else's. | Measured in the first network. The maintainer decides what is bearable. |

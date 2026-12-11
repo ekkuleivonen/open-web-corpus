@@ -23,6 +23,8 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [34. Every capture is signed](034-signed-captures.md)
 - [37. A member has a key of their own](037-member-key.md)
 - [43. The reliable peers are the top of a ranking](043-reliable-peers-ranking.md)
+- [61. Watchers measure, and a vote makes the list](061-watchers-and-the-vote.md)
+- [62. Every role is worked out from the list](062-every-role-is-worked-out.md)
 
 **[admin](../architecture/admin.md)**: a network's configuration, admins and membership
 
@@ -39,13 +41,14 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [38. Peers connect directly](038-direct-connections.md)
 - [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
 
-**[crawling](../architecture/crawling.md)**: crawl requests, crawls, bookkeepers and rate limits
+**[crawling](../architecture/crawling.md)**: crawl requests, crawls, librarians and rate limits
 
 - [7. No budget for crawl requests yet](007-no-request-budget.md)
 - [8. The site is the unit](008-the-site-is-the-unit.md)
 - [9. A crawl request is the one way in](009-requests.md)
 - [10. Two rate limits](010-two-rate-limits.md)
-- [26. Bookkeepers need a quorum](026-bookkeeper-quorum.md)
+- [26. Librarians need a quorum](026-librarian-quorum.md)
+- [63. A standby has it first](063-a-standby-has-it-first.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)

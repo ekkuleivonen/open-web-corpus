@@ -1,7 +1,7 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23, 28]
+decisions: [1, 2, 18, 21, 22, 23, 28, 61]
 ---
 
 # Project
@@ -46,6 +46,6 @@ Test tooling does not have to match. The test server and the test world are writ
 | Images and other media | Text only. |
 | Logging in or paying to reach a page | Outside the public web. |
 | Tokens or a blockchain | Not needed. |
-| One log of every action, shared by all peers | Order matters in two places only, and each has a small log of its own: a site's books, kept by its three bookkeepers, and the network record. Everything else is a signed note that can be checked wherever it came from. |
+| One log of every action, shared by all peers | Order matters in three places only, and each has a small log of its own: a site's catalogue, kept by its three librarians, the network record, and the list of reliable peers, where each list names the one before it. Everything else is a signed note that can be checked wherever it came from. |
 | User-defined code on other peers | A safety boundary. |
 | Inspecting or judging queries | The network has no opinion on what people ask. |

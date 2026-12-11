@@ -16,7 +16,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 |---|---|
 | A site your peer fetches from | Your network address, and how the request presented itself. Not your member id, or which member asked for the crawl. A site may respond by blocking that address or by showing it more "prove you are human" checks, which also affects ordinary browsing from the same connection. |
 | Your internet provider | That you run OWC, and which sites your peer fetches from. Not what your peer and other peers say to each other. |
-| A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it keeps that site's books, a query if it holds the data. |
+| A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it keeps that site's catalogue, a query if it holds the data. |
 | Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer. Not your queries, which are in no table. Not your network address either, unless their peer connects to yours. |
 | An admin or an owner | What any member sees, and your access request with the request's note, if you wrote one. |
 | Someone outside the network | Nothing from the network. A peer answers only peers that show a pass, except for a newcomer's bounded access request and approval check for a network id. |
