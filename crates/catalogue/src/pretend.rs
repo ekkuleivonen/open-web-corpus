@@ -458,9 +458,9 @@ pub struct World {
     librarians: Vec<PretendLibrarian>,
     peers: Vec<PretendPeer>,
     sites: BTreeMap<String, PretendSite>,
-    rate_sets: BTreeMap<String, BTreeMap<u64, u64>>,
-    last_fetch: BTreeMap<LeaseId, Time>,
-    gaps: BTreeMap<String, Vec<(Time, Time, LeaseId)>>,
+    rate_sets: BTreeMap<String, Vec<(Time, u64)>>,
+    site_requests: BTreeMap<String, Vec<Time>>,
+    most_at_once: BTreeMap<String, u64>,
     fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
     troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
@@ -556,8 +556,8 @@ impl World {
             peers,
             sites,
             rate_sets: BTreeMap::new(),
-            last_fetch: BTreeMap::new(),
-            gaps: BTreeMap::new(),
+            site_requests: BTreeMap::new(),
+            most_at_once: BTreeMap::new(),
             fetches_told: BTreeMap::new(),
             troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
@@ -926,7 +926,7 @@ impl World {
                         self.rate_sets
                             .entry(site.clone())
                             .or_default()
-                            .insert(done.index, pace.thousandths());
+                            .push((now, pace.thousandths()));
                     }
                     self.committed
                         .insert(done.index, (done.term, done.entry.clone()));
@@ -1304,7 +1304,8 @@ impl World {
                 self.ask_from(index, site, true);
             }
             PeerState::Fetching { lease, done, stop } => {
-                if done.len() < lease.fetches.len() && local < *stop {
+                let gap = lease.pace.gap();
+                if done.len() < lease.fetches.len() && local + gap <= *stop {
                     let fetch = &lease.fetches[done.len()];
                     let outcome = self.sites[&lease.site].fetch(&fetch.address);
                     let key = (
@@ -1312,17 +1313,11 @@ impl World {
                         lease.crawl.clone(),
                         path_of(&fetch.address),
                     );
-                    let gap = lease.pace.gap();
                     let (id, site) = (lease.lease, lease.site.clone());
                     done.push(outcome);
                     self.report.fetches += 1;
                     self.fetch_log.entry(key).or_default().push(id);
-                    if let Some(before) = self.last_fetch.insert(id, self.now) {
-                        self.gaps
-                            .entry(site)
-                            .or_default()
-                            .push((before, self.now, id));
-                    }
+                    self.site_requests.entry(site).or_default().push(self.now);
                     self.wake_peer_after(index, gap);
                 } else {
                     let mut outcomes = std::mem::take(done);
@@ -1377,6 +1372,13 @@ impl World {
                 self.report.leased_twice += 1;
             }
         }
+        let at_once = 1 + self
+            .running
+            .values()
+            .filter(|(running, _)| running.site == given.site)
+            .count() as u64;
+        let most = self.most_at_once.entry(given.site.clone()).or_default();
+        *most = (*most).max(at_once);
         self.running.insert(
             given.lease,
             (
@@ -1572,52 +1574,79 @@ impl World {
         }
     }
 
-    fn rate_of(&self, site: &str, lease: LeaseId) -> u64 {
-        self.rate_sets
-            .get(site)
-            .and_then(|sets| sets.range(..lease).next_back())
-            .map_or(self.setup.settings.site_pace.thousandths(), |(_, pace)| {
-                *pace
+    fn rate_steps(&self, site: &str) -> Vec<(Time, u64)> {
+        let settings = &self.setup.settings;
+        let hold = settings.held_for(settings.lease_length) * 1000 / (1000 - CLOCK_SLACK) + 1;
+        let mut set = vec![(0, settings.site_pace.thousandths())];
+        set.extend(self.rate_sets.get(site).into_iter().flatten().copied());
+        let rate_at = |at: Time| {
+            set.iter()
+                .rev()
+                .find(|(from, _)| *from <= at)
+                .map_or(0, |(_, pace)| *pace)
+        };
+        let mut starts: Vec<Time> = set
+            .iter()
+            .flat_map(|(from, _)| [*from, from + hold])
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+            .into_iter()
+            .map(|start| {
+                let looked_back = start.saturating_sub(hold);
+                let highest = set
+                    .iter()
+                    .filter(|(from, _)| *from > looked_back && *from <= start)
+                    .map(|(_, pace)| *pace)
+                    .fold(rate_at(looked_back), u64::max);
+                (start, highest)
             })
+            .collect()
     }
 
     fn check_rates(&self, report: &mut Report) {
-        for (site, gaps) in &self.gaps {
-            let mut gaps = gaps.clone();
-            gaps.sort_unstable();
-            let mut open: BinaryHeap<Reverse<(Time, u128, LeaseId)>> = BinaryHeap::new();
-            let mut leases: BTreeMap<LeaseId, u64> = BTreeMap::new();
-            let mut sum: u128 = 0;
-            let mut most: u128 = 0;
-            for (start, end, lease) in gaps {
-                if end <= start {
-                    continue;
-                }
-                while let Some(Reverse((closes, value, closing))) = open.peek().copied()
-                    && closes <= start
-                {
-                    open.pop();
-                    sum -= value;
-                    if let Some(count) = leases.get_mut(&closing) {
-                        *count -= 1;
-                        if *count == 0 {
-                            leases.remove(&closing);
-                        }
+        const ONE: i128 = 1_000_000_000;
+        let window = self.setup.settings.lease_length.max(1);
+        for (site, requests) in &self.site_requests {
+            let mut requests = requests.clone();
+            requests.sort_unstable();
+            let steps = self.rate_steps(site);
+            let mut step = 0;
+            let mut credit: i128 = 0;
+            let mut credited_to: Time = 0;
+            let most_at_once = i128::from(self.most_at_once.get(site).copied().unwrap_or(1));
+            let mut lowest = i128::MAX;
+            for (count, at) in requests.iter().enumerate() {
+                while credited_to < *at {
+                    while step + 1 < steps.len() && steps[step + 1].0 <= credited_to {
+                        step += 1;
                     }
+                    let until = steps
+                        .get(step + 1)
+                        .map_or(*at, |(start, _)| (*start).min(*at));
+                    credit += i128::from(steps[step].1)
+                        * i128::from(until - credited_to)
+                        * i128::from(1000 + CLOCK_SLACK);
+                    credited_to = until;
                 }
-                let value = 1_000_000_000_u128 / u128::from(end - start);
-                open.push(Reverse((end, value, lease)));
-                sum += value;
-                *leases.entry(lease).or_default() += 1;
-                most = most.max(sum);
-                let newest = *leases.keys().next_back().expect("one was just added");
-                let allowed =
-                    u128::from(self.rate_of(site, newest)) * u128::from(1000 + CLOCK_SLACK);
-                if sum > allowed {
+                let standing = count as i128 * ONE - credit;
+                lowest = lowest.min(standing);
+                if standing - lowest + ONE > most_at_once * ONE {
                     report.over_rate += 1;
                 }
             }
-            report.most_pace.insert(site.clone(), (most / 1000) as u64);
+            let mut first = 0;
+            let mut most = 0;
+            for (last, at) in requests.iter().enumerate() {
+                while requests[first] + window <= *at {
+                    first += 1;
+                }
+                most = most.max(last + 1 - first);
+            }
+            report
+                .most_pace
+                .insert(site.clone(), most as u64 * 1_000_000 / window);
         }
     }
 

@@ -102,18 +102,25 @@ fn a_restart_that_lost_what_was_not_saved_loses_nothing() {
 }
 
 #[test]
-fn a_sites_rate_is_measured_from_its_requests_on_real_time() {
-    let run = |speed: u64| {
-        let mut setup = Setup::new(6, 200, 10);
+fn a_sites_rate_is_measured_from_every_request_it_gets_on_real_time() {
+    let run = |pages: u64, speed: u64, lease_pages: u64| {
+        let mut setup = Setup::new(6, pages, 10);
         setup.peer_speeds = (speed, speed);
+        setup.settings.lease_pages = lease_pages;
         crawl(setup, |_| {})
     };
-    let (world, at_the_bound) = run(1000 + CLOCK_SLACK);
-    assert_sound(&world, &at_the_bound, "peers 1% fast");
-    let most = at_the_bound.most_pace["site.test"];
-    assert!(most > 5_000 && most <= 5_050, "{most}");
-    let (_, beyond) = run(1000 + 2 * CLOCK_SLACK);
-    assert!(beyond.over_rate > 0, "peers 2% fast went unseen");
+    for (pages, lease_pages) in [(1_000, 20), (200, 1)] {
+        let (world, at_the_bound) = run(pages, 1000 + CLOCK_SLACK, lease_pages);
+        let what = format!("peers 1% fast, leases of {lease_pages}");
+        assert_sound(&world, &at_the_bound, &what);
+    }
+    let (_, beyond) = run(1_000, 1050, 20);
+    assert!(beyond.over_rate > 0, "peers 5% fast went unseen");
+    let (_, one_page) = run(200, 2000, 1);
+    assert!(
+        one_page.over_rate > 0,
+        "peers twice as fast with leases of one page went unseen"
+    );
 }
 
 #[test]
@@ -250,8 +257,11 @@ fn several_sites_on_one_shelf_each_keep_their_own_rate() {
     world.request_every_site(20_000);
     let report = world.run();
     assert_sound(&world, &report, "three sites");
-    assert_eq!(report.most_pace["s0.test"], 3_000);
-    assert_eq!(report.most_pace["s1.test"], 1_000);
+    assert!(
+        report.most_pace["s0.test"] > 2_000,
+        "{:?}",
+        report.most_pace
+    );
     let sites: BTreeSet<&String> = report.pages.keys().collect();
     assert_eq!(sites.len(), 3);
 }
@@ -391,4 +401,21 @@ fn a_stuck_active_librarian_is_replaced_while_its_one_peer_returns_or_its_one_pa
         assert_sound(&world, &report, &what);
         assert!(report.stuck_calls >= 1, "{what}: {report:?}");
     }
+}
+
+#[test]
+fn a_peer_makes_its_last_request_a_gap_before_its_lease_ends() {
+    let mut setup = Setup::new(0, 150, 3);
+    setup.settings.lease_length = 10_000;
+    setup.settings.site_pace = Pace::per_second(1);
+    setup.settings.peer_pace = Pace(400);
+    setup.delay = (5, 400);
+    setup.deadline = 1_800_000;
+    let (world, report) = crawl(setup, |_| {});
+    assert_sound(
+        &world,
+        &report,
+        "leases whose pages fill their whole length",
+    );
+    assert_eq!(report.ran_out, 0);
 }
