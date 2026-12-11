@@ -277,6 +277,27 @@ async fn carrying_on_reads_a_start_outside_the_pattern_again() {
 }
 
 #[tokio::test]
+async fn carrying_on_a_crawl_that_kept_everything_up_to_its_limit_reports_finished() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    let from = Some("news.small.co.uk/");
+    let pages = addresses(&server.expected("news.small.co.uk/item*", from).await).len() as u64;
+    let first = server
+        .crawl(&mut peer, "news.small.co.uk/item*", from, pages)
+        .await
+        .unwrap();
+    assert_eq!((first.ending, first.captured), (Ending::Finished, pages));
+    reopen_with_limit(peer.data.path(), pages);
+    let second = server
+        .crawl(&mut peer, "news.small.co.uk/item*", from, pages)
+        .await
+        .unwrap();
+    assert!(second.carried_on);
+    assert_eq!((second.ending, second.captured), (Ending::Finished, pages));
+    assert_eq!(peer.stored("small.co.uk").len() as u64, pages);
+}
+
+#[tokio::test]
 async fn carrying_on_after_a_failed_start_falls_back_to_the_front_page_again() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();
