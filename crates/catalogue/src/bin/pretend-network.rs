@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         "took (s)",
         "leases",
         "ran out",
-        "most out",
+        "most a min",
         "messages",
         "idle 10m",
         "over rate"
