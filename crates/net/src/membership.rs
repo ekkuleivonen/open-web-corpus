@@ -93,6 +93,7 @@ pub(crate) enum PendingPassOp {
 }
 
 pub(crate) struct PendingStateRequest {
+    pub(crate) sent: tokio::time::Instant,
     pub(crate) op: PendingStateOp,
     pub(crate) request: crate::state_proto::StateRequest,
     pub(crate) retries: u8,

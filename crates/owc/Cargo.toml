@@ -15,6 +15,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc"] }
 owc-control = { version = "0.1.0", path = "../control" }
 owc-crawl = { version = "0.1.0", path = "../crawl" }
+owc-diary = { version = "0.1.0", path = "../diary" }
 owc-fetcher = { version = "0.1.0", path = "../fetcher" }
 owc-membership = { version = "0.1.0", path = "../membership" }
 owc-net = { version = "0.1.0", path = "../net" }

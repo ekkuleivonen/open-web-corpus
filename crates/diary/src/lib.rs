@@ -55,6 +55,12 @@ impl Diary {
     }
 }
 
+impl fmt::Debug for Diary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Diary").finish_non_exhaustive()
+    }
+}
+
 impl Drop for Writer {
     fn drop(&mut self) {
         self.lines = None;
@@ -79,7 +85,7 @@ fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
             .as_ref()
             .is_some_and(|(_, size)| size + length > file_bytes)
         {
-            file = None;
+            drop(file.take());
             let _ = fs::rename(&newest, folder.join(OLDER));
             file = OpenOptions::new()
                 .create(true)

@@ -21,11 +21,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, interval_at, timeout};
 
+use owc_diary::{Diary, Line};
 use owc_membership::{
     MemberRole, NetworkSettings, PassError, PeerPass, RecordChange, SignedAccessRequest,
     SignedEnvelope, SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, TrustAnchor,
     format_id,
 };
+
+mod diary;
 
 use crate::auth::{
     MAX_HANDSHAKE_RECORDS, PASS_ERR_INVALID, PASS_ERR_NETWORK, PASS_ERR_OVERLOADED,
@@ -213,6 +216,7 @@ pub struct NetConfig {
     pub listen: Vec<Multiaddr>,
     pub seeds: Vec<Multiaddr>,
     pub enable_igd: bool,
+    pub diary: Diary,
     pub(crate) igd_search_timeout: Duration,
     pub(crate) igd_lease_seconds: u32,
     pub(crate) unmap_timeout: Duration,
@@ -264,6 +268,7 @@ impl NetConfig {
             listen: default_listen_addrs(),
             seeds: Vec::new(),
             enable_igd: true,
+            diary: Diary::default(),
             igd_search_timeout: DEFAULT_IGD_SEARCH_TIMEOUT,
             igd_lease_seconds: DEFAULT_IGD_LEASE_SECONDS,
             unmap_timeout: DEFAULT_UNMAP_TIMEOUT,
@@ -526,6 +531,7 @@ enum Command {
 pub struct NetClient {
     commands: mpsc::UnboundedSender<Command>,
     status: watch::Receiver<NetStatus>,
+    diary: Diary,
 }
 
 impl NetClient {
@@ -597,6 +603,19 @@ impl NetClient {
     }
 
     pub async fn request_callback(&self, via: Multiaddr, target: [u8; 32]) -> Result<(), String> {
+        let started = Instant::now();
+        let result = self.ask_callback(via.clone(), target).await;
+        self.diary.write(diary::direct_try(
+            "callback",
+            &target,
+            &via,
+            started.elapsed(),
+            result.as_ref().err().cloned(),
+        ));
+        result
+    }
+
+    async fn ask_callback(&self, via: Multiaddr, target: [u8; 32]) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::RequestCallback {
@@ -614,6 +633,19 @@ impl NetClient {
         via: Multiaddr,
         target: [u8; 32],
     ) -> Result<(), ConnectError> {
+        let started = Instant::now();
+        let result = self.ask_punch(via.clone(), target).await;
+        self.diary.write(diary::direct_try(
+            "simultaneous_dial",
+            &target,
+            &via,
+            started.elapsed(),
+            result.as_ref().err().map(ToString::to_string),
+        ));
+        result
+    }
+
+    async fn ask_punch(&self, via: Multiaddr, target: [u8; 32]) -> Result<(), ConnectError> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::RequestPunch {
@@ -1145,6 +1177,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
     };
     let (status_tx, status_rx) = watch::channel(initial_status);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
+    let diary = config.diary.clone();
 
     let task = tokio::spawn(run_loop(
         swarm,
@@ -1162,6 +1195,7 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         client: NetClient {
             commands: commands_tx,
             status: status_rx,
+            diary,
         },
         #[cfg(test)]
         refused_dials,
@@ -2366,8 +2400,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
     );
 
     let mut shutdown_reply: Option<oneshot::Sender<Result<(), String>>> = None;
+    let mut seen = diary::Seen::new();
 
     loop {
+        seen.note(&state, &config.diary);
         tokio::select! {
             joined = igd.wait_in_flight(), if igd.is_running() => {
                 let was_initial = !state.igd_done;
@@ -3197,11 +3233,22 @@ fn handle_swarm_event<P: DialPolicy>(
             peer_id,
             connection_id,
             endpoint,
+            established_in,
             ..
         } => {
             if swarm.behaviour().probe.is_probe_connection(&connection_id) {
                 return;
             }
+            config.diary.write(
+                Line::new("connected")
+                    .text("peer", diary::peer_text(&peer_id))
+                    .text("address", endpoint.get_remote_address())
+                    .text(
+                        "direction",
+                        if endpoint.is_listener() { "in" } else { "out" },
+                    )
+                    .took(established_in),
+            );
             if state.membership.self_removed {
                 let _ = swarm.close_connection(connection_id);
                 return;
@@ -3301,9 +3348,14 @@ fn handle_swarm_event<P: DialPolicy>(
         }
         SwarmEvent::OutgoingConnectionError {
             connection_id,
+            peer_id,
             error,
-            ..
         } => {
+            let line = Line::new("connect_failed").text("problem", &error);
+            config.diary.write(match peer_id {
+                Some(peer) => line.text("peer", diary::peer_text(&peer)),
+                None => line,
+            });
             state.in_flight_listener_punches.remove(&connection_id);
             if let Some(candidate) = state.in_flight_line_dials.remove(&connection_id) {
                 state
@@ -3332,6 +3384,7 @@ fn handle_swarm_event<P: DialPolicy>(
         SwarmEvent::ConnectionClosed {
             peer_id,
             connection_id,
+            cause,
             ..
         } => {
             let now = Instant::now();
@@ -3339,7 +3392,15 @@ fn handle_swarm_event<P: DialPolicy>(
             state.outbound_connections.remove(&connection_id);
             state.probe_capable_conns.remove(&connection_id);
             state.connection_remote_ips.remove(&connection_id);
-            state.connection_remote_addrs.remove(&connection_id);
+            if let Some(address) = state.connection_remote_addrs.remove(&connection_id) {
+                let line = Line::new("disconnected")
+                    .text("peer", diary::peer_text(&peer_id))
+                    .text("address", address);
+                config.diary.write(match cause {
+                    Some(cause) => line.text("problem", cause),
+                    None => line,
+                });
+            }
             state.membership.pending_identify.remove(&connection_id);
             let removed_observer = state.observer_reports.remove(&connection_id).is_some();
             if let Some(addrs) = state.peer_addrs.get_mut(&peer_id) {
@@ -6207,6 +6268,7 @@ fn send_state_request(
     state.membership.pending_state_ops.insert(
         id,
         PendingStateRequest {
+            sent: Instant::now(),
             op,
             request,
             retries,
@@ -6350,6 +6412,12 @@ fn handle_state_event(
                     PendingStateOp::Push => None,
                 };
                 if let Some(peer) = peer {
+                    config.diary.write(
+                        Line::new("state_sync_failed")
+                            .text("peer", diary::peer_text(&peer))
+                            .text("problem", &error)
+                            .took(pending.sent.elapsed()),
+                    );
                     if pending.retries < 2 && state.has_normal_connection(&peer) {
                         send_state_request(
                             swarm,
@@ -6599,6 +6667,13 @@ fn handle_outbound_state_response(
         return;
     };
     let op = pending.op;
+    let fetched = match op {
+        PendingStateOp::Records { peer, .. } => Some(("records", peer)),
+        PendingStateOp::Removals { peer } => Some(("removals", peer)),
+        PendingStateOp::Members { peer } => Some(("members", peer)),
+        PendingStateOp::Requests { peer } => Some(("access_requests", peer)),
+        PendingStateOp::Summary { .. } | PendingStateOp::Push => None,
+    };
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         let peer = match op {
             PendingStateOp::Summary { peer }
@@ -6612,10 +6687,24 @@ fn handle_outbound_state_response(
             let msg = response
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned());
+            config.diary.write(
+                Line::new("state_sync_failed")
+                    .text("peer", diary::peer_text(&peer))
+                    .text("problem", &msg)
+                    .took(pending.sent.elapsed()),
+            );
             state.membership.syncing_peers.remove(&peer);
             state.membership.fail_sync_waiters(msg);
         }
         return;
+    }
+    if let Some((part, peer)) = fetched {
+        config.diary.write(
+            Line::new("state_fetched")
+                .text("peer", diary::peer_text(&peer))
+                .text("part", part)
+                .took(pending.sent.elapsed()),
+        );
     }
 
     match op {

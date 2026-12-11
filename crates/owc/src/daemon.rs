@@ -16,6 +16,7 @@ use owc_control::{
     Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
+use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_membership::{
     NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange, SignedAccessRequest,
@@ -132,6 +133,9 @@ where
     } = options;
     let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
+    let diary = Diary::open(&data);
+    let started = tokio::time::Instant::now();
+    diary.write(Line::new("peer_started").text("peer", &peer_id));
     let net_handle = match net {
         Some(settings) if has_membership(&data) => {
             let loaded = load_membership(&data)?;
@@ -169,6 +173,7 @@ where
             }
             config.seeds = merged_seeds;
             config.enable_igd = settings.enable_igd;
+            config.diary = diary.clone();
             Some(owc_net::start(config).await?)
         }
         Some(settings) if !settings.listen.is_empty() || !settings.seeds.is_empty() => {
@@ -248,6 +253,7 @@ where
                 let active_crawls = Arc::clone(&active_crawls);
                 let cancel = cancel_rx.clone();
                 let fatal_tx = fatal_tx.clone();
+                let diary = diary.clone();
                 crawl_tasks.spawn(async move {
                     run_crawl_worker(
                         fetcher,
@@ -256,6 +262,7 @@ where
                         active_crawls,
                         cancel,
                         fatal_tx,
+                        diary,
                         submission,
                     )
                     .await;
@@ -324,12 +331,21 @@ where
         .await;
     }
 
+    let stopped = Line::new("peer_stopped").text("peer", &peer_id);
+    let stopped = match &fatal_error {
+        Some(error) => stopped.text("problem", error),
+        None => stopped,
+    };
+    diary.write(stopped.took(started.elapsed()));
+    drop(diary);
+
     if let Some(error) = fatal_error {
         return Err(error);
     }
     remove_result.map_err(|error| format!("removing control socket failed: {error}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_crawl_worker<L, C>(
     fetcher: Arc<Fetcher<L, C>>,
     crawl_store: Arc<CrawlStore>,
@@ -337,6 +353,7 @@ async fn run_crawl_worker<L, C>(
     active_crawls: Arc<AtomicU32>,
     cancel: watch::Receiver<bool>,
     fatal_tx: mpsc::UnboundedSender<String>,
+    diary: Diary,
     submission: CrawlSubmission,
 ) where
     L: Lookup + Send + Sync + 'static,
@@ -352,6 +369,7 @@ async fn run_crawl_worker<L, C>(
         &data,
         &submission.request,
         cancel,
+        &diary,
         |capture| {
             let Some(sender) = progress.as_ref() else {
                 return;
@@ -1365,6 +1383,7 @@ mod tests {
             Arc::clone(&active_crawls),
             cancel_rx,
             fatal_tx,
+            Diary::default(),
             CrawlSubmission {
                 pattern: "http://example.test/a/*".to_owned(),
                 request,
