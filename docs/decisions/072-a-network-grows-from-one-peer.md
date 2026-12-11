@@ -2,7 +2,7 @@
 id: 72
 title: "A network grows from one peer"
 status: decided
-topics: [project, peers, networking]
+topics: [project, peers, networking, crawling]
 summary: "A network of one peer is a whole network: that peer holds every role and all the data. As peers join, the same rules spread the roles, the work and the data by themselves, and where there are fewer peers than a rule asks for, a network has what there is. No rule exists only for a small network. A peer that has just joined is handed what it needs by the first peer it reaches."
 ---
 
