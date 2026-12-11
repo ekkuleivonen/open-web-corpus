@@ -14,7 +14,7 @@ With three librarians for every site, a reliable peer in a large network would k
 
 **What stays with the site.** Each site still has its own to-do lists, its own rate limit, its own postings and leases, and its own list of parts. A shelf's active librarian keeps them all, each apart from the others. "A site's librarians" are the librarians of its shelf.
 
-**No peer is in charge.** Each shelf has its own three, worked out from the shelf's name and the list of reliable peers like every role ([decision 62](062-every-role-is-worked-out.md)). Where a network has only three reliable peers, every shelf has the same three, and a split gives those peers a second catalogue to keep. As a network gains reliable peers, the shelves come to have different threes.
+**No peer is in charge.** Each shelf has its own three, worked out from the shelf's name and the list of reliable peers like every role ([decision 62](062-every-role-is-worked-out.md)). Where a network has three reliable peers or fewer, every shelf has the same librarians, and a split gives those peers a second catalogue to keep. As a network gains reliable peers, the shelves come to have different threes.
 
 **One sorted row.** All sites are kept in one row, sorted by site name with its labels turned around: `com.example`, `org.wikipedia`, `uk.co.bbc`. A shelf is a stretch of that row: from one site name, which is on the shelf, up to another, which is not. The shelves together cover the row with no gap and no overlap. This is the layout that parts use for the pages of one site, so one rule and one check serve both.
 

@@ -12,7 +12,7 @@ A fixed bar, such as "online 95% of the time", fails where a whole network is un
 
 **The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. Its score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly. Proposed: the two shares are kept as running averages, so a new ranking is worked out from the ranking before it and the shift's notes, and from nothing older.
 
-**The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top share are the reliable peers: a third, to start with, and never fewer than three where there are three, because a site needs three librarians.
+**The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top share are the reliable peers: a third, to start with. There are never fewer than three where there are three, because a shelf has three librarians, and where fewer peers are ranked, all of them are reliable.
 
 **Who measures.** The shift's watchers ask each peer whether it is there, at random moments, and sign what they saw. A peer's time online is the middle value of what they saw, and a peer never reports its own ([decision 61](061-watchers-and-the-list.md)).
 
