@@ -598,6 +598,9 @@ class World:
     def take_messages(self, peer):
         return json.loads(self.control_call(peer, "take-messages"))
 
+    def reach(self, peer, target):
+        self.control_call(peer, "reach", target)
+
     def change_router_outside_ip(self, new_host_octet=21):
         prefix = f"{internet(self.number)}."
         old_ip = self.router_outside
