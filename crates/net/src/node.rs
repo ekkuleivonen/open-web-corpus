@@ -2836,6 +2836,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                 let now = Instant::now();
                 sweep_expired(&mut swarm, &mut state, &config, &status_tx, now);
                 announce::refresh(&mut swarm, &mut state, &config, &persist, now);
+                announce::resume_pulls(&mut swarm, &mut state, now);
             }
             command = commands.recv() => {
                 match command {
@@ -3789,6 +3790,7 @@ fn handle_swarm_event<P: DialPolicy>(
                 state.dirty_registrations.remove(&peer_id);
                 remove_active_line(swarm, state, config, peer_id, now);
                 neighbours::on_disconnected(swarm, state, config, peer_id, now);
+                announce::on_disconnected(swarm, state, peer_id);
             }
             if !state.has_normal_connection(&peer_id)
                 && !state.membership.unauth_peer_conns.contains_key(&peer_id)
@@ -6769,6 +6771,11 @@ fn handle_state_event(
                     neighbours::answered(swarm, state, config, peer, neighbours::Answer::Failed);
                     return;
                 }
+                if let PendingStateOp::Numbers { peer, .. } | PendingStateOp::Fetch { peer, .. } =
+                    pending.op
+                {
+                    announce::pull_failed(swarm, state, peer);
+                }
                 let peer = match &pending.op {
                     PendingStateOp::Numbers { .. } | PendingStateOp::Fetch { .. } => None,
                     op => op.peer(),
@@ -7124,11 +7131,22 @@ fn handle_outbound_state_response(
         return;
     }
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
-        let peer = match op {
-            PendingStateOp::Numbers { .. } | PendingStateOp::Fetch { .. } => None,
-            op => op.peer(),
-        };
-        if let Some(peer) = peer {
+        if let PendingStateOp::Numbers { peer, .. } | PendingStateOp::Fetch { peer, .. } = op {
+            if response.version == STATE_VERSION
+                && response.error_code == Some(STATE_ERR_OVERLOADED)
+            {
+                announce::pause_pull(state, peer, pending.request, op, Instant::now());
+                return;
+            }
+            answered(Some(
+                response
+                    .error_message
+                    .unwrap_or_else(|| "state request rejected".to_owned()),
+            ));
+            announce::pull_failed(swarm, state, peer);
+            return;
+        }
+        if let Some(peer) = op.peer() {
             let msg = response
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned());
@@ -7143,8 +7161,12 @@ fn handle_outbound_state_response(
         PendingStateOp::Push | PendingStateOp::LetGo | PendingStateOp::Neighbour { .. } => {}
         PendingStateOp::Numbers { peer, pages } => {
             if response.kind == STATE_RESP_NUMBERS {
+                answered(None);
                 let after = announce::after_of(&pending.request);
                 announce::on_numbers(swarm, state, peer, pages, after, &response);
+            } else {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                announce::pull_failed(swarm, state, peer);
             }
         }
         PendingStateOp::Fetch {
@@ -7159,6 +7181,9 @@ fn handle_outbound_state_response(
                 answered(diary::items_problem(STATE_RESP_ITEMS, refused));
                 state.emit_status(status_tx);
                 announce::fetch_next(swarm, state, peer, rest, next, pages);
+            } else {
+                answered(diary::items_problem(response.kind, 0));
+                announce::pull_failed(swarm, state, peer);
             }
         }
         PendingStateOp::Summary { peer } => {

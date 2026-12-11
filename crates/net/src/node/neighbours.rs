@@ -28,7 +28,6 @@ pub(super) struct Neighbours {
     resting: HashMap<PeerId, Instant>,
     next_swap: Option<Instant>,
     seeds_dialled_at: Option<Instant>,
-    caught_up: bool,
 }
 
 struct Asking {
@@ -61,7 +60,6 @@ impl Neighbours {
             resting: HashMap::new(),
             next_swap: None,
             seeds_dialled_at: None,
-            caught_up: false,
         }
     }
 
@@ -106,10 +104,12 @@ impl LoopState {
     }
 
     fn is_asking_something_of(&self, peer: &PeerId) -> bool {
-        self.membership
-            .pending_state_ops
-            .values()
-            .any(|pending| pending.op.peer() == Some(*peer))
+        super::announce::is_pulling(self, peer)
+            || self
+                .membership
+                .pending_state_ops
+                .values()
+                .any(|pending| pending.op.peer() == Some(*peer))
     }
 
     pub(super) fn open_announced(&self) -> Vec<(PeerId, Vec<Multiaddr>)> {
@@ -345,10 +345,7 @@ fn let_go(
 }
 
 pub(super) fn on_authenticated(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
-    if !state.neighbours.caught_up && state.membership.pass.is_some() {
-        state.neighbours.caught_up = true;
-        super::announce::start_pull(swarm, state, peer);
-    }
+    super::announce::catch_up(swarm, state, Some(peer));
     let waiting = state
         .neighbours
         .asking

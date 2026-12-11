@@ -4644,3 +4644,109 @@ async fn a_newcomer_takes_the_announcements_of_the_first_peer_it_reaches_before_
         handle.shutdown().await.unwrap();
     }
 }
+
+fn many_announcements(range: std::ops::Range<u32>) -> Vec<SignedEnvelope> {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let state = shared_test_membership([0x01; 32]).state;
+    let approval = state.approval(&owner.public()).unwrap();
+    range
+        .map(|index| {
+            let mut secret = [0x5A; 32];
+            secret[..4].copy_from_slice(&index.to_be_bytes());
+            let peer = PeerKey::from_secret(secret);
+            let payload = AnnouncementPayload {
+                network_id: ByteArray::from(state.network_id()),
+                peer_id: ByteArray::from(peer.public()),
+                member_id: ByteArray::from(owner.public()),
+                number: 1,
+                reach: "unknown".to_owned(),
+                addrs: Vec::new(),
+                holders: Vec::new(),
+                offer: AnnouncedOffer::default(),
+                storage_used: 0,
+                pass: PeerPass::sign(&approval, peer.public(), &owner).unwrap(),
+            };
+            SignedAnnouncement::sign(payload, &peer)
+                .unwrap()
+                .envelope()
+                .clone()
+        })
+        .collect()
+}
+
+fn as_ordinary_member(config: &mut NetConfig) {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let member = MemberKey::from_secret([0x5B; 32]);
+    let approval = SignedMemberApproval::sign(
+        config.membership.state.network_id(),
+        member.public(),
+        2,
+        &owner,
+    );
+    let peer = PeerKey::from_secret(config.secret);
+    config.membership.pass = Some(PeerPass::sign(&approval, peer.public(), &member).unwrap());
+    config.membership.member_key = member;
+}
+
+#[tokio::test]
+async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_past_its_allowance()
+{
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let start_holding = |byte: u8, held: Vec<SignedEnvelope>| {
+        let mut config = neighbour_config(byte, Vec::new());
+        config.neighbours = 0;
+        config.membership.announcements = held;
+        start_with_policy(config, policy.clone())
+    };
+    let first = start_holding(0xD1, many_announcements(0..2_500))
+        .await
+        .unwrap();
+    let next = start_holding(0xD2, many_announcements(0..5_000))
+        .await
+        .unwrap();
+    let mut config = neighbour_config(0xD3, Vec::new());
+    config.neighbours = 0;
+    as_ordinary_member(&mut config);
+    let newcomer = start_with_policy(config, policy.clone()).await.unwrap();
+
+    newcomer
+        .dial(first.status().listen_addresses[0].parse().unwrap())
+        .await
+        .unwrap();
+    wait_status(
+        &newcomer,
+        |status| status.announcements > 1,
+        "the newcomer starts pulling",
+        Duration::from_secs(10),
+    )
+    .await;
+    newcomer.disconnect_peer(wire_id_for_byte(0xD1)).await;
+    let cut_at = newcomer.status().announcements;
+    assert!(cut_at < 2_500, "the first pull was not cut: {cut_at}");
+
+    newcomer
+        .dial(next.status().listen_addresses[0].parse().unwrap())
+        .await
+        .unwrap();
+    wait_status(
+        &newcomer,
+        |status| status.announcements > 5_000,
+        "the newcomer holds everything the next peer holds",
+        Duration::from_secs(60),
+    )
+    .await;
+    for envelope in many_announcements(0..5_000) {
+        let announced = SignedAnnouncement::from_envelope(envelope).unwrap();
+        assert!(
+            newcomer
+                .client()
+                .announcement_number(announced.peer_id())
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    for handle in [newcomer, next, first] {
+        handle.shutdown().await.unwrap();
+    }
+}
