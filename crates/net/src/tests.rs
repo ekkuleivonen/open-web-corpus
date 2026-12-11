@@ -18,9 +18,9 @@ use tokio::time::{Instant, sleep, timeout};
 
 use minicbor::bytes::ByteArray;
 use owc_membership::{
-    AnnouncedOffer, AnnouncementPayload, MemberKey, NetworkSettings, NetworkState, PeerKey,
-    PeerPass, RecordChange, SignedAccessRequest, SignedAnnouncement, SignedEnvelope,
-    SignedMemberApproval, SignedNetworkRecord,
+    ANNOUNCEMENT_LABEL, AnnouncedOffer, AnnouncementPayload, MAX_ANNOUNCEMENT_BYTES, MemberKey,
+    NetworkSettings, NetworkState, PeerKey, PeerPass, RecordChange, SignedAccessRequest,
+    SignedAnnouncement, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
 };
 
 use crate::auth::{PASS_PROTOCOL, PassCodec, PassResponse};
@@ -39,7 +39,10 @@ use crate::node::{
 use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
-use crate::state_proto::{News, STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR, StateRequest};
+use crate::state_proto::{
+    MAX_PUSH_ITEMS, News, STATE_ERR_OVERLOADED, STATE_ERR_UNAUTHORIZED, STATE_RESP_ERROR,
+    StateRequest,
+};
 use crate::work::{
     IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
     WORK_VERSION, WorkError, WorkMessage, WorkRequestFrame,
@@ -4113,9 +4116,13 @@ async fn removed_members_peer_gets_no_more_work_through() {
 }
 
 fn announcement_by(byte: u8, number: u64, addrs: Vec<String>) -> SignedEnvelope {
+    announcement_with_secret([byte; 32], number, addrs)
+}
+
+fn announcement_with_secret(secret: [u8; 32], number: u64, addrs: Vec<String>) -> SignedEnvelope {
     let owner = MemberKey::from_secret([0xA5; 32]);
-    let peer = PeerKey::from_secret([byte; 32]);
-    let membership = shared_test_membership([byte; 32]);
+    let peer = PeerKey::from_secret(secret);
+    let membership = shared_test_membership(secret);
     let payload = AnnouncementPayload {
         network_id: ByteArray::from(membership.state.network_id()),
         peer_id: ByteArray::from(peer.public()),
@@ -4270,6 +4277,210 @@ async fn a_new_announcement_is_passed_from_neighbour_to_neighbour_as_soon_as_it_
         }
     }
     for handle in peers {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+struct HolderAndNeighbour {
+    holder: NetHandle,
+    neighbour: NetHandle,
+    pusher: NetHandle,
+    holder_peer: PeerId,
+}
+
+async fn start_holder_and_neighbour(
+    bytes: [u8; 3],
+    holder_config: impl FnOnce(&mut NetConfig),
+) -> HolderAndNeighbour {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut config = neighbour_config(bytes[0], Vec::new());
+    holder_config(&mut config);
+    let holder = start_with_policy(config, policy.clone()).await.unwrap();
+    let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
+    let mut config = neighbour_config(bytes[1], vec![holder_addr.clone()]);
+    config.compare_interval = Duration::from_secs(60);
+    let neighbour = start_with_policy(config, policy.clone()).await.unwrap();
+    wait_status(
+        &neighbour,
+        |status| status.neighbours.len() == 1,
+        "the neighbour picked the holder",
+        Duration::from_secs(10),
+    )
+    .await;
+    let mut pusher_config = neighbour_config(bytes[2], Vec::new());
+    pusher_config.neighbours = 0;
+    let pusher = start_with_policy(pusher_config, policy).await.unwrap();
+    pusher.dial(holder_addr).await.unwrap();
+    wait_until_connected(&pusher, 1).await;
+    HolderAndNeighbour {
+        holder,
+        neighbour,
+        pusher,
+        holder_peer: wire_id_for_byte(bytes[0]),
+    }
+}
+
+#[tokio::test]
+async fn an_announcement_that_fails_its_checks_or_is_not_newer_is_neither_kept_nor_passed_on() {
+    let owner = MemberKey::from_secret([0xA5; 32]);
+    let removed_member = MemberKey::from_secret([0x3C; 32]);
+    let removed_peer = PeerKey::from_secret([0x86; 32]);
+    let peers = start_holder_and_neighbour([0x80, 0x88, 0x89], |config| {
+        let state = &mut config.membership.state;
+        let approval = state
+            .approve_member(removed_member.public(), 2, &owner)
+            .unwrap();
+        state.add_approval(approval).unwrap();
+        let removal = state
+            .remove_member(removed_member.public(), 3, &owner)
+            .unwrap();
+        state.add_removal(removal).unwrap();
+    })
+    .await;
+
+    let mut forged = announcement_by(0x81, 1, Vec::new());
+    forged.signature = ByteArray::from(PeerKey::from_secret([0x99; 32]).sign(b"something else"));
+    let wrong_pass = {
+        let membership = shared_test_membership([0x83; 32]);
+        let peer = PeerKey::from_secret([0x82; 32]);
+        let payload = AnnouncementPayload {
+            network_id: ByteArray::from(membership.state.network_id()),
+            peer_id: ByteArray::from(peer.public()),
+            member_id: ByteArray::from(owner.public()),
+            number: 1,
+            reach: "open".to_owned(),
+            addrs: Vec::new(),
+            holders: Vec::new(),
+            offer: AnnouncedOffer::default(),
+            storage_used: 0,
+            pass: membership.pass.unwrap(),
+        };
+        let bytes = minicbor::to_vec(&payload).unwrap();
+        SignedEnvelope::sign(ANNOUNCEMENT_LABEL, bytes, |message| peer.sign(message))
+    };
+    let removed = {
+        let membership = shared_test_membership([0x86; 32]);
+        let approval = SignedMemberApproval::sign(
+            membership.state.network_id(),
+            removed_member.public(),
+            2,
+            &owner,
+        );
+        let payload = AnnouncementPayload {
+            network_id: ByteArray::from(membership.state.network_id()),
+            peer_id: ByteArray::from(removed_peer.public()),
+            member_id: ByteArray::from(removed_member.public()),
+            number: 1,
+            reach: "open".to_owned(),
+            addrs: Vec::new(),
+            holders: Vec::new(),
+            offer: AnnouncedOffer::default(),
+            storage_used: 0,
+            pass: PeerPass::sign(&approval, removed_peer.public(), &removed_member).unwrap(),
+        };
+        SignedAnnouncement::sign(payload, &removed_peer)
+            .unwrap()
+            .envelope()
+            .clone()
+    };
+    let too_large = {
+        let peer = PeerKey::from_secret([0x87; 32]);
+        SignedEnvelope::sign(
+            ANNOUNCEMENT_LABEL,
+            vec![0xA0; MAX_ANNOUNCEMENT_BYTES + 1],
+            |message| peer.sign(message),
+        )
+    };
+    wait_reach(&peers.holder, Reach::Open, Duration::from_secs(5)).await;
+    wait_status(
+        &peers.neighbour,
+        |status| status.announcements == 2,
+        "the neighbour holds both announcements",
+        Duration::from_secs(5),
+    )
+    .await;
+    let heard_before = peers.neighbour.announcements_heard().await;
+    let newest = announcement_by(0x84, 10, vec!["/ip4/30.77.0.4/udp/1/quic-v1".to_owned()]);
+    let older = announcement_by(0x84, 5, vec!["/ip4/30.77.0.5/udp/1/quic-v1".to_owned()]);
+    let good = announcement_by(0x85, 1, Vec::new());
+
+    for push in [
+        vec![newest],
+        vec![forged, wrong_pass, removed, too_large, older],
+        vec![good],
+    ] {
+        let answer = peers
+            .pusher
+            .send_raw_state(peers.holder_peer, push_of(push))
+            .await
+            .unwrap();
+        assert_ne!(answer.kind, STATE_RESP_ERROR, "{answer:?}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while number_held(&peers.neighbour, 0x85).await != Some(1) {
+        assert!(
+            Instant::now() < deadline,
+            "the good announcement was not passed on"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        peers.neighbour.announcements_heard().await - heard_before,
+        2
+    );
+    for handle in [&peers.holder, &peers.neighbour] {
+        assert_eq!(number_held(handle, 0x84).await, Some(10));
+        for byte in [0x81, 0x82, 0x86, 0x87] {
+            assert_eq!(number_held(handle, byte).await, None, "peer {byte:#x}");
+        }
+    }
+    for handle in [peers.pusher, peers.neighbour, peers.holder] {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn one_peer_cannot_make_another_hold_or_pass_on_without_bound() {
+    let peers = start_holder_and_neighbour([0x90, 0x91, 0x92], |config| {
+        config.max_announcements = 5;
+    })
+    .await;
+    wait_status(
+        &peers.holder,
+        |status| status.announcements == 2,
+        "the holder holds its own and its neighbour's announcement",
+        Duration::from_secs(5),
+    )
+    .await;
+    let many: Vec<SignedEnvelope> = (0..MAX_PUSH_ITEMS + 1)
+        .map(|index| {
+            let mut secret = [0x93; 32];
+            secret[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            announcement_with_secret(secret, 1, Vec::new())
+        })
+        .collect();
+    let too_many = peers
+        .pusher
+        .send_raw_state(peers.holder_peer, push_of(many.clone()))
+        .await
+        .unwrap();
+    assert_eq!(too_many.kind, STATE_RESP_ERROR);
+    assert_eq!(peers.holder.status().announcements, 2);
+
+    let mut overloaded = false;
+    for chunk in many[..MAX_PUSH_ITEMS].chunks(2).cycle().take(40) {
+        let answer = peers
+            .pusher
+            .send_raw_state(peers.holder_peer, push_of(chunk.to_vec()))
+            .await
+            .unwrap();
+        overloaded |= answer.error_code == Some(STATE_ERR_OVERLOADED);
+    }
+    assert!(overloaded, "a flood of pushes was never refused");
+    assert_eq!(peers.holder.status().announcements, 5);
+    sleep(Duration::from_millis(500)).await;
+    assert!(peers.neighbour.status().announcements <= 5);
+    for handle in [peers.pusher, peers.neighbour, peers.holder] {
         handle.shutdown().await.unwrap();
     }
 }

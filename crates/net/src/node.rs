@@ -473,6 +473,8 @@ enum Command {
     #[cfg(test)]
     TotalConnections { reply: oneshot::Sender<usize> },
     #[cfg(test)]
+    AnnouncementsHeard { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
     DisconnectPeer {
         peer: PeerId,
         reply: oneshot::Sender<()>,
@@ -1126,6 +1128,16 @@ impl NetHandle {
     }
 
     #[cfg(test)]
+    pub(crate) async fn announcements_heard(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        self.client
+            .commands
+            .send(Command::AnnouncementsHeard { reply: tx })
+            .unwrap();
+        rx.await.unwrap()
+    }
+
+    #[cfg(test)]
     pub(crate) async fn total_connections(&self) -> usize {
         let (tx, rx) = oneshot::channel();
         self.client
@@ -1625,6 +1637,8 @@ struct LoopState {
         HashMap<OutboundRequestId, oneshot::Sender<Result<StateResponse, String>>>,
     #[cfg(test)]
     hold_register_responses: bool,
+    #[cfg(test)]
+    announcements_heard: usize,
     #[cfg(test)]
     held_register_responses: Vec<(ResponseChannel<WireResponse>, WireResponse)>,
     membership: MembershipRuntime,
@@ -2600,6 +2614,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
         #[cfg(test)]
         hold_register_responses: false,
         #[cfg(test)]
+        announcements_heard: 0,
+        #[cfg(test)]
         held_register_responses: Vec::new(),
         membership,
         work: work_desk,
@@ -2906,6 +2922,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     #[cfg(test)]
                     Some(Command::IgdDebugState { reply }) => {
                         let _ = reply.send((igd.generation(), igd.is_remap_pending()));
+                    }
+                    #[cfg(test)]
+                    Some(Command::AnnouncementsHeard { reply }) => {
+                        let _ = reply.send(state.announcements_heard);
                     }
                     #[cfg(test)]
                     Some(Command::TotalConnections { reply }) => {
@@ -7009,6 +7029,10 @@ fn handle_inbound_state_request(
                         announcements: Vec::new(),
                     },
                 );
+            }
+            #[cfg(test)]
+            {
+                state.announcements_heard += request.announcements.len();
             }
             if !request.announcements.is_empty() {
                 announce::take_in(swarm, state, persist, peer, &request.announcements);
