@@ -3578,33 +3578,65 @@ async fn closed_peer_reached_by_call_back_keeps_answering_work_past_the_idle_tim
 }
 
 #[tokio::test]
-async fn authenticated_peers_stay_connected_while_shared_state_is_synced_more_often_than_the_idle_time()
- {
+async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_neighbour_stays() {
     let policy = AllowIps::of(&["127.0.0.1"]);
-    let idle = Duration::from_millis(400);
-    let mut configs = [0xEC, 0xED].map(|byte| {
-        let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    let idle = Duration::from_millis(500);
+    let quiet = |config: &mut NetConfig| {
         config.idle_connection_timeout = idle;
         config.ping_interval = Duration::from_secs(60);
         config.compare_interval = idle / 4;
-        config
-    });
-    let second = start_with_policy(configs[1].clone(), policy.clone())
+    };
+    let (sender, mut work) = mpsc::channel(4);
+    let mut holder_cfg = neighbour_config(0xEC, Vec::new());
+    quiet(&mut holder_cfg);
+    holder_cfg.work_requests = Some(sender);
+    let holder = start_with_policy(holder_cfg, policy.clone()).await.unwrap();
+    let holder_addr: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
+
+    let mut neighbour_cfg = neighbour_config(0xED, vec![holder_addr.clone()]);
+    quiet(&mut neighbour_cfg);
+    let neighbour = start_with_policy(neighbour_cfg, policy.clone())
         .await
         .unwrap();
-    let second_addr: Multiaddr = second.status().listen_addresses[0].parse().unwrap();
-    configs[0].seeds = vec![second_addr];
-    let first = start_with_policy(configs[0].clone(), policy).await.unwrap();
-    wait_until_connected(&first, 1).await;
+    let mut asker_cfg = neighbour_config(0xEE, Vec::new());
+    quiet(&mut asker_cfg);
+    asker_cfg.neighbours = 0;
+    let asker = start_with_policy(asker_cfg, policy).await.unwrap();
+    asker.dial(holder_addr).await.unwrap();
+    wait_until_connected(&asker, 1).await;
 
-    sleep(idle * 5).await;
-    assert_eq!(
-        first.client().connected_peer_members().await.unwrap().len(),
-        1
+    let waiting = ask_in_background(
+        &asker,
+        owc_id_for_byte(0xEC),
+        work_message("crawl-1", b"first"),
+        Duration::from_secs(10),
     );
+    let incoming = next_work(&mut work).await;
+    sleep(idle * 2).await;
+    incoming.answer(work_message("crawl-1", b"done")).unwrap();
+    assert_eq!(waiting.await.unwrap(), Ok(work_message("crawl-1", b"done")));
+    let answered = Instant::now();
+    let closed = wait_status(
+        &asker,
+        |status| status.connected_peers == 0,
+        "the connection made for work closed",
+        idle * 6,
+    )
+    .await;
+    let open_for = answered.elapsed();
+    assert!(
+        open_for >= idle * 3 / 4,
+        "closed after {open_for:?}: {closed:?}"
+    );
+    assert!(open_for <= idle * 4, "closed after {open_for:?}");
+    sleep(idle * 2).await;
+    let status = neighbour.status();
+    assert_eq!(status.connected_peers, 1, "{status:?}");
+    assert_eq!(status.neighbours.len(), 1, "{status:?}");
 
-    first.shutdown().await.unwrap();
-    second.shutdown().await.unwrap();
+    asker.shutdown().await.unwrap();
+    neighbour.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
 }
 
 #[tokio::test]
