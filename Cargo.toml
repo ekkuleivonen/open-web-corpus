@@ -20,5 +20,9 @@ all = { level = "warn", priority = -1 }
 lto = true
 codegen-units = 1
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
