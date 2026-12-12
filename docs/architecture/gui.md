@@ -43,7 +43,7 @@ Beside those it uses Tailwind for styling, TanStack Router for moving between sc
 |---|---|
 | `make desktop-dev` | Builds `owc` and runs the desktop app with it, reloading the screens as they change and restarting it when its Rust changes |
 | `make desktop-build` | Builds the release `owc` and an installer for the machine it runs on, carrying that `owc` beside the app |
-| `make desktop-lint` | Checks that `owc` and desktop versions match, builds `owc`, type-checks and builds the screens, then checks the Rust formatting and runs clippy |
+| `make desktop-lint` | Checks that `owc` and desktop versions match, builds `owc`, type-checks and builds the screens, then checks the Rust formatting, runs clippy and runs the app's Rust tests |
 
 The logo is the letters OWC in one colour, drawn from Inter ExtraBold (SIL Open Font License) with tight spacing. `desktop/app-icon.svg` is the source of the desktop app's icons, which `npx tauri icon app-icon.svg` turns into the files in `src-tauri/icons/`, and `src/components/brand/owc-logo.tsx` draws it in the desktop app.
 
@@ -63,7 +63,7 @@ There is no updater. Updating means installing a newer installer, which replaces
 
 Two copies can still drift apart when a member also runs `install.sh`, which puts its own `owc` in `~/.local/bin`, usually ahead of `/usr/bin` on `PATH`. `owc --version` shows which one runs. This is named, not solved.
 
-On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from its disk image. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 73](../decisions/073-the-macos-app-links-owc-onto-path.md).)*
+On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from anywhere under `/Volumes`, which holds its disk image and any other disk, or from a copy macOS has moved aside. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 73](../decisions/073-the-macos-app-links-owc-onto-path.md).)*
 
 ## Later
 

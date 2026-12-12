@@ -14,7 +14,7 @@ Every desktop installer carries the `owc` of the same build beside the [desktop 
 
 **A link, not a copy.** The link points into the app, so a newer app brings a newer `owc` and the two never drift apart.
 
-**Running it again** replaces the app's own earlier link without asking. If `/usr/local/bin/owc` is anything else, such as an `owc` from `install.sh` or a link to another copy, the app asks before replacing it. It refuses while the app runs from its disk image or from a copy macOS has moved aside, since the link would point at a place that goes away.
+**Running it again** replaces the app's own earlier link without asking. If `/usr/local/bin/owc` is anything else, such as an `owc` from `install.sh` or a link to another copy, the app asks before replacing it. It refuses while the app runs from anywhere under `/Volumes` or from a copy macOS has moved aside, since the link would point at a place that can go away. `/Volumes` holds the app's disk image, and also any other disk, so an app kept on an external disk must be moved to Applications first.
 
 **Only on macOS.** On Linux the `.deb` already puts `owc` on `PATH`, so the command is not shown there.
 
