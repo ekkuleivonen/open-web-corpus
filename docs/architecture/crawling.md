@@ -308,6 +308,14 @@ Keeping catalogues counts against a peer's bandwidth offer like its other work. 
 
 Two librarians do not bring in a third by themselves. When one of the three is gone, the shelf keeps working, because two of three answer, until a list of reliable peers that leaves the lost one out is fixed: 12 to 18 hours. That list gives the next peer in the shelf's ranking whose member has none of the three, or the next peer of any member where there is no such peer. Every peer works out the same one, so a librarian can check a new one against the list and need not take its word. One that was away and is still on the list still has its place when it comes back.
 
+### Running a shelf
+
+A peer runs a librarian for a shelf if any fixed list it holds gives it that role or its folder for the shelf holds anything. It also starts one when a librarian named by a fixed list it holds sends a [work request](networking.md#work-requests) for the shelf. This lets an old librarian that lost its lists answer that it holds no copy. Before opening a folder on a request, the peer checks the message, the sender against the connection, the intended recipient, the shelf and the fixed list. It refuses an unknown list without saving the message for later.
+
+Each shelf runs separately from the network and the other shelves. The first shelf covers the whole row. Its folder is `whole-row` in the network’s data folder. A librarian saves each round’s changes together and waits for the file to sync before sending anything from that round. The peer gives it a tick every tenth of a second and tells it the time at startup plus the time elapsed since then.
+
+The peer hands over each list as it becomes fixed or the peer takes it. While a catalogue runs, the list it started under stays in the folder, even after its shift is no longer kept. For that restart number and shift the librarian uses only the folder’s list, including its fingerprint, even if the peer takes a different one. When the catalogue ends, the peer’s fixed lists apply again.
+
 ### A new fixed list
 
 A change of librarians stops work under the old list. Old librarians persist the stop even if they have no catalogue. They retain their copies for the new librarians, who compare copies across earlier fixed lists and start Raft under the new list. No work resumes until a quorum commits the initial copy. Retaining an old quorum usually avoids a transfer.

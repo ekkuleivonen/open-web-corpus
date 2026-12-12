@@ -573,6 +573,6 @@ A reliable peer that checks which peers are online at random times during a shif
 
 ## Work request
 
-A direct message between peers about crawl work, such as asking for a lease. It includes the relevant request, crawl and lease ids as they become available. It receives one answer. A member asks for a crawl with a [crawl request](#crawl-request).
+A direct message between peers about crawl work, such as asking for a lease. It includes the relevant request, crawl and lease ids as they become available. A message between librarians names the shelf and fixed list instead. Its answer says whether the peer took it; a librarian replies in a separate work request. A member asks for a crawl with a [crawl request](#crawl-request).
 
 - **Use instead of:** RPC, job request.
