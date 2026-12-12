@@ -18,7 +18,7 @@ Keeping three copies of a catalogue the same, across peers that stop, start agai
 
 **The active one is voted in.** When the active librarian is gone, the others vote, and one that holds every change that was acted on wins. It is not the next in a fixed line. A librarian that was cut off and comes back does not disturb the others.
 
-**The three change one at a time, and only with the list.** A new list of reliable peers is the only thing that changes a shelf's librarians ([decision 73](073-only-the-list-changes-a-shelfs-librarians.md)). A new librarian first takes a copy of the catalogue without a vote, and only then takes its place. Nothing is signed by two librarians: the change of members is itself a change that a quorum of them writes down.
+**The three change one at a time, and only with the list.** A new list of reliable peers is the only thing that changes a shelf's librarians ([decision 73](073-only-the-list-changes-a-shelfs-librarians.md)). A new librarian first takes a copy of the catalogue without a vote, and only then takes its place. Nothing is signed by two librarians: the change of librarians is itself a change that a quorum of them writes down.
 
 **Changes of our own on top.**
 
@@ -29,16 +29,16 @@ Keeping three copies of a catalogue the same, across peers that stop, start agai
 
 **A lowered rate takes a lease to arrive.** Leases already out keep their pace until they end: a lease lasts a minute and one gap at its pace, so a slow one lasts longer than a minute. Calling them back would be a mechanism of its own, for something rare.
 
-**What our code checks before Raft sees a message.** Raft trusts its members. So a message is handed to it only when its sender is one of the shelf's librarians, known by its peer key, and the message is whole and within its size. A shelf's librarians, for this, are those written in the librarian's own copy of the catalogue and those the list it holds gives for the shelf. Each shelf runs so that a fault in one stops that shelf on that peer, and not the peer.
+**What our code checks before Raft sees a message.** Raft trusts its members. So a message is handed to it only when its sender is one of the shelf's librarians, known by its peer key, and the message is whole and within its size. A shelf's librarians, for this, are those written in the librarian's own copy of the catalogue, those the list it holds gives for the shelf, and those the list before gave. Each shelf runs so that a fault in one stops that shelf on that peer, and not the peer.
 
 **What must be on disk.** A librarian writes down which vote it gave and every change it holds before it answers, so that after a restart it remembers what it promised.
+
+**Who comes back, and losing two.** A librarian that a list left out and that comes back does not take its place again. It is a reliable peer like any other, and may be worked out as a librarian again from a later list. One that was away and is still on the list still has its place. When two of a shelf's three librarians are lost at once, the one that is left cannot act. Once a list that leaves the lost ones out is fixed, the librarians it gives agree on the newest copy and start again from it ([decision 73](073-only-the-list-changes-a-shelfs-librarians.md)). The last changes that were acted on may be missing from it, so some work can be done twice.
 
 Proposed, the details:
 
 - The library is pinned to a commit, as it has had no release since 2023 and is still worked on.
 - A whole copy of a catalogue is sent in pieces, and not as one message.
-- A librarian that a list left out and that comes back does not take its place again. It is a reliable peer like any other, and may be worked out as a librarian again from a later list. One that was away and is still on the list still has its place.
-- When two of a shelf's three librarians are lost at once, the one that is left cannot act. Once a list has left the lost ones out, the librarians it gives compare their copies and start again from the newest ([decision 73](073-only-the-list-changes-a-shelfs-librarians.md)). The last changes that were acted on may be missing from it, so some work can be done twice.
 
 Weaknesses named, and not built against:
 

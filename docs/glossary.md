@@ -531,6 +531,13 @@ The number that says which sites a peer fetches and keeps: how many members must
 - **It is not** a list of sites, and nobody else sets it. It does not stop a crawl either: a member's own peers always take the member's own crawl requests. It is not the minimum resources, which say what a peer must offer.
 - **Use instead of:** whitelist, allowlist, risk level, site filter.
 
+## Start-again
+
+What the librarians a new list gives for a shelf do when the ones that were there cannot hand the catalogue over to them: they agree by Raft on the newest copy any of them holds, and carry on from it as a new group. It can set a catalogue back, so that pages are fetched twice.
+
+- **It is not** a restart, which is an owner signing a new first list of reliable peers after a disaster.
+- **Use instead of:** recovery, reset, failover, re-bootstrap.
+
 ## Suffix
 
 The part of a host name that anyone can register under, such as `com` or `co.uk`.
