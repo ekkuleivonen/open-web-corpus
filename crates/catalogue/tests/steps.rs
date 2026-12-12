@@ -1189,3 +1189,172 @@ fn an_append_that_opens_a_log_with_no_first_change_is_refused() {
     assert_eq!(desk.librarians[&3].last_index(), 0);
     assert_eq!(desk.refused(3, "a log opened with no first change"), 1);
 }
+
+fn saved_copy_matches_its_first_change(desk: &Desk, name: ListName) {
+    for (index, librarian) in &desk.librarians {
+        if librarian.name() != Some(name) {
+            continue;
+        }
+        let saved = librarian.disk().load();
+        let named = saved
+            .entries
+            .iter()
+            .find_map(|entry| owc_catalogue::running::first_copy(&entry.data));
+        if let Some(Some(key)) = named
+            && saved
+                .snapshot
+                .metadata
+                .as_ref()
+                .is_none_or(|meta| meta.index == 0)
+        {
+            assert_eq!(
+                saved.copy.as_ref().map(|copy| copy.key),
+                Some(key),
+                "librarian {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn late_pieces_of_a_first_changes_copy_from_an_older_term_leave_the_copy_held_alone() {
+    let mut desk = Desk::with(&[0, 1, 2], |settings| settings.piece = 1 << 20);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others(old));
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[old], &[3, 5]);
+    desk.cut_between(&[5], &[3, 4]);
+    let patient = Settings {
+        copy_ask_again: 120_000,
+        election_ticks: 400,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(3, patient);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let mut late = Vec::new();
+    for _ in 0..3_000 {
+        desk.tick();
+        late.extend(desk.deliver_where(|mail| {
+            mail.from == 4 && mail.to == 3 && matches!(mark(&mail.bytes), Mark::Piece { .. })
+        }));
+        if !late.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        !late.is_empty(),
+        "3 never pulled the copy 4's first change names"
+    );
+    assert_eq!(desk.librarians[&3].pulling_from(), Some(librarian_id(4)));
+    desk.cut.clear();
+    desk.cut_between(&[4], &[0, 1, 2, 3, 5]);
+    desk.cut_between(&[old], &[3, 5]);
+    let mut taken = false;
+    for _ in 0..3_000 {
+        desk.tick();
+        let firsts = desk.deliver_where(|mail| mail.from == 5 && carries_first(&mail.bytes));
+        if let Some(first) = firsts.into_iter().find(|mail| mail.to == 3) {
+            desk.hand(first);
+            taken = desk.librarians[&3].holds_first();
+            break;
+        }
+    }
+    assert!(taken, "3 did not take 5's first change");
+    let held = desk.librarians[&3].copy_order();
+    for mail in late {
+        desk.hand(mail);
+    }
+    saved_copy_matches_its_first_change(&desk, later.name);
+    assert_eq!(desk.librarians[&3].copy_order(), held);
+    for _ in 0..50 {
+        desk.pass(100);
+        saved_copy_matches_its_first_change(&desk, later.name);
+    }
+    let active = elected(&mut desk, later.name);
+    assert!(desk.librarians[&3].stopped().is_none());
+    assert_eq!(
+        desk.librarians[&3].catalogue().cloned(),
+        desk.librarians[&active].catalogue().cloned()
+    );
+}
+
+fn raft_message(bytes: &[u8]) -> Option<raft::eraftpb::Message> {
+    use prost::Message as _;
+    let talk: Talk = minicbor::decode(bytes).expect("a talk");
+    (talk.mark == Mark::No)
+        .then(|| raft::eraftpb::Message::decode(talk.message.as_slice()).ok())
+        .flatten()
+}
+
+#[test]
+fn a_librarian_holding_a_first_change_not_yet_committed_takes_a_later_terms_copy() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others(old));
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[old], &[3, 4]);
+    desk.cut_between(&[5], &others(old));
+    desk.cut_between(&[5], &[3, 4]);
+    let slow = Settings {
+        election_ticks: 400,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(3, slow);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let acks = |mail: &Mail| {
+        mail.from == 3
+            && mail.to == 4
+            && raft_message(&mail.bytes).is_some_and(|message| {
+                message.msg_type() == raft::eraftpb::MessageType::MsgAppendResponse
+                    && message.index >= 2
+            })
+    };
+    for _ in 0..3_000 {
+        desk.tick();
+        desk.deliver_where(acks);
+        if desk.librarians[&3].holds_first() {
+            break;
+        }
+    }
+    assert!(desk.librarians[&3].holds_first());
+    assert!(desk.librarians[&3].catalogue().is_none());
+    let first_held = desk.librarians[&3].copy_order();
+    desk.kill(4);
+    desk.disks.insert(4, PretendDisk::new());
+    desk.cut.clear();
+    desk.cut_between(&[old], &[3, 4]);
+    desk.start(4, &[ListName::default(), later.name]);
+    let mut gone = false;
+    for _ in 0..3_000 {
+        desk.tick();
+        let firsts = desk.deliver_where(|mail| mail.to == 4 && carries_first(&mail.bytes));
+        if firsts.iter().any(|mail| mail.from == 5) {
+            gone = true;
+            break;
+        }
+    }
+    assert!(gone, "5 was never voted in");
+    assert_ne!(first_held, desk.librarians[&5].copy_order());
+    desk.kill(4);
+    let active = elected(&mut desk, later.name);
+    assert_eq!(active, 5);
+    assert!(desk.holds_request(3, "a"));
+}

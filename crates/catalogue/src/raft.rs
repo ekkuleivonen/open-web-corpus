@@ -636,7 +636,6 @@ impl<D: Disk> Raft<D> {
         self.check(from, message, false, app).is_ok()
             && message.msg_type() == MessageType::MsgAppend
             && message.term >= raw.raft.term
-            && message.index >= raw.raft.raft_log.committed
             && raw
                 .raft
                 .raft_log

@@ -991,38 +991,12 @@ impl<D: Disk> Running<D> {
         self.guard(|me, outs| me.talked(now, from, bytes, Some(copy), outs))
     }
 
-    fn opens_soundly(
-        &self,
-        message: &Message,
-        with: Option<&HeldCopy>,
-    ) -> Result<(), &'static str> {
-        if message.msg_type() != MessageType::MsgAppend || self.held.catalogue.started {
-            return Ok(());
-        }
-        let first = first_of(message);
-        if message.index == 0 && !message.entries.is_empty() && first.is_none() {
-            return Err("a log opened with no first change");
-        }
-        let Some(Some(key)) = first else {
-            return Ok(());
-        };
-        if with.map(|copy| copy.key) == Some(key) {
-            let kept = self
-                .raft
-                .unapplied()
-                .into_iter()
-                .any(|entry| entry.index <= message.index && is_first_change(&entry.data));
-            return if kept {
-                Err("a first change of another copy held")
-            } else {
-                Ok(())
-            };
-        }
-        if self.holds(Some(key)) {
-            Ok(())
-        } else {
-            Err("first change of a copy not held")
-        }
+    fn opens_without_first(&self, message: &Message) -> bool {
+        message.msg_type() == MessageType::MsgAppend
+            && !self.held.catalogue.started
+            && message.index == 0
+            && !message.entries.is_empty()
+            && first_of(message).is_none()
     }
 
     fn talked(
@@ -1094,8 +1068,8 @@ impl<D: Disk> Running<D> {
             self.refuse_count("Unreadable");
             return;
         };
-        if let Err(why) = self.opens_soundly(&message, with.as_ref()) {
-            self.refuse_count(why);
+        if self.opens_without_first(&message) {
+            self.refuse_count("a log opened with no first change");
             return;
         }
         if let Some(copy) = with {
