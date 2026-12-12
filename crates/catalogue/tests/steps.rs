@@ -294,6 +294,34 @@ fn carries_first(bytes: &[u8]) -> bool {
     })
 }
 
+fn opens_without_first(bytes: &[u8]) -> bool {
+    use prost::Message as _;
+    let talk: Talk = minicbor::decode(bytes).expect("a talk");
+    talk.mark == Mark::No
+        && raft::eraftpb::Message::decode(talk.message.as_slice()).is_ok_and(|message| {
+            message.index == 0
+                && !message.entries.is_empty()
+                && !message
+                    .entries
+                    .iter()
+                    .any(|entry| owc_catalogue::running::is_first_change(&entry.data))
+        })
+}
+
+fn raft_talk(from: usize, to: usize, list: ListName, message: &raft::eraftpb::Message) -> Vec<u8> {
+    use prost::Message as _;
+    minicbor::to_vec(Talk {
+        from: librarian_id(from).into(),
+        to: librarian_id(to).into(),
+        mark: Mark::No,
+        message: message.encode_to_vec().into(),
+        list,
+        copy: None,
+        first: false,
+    })
+    .expect("encodes")
+}
+
 fn elected(desk: &mut Desk, name: ListName) -> usize {
     elected_within(desk, name, 60_000)
 }
@@ -1093,4 +1121,71 @@ fn a_copy_that_does_not_match_its_fingerprint_is_never_taken() {
         assert!(catalogue.is_none_or(|catalogue| catalogue.site("exbmple.com").is_none()));
     }
     assert!(desk.refused(3, "copy that does not add up") > 0);
+}
+
+#[test]
+fn a_librarian_voted_in_sends_raft_s_empty_change_only_with_its_first_change() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others(old));
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[old], &[3, 4]);
+    desk.cut_between(&[5], &[3, 4]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let mut voted = None;
+    for _ in 0..3_000 {
+        desk.tick();
+        let firsts = desk.deliver_where(|mail| {
+            assert!(!opens_without_first(&mail.bytes));
+            carries_first(&mail.bytes)
+        });
+        if let Some(mail) = firsts.first() {
+            voted = Some(mail.from);
+            break;
+        }
+    }
+    let voted = voted.expect("3 or 4 was voted in");
+    desk.kill(voted);
+    desk.kill(old);
+    assert!(desk.librarians[&5].copy_order() > desk.librarians[&(7 - voted)].copy_order());
+    desk.cut.clear();
+    let active = elected_within(&mut desk, later.name, 400_000);
+    assert!(desk.holds_request(active, "a") && desk.holds_request(active, "b"));
+}
+
+#[test]
+fn an_append_that_opens_a_log_with_no_first_change_is_refused() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.start(3, &[ListName::default(), later.name]);
+    let mut append = raft::eraftpb::Message::default();
+    append.set_msg_type(raft::eraftpb::MessageType::MsgAppend);
+    append.from = 2;
+    append.to = 1;
+    append.term = 1;
+    append.entries = vec![raft::eraftpb::Entry {
+        index: 1,
+        term: 1,
+        ..Default::default()
+    }];
+    let bytes = raft_talk(4, 3, later.name, &append);
+    desk.hand(Mail {
+        from: 4,
+        to: 3,
+        bytes,
+    });
+    assert_eq!(desk.librarians[&3].last_index(), 0);
+    assert_eq!(desk.refused(3, "a log opened with no first change"), 1);
 }

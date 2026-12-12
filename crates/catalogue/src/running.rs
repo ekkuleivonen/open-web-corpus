@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use minicbor::bytes::{ByteArray, ByteVec};
+use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
 
 use crate::catalogue::{Catalogue, Crawl, How, Start, site_of, start_of};
@@ -203,7 +204,6 @@ enum Act {
     RanOut {
         lease: LeaseId,
     },
-    First,
     Request {
         to: Vec<PeerId>,
         id: String,
@@ -295,7 +295,7 @@ impl Active {
             Act::Request { id, .. } => {
                 self.starting.remove(id);
             }
-            Act::Return { .. } | Act::Late { .. } | Act::Rate { .. } | Act::First => {}
+            Act::Return { .. } | Act::Late { .. } | Act::Rate { .. } => {}
         }
     }
 
@@ -662,7 +662,7 @@ impl<D: Disk> Running<D> {
                 .raft
                 .unapplied()
                 .iter()
-                .any(|entry| first_copy(&entry.data).is_some_and(|copy| self.holds(copy)))
+                .any(|entry| is_first_change(&entry.data))
     }
 
     pub fn takes_append(&self, from: &PeerId, message: &Message) -> bool {
@@ -978,10 +978,61 @@ impl<D: Disk> Running<D> {
     }
 
     pub fn talk(&mut self, now: Time, from: PeerId, bytes: &[u8]) -> Vec<Out> {
-        self.guard(|me, outs| me.talked(now, from, bytes, outs))
+        self.guard(|me, outs| me.talked(now, from, bytes, None, outs))
     }
 
-    fn talked(&mut self, now: Time, from: PeerId, bytes: &[u8], outs: &mut Vec<Out>) {
+    pub fn take_first(
+        &mut self,
+        now: Time,
+        from: PeerId,
+        bytes: &[u8],
+        copy: HeldCopy,
+    ) -> Vec<Out> {
+        self.guard(|me, outs| me.talked(now, from, bytes, Some(copy), outs))
+    }
+
+    fn opens_soundly(
+        &self,
+        message: &Message,
+        with: Option<&HeldCopy>,
+    ) -> Result<(), &'static str> {
+        if message.msg_type() != MessageType::MsgAppend || self.held.catalogue.started {
+            return Ok(());
+        }
+        let first = first_of(message);
+        if message.index == 0 && !message.entries.is_empty() && first.is_none() {
+            return Err("a log opened with no first change");
+        }
+        let Some(Some(key)) = first else {
+            return Ok(());
+        };
+        if with.map(|copy| copy.key) == Some(key) {
+            let kept = self
+                .raft
+                .unapplied()
+                .into_iter()
+                .any(|entry| entry.index <= message.index && is_first_change(&entry.data));
+            return if kept {
+                Err("a first change of another copy held")
+            } else {
+                Ok(())
+            };
+        }
+        if self.holds(Some(key)) {
+            Ok(())
+        } else {
+            Err("first change of a copy not held")
+        }
+    }
+
+    fn talked(
+        &mut self,
+        now: Time,
+        from: PeerId,
+        bytes: &[u8],
+        with: Option<HeldCopy>,
+        outs: &mut Vec<Out>,
+    ) {
         if bytes.len() > self.settings.most_talk + MOST_AROUND_A_MESSAGE {
             self.refuse_count("too large");
             return;
@@ -1039,9 +1090,29 @@ impl<D: Disk> Running<D> {
                 return;
             }
         };
+        let Ok(message) = Message::decode(talk.message.as_slice()) else {
+            self.refuse_count("Unreadable");
+            return;
+        };
+        if let Err(why) = self.opens_soundly(&message, with.as_ref()) {
+            self.refuse_count(why);
+            return;
+        }
+        if let Some(copy) = with {
+            let named = first_of(&message) == Some(Some(copy.key));
+            if !named
+                || self.held.catalogue.started
+                || !self.raft.takes_append(id, &message, &self.held)
+            {
+                self.refuse_count("first change too late");
+                return;
+            }
+            self.raft.save_along(Write::Copy(Some(copy.clone())));
+            self.held.copy = Some(copy);
+        }
         match self
             .raft
-            .receive(id, &talk.message, may_take_over, &self.held)
+            .receive_message(id, message, may_take_over, &self.held)
         {
             Ok(MessageType::MsgTimeoutNow) => self.take_over_term = Some(self.raft.term()),
             Ok(_) => {}
@@ -1280,7 +1351,7 @@ impl<D: Disk> Running<D> {
                     );
                 }
             }
-            Act::RanOut { .. } | Act::Rate { .. } | Act::First => {}
+            Act::RanOut { .. } | Act::Rate { .. } => {}
         }
     }
 
@@ -1592,7 +1663,15 @@ impl<D: Disk> Running<D> {
             if self.stopped.is_some() {
                 return;
             }
-            let done = match self.raft.ready(&mut self.held) {
+            let opening = (!self.held.catalogue.started).then(|| {
+                let copy = self.held.copy.as_ref().map(|held| held.key);
+                let entry = Entry {
+                    at: now,
+                    change: Change::Started { copy },
+                };
+                minicbor::to_vec(entry).expect("an entry encodes")
+            });
+            let done = match self.raft.ready(&mut self.held, opening.as_deref()) {
                 Ok(done) => done,
                 Err(stopped) => {
                     self.fail(stopped, outs);
@@ -1701,10 +1780,6 @@ impl<D: Disk> Running<D> {
         }
         if voted_in && self.active.is_none() {
             self.active = Some(Active::new(term));
-            if !self.holds_first() {
-                let copy = self.held.copy.as_ref().map(|held| held.key);
-                self.propose(now, Change::Started { copy }, Act::First, outs);
-            }
         }
     }
 
@@ -1888,7 +1963,7 @@ impl<D: Disk> Running<D> {
                     }
                 }
             }
-            Act::RanOut { .. } | Act::Rate { .. } | Act::First => {}
+            Act::RanOut { .. } | Act::Rate { .. } => {}
         }
     }
 
@@ -2469,66 +2544,6 @@ mod tests {
             Vec::<u64>::new(),
             "entries replayed at start handed out again"
         );
-    }
-
-    #[test]
-    fn a_first_change_counts_only_while_its_copy_is_held() {
-        const OTHER: PeerId = [2; 32];
-        let line = [ME, OTHER];
-        let copy_of = |latest: u64, term: u64| {
-            let mut catalogue = Catalogue::new(Pace(1), 1_000);
-            catalogue.latest = latest;
-            let bytes = catalogue.to_bytes();
-            let order = CopyOrder {
-                list: ListName::default(),
-                term,
-                index: term,
-            };
-            HeldCopy {
-                key: CopyKey::of(order, &bytes),
-                bytes,
-            }
-        };
-        let first = copy_of(1, 1);
-        let start = |me: PeerId| {
-            let place = Place { me, ..place(&line) };
-            Running::start(place, PretendDisk::new(), 0, Some(first.clone())).expect("starts")
-        };
-        let mut pair = [start(ME), start(OTHER)];
-        let mut now = 0;
-        while !pair.iter().any(|librarian| librarian.is_active()) {
-            now += 100;
-            assert!(now < 60_000, "nobody was voted in");
-            let mut mail = Vec::new();
-            for (index, librarian) in pair.iter_mut().enumerate() {
-                mail.extend(librarian.tick(now).into_iter().map(|out| (index, out)));
-            }
-            while let Some((from, out)) = mail.pop() {
-                let Out::Talk { bytes, .. } = out else {
-                    continue;
-                };
-                let talk: Talk = minicbor::decode(&bytes).expect("a talk");
-                let message = <Message as prost::Message>::decode(talk.message.as_slice())
-                    .expect("a message");
-                if !message.entries.is_empty() {
-                    continue;
-                }
-                let to = 1 - from;
-                let sender = line[from];
-                let outs = pair[to].talk(now, sender, &bytes);
-                mail.extend(outs.into_iter().map(|out| (to, out)));
-            }
-        }
-        let active = pair
-            .iter_mut()
-            .find(|librarian| librarian.is_active())
-            .expect("checked above");
-        assert!(active.holds_first());
-        assert!(!active.held.catalogue.started);
-        let held = copy_of(42, 9);
-        active.hold_copy(Some(held.clone()));
-        assert!(!active.holds_first());
-        assert_eq!(active.copy(), Some(held));
     }
 
     struct Unreadable;

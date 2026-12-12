@@ -21,12 +21,11 @@ struct Taking {
     asked_at: Option<Time>,
     answers: BTreeMap<PeerId, Option<CopyKey>>,
     went_on_without: bool,
-    first_seen: Option<Time>,
 }
 
 enum Then {
     Newest,
-    First,
+    First { from: PeerId, talk: Vec<u8> },
     Whole(Box<Message>),
 }
 
@@ -559,8 +558,10 @@ impl<D: Disk> Librarian<D> {
             return;
         };
         outs.extend(running.tidy(now));
-        if running.holds_first() {
+        if running.started() {
             self.taking = None;
+        }
+        if running.holds_first() {
             if self
                 .pull
                 .as_ref()
@@ -816,12 +817,7 @@ impl<D: Disk> Librarian<D> {
         let Some(taking) = &self.taking else {
             return;
         };
-        let first_wait = self.settings.copy_ask_again.saturating_mul(2);
-        if running.holds_first()
-            || taking
-                .first_seen
-                .is_some_and(|seen| now.saturating_sub(seen) < first_wait)
-        {
+        if running.holds_first() {
             return;
         }
         let mine = running.copy_order();
@@ -872,7 +868,7 @@ impl<D: Disk> Librarian<D> {
                     pull.from.push(peer);
                 }
             }
-            if matches!(pull.then, Then::Newest) {
+            if !matches!(then, Then::Newest) {
                 pull.then = then;
             }
             return;
@@ -906,16 +902,13 @@ impl<D: Disk> Librarian<D> {
 
     fn give_up(&mut self, now: Time, outs: &mut Vec<Out>) {
         if let Some(pull) = self.pull.take() {
-            self.pull_failed(pull.key, &pull.then, now, outs);
+            self.pull_failed(pull.key, now, outs);
         }
     }
 
-    fn pull_failed(&mut self, key: CopyKey, then: &Then, now: Time, outs: &mut Vec<Out>) {
+    fn pull_failed(&mut self, key: CopyKey, now: Time, outs: &mut Vec<Out>) {
         if let Some(taking) = self.taking.as_mut() {
             taking.answers.retain(|_, offer| *offer != Some(key));
-            if matches!(then, Then::First) {
-                taking.first_seen = None;
-            }
         }
         self.pull_newest(now, outs);
     }
@@ -1019,13 +1012,13 @@ impl<D: Disk> Librarian<D> {
         };
         if CopyKey::of(copy.order, &held.bytes) != copy {
             self.refuse_count("copy that does not add up");
-            self.pull_failed(copy, &pull.then, now, outs);
+            self.pull_failed(copy, now, outs);
             return;
         }
         let whole = matches!(pull.then, Then::Whole(_));
         if !whole && Catalogue::from_bytes(&held.bytes).is_none() {
             self.refuse_count("copy that cannot be read");
-            self.pull_failed(copy, &pull.then, now, outs);
+            self.pull_failed(copy, now, outs);
             return;
         }
         self.counts.copies_taken += 1;
@@ -1038,10 +1031,8 @@ impl<D: Disk> Librarian<D> {
                     self.hold(held, now, outs);
                 }
             }
-            Then::First => {
-                if !running.started() && !running.is_active() {
-                    self.hold(held, now, outs);
-                }
+            Then::First { from, talk } => {
+                outs.extend(running.take_first(now, from, &talk, held));
             }
             Then::Whole(mut message) => {
                 if let Some(snapshot) = message.snapshot.as_mut() {
@@ -1172,7 +1163,7 @@ impl<D: Disk> Librarian<D> {
         }
         let message = Message::decode(talk.message.as_slice()).ok();
         if let Some(message) = &message
-            && !self.lets_through(now, from, named, talk, message, outs)
+            && !self.lets_through(now, (from, named), talk, bytes, message, outs)
         {
             return;
         }
@@ -1186,9 +1177,9 @@ impl<D: Disk> Librarian<D> {
     fn lets_through(
         &mut self,
         now: Time,
-        from: PeerId,
-        named: ListName,
+        (from, named): (PeerId, ListName),
         talk: &Talk,
+        bytes: &[u8],
         message: &Message,
         outs: &mut Vec<Out>,
     ) -> bool {
@@ -1216,10 +1207,8 @@ impl<D: Disk> Librarian<D> {
                 let Some(Some(key)) = first_of(message) else {
                     return true;
                 };
-                let its_own_term = running.is_active() && message.term <= running.term();
                 if running.holds(Some(key))
                     || running.started()
-                    || its_own_term
                     || !running.takes_append(&from, message)
                 {
                     return true;
@@ -1227,20 +1216,21 @@ impl<D: Disk> Librarian<D> {
                 if !self.fits(&key) {
                     return false;
                 }
-                self.refuse_count("first change of a copy not held");
-                let Some(taking) = self.taking.as_mut() else {
-                    return false;
-                };
-                taking.first_seen = Some(now);
                 let mut holders = vec![from];
-                holders.extend(
-                    taking
-                        .answers
-                        .iter()
-                        .filter(|(peer, offer)| **offer == Some(key) && **peer != from)
-                        .map(|(peer, _)| *peer),
-                );
-                self.start_pull(key, named, holders, Then::First, now, outs);
+                if let Some(taking) = &self.taking {
+                    holders.extend(
+                        taking
+                            .answers
+                            .iter()
+                            .filter(|(peer, offer)| **offer == Some(key) && **peer != from)
+                            .map(|(peer, _)| *peer),
+                    );
+                }
+                let then = Then::First {
+                    from,
+                    talk: bytes.to_vec(),
+                };
+                self.start_pull(key, named, holders, then, now, outs);
                 false
             }
             _ => true,
@@ -1255,7 +1245,6 @@ impl Taking {
             asked_at: None,
             answers: BTreeMap::new(),
             went_on_without: false,
-            first_seen: None,
         }
     }
 }

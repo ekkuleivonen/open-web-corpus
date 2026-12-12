@@ -119,6 +119,7 @@ pub struct Raft<D: Disk> {
     wait: (u64, StateRole, u64, usize),
     applied: u64,
     stopped: Option<Stopped>,
+    along: Vec<Write>,
 }
 
 pub const DISK_FAILED: &str = "the disk failed";
@@ -223,6 +224,7 @@ impl<D: Disk> Raft<D> {
             wait: (u64::MAX, StateRole::Follower, 0, 0),
             applied,
             stopped: None,
+            along: Vec::new(),
         };
         raft.settle_wait();
         Ok(raft)
@@ -516,10 +518,53 @@ impl<D: Disk> Raft<D> {
         Ok(kind)
     }
 
-    pub fn ready(&mut self, app: &mut impl Applies) -> Result<Done, Stopped> {
+    pub fn save_along(&mut self, write: Write) {
+        self.along.push(write);
+    }
+
+    fn open(&mut self, opening: &[u8]) -> Result<(), Stopped> {
+        let data = opening.to_vec();
+        self.guarded(|raw| {
+            let log = &raw.raft.raft_log;
+            let empty = raw.raft.state == StateRole::Leader
+                && log.first_index() == 1
+                && log
+                    .entries(1, None, GetEntriesContext::empty(false))
+                    .is_ok_and(|entries| entries.iter().all(|entry| entry.data.is_empty()));
+            if !empty || raw.propose(Vec::new(), data).is_err() {
+                return;
+            }
+            let me = raw.raft.id;
+            raw.raft
+                .msgs
+                .retain(|message| message.msg_type() != MessageType::MsgAppend);
+            let others: Vec<u64> = raw
+                .raft
+                .prs()
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| *id != me)
+                .collect();
+            for id in others {
+                if let Some(progress) = raw.raft.mut_prs().get_mut(id) {
+                    progress.resume();
+                }
+            }
+            raw.raft.bcast_append();
+        })
+    }
+
+    pub fn ready(
+        &mut self,
+        app: &mut impl Applies,
+        opening: Option<&[u8]>,
+    ) -> Result<Done, Stopped> {
         let mut out = Vec::new();
         let mut confirmed = Vec::new();
         loop {
+            if let Some(opening) = opening {
+                self.open(opening)?;
+            }
             let has_ready = self.guarded(|raw| raw.has_ready())?;
             if !has_ready {
                 break;
@@ -560,6 +605,7 @@ impl<D: Disk> Raft<D> {
             let applied = self.applied;
             self.guarded(|raw| raw.advance_apply_to(applied))?;
         }
+        self.save(Vec::new())?;
         self.compact(app)?;
         for message in &out {
             if message.msg_type == MessageType::MsgSnapshot as i32 {
@@ -588,7 +634,9 @@ impl<D: Disk> Raft<D> {
             return false;
         };
         self.check(from, message, false, app).is_ok()
+            && message.msg_type() == MessageType::MsgAppend
             && message.term >= raw.raft.term
+            && message.index >= raw.raft.raft_log.committed
             && raw
                 .raft
                 .raft_log
@@ -622,7 +670,8 @@ impl<D: Disk> Raft<D> {
         })
     }
 
-    fn save(&mut self, unit: Vec<Write>) -> Result<(), Stopped> {
+    fn save(&mut self, mut unit: Vec<Write>) -> Result<(), Stopped> {
+        unit.splice(0..0, std::mem::take(&mut self.along));
         if unit.is_empty() {
             return Ok(());
         }
@@ -789,7 +838,7 @@ mod tests {
 
         fn ready(&mut self, member: usize) -> Vec<Message> {
             let (raft, book) = &mut self.members[member];
-            raft.ready(book).expect("runs").messages
+            raft.ready(book, None).expect("runs").messages
         }
 
         fn deliver(&mut self, messages: Vec<Message>) -> Vec<Message> {
@@ -887,7 +936,7 @@ mod tests {
         raft.receive(1, &encode(&whole), true, book)
             .expect("accepted");
         fresh.log.borrow_mut().clear();
-        assert!(raft.ready(book).is_err());
+        assert!(raft.ready(book, None).is_err());
         assert!(
             !fresh
                 .log
@@ -909,7 +958,7 @@ mod tests {
         let (raft, book) = &mut pair.members[1];
         raft.receive(message.from, &encode(message), true, book)
             .expect("accepted");
-        assert!(raft.ready(book).is_err());
+        assert!(raft.ready(book, None).is_err());
         assert!(raft.stopped().is_some());
         assert!(raft.tick().is_err());
     }
@@ -944,7 +993,7 @@ mod tests {
         third
             .receive(1, &encode(&to_third[0]), false, book)
             .expect("accepted");
-        assert!(third.ready(book).is_err());
+        assert!(third.ready(book, None).is_err());
         for keep in [false, true] {
             let mut disk = third.disk.disk.clone();
             disk.crash(keep);
@@ -1223,7 +1272,7 @@ mod tests {
             raft.receive(1, &encode(&ask), false, book),
             Ok(MessageType::MsgRequestPreVote)
         );
-        assert!(raft.ready(book).is_ok(), "the librarian still runs");
+        assert!(raft.ready(book, None).is_ok(), "the librarian still runs");
     }
 
     #[test]
@@ -1242,7 +1291,9 @@ mod tests {
         assert!(raft.tick().is_err());
         let (other, other_book) = &mut pair.members[2];
         other.tick().expect("the third keeps going");
-        other.ready(other_book).expect("the third keeps going");
+        other
+            .ready(other_book, None)
+            .expect("the third keeps going");
     }
 
     fn election_messages(seed: u64) -> Vec<(u64, Vec<u8>)> {
