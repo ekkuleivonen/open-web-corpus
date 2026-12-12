@@ -550,6 +550,7 @@ impl Lists {
             return Ok(Taken::Held);
         }
         held.push(note);
+        held.sort_by_key(SignedNote::fingerprint);
         Ok(Taken::Kept)
     }
 

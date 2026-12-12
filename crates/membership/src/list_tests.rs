@@ -546,6 +546,22 @@ fn two_different_notes_from_one_watcher_for_one_shift_both_do_not_count() {
 }
 
 #[test]
+fn two_peers_holding_the_same_two_notes_of_one_watcher_taken_in_either_order_compare_as_the_same() {
+    let world = world(3);
+    let mut first = world.lists(10);
+    let watchers = first.watchers_of(10).unwrap().to_vec();
+    world.advance(&mut first, 11);
+    let mut second = first.clone();
+    let one = world.note(&first, 10, watchers[1], WHOLE);
+    let other = world.note(&first, 10, watchers[1], WHOLE / 3);
+    world.take(&mut first, one.clone());
+    world.take(&mut first, other.clone());
+    world.take(&mut second, other);
+    world.take(&mut second, one);
+    assert_eq!(first.notes_fingerprint(), second.notes_fingerprint());
+}
+
+#[test]
 fn a_note_that_names_another_list_does_not_count() {
     let world = world(3);
     let mut lists = world.lists(10);
