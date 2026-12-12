@@ -1,12 +1,12 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55]
+decisions: [51, 54, 55, 74, 75, 76]
 ---
 
 # Desktop app
 
-The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer inside its own process. It may start one, by running `owc peer start`. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)*
+The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer inside its own process. It may start one, by running `owc peer start`. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)* It uses the same data folder as a terminal, so the app and `owc` commands always see the same peers. *(Decided: see [decision 74](../decisions/074-one-data-folder.md).)*
 
 ## What it does now
 
@@ -27,7 +27,7 @@ Admins and owners also see an **Admin** group of four screens:
 - **Members**: an admin removes a member or makes one an admin. An owner also makes an admin an owner, takes the admin role away, and steps down.
 - **Network record**: an owner edits the network record as text and publishes it as a new version after seeing the change, like `owc network edit`. Admins can read it. *(Open: the network record's file format is not settled. The sample is TOML.)*
 
-That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
+That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On macOS the app's own menu also has **Install owc Command…**. On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
 
 The peer's status and the Query screen are real. Every other screen shows sample data, marked "Sample data" in the status bar, until its control command exists. *(Proposed)*
 
@@ -41,20 +41,35 @@ Beside those it uses Tailwind for styling, TanStack Router for moving between sc
 
 | Command | What it does |
 |---|---|
-| `make desktop-dev` | Builds `owc` as the sidecar and runs the desktop app, reloading the screens as they change and restarting it when its Rust changes |
-| `make desktop-build` | Builds the release `owc` sidecar and an installer for the machine it runs on, carrying `owc` beside the app |
-| `make desktop-lint` | Checks that `owc` and desktop versions match, builds the `owc` sidecar, type-checks and builds the screens, then checks the Rust formatting and runs clippy |
+| `make desktop-dev` | Builds `owc` and runs the desktop app with it, reloading the screens as they change and restarting it when its Rust changes |
+| `make desktop-build` | Builds the release `owc` and an installer for the machine it runs on, carrying that `owc` beside the app |
+| `make desktop-lint` | Checks that `owc` and desktop versions match, builds `owc`, type-checks and builds the screens, then checks the Rust formatting, runs clippy and runs the app's Rust tests |
 
 The logo is the letters OWC in one colour, drawn from Inter ExtraBold (SIL Open Font License) with tight spacing. `desktop/app-icon.svg` is the source of the desktop app's icons, which `npx tauri icon app-icon.svg` turns into the files in `src-tauri/icons/`, and `src/components/brand/owc-logo.tsx` draws it in the desktop app.
 
 It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri lists.
+
+## Installing it
+
+Every installer carries the `owc` built in the same run as the app, with the same version, so the app and `owc` cannot come from different builds. *(Decided: see [decision 75](../decisions/075-the-app-and-owc-come-from-one-build.md).)* A release builds `owc` once for each system, and the same file goes into the `owc` archive that `install.sh` downloads and into the desktop installers. The release stops if an installer does not carry that `owc` where the table below says, or if it does not report the release's version.
+
+| Installer | Where `owc` goes | On `PATH` |
+|---|---|---|
+| Linux `.deb` | `/usr/bin/owc`, beside `/usr/bin/owc-desktop` | Yes |
+| Linux AppImage | Inside the one AppImage file | No. The AppImage is run, not installed. Use the `.deb` or `install.sh` for `owc` on `PATH`. |
+| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | When the member chooses **Install owc Command…** in the app's menu |
+
+There is no updater. Updating means installing a newer installer, which replaces the app and its `owc` together: a newer `.deb` replaces both files, and a newer app on macOS or a newer AppImage carries its own `owc`. Nothing updates one without the other. *(Proposed)*
+
+Two copies can still drift apart when a member also runs `install.sh`, which puts its own `owc` in `~/.local/bin`, usually ahead of `/usr/bin` on `PATH`. `owc --version` shows which one runs. This is named, not solved.
+
+On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from anywhere under `/Volumes`, which holds its disk image and any other disk, or from a copy macOS has moved aside. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md).)*
 
 ## Later
 
 Each screen becomes real once its control command exists. Planned, each with an issue:
 
 - A Start button when no peer is running, which runs `owc peer start` (#136).
-- Putting the bundled `owc` on `PATH` from macOS installers and updating both together (#137; `make desktop-build` and release installers already bundle the matching `owc` sidecar).
 - Changing what this computer's peer offers (#138).
 - A view of the network itself (#139).
 - Windows, which needs the local control transport (#84).

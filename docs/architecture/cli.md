@@ -1,7 +1,7 @@
 ---
 topic: cli
 summary: "The commands a member and an admin type."
-decisions: [13, 15, 17, 20, 36, 37, 38, 40, 41, 43, 51, 61]
+decisions: [13, 15, 17, 20, 36, 37, 38, 40, 41, 43, 51, 61, 74]
 ---
 
 # Command line
@@ -10,7 +10,7 @@ Everything a member does is a command at the command line, and an AI agent uses 
 
 Every command accepts two global flags:
 
-- `--data <dir>`: where OWC keeps its data (defaults to `$XDG_DATA_HOME/owc`, or `~/.local/share/owc`). Each network lives in its own folder under `<data>/networks/<name>/`.
+- `--data <dir>`: where OWC keeps its data. It defaults to `~/.local/share/owc` on Linux and macOS, worked out from `HOME` alone, so the desktop app and every terminal find the same peers ([decision 74](../decisions/074-one-data-folder.md)). Each network lives in its own folder under `<data>/networks/<name>/`. *(Decided)*
 - `-n`, `--network <name>`: which network to act on (uses the network selected with `owc network use`, or `owc-main` when none is selected).
 
 The [mock session](../mock-session.md) shows each command in use. In short: install, join a network (the main network by default), wait for an admin to approve, then query in SQL, ask for crawls, and leave the peer running. More machines and more networks can be added later.
@@ -70,4 +70,4 @@ Commands that act on a single peer default to this machine's peer in the selecte
 - **No way to flag or vote.** Only admins remove content.
 - **No separate pause state.** Stopping a peer (`owc peer stop`) is reversible and leaves membership and data intact.
 - **Nothing is attached to results.** Coverage, sources and removals are tables to query.
-- **No installer yet.** Installers for the common systems and Windows local control transport come with the first outside members.
+- **No Windows yet.** `install.sh` installs `owc` alone on macOS and Linux, and the desktop installers carry it beside the [desktop app](gui.md#installing-it). Windows waits for its local control transport (#84).
