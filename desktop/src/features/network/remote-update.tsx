@@ -132,7 +132,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
               }}
             >
               <p>
-                Running peers will stop, interrupting queries and crawls. Stopped peers stay stopped. Membership,
+                Running peers will stop, interrupting queries and crawls. Stopped peers stay stopped. Peer keys,
                 settings and captures stay in place.
               </p>
               <label className="block">
