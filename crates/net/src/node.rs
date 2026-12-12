@@ -70,7 +70,7 @@ use crate::probe::{
 };
 use crate::reach::{
     CandidateSource, CandidateStatus, CandidateTable, FamilyReachStatus, IpFamily, ObserverReport,
-    Reach, classify_family_nat,
+    Reach, another_observer_sees, classify_family_nat,
 };
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_INVALID,
@@ -142,7 +142,7 @@ const MAX_CONCURRENT_OUTBOUND_PROBES: usize = 4;
 const DEFAULT_DIAL_COOLDOWN: Duration = Duration::from_secs(2);
 const REGISTER_COOLDOWN: Duration = Duration::from_secs(5);
 const DEFAULT_NON_OPEN_COOLDOWN: Duration = Duration::from_secs(30);
-const WAN_CHANGE_COOLDOWN: Duration = Duration::from_secs(5);
+pub(crate) const WAN_CHANGE_COOLDOWN: Duration = Duration::from_secs(5);
 const HEARD_ADDRESS_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_CONCURRENT_LINE_STREAMS: usize = 16;
 const LISTEN_READY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -526,7 +526,8 @@ enum Command {
     ReportObserved {
         peer: PeerId,
         observed: Multiaddr,
-        reply: oneshot::Sender<(u64, bool)>,
+        outbound: bool,
+        reply: oneshot::Sender<(u64, bool, bool)>,
     },
     #[cfg(test)]
     HoldRegisterResponses {
@@ -1284,9 +1285,28 @@ impl NetHandle {
         let _ = self.client.commands.send(Command::ReportObserved {
             peer,
             observed,
+            outbound: false,
             reply: tx,
         });
-        rx.await.unwrap()
+        let (generation, candidate, _) = rx.await.unwrap();
+        (generation, candidate)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn report_observed_outbound(
+        &self,
+        peer: PeerId,
+        observed: Multiaddr,
+    ) -> Option<u64> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.client.commands.send(Command::ReportObserved {
+            peer,
+            observed,
+            outbound: true,
+            reply: tx,
+        });
+        let (generation, _, reported) = rx.await.unwrap();
+        reported.then_some(generation)
     }
 
     #[cfg(test)]
@@ -1760,6 +1780,7 @@ struct LoopState {
     non_public_observed: HashSet<IpFamily>,
     family_obs_gen: BTreeMap<IpFamily, u64>,
     last_observed_ip_by_peer: HashMap<(IpFamily, PeerId), IpAddr>,
+    generation_started_by: HashMap<IpFamily, (u64, IpAddr)>,
     address_heard_at: HashMap<PeerId, Instant>,
     last_wan_change_at: HashMap<IpFamily, Instant>,
     outbound_connections: HashMap<ConnectionId, OutboundConnInfo>,
@@ -2774,6 +2795,7 @@ async fn run_loop<P: DialPolicy>(
         non_public_observed: HashSet::new(),
         family_obs_gen: BTreeMap::new(),
         last_observed_ip_by_peer: HashMap::new(),
+        generation_started_by: HashMap::new(),
         address_heard_at: HashMap::new(),
         last_wan_change_at: HashMap::new(),
         outbound_connections: HashMap::new(),
@@ -3043,6 +3065,7 @@ async fn run_loop<P: DialPolicy>(
                         let opts = match embedded_p2p(&addr) {
                             Some(peer) => DialOpts::peer_id(peer)
                                 .addresses(vec![strip_p2p(&addr)])
+                                .condition(PeerCondition::Always)
                                 .build(),
                             None => DialOpts::unknown_peer_id().address(addr).build(),
                         };
@@ -3152,14 +3175,19 @@ async fn run_loop<P: DialPolicy>(
                         let _ = reply.send(observed + heard);
                     }
                     #[cfg(test)]
-                    Some(Command::ReportObserved { peer, observed, reply }) => {
-                        let inbound = state.peer_addrs.get(&peer).and_then(|conns| {
+                    Some(Command::ReportObserved { peer, observed, outbound, reply }) => {
+                        let family = multiaddr_ip(&observed).map(IpFamily::of);
+                        let chosen = state.peer_addrs.get(&peer).and_then(|conns| {
                             conns
                                 .keys()
-                                .find(|id| !state.outbound_connections.contains_key(id))
+                                .filter(|id| match state.outbound_connections.get(id) {
+                                    Some(conn) => outbound && Some(conn.family) == family,
+                                    None => !outbound,
+                                })
+                                .max()
                                 .copied()
                         });
-                        if let Some(connection_id) = inbound {
+                        if let Some(connection_id) = chosen {
                             let info = identify::Info {
                                 public_key: libp2p::identity::Keypair::generate_ed25519().public(),
                                 protocol_version: String::new(),
@@ -3175,8 +3203,9 @@ async fn run_loop<P: DialPolicy>(
                             );
                         }
                         let _ = reply.send((
-                            state.family_obs_gen(IpFamily::V4),
+                            state.family_obs_gen(family.unwrap_or(IpFamily::V4)),
                             state.candidates.get(&observed).is_some(),
+                            chosen.is_some(),
                         ));
                     }
                     #[cfg(test)]
@@ -5551,26 +5580,33 @@ fn apply_identify_info<P: DialPolicy>(
         match parse_direct_quic_addr(&raw_observed, None, policy) {
             Ok((clean_addr, obs_ip)) if IpFamily::of(obs_ip) == conn.family => {
                 if let Some(socket_addr) = quic_socket_addr(&clean_addr) {
-                    let wan_changed = state
+                    let current_gen = state.family_obs_gen(conn.family);
+                    let previous_ip = state
                         .last_observed_ip_by_peer
-                        .insert((conn.family, peer_id), obs_ip)
-                        .is_some_and(|prev_ip| prev_ip != obs_ip);
-                    if wan_changed {
-                        if let Some(new_gen) =
-                            outside_ip_changed(state, config, igd, conn.family, now)
-                        {
-                            conn.generation = new_gen;
-                            if let Some(entry) = state.outbound_connections.get_mut(&connection_id)
-                            {
-                                entry.generation = new_gen;
-                            }
-                        } else {
-                            let current_gen = state.family_obs_gen(conn.family);
-                            conn.generation = current_gen;
-                            if let Some(entry) = state.outbound_connections.get_mut(&connection_id)
-                            {
-                                entry.generation = current_gen;
-                            }
+                        .insert((conn.family, peer_id), obs_ip);
+                    let restamp = if previous_ip != Some(obs_ip)
+                        && state.generation_started_by.get(&conn.family)
+                            == Some(&(current_gen, obs_ip))
+                        && another_observer_sees(
+                            &state.observer_reports,
+                            &state.last_observed_ip_by_peer,
+                            peer_id,
+                            socket_addr,
+                            current_gen,
+                        ) {
+                        Some(current_gen)
+                    } else if previous_ip.is_some_and(|prev_ip| prev_ip != obs_ip) {
+                        Some(
+                            outside_ip_changed(state, config, igd, conn.family, obs_ip, now)
+                                .unwrap_or(current_gen),
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(generation) = restamp {
+                        conn.generation = generation;
+                        if let Some(entry) = state.outbound_connections.get_mut(&connection_id) {
+                            entry.generation = generation;
                         }
                     }
                     state.observer_reports.insert(
@@ -5612,7 +5648,7 @@ fn apply_identify_info<P: DialPolicy>(
                 .insert((family, peer_id), obs_ip)
                 .is_some_and(|prev_ip| prev_ip != obs_ip);
             if wan_changed {
-                outside_ip_changed(state, config, igd, family, now);
+                outside_ip_changed(state, config, igd, family, obs_ip, now);
             }
             state
                 .candidates
@@ -5640,6 +5676,7 @@ fn outside_ip_changed(
     config: &NetConfig,
     igd: &mut IgdSlot,
     family: IpFamily,
+    observed_ip: IpAddr,
     now: Instant,
 ) -> Option<u64> {
     let rested = state
@@ -5651,6 +5688,9 @@ fn outside_ip_changed(
     }
     state.last_wan_change_at.insert(family, now);
     let new_gen = state.bump_family_obs_gen(family);
+    state
+        .generation_started_by
+        .insert(family, (new_gen, observed_ip));
     state.candidates.schedule_immediate_recheck(family, now);
     state.cancel_pending_probes_for_family(family);
     if family == IpFamily::V4 && config.enable_igd {

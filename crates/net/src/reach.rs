@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 
 use libp2p::swarm::ConnectionId;
@@ -115,6 +115,21 @@ pub(crate) struct ObserverReport {
     pub(crate) observed: SocketAddr,
     pub(crate) family: IpFamily,
     pub(crate) generation: u64,
+}
+
+pub(crate) fn another_observer_sees(
+    reports: &BTreeMap<ConnectionId, ObserverReport>,
+    last_ip_by_peer: &HashMap<(IpFamily, PeerId), IpAddr>,
+    observer: PeerId,
+    observed: SocketAddr,
+    generation: u64,
+) -> bool {
+    reports.values().any(|report| {
+        report.peer_id != observer
+            && report.generation == generation
+            && report.observed == observed
+            && last_ip_by_peer.get(&(report.family, report.peer_id)) == Some(&observed.ip())
+    })
 }
 
 pub(crate) fn classify_family_nat(

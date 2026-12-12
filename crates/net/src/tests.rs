@@ -34,7 +34,8 @@ use crate::line::{
 };
 use crate::membership::NetMembershipConfig;
 use crate::node::{
-    ConnectError, NetConfig, NetHandle, NetStatus, PortMapState, quic_multiaddr, start_with_policy,
+    ConnectError, NetConfig, NetHandle, NetStatus, PortMapState, WAN_CHANGE_COOLDOWN,
+    quic_multiaddr, start_with_policy,
 };
 use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{
@@ -1183,6 +1184,350 @@ async fn nat_classification_single_duplicate_ip_easy_hard_and_disconnect() {
     obs2.shutdown().await.unwrap();
     obs1_dup.shutdown().await.unwrap();
     obs1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_observer_seeing_the_same_new_outside_address_after_the_cooldown_joins_its_generation()
+ {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.20", "127.0.0.21"]);
+    let mut observers = Vec::new();
+    let mut first_targets = Vec::new();
+    let mut second_targets = Vec::new();
+    for index in 0..2u8 {
+        let byte = 144 + index;
+        let mut config = test_config(
+            byte,
+            &format!("/ip4/127.0.0.{}/udp/0/quic-v1", 10 + index),
+            Vec::new(),
+        );
+        config.handshake_timeout = Duration::from_secs(5);
+        let observer = start_with_policy(config, policy.clone()).await.unwrap();
+        let target = socket_addr_from_multiaddr(&observer.status().listen_addresses[0]);
+        first_targets.push((
+            IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10 + index)),
+            target,
+            wire_id_for_byte(byte),
+        ));
+        second_targets.push((
+            IpAddr::V4(Ipv4Addr::new(127, 0, 2, 10 + index)),
+            target,
+            wire_id_for_byte(byte),
+        ));
+        observers.push(observer);
+    }
+    let first = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        first_targets,
+        false,
+        false,
+    )
+    .await;
+    let second = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 21)),
+        second_targets,
+        false,
+        false,
+    )
+    .await;
+    let mut config = test_config(
+        146,
+        "/ip4/127.0.0.30/udp/0/quic-v1",
+        first.seed_addrs.clone(),
+    );
+    config.handshake_timeout = Duration::from_secs(5);
+    config.seed_retry_interval = Duration::from_secs(60);
+    let client = start_with_policy(
+        config,
+        AllowIps::of(&[
+            "127.0.0.20",
+            "127.0.0.21",
+            "127.0.1.10",
+            "127.0.1.11",
+            "127.0.2.10",
+            "127.0.2.11",
+        ]),
+    )
+    .await
+    .unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    client.dial(second.seed_addrs[0].clone()).await.unwrap();
+    let _ = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    client.dial(second.seed_addrs[1].clone()).await.unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    client.shutdown().await.unwrap();
+    first.stop();
+    second.stop();
+    for observer in observers {
+        observer.shutdown().await.unwrap();
+    }
+}
+
+struct Sightings {
+    observers: Vec<NetHandle>,
+    client: NetHandle,
+    first_byte: u8,
+}
+
+const SEEN_A: &str = "/ip4/198.51.100.1/udp/4000/quic-v1";
+const SEEN_B: &str = "/ip4/198.51.100.2/udp/4000/quic-v1";
+const SEEN_C: &str = "/ip4/198.51.100.3/udp/4000/quic-v1";
+
+impl Sightings {
+    async fn start(first_byte: u8, count: u8, v6: bool) -> Sightings {
+        let mut observers = Vec::new();
+        let mut seeds = Vec::new();
+        let mut allowed = vec![
+            "198.51.100.1".to_owned(),
+            "198.51.100.2".to_owned(),
+            "198.51.100.3".to_owned(),
+            "2001:db8::1".to_owned(),
+            "2001:db8::2".to_owned(),
+            "::1".to_owned(),
+        ];
+        for index in 0..count {
+            let ip = format!("127.0.0.{}", 10 + index);
+            let mut config = test_config(
+                first_byte + index,
+                &format!("/ip4/{ip}/udp/0/quic-v1"),
+                Vec::new(),
+            );
+            if v6 {
+                config
+                    .listen
+                    .push("/ip6/::1/udp/0/quic-v1".parse().unwrap());
+            }
+            let observer = start_with_policy(config, AllowIps::of(&["127.0.0.30", "::1"]))
+                .await
+                .unwrap();
+            seeds.push(observer.status().listen_addresses[0].parse().unwrap());
+            observers.push(observer);
+            allowed.push(ip);
+        }
+        let mut config = test_config(first_byte + count, "/ip4/127.0.0.30/udp/0/quic-v1", seeds);
+        if v6 {
+            config
+                .listen
+                .push("/ip6/::1/udp/0/quic-v1".parse().unwrap());
+        }
+        let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+        let client = start_with_policy(config, AllowIps::of(&allowed))
+            .await
+            .unwrap();
+        wait_until_connected(&client, count.into()).await;
+        Sightings {
+            observers,
+            client,
+            first_byte,
+        }
+    }
+
+    fn observer(&self, index: u8) -> PeerId {
+        wire_id_for_byte(self.first_byte + index)
+    }
+
+    async fn reconnect(&self, index: u8, family: &str) {
+        let mut addr: Multiaddr = self.observers[usize::from(index)]
+            .status()
+            .listen_addresses
+            .iter()
+            .find(|addr| addr.starts_with(family))
+            .unwrap()
+            .parse()
+            .unwrap();
+        addr.push(libp2p::multiaddr::Protocol::P2p(self.observer(index)));
+        self.client.dial(addr).await.unwrap();
+    }
+
+    async fn see(&self, index: u8, observed: &str) -> u64 {
+        self.client
+            .report_observed_outbound(self.observer(index), observed.parse().unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn wait_v4(&self, expected: Reach) {
+        wait_status(
+            &self.client,
+            |status| status.family_reach.v4 == expected,
+            "IPv4 reach",
+            Duration::from_secs(5),
+        )
+        .await;
+    }
+
+    fn v4(&self) -> Reach {
+        self.client.status().family_reach.v4
+    }
+
+    async fn stop(self) {
+        self.client.shutdown().await.unwrap();
+        for observer in self.observers {
+            observer.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_first_report_on_a_connection_made_before_the_change_was_seen_joins_its_generation() {
+    let world = Sightings::start(147, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.wait_v4(Reach::Closed).await;
+    let changed = world.see(0, SEEN_B).await;
+    let joined = world.see(1, SEEN_B).await;
+    let reach = world.v4();
+    world.stop().await;
+    assert_eq!(joined, changed);
+    assert_eq!(reach, Reach::Easy);
+}
+
+#[tokio::test]
+async fn an_old_connection_repeating_the_old_outside_address_is_left_out() {
+    let world = Sightings::start(150, 3, false).await;
+    for index in 0..3 {
+        world.see(index, SEEN_A).await;
+    }
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_B).await;
+    world.see(2, SEEN_A).await;
+    let one_new = world.v4();
+    world.reconnect(1, "/ip4/").await;
+    world.see(1, SEEN_B).await;
+    world.see(2, SEEN_A).await;
+    let two_new = world.v4();
+    world.stop().await;
+    assert_eq!(one_new, Reach::Closed);
+    assert_eq!(two_new, Reach::Easy);
+}
+
+#[tokio::test]
+async fn an_old_connection_repeating_an_address_the_peer_changed_back_to_is_left_out() {
+    let world = Sightings::start(154, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_B).await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    let repeated = world.v4();
+    world.reconnect(1, "/ip4/").await;
+    world.see(1, SEEN_A).await;
+    let reconnected = world.v4();
+    world.stop().await;
+    assert_eq!(repeated, Reach::Closed);
+    assert_eq!(reconnected, Reach::Easy);
+}
+
+#[tokio::test]
+async fn a_change_back_inside_the_cooldown_does_not_hide_the_next_change() {
+    let world = Sightings::start(157, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    let changed = world.see(0, SEEN_B).await;
+    world.reconnect(0, "/ip4/").await;
+    let back = world.see(0, SEEN_A).await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    world.reconnect(1, "/ip4/").await;
+    let later = world.see(1, SEEN_B).await;
+    world.stop().await;
+    assert_eq!(back, changed);
+    assert_eq!(later, changed + 1);
+}
+
+#[tokio::test]
+async fn an_observer_changing_back_to_what_its_own_older_connection_saw_starts_a_generation() {
+    let world = Sightings::start(170, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    let changed = world.see(0, SEEN_B).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_A).await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    world.reconnect(0, "/ip4/").await;
+    let later = world.see(0, SEEN_B).await;
+    world.stop().await;
+    assert_eq!(later, changed + 1);
+}
+
+#[tokio::test]
+async fn a_second_observer_seeing_the_new_ip_on_another_port_after_the_cooldown_starts_a_generation()
+ {
+    let world = Sightings::start(173, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    let changed = world.see(0, SEEN_B).await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    world.reconnect(1, "/ip4/").await;
+    let later = world.see(1, "/ip4/198.51.100.2/udp/4001/quic-v1").await;
+    let reach = world.v4();
+    world.stop().await;
+    assert_eq!(later, changed + 1);
+    assert_eq!(reach, Reach::Closed);
+}
+
+#[tokio::test]
+async fn known_observers_reconnecting_to_different_pooled_addresses_make_the_peer_hard() {
+    let world = Sightings::start(160, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_B).await;
+    sleep(Duration::from_secs(1)).await;
+    world.reconnect(1, "/ip4/").await;
+    world.see(1, SEEN_C).await;
+    let reach = world.v4();
+    world.stop().await;
+    assert_eq!(reach, Reach::Hard);
+}
+
+#[tokio::test]
+async fn a_new_observer_seeing_an_address_first_does_not_let_later_sightings_join_the_old_generation()
+ {
+    let world = Sightings::start(163, 3, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.see(2, SEEN_B).await;
+    let first_seen = world.v4();
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_B).await;
+    let one_known = world.v4();
+    world.reconnect(1, "/ip4/").await;
+    world.see(1, SEEN_B).await;
+    let two_known = world.v4();
+    world.stop().await;
+    assert_eq!(first_seen, Reach::Hard);
+    assert_eq!(one_known, Reach::Closed);
+    assert_eq!(two_known, Reach::Easy);
+}
+
+#[tokio::test]
+async fn a_change_of_the_ipv6_outside_address_leaves_the_ipv4_generation_alone() {
+    let world = Sightings::start(167, 2, true).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip6/").await;
+    let before = world.see(0, "/ip6/2001:db8::1/udp/4000/quic-v1").await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    let after = world.see(0, "/ip6/2001:db8::2/udp/4000/quic-v1").await;
+    let reach = world.v4();
+    world.stop().await;
+    assert!(after > before);
+    assert_eq!(reach, Reach::Easy);
 }
 
 #[tokio::test]
