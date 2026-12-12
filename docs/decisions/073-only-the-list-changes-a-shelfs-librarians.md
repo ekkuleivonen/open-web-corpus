@@ -39,5 +39,5 @@ Weaknesses named, and not built against:
 
 - Old librarians that are there, but cut off from the new ones and from the watchers' notes, do not learn of the later list and go on handing out work. If the list has left them out, the new ones start without them after five minutes, and both hand out work until the cut is mended. Then the old ones stop, and what they did since is lost. This is the split of [decision 61](061-watchers-and-the-list.md), where the two sides of a network hold different lists.
 - An old librarian that the list still names, and that the watchers reach but the new librarians do not, holds a handover up until a list leaves it out.
-- A peer keeps the fixed lists of a few shifts. A copy held only by librarians of a fixed list older than those is not taken by the new ones, because they cannot check who its holders were.
+- A peer keeps the fixed lists of a few shifts, and one that has just joined or was away is handed those its first peer holds ([decision 61](061-watchers-and-the-list.md)). A copy held only by librarians of a fixed list older than those is not taken by the new ones, because they cannot check who its holders were.
 - Leases the old librarians handed out are still running when the new ones start, so where a catalogue was set back a site can be fetched faster than its rate until they end: for as long as a lease lasts.
