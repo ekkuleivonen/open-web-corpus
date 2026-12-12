@@ -400,6 +400,20 @@ impl Lists {
             .collect()
     }
 
+    pub fn kept_from(&self) -> u64 {
+        *self.window().start()
+    }
+
+    pub fn complete_from(&self) -> Option<u64> {
+        self.base.as_ref()?;
+        let first = self.kept_from();
+        let handed = self.handed.unwrap_or(first);
+        let missing = (first..handed)
+            .rev()
+            .find(|shift| !self.fixed.iter().any(|link| link.shift == *shift));
+        Some(missing.map_or(first, |shift| shift + 1))
+    }
+
     pub fn fixed_lists(&self) -> Vec<ListMark> {
         self.fixed
             .iter()
