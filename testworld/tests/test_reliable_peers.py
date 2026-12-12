@@ -87,6 +87,7 @@ class ReliablePeers(WorldTest):
         wait_for_lists(world, larger, lambda held: one_list(held) and all(
             int(item["ranked"]) == len(larger) for item in held.values()),
             "the larger side works out a list without the smaller side", timeout=6 * SHIFT_SECS)
+        time.sleep(SHIFT_SECS + 10)
         after = lists(world, smaller)
         for peer in smaller:
             self.assertEqual(after[peer]["fingerprint"], before[peer]["fingerprint"], peer)
