@@ -3553,13 +3553,20 @@ fn refused_with(result: Result<WorkMessage, WorkError>, problem: &str) {
     }
 }
 
+fn whole_diary_lines(folder: &std::path::Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(folder.join(owc_diary::NEWEST)).unwrap_or_default();
+    let whole = text.rfind('\n').map_or(0, |end| end + 1);
+    text[..whole]
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 async fn diary_lines(folder: &std::path::Path, what: &str, count: usize) -> Vec<serde_json::Value> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let lines: Vec<serde_json::Value> = std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        let lines: Vec<serde_json::Value> = whole_diary_lines(folder)
+            .into_iter()
             .filter(|line| line["what"] == what)
             .collect();
         if lines.len() >= count {
@@ -5076,11 +5083,7 @@ fn diary_written(diary: &owc_diary::Diary, folder: &std::path::Path) -> Vec<serd
     diary.write(owc_diary::Line::new("test_mark").number("mark", mark));
     let started = std::time::Instant::now();
     loop {
-        let lines: Vec<serde_json::Value> = std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines = whole_diary_lines(folder);
         if lines
             .iter()
             .any(|line| line["what"] == "test_mark" && line["mark"] == mark)
@@ -6241,8 +6244,8 @@ async fn a_peer_with_no_neighbours_does_not_keep_a_connection_open_to_check_its_
     assert_eq!(status.reach, Reach::Open);
 }
 
-fn pull_answers(diary: &owc_diary::Diary, folder: &std::path::Path, from: u8) -> usize {
-    diary_written(diary, folder)
+fn pull_answers(lines: &[serde_json::Value], from: u8) -> usize {
+    lines
         .iter()
         .filter(|line| {
             line["part"] == "announcement_numbers"
@@ -6271,7 +6274,7 @@ async fn a_pull_that_fails_is_not_started_again_at_once_from_the_same_peer() {
         .await
         .unwrap();
     sleep(Duration::from_secs(3)).await;
-    let answers = pull_answers(&diary, folders[1].path(), 0x3D);
+    let answers = pull_answers(&diary_written(&diary, folders[1].path()), 0x3D);
     for handle in [puller, holder] {
         handle.shutdown().await.unwrap();
     }
@@ -6294,8 +6297,7 @@ async fn a_pull_told_to_slow_down_again_and_again_ends_and_lets_the_connection_c
     let mut config = neighbour_config(0x4F, Vec::new());
     config.neighbours = 0;
     config.idle_connection_timeout = Duration::from_secs(2);
-    let diary = owc_diary::Diary::open(folder.path());
-    config.diary = diary.clone();
+    config.diary = owc_diary::Diary::open(folder.path());
     let puller = start_with_policy(config, policy).await.unwrap();
     let flood = async {
         loop {
@@ -6308,7 +6310,9 @@ async fn a_pull_told_to_slow_down_again_and_again_ends_and_lets_the_connection_c
         sleep(Duration::from_millis(500)).await;
         puller.dial(holder_addr).await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(25);
-        while pull_answers(&diary, folder.path(), 0x4D) < 2 || puller.status().connected_peers > 0 {
+        while pull_answers(&whole_diary_lines(folder.path()), 0x4D) < 2
+            || puller.status().connected_peers > 0
+        {
             if Instant::now() > deadline {
                 return false;
             }
@@ -6320,7 +6324,7 @@ async fn a_pull_told_to_slow_down_again_and_again_ends_and_lets_the_connection_c
         () = flood => false,
         closed = watch => closed,
     };
-    let slowed = pull_answers(&diary, folder.path(), 0x4D);
+    let slowed = pull_answers(&whole_diary_lines(folder.path()), 0x4D);
     for handle in [puller, flooder, holder] {
         handle.shutdown().await.unwrap();
     }
