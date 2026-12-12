@@ -37,13 +37,15 @@ use crate::node::{
     ConnectError, NetConfig, NetHandle, NetStatus, PortMapState, quic_multiaddr, start_with_policy,
 };
 use crate::policy::{DialPolicy, PublicOnly};
-use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
+use crate::probe::{
+    MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH, ProbeBehaviour,
+};
 use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_OVERLOADED,
     STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_LET_GO, STATE_REQ_NEIGHBOUR,
-    STATE_RESP_ACCEPTED, STATE_RESP_ERROR, STATE_RESP_ITEMS, StateCodec, StateRequest,
-    StateResponse, StateSummary,
+    STATE_RESP_ACCEPTED, STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_SUMMARY, StateCodec,
+    StateRequest, StateResponse, StateSummary,
 };
 use crate::work::{
     IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
@@ -364,12 +366,10 @@ async fn verified_dial_back_promotes_peer_to_open() {
     .unwrap();
     let server_addr: Multiaddr = server.status().listen_addresses[0].parse().unwrap();
 
-    let client = start_with_policy(
-        test_config(2, "/ip4/127.0.0.1/udp/0/quic-v1", vec![server_addr]),
-        policy,
-    )
-    .await
-    .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut client_config = test_config(2, "/ip4/127.0.0.1/udp/0/quic-v1", vec![server_addr]);
+    client_config.diary = owc_diary::Diary::open(folder.path());
+    let client = start_with_policy(client_config, policy).await.unwrap();
     let client_addr = client.status().listen_addresses[0].clone();
 
     let status = wait_reach(&client, Reach::Open, Duration::from_secs(5)).await;
@@ -378,9 +378,165 @@ async fn verified_dial_back_promotes_peer_to_open() {
         "expected {client_addr} in {:?}",
         status.external_addresses
     );
+    let dial_backs = diary_lines(folder.path(), "dial_back", 1).await;
+    assert!(dial_backs[0].get("problem").is_none(), "{dial_backs:?}");
 
     client.shutdown().await.unwrap();
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn requests_between_two_peers_are_answered_while_each_dials_the_other_back() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let held_config = |byte: u8, seeds: Vec<Multiaddr>| {
+        let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", seeds);
+        config.hold_dial_back_acks = true;
+        config.verifier_probe_timeout = Duration::from_secs(10);
+        config.probe_request_timeout = Duration::from_secs(10);
+        config.compare_interval = Duration::from_secs(600);
+        config
+    };
+    let first = start_with_policy(held_config(5, Vec::new()), policy.clone())
+        .await
+        .unwrap();
+    let first_addr: Multiaddr = first.status().listen_addresses[0].parse().unwrap();
+    let second = start_with_policy(held_config(6, vec![first_addr]), policy)
+        .await
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while first.held_dial_back_acks().await == 0 || second.held_dial_back_acks().await == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "each peer must be dialled back by the other"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    for (asker, asked) in [
+        (&first, wire_id_for_byte(6)),
+        (&second, wire_id_for_byte(5)),
+    ] {
+        for _ in 0..4 {
+            let answer = asker.send_raw_state(asked, StateRequest::summary()).await;
+            assert!(
+                matches!(&answer, Ok(response) if response.kind == STATE_RESP_SUMMARY),
+                "{answer:?}"
+            );
+        }
+    }
+
+    second.shutdown().await.unwrap();
+    first.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_that_stops_while_dialling_back_leaves_no_dial_back_open() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let mut verifier_config = test_config(7, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    verifier_config.verifier_probe_timeout = Duration::from_secs(60);
+    let verifier = start_with_policy(verifier_config, policy.clone())
+        .await
+        .unwrap();
+    let verifier_addr: Multiaddr = verifier.status().listen_addresses[0].parse().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut asker_config = test_config(8, "/ip4/127.0.0.1/udp/0/quic-v1", vec![verifier_addr]);
+    asker_config.hold_dial_back_acks = true;
+    asker_config.probe_request_timeout = Duration::from_secs(60);
+    asker_config.diary = owc_diary::Diary::open(folder.path());
+    let asker = start_with_policy(asker_config, policy).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while asker.held_dial_back_acks().await == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the asker was never dialled back"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    let verifier_text = format_peer_id(&owc_id_for_byte(7));
+    let connected = diary_line_where(folder.path(), |line| {
+        line["what"] == "connected" && line["peer"] != verifier_text.as_str()
+    })
+    .await;
+    let one_off = connected["peer"].clone();
+
+    verifier.shutdown().await.unwrap();
+
+    let disconnected = diary_line_where(folder.path(), |line| {
+        line["what"] == "disconnected" && line["peer"] == one_off
+    })
+    .await;
+    assert!(
+        diary_gap(&connected, &disconnected) < Duration::from_millis(3500),
+        "the dial-back outlived the shutdown of the peer that made it: {connected} {disconnected}"
+    );
+
+    asker.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_strangers_connection_carries_one_dial_back_and_is_closed() {
+    let folder = tempfile::tempdir().unwrap();
+    let diary = owc_diary::Diary::open(folder.path());
+    let mut config = test_config(9, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+    config.diary = diary.clone();
+    let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+        .await
+        .unwrap();
+    let peer_addr: Multiaddr = peer.status().listen_addresses[0].parse().unwrap();
+
+    let keypair = libp2p::identity::Keypair::generate_ed25519();
+    let transport = quic::tokio::Transport::new(quic::Config::new(&keypair))
+        .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
+        .boxed();
+    let mut stranger = Swarm::new(
+        transport,
+        ProbeBehaviour::new(),
+        keypair.public().to_peer_id(),
+        libp2p::swarm::Config::with_tokio_executor()
+            .with_idle_connection_timeout(Duration::from_secs(30)),
+    );
+    stranger.dial(peer_addr).unwrap();
+    let mut answers = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match stranger.select_next_some().await {
+                SwarmEvent::ConnectionEstablished {
+                    peer_id,
+                    connection_id,
+                    ..
+                } => {
+                    for nonce in 1..=4u8 {
+                        let (reply, answer) = oneshot::channel();
+                        stranger.behaviour_mut().send_dialback_on_existing(
+                            peer_id,
+                            connection_id,
+                            [nonce; 8],
+                            reply,
+                        );
+                        answers.push(answer);
+                    }
+                }
+                SwarmEvent::ConnectionClosed { .. } => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the stranger's connection was closed");
+    for answer in answers {
+        assert!(!matches!(answer.await, Ok(Ok(()))));
+    }
+
+    let dial_backs: Vec<_> = diary_written(&diary, folder.path())
+        .into_iter()
+        .filter(|line| line["what"] == "dial_back")
+        .collect();
+    assert_eq!(dial_backs.len(), 1, "{dial_backs:?}");
+    assert!(dial_backs[0].get("problem").is_some(), "{dial_backs:?}");
+
+    peer.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -3560,6 +3716,42 @@ fn whole_diary_lines(folder: &std::path::Path) -> Vec<serde_json::Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+async fn diary_line_where(
+    folder: &std::path::Path,
+    keep: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(line) = whole_diary_lines(folder)
+            .into_iter()
+            .find(|line| keep(line))
+        {
+            return line;
+        }
+        assert!(Instant::now() < deadline, "the diary never had the line");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn diary_gap(earlier: &serde_json::Value, later: &serde_json::Value) -> Duration {
+    let split = |line: &serde_json::Value| {
+        let time = line["time"].as_str().unwrap().to_owned();
+        let (date, clock) = time.trim_end_matches('Z').split_once('T').unwrap();
+        let mut parts = clock.split(':').map(|part| part.parse::<f64>().unwrap());
+        let seconds =
+            parts.next().unwrap() * 3_600.0 + parts.next().unwrap() * 60.0 + parts.next().unwrap();
+        (date.to_owned(), seconds)
+    };
+    let (earlier_date, earlier_seconds) = split(earlier);
+    let (later_date, later_seconds) = split(later);
+    let next_day = if later_date == earlier_date {
+        0.0
+    } else {
+        86_400.0
+    };
+    Duration::from_secs_f64(later_seconds + next_day - earlier_seconds)
 }
 
 async fn diary_lines(folder: &std::path::Path, what: &str, count: usize) -> Vec<serde_json::Value> {

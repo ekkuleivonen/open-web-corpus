@@ -43,6 +43,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [38. Peers connect directly](038-direct-connections.md)
 - [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
 - [69. A peer keeps a few neighbours](069-a-peer-keeps-a-few-neighbours.md)
+- [77. A dial-back comes under a one-off key](077-a-dial-back-comes-under-a-one-off-key.md)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, librarians and rate limits
 

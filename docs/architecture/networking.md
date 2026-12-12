@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 61, 64, 65, 66, 69, 72]
+decisions: [37, 38, 42, 61, 64, 65, 66, 69, 72, 77]
 ---
 
 # Networking
@@ -49,7 +49,7 @@ A peer that cannot be made open calls out to a few open peers when it starts, an
 Crawl work passes between two peers as [work requests](../glossary.md#work-request), straight from one to the other like everything else, over a connection that is already there or that was made directly, by a call-back or by a simultaneous dial. Every work request names the work it is about. *(Decided: see decisions 38 and 65.)* The details: *(Proposed)*
 
 - One protocol carries them all, `/owc/work/1.0.0`. A work request and its answer each carry the ids of the work: its crawl request, its crawl and its lease, each only once it exists. Each also carries a kind, a small number, and a body that the network layer passes on without reading. What the kinds and bodies mean belongs to the crawling code that sends them. Each id is at most 64 bytes, and a body at most 1 MiB. A work request that breaks either is refused, and so is an answer, when the part of the program that gives it does.
-- Only a peer that showed a valid membership pass may send one. A peer without one, a removed member's peer, and a connection made only to check reach are refused. Nothing a work request says is read, kept or written in the diary before its sender is known to be such a peer. When a member is removed, the work requests of its peers that are still waiting are dropped at once.
+- Only a peer that showed a valid membership pass may send one. A peer without one, a removed member's peer, and a [dial-back](../glossary.md#dial-back) are refused. Nothing a work request says is read, kept or written in the diary before its sender is known to be such a peer. When a member is removed, the work requests of its peers that are still waiting are dropped at once.
 - The network layer hands each work request it takes to the part of the program that does crawl work, with the sender's peer id and member id, and sends back whatever answer comes. It never waits for that part: when nothing takes work requests, or too many are already waiting to be taken, it answers at once that the peer is busy. A work request that is dropped without an answer is also answered busy. That part is told when the asking peer is gone, so that it can drop the work request, and answering one that is gone costs nothing.
 - An answer may take up to a minute, so that a peer can ask and wait, as when it watches a board (decision 64). At most 8 work requests from one peer, and 256 in all, wait on a peer at once, and any more are answered busy. A peer has at most 8 work requests out to one peer, and 256 in all, and is told at once that it is busy when it asks for more. The asking peer gives its own time limit; when it is reached, or the asker stops waiting for any other reason, the work request ends there and then. A work request has 10 seconds to arrive in full, and a connection carries at most 16 at once, in both directions together.
 - **A connection stays open while work is under way.** A connection closes after a minute with nothing on it. A work request waiting for its answer is something on it, so a connection to a peer that is not open stays open while a work request waits on it, and for a minute after the last one. A peer that watches a board asks again as soon as it is answered, so its connection stays open for as long as it watches.
@@ -185,7 +185,7 @@ These probe and re-check mechanics are **Proposed**. They measure reachability; 
 
 ### Inbound verification
 
-A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, to dial back on a fresh ephemeral UDP port (`/owc/probe-dialback/1.0.0`) carrying a random nonce. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and excludes dedicated probe connections from peer counts, open lines, call-backs and NAT classification.
+A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, for a [dial-back](../glossary.md#dial-back) carrying a random nonce. The observer makes it under a key made for that one dial-back, from a fresh ephemeral UDP port, sends the nonce on `/owc/probe-dialback/1.0.0`, waits for the answer and drops the key. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and matches it by its nonce, not by the peer id it comes from. Under the observer's own peer id the dial-back would be a second connection between the two peers, and requests between them could go over it and be lost when it closes (decision 77). A dial-back's peer id never shows a membership pass, so it is refused everything but delivering its nonce, and never counts as a peer, an open line, a call-back or an observer for NAT classification. A connection carries one nonce at most: further dial-back streams on it are refused, and a nonce no check waits for closes the connection at once. An observer that stops ends its dial-backs before it has stopped.
 
 ### Same-IP reflection mitigation
 
