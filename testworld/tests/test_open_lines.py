@@ -8,6 +8,8 @@ def parse_status(output):
     for line in output.splitlines():
         if line.startswith("open lines "):
             parsed["open_lines"] = [part.strip() for part in line[len("open lines "):].split(",") if part.strip()]
+        elif line.startswith("connected peers "):
+            parsed["connected"] = [part.split(" (member ")[0].strip() for part in line[len("connected peers "):].split(", ")]
         elif line.startswith("holding lines "):
             parsed["holding_lines"] = int(line[len("holding lines "):].strip())
         elif " " in line:
@@ -25,6 +27,23 @@ def wait_for_status(world, peer, predicate, label, timeout=25.0):
             return last
         time.sleep(0.25)
     raise AssertionError(f"{peer} never satisfied {label}; last status: {last}")
+
+
+def wait_for_easy_with_spare(world, ids, label, timeout=120.0):
+    names = {peer_id: name for name, peer_id in ids.items()}
+    deadline = time.monotonic() + timeout
+    last = {}
+    while time.monotonic() < deadline:
+        last = parse_status(world.owc("laptop-1", "status"))
+        lines = last.get("open_lines", [])
+        if last.get("reach") == "easy" and len(lines) == 2 and set(lines) <= set(names):
+            for peer_id, name in names.items():
+                if peer_id in lines or peer_id in last.get("connected", []):
+                    continue
+                if last["peer"] not in parse_status(world.owc(name, "status")).get("connected", []):
+                    return last, [names[line] for line in lines], name
+        time.sleep(0.25)
+    raise AssertionError(f"laptop-1 never satisfied {label}; last status: {last}")
 
 
 def start_open_cluster(world, names, shift_secs=None):
@@ -57,10 +76,10 @@ def start_open_cluster(world, names, shift_secs=None):
     return addrs, ids
 
 
-class ClosedPeerKeepsAndReplacesOpenLines(WorldTest):
+class EasyPeerKeepsAndReplacesOpenLines(WorldTest):
     world = World(peers=1, open_peers=3, router="cgnat", auto_start=False)
 
-    def test_closed_peer_announces_two_open_lines_and_replaces_stopped_open_peer(self):
+    def test_easy_peer_announces_two_open_lines_and_replaces_stopped_open_peer(self):
         world = self.world
         addrs, ids = start_open_cluster(world, ["open-1", "open-2", "open-3"])
         id_to_name = {peer_id: name for name, peer_id in ids.items()}
@@ -121,60 +140,55 @@ class ClosedPeerKeepsAndReplacesOpenLines(WorldTest):
 
 
 class SmallMessageAndDirectCallbackSurviveHolderStop(WorldTest):
-    world = World(peers=1, open_peers=2, router="closed", auto_start=False)
+    world = World(peers=1, open_peers=3, router="closed", auto_start=False)
 
     def test_small_message_and_direct_callback_survive_open_peer_stop(self):
         world = self.world
-        addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
+        addrs, ids = start_open_cluster(world, ["open-1", "open-2", "open-3"])
 
         world.join_and_approve("open-1", "laptop-1", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
-        status = wait_for_status(
-            world,
-            "laptop-1",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
-            "laptop-1 registered with open-1",
+        status, holders, asker = wait_for_easy_with_spare(
+            world, ids, "easy with two open lines and an open peer it is not connected to"
         )
         laptop_id = status["peer"]
+        holder = holders[0]
 
-        world.send_message("open-2", addrs["open-1"], laptop_id, "lease: example.test")
+        world.send_message(asker, addrs[holder], laptop_id, "lease: example.test")
         inbox = world.take_messages("laptop-1")
-        self.assertEqual(inbox, [{"from": ids["open-2"], "payload": "lease: example.test"}])
+        self.assertEqual(inbox, [{"from": ids[asker], "payload": "lease: example.test"}])
 
-        world.callback("open-2", addrs["open-1"], laptop_id)
+        world.callback(asker, addrs[holder], laptop_id)
 
-        world.owc("open-1", "peer", "stop")
+        world.owc(holder, "peer", "stop")
         wait_for_status(
             world,
             "laptop-1",
-            lambda s: ids["open-1"] not in s.get("open_lines", []),
-            "laptop-1 observes open-1 stopped",
+            lambda s: ids[holder] not in s.get("open_lines", []),
+            f"laptop-1 observes {holder} stopped",
         )
 
-        world.send_direct("open-2", laptop_id, "direct after holder stop")
+        world.send_direct(asker, laptop_id, "direct after holder stop")
         direct_inbox = world.take_messages("laptop-1")
-        self.assertEqual(direct_inbox, [{"from": ids["open-2"], "payload": "direct after holder stop"}])
+        self.assertEqual(direct_inbox, [{"from": ids[asker], "payload": "direct after holder stop"}])
 
 
-class ClosedPeerRecoversAfterRouterAddressChange(WorldTest):
-    world = World(peers=1, open_peers=2, router="closed", auto_start=False)
+class EasyPeerRecoversAfterRouterAddressChange(WorldTest):
+    world = World(peers=1, open_peers=3, router="closed", auto_start=False)
 
-    def test_closed_peer_reestablishes_open_line_after_router_ip_change(self):
+    def test_easy_peer_reestablishes_open_line_after_router_ip_change(self):
         world = self.world
-        addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
+        addrs, ids = start_open_cluster(world, ["open-1", "open-2", "open-3"])
 
         world.join_and_approve("open-1", "laptop-1", addrs["open-1"], world.network_id, "--seed", addrs["open-1"], "--no-port-map")
-        before = wait_for_status(
-            world,
-            "laptop-1",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
-            "laptop-1 registered with open-1",
+        before, holders, sender = wait_for_easy_with_spare(
+            world, ids, "easy with two open lines and an open peer it is not connected to"
         )
         laptop_id = before["peer"]
 
-        world.send_message("open-2", addrs["open-1"], laptop_id, "before ip change")
+        world.send_message(sender, addrs[holders[0]], laptop_id, "before ip change")
         self.assertEqual(
             world.take_messages("laptop-1"),
-            [{"from": ids["open-2"], "payload": "before ip change"}],
+            [{"from": ids[sender], "payload": "before ip change"}],
         )
 
         world.change_router_outside_ip(21)
@@ -182,23 +196,26 @@ class ClosedPeerRecoversAfterRouterAddressChange(WorldTest):
         deadline = time.monotonic() + 35.0
         delivered = False
         while time.monotonic() < deadline:
-            try:
-                world.send_message("open-2", addrs["open-1"], laptop_id, "after ip change")
+            for holder in holders:
+                try:
+                    world.send_message(sender, addrs[holder], laptop_id, "after ip change")
+                except CommandFailed:
+                    continue
                 inbox = world.take_messages("laptop-1")
                 if any(item["payload"] == "after ip change" for item in inbox):
                     delivered = True
                     break
-            except CommandFailed:
-                pass
+            if delivered:
+                break
             time.sleep(1.0)
         self.assertTrue(delivered, "laptop-1 never recovered its open line after router IP change")
 
-        after = parse_status(world.owc("laptop-1", "status"))
-        self.assertEqual(after.get("reach"), "closed", after)
-        self.assertIn(ids["open-1"], after.get("open_lines", []), after)
-        world.callback("open-2", addrs["open-1"], laptop_id)
-        world.send_direct("open-2", laptop_id, "direct after ip change")
+        _, holders, asker = wait_for_easy_with_spare(
+            world, ids, "easy again with two open lines and an open peer it is not connected to"
+        )
+        world.callback(asker, addrs[holders[0]], laptop_id)
+        world.send_direct(asker, laptop_id, "direct after ip change")
         self.assertEqual(
             world.take_messages("laptop-1"),
-            [{"from": ids["open-2"], "payload": "direct after ip change"}],
+            [{"from": ids[asker], "payload": "direct after ip change"}],
         )
