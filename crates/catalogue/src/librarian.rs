@@ -62,6 +62,7 @@ pub struct Librarian<D: Disk> {
     dropped: Vec<LeaseId>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lists {
     pub fixed: Vec<FixedList>,
     pub complete_from: Option<ListName>,
@@ -321,6 +322,22 @@ impl<D: Disk> Librarian<D> {
             return false;
         }
         true
+    }
+
+    pub(crate) fn hold_lists(&mut self, lists: &Lists) {
+        let running = self.name();
+        self.lists.retain(|name, _| Some(*name) == running);
+        for list in &lists.fixed {
+            if Some(list.name) != running {
+                self.lists.insert(list.name, list.clone());
+            }
+        }
+        self.complete_from = lists.complete_from;
+        self.kept_from = lists.kept_from;
+    }
+
+    pub(crate) fn settle_lists(&mut self, now: Time) -> Vec<Out> {
+        self.guard(now, |_, _| {})
     }
 
     pub fn learn(
