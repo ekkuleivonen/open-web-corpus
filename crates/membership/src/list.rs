@@ -48,16 +48,13 @@ pub struct Seen {
     #[n(0)]
     pub peer: ByteArray<32>,
     #[n(1)]
-    pub online: u32,
+    pub member: ByteArray<32>,
     #[n(2)]
-    pub bandwidth: u64,
+    pub online: u32,
     #[n(3)]
+    pub bandwidth: u64,
+    #[n(4)]
     pub open: bool,
-}
-
-pub trait Members {
-    fn member_of(&self, peer: &[u8; 32]) -> Option<[u8; 32]>;
-    fn is_removed(&self, member: &[u8; 32]) -> bool;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -153,40 +150,34 @@ impl Ranking {
         watchers: &[[u8; 32]],
         counted: &[Counted<'_>],
         settings: &ListSettings,
-        members: &dyn Members,
     ) -> Ranking {
         let mut peers = Vec::new();
         if let ([alone], [note]) = (watchers, counted)
             && note.watcher == *alone
+            && let Some(held) = self.get(alone)
         {
-            let held = self.get(alone);
-            let member = members.member_of(alone).or_else(|| {
-                held.map(|held| *held.member)
-                    .filter(|member| !members.is_removed(member))
+            peers.push(Ranked {
+                long: moved(held.long, WHOLE, settings, true),
+                short: moved(held.short, WHOLE, settings, false),
+                ..held.clone()
             });
-            if let Some(member) = member {
-                peers.push(Ranked {
-                    peer: ByteArray::from(*alone),
-                    member: ByteArray::from(member),
-                    long: moved(held.map_or(0, |held| held.long), WHOLE, settings, true),
-                    short: moved(held.map_or(0, |held| held.short), WHOLE, settings, false),
-                    bandwidth: held.map_or(0, |held| held.bandwidth),
-                    open: held.is_some_and(|held| held.open),
-                });
-            }
         }
         let spoken: BTreeSet<[u8; 32]> = counted
             .iter()
             .flat_map(|note| note.seen.iter().map(|seen| *seen.peer))
             .collect();
         for peer in spoken {
-            let Some(member) = members.member_of(&peer) else {
-                continue;
-            };
             let lines: Vec<Option<&Seen>> = counted
                 .iter()
                 .filter(|note| note.watcher != peer)
                 .map(|note| note.line(&peer))
+                .collect();
+            let Some(member) = named_by_most(&lines) else {
+                continue;
+            };
+            let lines: Vec<Option<&Seen>> = lines
+                .into_iter()
+                .map(|line| line.filter(|seen| *seen.member == member))
                 .collect();
             let online = middle(
                 lines
@@ -225,6 +216,17 @@ impl Ranking {
             peers,
         }
     }
+}
+
+fn named_by_most(lines: &[Option<&Seen>]) -> Option<[u8; 32]> {
+    let mut named: BTreeMap<[u8; 32], usize> = BTreeMap::new();
+    for seen in lines.iter().flatten() {
+        *named.entry(*seen.member).or_default() += 1;
+    }
+    named
+        .into_iter()
+        .find(|(_, count)| 2 * count > lines.len())
+        .map(|(member, _)| member)
 }
 
 pub fn restart_ranking(restart: u64, own: Ranked, mut others: Vec<Ranked>) -> Ranking {

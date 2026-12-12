@@ -6,7 +6,6 @@ use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
 use crate::keys::{MemberKey, PeerKey, atomic_write};
-use crate::list::Members;
 use crate::lists::Lists;
 use crate::state::NetworkState;
 use crate::types::{
@@ -374,11 +373,10 @@ pub fn load_lists(
     now: u64,
     state: &NetworkState,
     settings: &ListSettings,
-    members: &dyn Members,
 ) -> Result<Lists, String> {
     let path = dir.join(SHARED_DIR).join(LIST_FILE);
     match fs::read(&path) {
-        Ok(bytes) => Lists::from_bytes(&bytes, now, state, settings, members)
+        Ok(bytes) => Lists::from_bytes(&bytes, now, state, settings)
             .map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Lists::default()),
         Err(error) => Err(format!("{}: {error}", path.display())),

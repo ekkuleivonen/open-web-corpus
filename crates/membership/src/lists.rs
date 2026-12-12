@@ -3,9 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
-use crate::announcement::Announcements;
 use crate::keys::sha256;
-use crate::list::{Counted, Members, Ranking, two_thirds, watchers};
+use crate::list::{Counted, Ranking, two_thirds, watchers};
 use crate::note::{MAX_NOTE_BYTES, SignedNote, SignedRestart};
 use crate::state::NetworkState;
 use crate::types::{
@@ -18,24 +17,6 @@ const SHIFTS_OF_NOTES: usize = KEPT_SHIFTS as usize + 2;
 const MAX_SAVED_BYTES: usize =
     (SHIFTS_OF_NOTES * MAX_WATCHERS as usize * MOST_NOTES_FROM_ONE_WATCHER + SHIFTS_OF_NOTES + 2)
         * (MAX_NOTE_BYTES + 1024);
-
-pub struct Records<'a> {
-    pub state: &'a NetworkState,
-    pub announcements: &'a Announcements,
-}
-
-impl Members for Records<'_> {
-    fn member_of(&self, peer: &[u8; 32]) -> Option<[u8; 32]> {
-        self.announcements
-            .get(peer)
-            .map(|announcement| announcement.member_id())
-            .filter(|member| !self.state.is_removed(member))
-    }
-
-    fn is_removed(&self, member: &[u8; 32]) -> bool {
-        self.state.is_removed(member)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 #[cbor(map)]
@@ -171,7 +152,7 @@ impl Lists {
             .map(|((_, shift, _), _)| *shift)
     }
 
-    pub fn advance(&mut self, now: u64, settings: &ListSettings, members: &dyn Members) {
+    pub fn advance(&mut self, now: u64, settings: &ListSettings) {
         self.now = now;
         let window = self.window();
         let restart = self.restart_number();
@@ -212,7 +193,8 @@ impl Lists {
                 .collect();
             let steps = two_thirds(counted.len(), watchers.len());
             let stepped = (steps && shift < last)
-                .then(|| ranking.next(&watchers, &counted, settings, members));
+                .then(|| ranking.next(&watchers, &counted, settings))
+                .filter(|next| !next.peers.is_empty());
             let count = counted.len();
             if keep {
                 let carried = (shift < last).then(|| stepped.unwrap_or_else(|| ranking.clone()));
@@ -415,12 +397,11 @@ impl Lists {
         note: SignedNote,
         state: &NetworkState,
         settings: &ListSettings,
-        members: &dyn Members,
     ) -> Result<Taken, MembershipError> {
         let taken = self.keep_note(note, state, settings)?;
         if taken == Taken::Kept {
             let now = self.now;
-            self.advance(now, settings, members);
+            self.advance(now, settings);
         }
         Ok(taken)
     }
@@ -498,7 +479,6 @@ impl Lists {
         restart: SignedRestart,
         state: &NetworkState,
         settings: &ListSettings,
-        members: &dyn Members,
     ) -> Result<Taken, MembershipError> {
         restart.check(state)?;
         if restart.payload().shift > self.now.saturating_add(1) {
@@ -519,8 +499,9 @@ impl Lists {
         self.base_shift = restart.payload().shift;
         self.base = Some(restart.payload().ranking.clone());
         self.restart = Some(restart);
+        self.fixed.clear();
         let now = self.now;
-        self.advance(now, settings, members);
+        self.advance(now, settings);
         Ok(Taken::Kept)
     }
 
@@ -545,7 +526,6 @@ impl Lists {
         shift: u64,
         ranking: Ranking,
         settings: &ListSettings,
-        members: &dyn Members,
     ) -> Result<(), MembershipError> {
         self.check_base(shift, &ranking)?;
         let handed = ListMark {
@@ -562,7 +542,7 @@ impl Lists {
         self.base = Some(ranking);
         self.fixed.clear();
         let now = self.now;
-        self.advance(now, settings, members);
+        self.advance(now, settings);
         Ok(())
     }
 
@@ -593,7 +573,6 @@ impl Lists {
         now: u64,
         state: &NetworkState,
         settings: &ListSettings,
-        members: &dyn Members,
     ) -> Result<Lists, MembershipError> {
         let saved: Saved = decode_strict(bytes, MAX_SAVED_BYTES)?;
         let mut lists = Lists {
@@ -601,15 +580,19 @@ impl Lists {
             ..Lists::default()
         };
         if let Some(envelope) = saved.restart {
-            lists.take_restart(
-                SignedRestart::from_envelope(envelope)?,
-                state,
-                settings,
-                members,
-            )?;
+            lists.take_restart(SignedRestart::from_envelope(envelope)?, state, settings)?;
         }
         if let Some(ranking) = saved.ranking {
             lists.check_base(saved.shift, &ranking)?;
+            if lists
+                .restart
+                .as_ref()
+                .is_some_and(|restart| saved.shift < restart.payload().shift)
+            {
+                return Err(MembershipError::new(
+                    "a saved list is from before the restart list it follows",
+                ));
+            }
             lists.base_shift = saved.shift;
             lists.base = Some(ranking);
         }
@@ -620,6 +603,16 @@ impl Lists {
                 ));
             }
             kept.ranking.check()?;
+            if kept.ranking.restart != lists.restart_number()
+                || lists
+                    .restart
+                    .as_ref()
+                    .is_some_and(|restart| kept.shift < restart.payload().shift)
+            {
+                return Err(MembershipError::new(
+                    "a kept fixed list comes from another restart",
+                ));
+            }
             lists.fixed.push(Link {
                 shift: kept.shift,
                 fingerprint: kept.ranking.fingerprint(),
@@ -633,7 +626,7 @@ impl Lists {
                 fixed: true,
             });
         }
-        lists.advance(now, settings, members);
+        lists.advance(now, settings);
         let mut notes = Vec::new();
         for envelope in saved.notes {
             notes.push(SignedNote::from_envelope(envelope)?);
@@ -643,11 +636,11 @@ impl Lists {
         for note in notes {
             if shift != Some(note.payload().shift) {
                 shift = Some(note.payload().shift);
-                lists.advance(now, settings, members);
+                lists.advance(now, settings);
             }
             let _ = lists.keep_note(note, state, settings);
         }
-        lists.advance(now, settings, members);
+        lists.advance(now, settings);
         Ok(lists)
     }
 }

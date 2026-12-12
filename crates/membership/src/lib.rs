@@ -24,10 +24,10 @@ pub use keys::{
     sha256, signature_holds, sync_dir,
 };
 pub use list::{
-    Counted, LIBRARIANS, MAX_LIST_PEERS, MOST_WATCHERS_OF_ONE_MEMBER, Members, Ranked, Ranking,
-    Seen, WHOLE, librarians, middle, reliable_count, restart_ranking, two_thirds, watchers,
+    Counted, LIBRARIANS, MAX_LIST_PEERS, MOST_WATCHERS_OF_ONE_MEMBER, Ranked, Ranking, Seen, WHOLE,
+    librarians, middle, reliable_count, restart_ranking, two_thirds, watchers,
 };
-pub use lists::{InForce, KEPT_SHIFTS, ListMark, Lists, NoteId, Records, Taken};
+pub use lists::{InForce, KEPT_SHIFTS, ListMark, Lists, NoteId, Taken};
 pub use note::{
     MAX_NOTE_BYTES, NOTE_LABEL, NotePayload, RESTART_LABEL, RestartPayload, SignedNote,
     SignedRestart,

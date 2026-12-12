@@ -6,7 +6,7 @@ use libp2p::{Multiaddr, PeerId};
 use minicbor::bytes::ByteArray;
 use owc_diary::Line;
 use owc_membership::{
-    ListMark, ListSettings, Lists, MemberKey, MemberRole, NoteId, NotePayload, Ranked, Records,
+    ListMark, ListSettings, Lists, MemberKey, MemberRole, NoteId, NotePayload, Ranked,
     RestartPayload, Seen, SignedEnvelope, SignedNote, SignedRestart, Taken, encode_cbor, format_id,
     librarians, load_lists, restart_ranking, unix_millis,
 };
@@ -59,6 +59,7 @@ pub struct ListView {
 #[derive(Clone, Debug)]
 pub(crate) struct PlanPeer {
     pub(crate) peer: [u8; 32],
+    pub(crate) member: [u8; 32],
     pub(crate) bandwidth: u64,
 }
 
@@ -77,11 +78,12 @@ pub(crate) struct WatchPlan {
     pub(crate) peers: Vec<PlanPeer>,
 }
 
-fn records(membership: &MembershipRuntime) -> Records<'_> {
-    Records {
-        state: &membership.state,
-        announcements: &membership.announcements,
-    }
+fn member_of(membership: &MembershipRuntime, peer: &[u8; 32]) -> Option<[u8; 32]> {
+    membership
+        .announcements
+        .get(peer)
+        .map(|announcement| announcement.member_id())
+        .filter(|member| !membership.state.is_removed(member))
 }
 
 fn settings(state: &LoopState) -> ListSettings {
@@ -96,10 +98,7 @@ fn settings(state: &LoopState) -> ListSettings {
 fn advance(state: &mut LoopState) -> ListSettings {
     let settings = settings(state);
     let now = settings.shift_at(unix_millis());
-    state
-        .reliable
-        .lists
-        .advance(now, &settings, &records(&state.membership));
+    state.reliable.lists.advance(now, &settings);
     settings
 }
 
@@ -108,13 +107,7 @@ pub(super) fn open(state: &mut LoopState, config: &NetConfig) {
     let now = settings.shift_at(unix_millis());
     let dir: Option<&PathBuf> = config.membership.dir.as_ref();
     if let Some(dir) = dir {
-        match load_lists(
-            dir,
-            now,
-            &state.membership.state,
-            &settings,
-            &records(&state.membership),
-        ) {
+        match load_lists(dir, now, &state.membership.state, &settings) {
             Ok(lists) => state.reliable.lists = lists,
             Err(problem) => config
                 .diary
@@ -141,12 +134,9 @@ fn bytes(state: &LoopState, settings: &ListSettings) -> Vec<u8> {
         return state.reliable.lists.to_bytes();
     };
     let mut lists = state.reliable.lists.clone();
-    let members = records(&state.membership);
     let _ = match own {
-        Own::Note(note) => lists.take_note(note, &state.membership.state, settings, &members),
-        Own::Restart(restart) => {
-            lists.take_restart(restart, &state.membership.state, settings, &members)
-        }
+        Own::Note(note) => lists.take_note(note, &state.membership.state, settings),
+        Own::Restart(restart) => lists.take_restart(restart, &state.membership.state, settings),
     };
     lists.to_bytes()
 }
@@ -225,13 +215,16 @@ pub(super) fn plan(state: &LoopState) -> Option<WatchPlan> {
         .announcements
         .iter()
         .filter(|announcement| announcement.peer_id() != me)
-        .map(|announcement| PlanPeer {
-            peer: announcement.peer_id(),
-            bandwidth: announcement
-                .payload()
-                .offer
-                .bandwidth_bytes_per_day
-                .unwrap_or(0),
+        .filter_map(|announcement| {
+            Some(PlanPeer {
+                peer: announcement.peer_id(),
+                member: member_of(&state.membership, &announcement.peer_id())?,
+                bandwidth: announcement
+                    .payload()
+                    .offer
+                    .bandwidth_bytes_per_day
+                    .unwrap_or(0),
+            })
         })
         .collect();
     let saving = matches!(&state.reliable.saving, Some(Own::Note(note)) if note.payload().shift == in_force.mark.shift);
@@ -292,12 +285,10 @@ pub(super) fn take_in(
     let mut kept_restarts = Vec::new();
     for envelope in restarts {
         let taken = SignedRestart::from_envelope(envelope.clone()).and_then(|restart| {
-            state.reliable.lists.take_restart(
-                restart,
-                &state.membership.state,
-                &settings,
-                &records(&state.membership),
-            )
+            state
+                .reliable
+                .lists
+                .take_restart(restart, &state.membership.state, &settings)
         });
         match taken {
             Ok(Taken::Kept) => kept_restarts.push(envelope.clone()),
@@ -308,12 +299,10 @@ pub(super) fn take_in(
     let mut kept_notes = Vec::new();
     for envelope in notes {
         let taken = SignedNote::from_envelope(envelope.clone()).and_then(|note| {
-            state.reliable.lists.take_note(
-                note,
-                &state.membership.state,
-                &settings,
-                &records(&state.membership),
-            )
+            state
+                .reliable
+                .lists
+                .take_note(note, &state.membership.state, &settings)
         });
         match taken {
             Ok(Taken::Kept) => kept_notes.push(envelope.clone()),
@@ -337,17 +326,11 @@ fn save_own(
 ) {
     let settings = advance(state);
     let mut trial = state.reliable.lists.clone();
-    let members = records(&state.membership);
     let tried = match &own {
-        Own::Note(note) => {
-            trial.take_note(note.clone(), &state.membership.state, &settings, &members)
+        Own::Note(note) => trial.take_note(note.clone(), &state.membership.state, &settings),
+        Own::Restart(restart) => {
+            trial.take_restart(restart.clone(), &state.membership.state, &settings)
         }
-        Own::Restart(restart) => trial.take_restart(
-            restart.clone(),
-            &state.membership.state,
-            &settings,
-            &members,
-        ),
     };
     if let Err(error) = tried {
         let _ = reply.send(Err(error.to_string()));
@@ -384,20 +367,19 @@ pub(super) fn saved(
         return;
     }
     let settings = advance(state);
-    let members = records(&state.membership);
     let taken = match &own {
-        Own::Note(note) => state.reliable.lists.take_note(
-            note.clone(),
-            &state.membership.state,
-            &settings,
-            &members,
-        ),
-        Own::Restart(restart) => state.reliable.lists.take_restart(
-            restart.clone(),
-            &state.membership.state,
-            &settings,
-            &members,
-        ),
+        Own::Note(note) => {
+            state
+                .reliable
+                .lists
+                .take_note(note.clone(), &state.membership.state, &settings)
+        }
+        Own::Restart(restart) => {
+            state
+                .reliable
+                .lists
+                .take_restart(restart.clone(), &state.membership.state, &settings)
+        }
     };
     if let Err(error) = taken {
         state.reliable.unsaved = true;
@@ -463,6 +445,7 @@ pub(super) fn publish_note(
         ));
         return;
     }
+    seen.retain(|line| member_of(&state.membership, &line.peer) == Some(*line.member));
     seen.sort_by_key(|line| line.peer);
     seen.dedup_by(|a, b| a.peer == b.peer);
     let payload = NotePayload {
@@ -530,7 +513,6 @@ pub(super) fn sign_restart(
         .lists
         .in_force()
         .map(|in_force| in_force.ranking.clone());
-    let members = records(&state.membership);
     let mut peers: Vec<Ranked> = Vec::new();
     for peer in std::iter::once(&me).chain(answered) {
         if peers.iter().any(|ranked| *ranked.peer == *peer) {
@@ -539,7 +521,7 @@ pub(super) fn sign_restart(
         let Some(announcement) = state.membership.announcements.get(peer) else {
             continue;
         };
-        let Some(member) = owc_membership::Members::member_of(&members, peer) else {
+        let Some(member) = member_of(&state.membership, peer) else {
             continue;
         };
         let place = held.as_ref().and_then(|held| held.get(peer));
@@ -761,12 +743,10 @@ pub(super) fn on_base(
 ) -> Option<String> {
     let base = base?;
     let settings = advance(state);
-    let members = records(&state.membership);
-    if let Err(error) =
-        state
-            .reliable
-            .lists
-            .take_base(&wanted, base.shift, base.ranking, &settings, &members)
+    if let Err(error) = state
+        .reliable
+        .lists
+        .take_base(&wanted, base.shift, base.ranking, &settings)
     {
         return Some(error.to_string());
     }
