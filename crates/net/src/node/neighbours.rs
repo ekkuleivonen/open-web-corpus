@@ -827,7 +827,7 @@ impl LoopState {
             .collect()
     }
 
-    fn is_asking_something_of(&self, peer: &PeerId) -> bool {
+    pub(super) fn is_asking_something_of(&self, peer: &PeerId) -> bool {
         self.membership.pending_state_ops.values().any(|pending| {
             !matches!(
                 pending.op,
