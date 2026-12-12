@@ -190,6 +190,13 @@ For one site and one crawl, the pages found and not yet fetched: the librarians'
 - **It is not** a table. Its size is the `pending` column of `crawl_requests`.
 - **Use instead of:** queue, backlog, crawl list.
 
+## Handover
+
+The one way a shelf's librarians change. When the last fixed list of reliable peers gives a shelf other librarians, the old ones stop, and the new ones take the newest copy of the catalogue and start it again under that list. Once a quorum of the old ones have stopped, nothing is lost. Where the old ones are gone, the catalogue can be set back, and pages are fetched twice.
+
+- **It is not** stepping back, where an active librarian passes its role to another of the same three.
+- **Use instead of:** reconfiguration, failover, migration, recovery.
+
 ## Host
 
 One host name under a site, such as `shop.example.com` under `example.com`. Hosts are found by following links, and listed in the `hosts` table.
@@ -206,7 +213,7 @@ A short-lived permission to fetch a few pages of one site, at a set pace. It say
 
 ## Librarian
 
-A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members where there are that many, one active and the others standing by, and a site's librarians are those of its shelf. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone, and two need each other. They are worked out from the shelf's name and the list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the shelf's librarians hold it, and with three, two of them can replace it. Only a new list of reliable peers changes which peers a shelf's librarians are. They keep their copies in step by Raft.
+A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members where there are that many, one active and the others standing by, and a site's librarians are those of its shelf. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone, and two need each other. They are worked out from the shelf's name and the last fixed list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the shelf's librarians hold it, and with three, two of them can replace it. Only a new fixed list of reliable peers changes which peers a shelf's librarians are, by a handover. They keep their copies in step by Raft.
 
 - **It is not** a third kind of peer, and it is not chosen by anyone. A reliable peer is a librarian for some sites whatever its site minimum, and open peers come first: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** bookkeeper, coordinator, leader, tracker, scheduler, master.
@@ -530,13 +537,6 @@ The number that says which sites a peer fetches and keeps: how many members must
 
 - **It is not** a list of sites, and nobody else sets it. It does not stop a crawl either: a member's own peers always take the member's own crawl requests. It is not the minimum resources, which say what a peer must offer.
 - **Use instead of:** whitelist, allowlist, risk level, site filter.
-
-## Start-again
-
-What the librarians a new list gives for a shelf do when the ones that were there cannot hand the catalogue over to them: they agree by Raft on the newest copy any of them holds, and carry on from it as a new group. It can set a catalogue back, so that pages are fetched twice.
-
-- **It is not** a restart, which is an owner signing a new first list of reliable peers after a disaster.
-- **Use instead of:** recovery, reset, failover, re-bootstrap.
 
 ## Suffix
 
