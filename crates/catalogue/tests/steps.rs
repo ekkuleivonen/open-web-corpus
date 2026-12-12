@@ -815,39 +815,6 @@ fn an_offer_whose_copy_is_gone_is_forgotten_and_its_holder_asked_again() {
 }
 
 #[test]
-fn a_librarian_that_cannot_take_a_first_changes_copy_from_its_sender_takes_it_from_others() {
-    let mut desk = Desk::new(&[0, 1, 2]);
-    let old = elected(&mut desk, ListName::default());
-    desk.request(old, "a");
-    desk.pass(1_000);
-    let later = desk.list(&[3, 4, 5], &[]);
-    desk.cut_between(&[5], &[0, 1, 2]);
-    for index in [3, 4, 5] {
-        desk.start(index, &[ListName::default(), later.name]);
-    }
-    for index in [0, 1, 2] {
-        desk.learn(index, &later);
-    }
-    let mut gone = None;
-    for _ in 0..1_200 {
-        desk.tick();
-        desk.deliver_where(|mail| {
-            (carries_first(&mail.bytes) && mail.to != 5)
-                || (mail.to == 5 && matches!(mark(&mail.bytes), Mark::Piece { .. }))
-        });
-        if let Some(from) = desk.librarians[&5].pulling_from() {
-            gone = (3..5).find(|index| librarian_id(*index) == from);
-            break;
-        }
-    }
-    let gone = gone.expect("the first change reached 5");
-    desk.kill(gone);
-    desk.cut.clear();
-    let active = elected(&mut desk, later.name);
-    assert!(desk.holds_request(active, "a"));
-}
-
-#[test]
 fn old_librarians_that_a_later_list_with_the_same_librarians_leaves_out_are_not_waited_for() {
     let mut desk = Desk::new(&[0, 1, 2]);
     let old = elected(&mut desk, ListName::default());
@@ -1241,9 +1208,13 @@ fn late_pieces_of_a_first_changes_copy_from_an_older_term_leave_the_copy_held_al
         desk.learn(index, &later);
     }
     let mut late = Vec::new();
+    let stale = std::cell::RefCell::new(Vec::new());
     for _ in 0..3_000 {
         desk.tick();
         late.extend(desk.deliver_where(|mail| {
+            if mail.from == 4 && mail.to == 3 && carries_first(&mail.bytes) {
+                stale.borrow_mut().push(mail.bytes.clone());
+            }
             mail.from == 4 && mail.to == 3 && matches!(mark(&mail.bytes), Mark::Piece { .. })
         }));
         if !late.is_empty() {
@@ -1275,6 +1246,17 @@ fn late_pieces_of_a_first_changes_copy_from_an_older_term_leave_the_copy_held_al
     }
     saved_copy_matches_its_first_change(&desk, later.name);
     assert_eq!(desk.librarians[&3].copy_order(), held);
+    assert_eq!(desk.librarians[&3].pulling_from(), None);
+    let stale = stale.into_inner();
+    assert!(!stale.is_empty());
+    for bytes in stale {
+        desk.hand(Mail {
+            from: 4,
+            to: 3,
+            bytes,
+        });
+    }
+    assert_eq!(desk.librarians[&3].pulling_from(), None);
     for _ in 0..50 {
         desk.pass(100);
         saved_copy_matches_its_first_change(&desk, later.name);
@@ -1357,4 +1339,49 @@ fn a_librarian_holding_a_first_change_not_yet_committed_takes_a_later_terms_copy
     let active = elected(&mut desk, later.name);
     assert_eq!(active, 5);
     assert!(desk.holds_request(3, "a"));
+}
+
+#[test]
+fn a_librarian_gives_up_the_pull_of_a_first_changes_copy_whose_only_holder_died() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others(old));
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[3], &[0, 1, 2]);
+    desk.cut_between(&[old], &[5]);
+    let slow = Settings {
+        election_ticks: 400,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(5, slow);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let mut pulling = false;
+    for _ in 0..3_000 {
+        desk.tick();
+        desk.deliver_where(|mail| {
+            mail.from == 4
+                && ((mail.to == 5 && carries_first(&mail.bytes))
+                    || matches!(mark(&mail.bytes), Mark::Piece { .. }))
+        });
+        if desk.librarians[&3].pulling_from() == Some(librarian_id(4)) {
+            pulling = true;
+            break;
+        }
+    }
+    assert!(pulling, "3 never pulled the copy 4's first change names");
+    assert_eq!(desk.librarians[&3].copy_order(), None);
+    desk.kill(4);
+    desk.kill(old);
+    desk.cut.clear();
+    let active = elected_within(&mut desk, later.name, 200_000);
+    assert!(desk.holds_request(active, "a"));
 }

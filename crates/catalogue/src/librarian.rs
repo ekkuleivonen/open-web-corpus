@@ -800,13 +800,6 @@ impl<D: Disk> Librarian<D> {
             return;
         }
         taking.answers.insert(from, copy);
-        if let Some(key) = copy
-            && let Some(pull) = self.pull.as_mut()
-            && pull.key == key
-            && !pull.from.contains(&from)
-        {
-            pull.from.push(from);
-        }
         self.pull_newest(now, outs);
     }
 
@@ -1207,30 +1200,17 @@ impl<D: Disk> Librarian<D> {
                 let Some(Some(key)) = first_of(message) else {
                     return true;
                 };
-                if running.holds(Some(key))
-                    || running.started()
-                    || !running.takes_append(&from, message)
-                {
+                if running.holds(Some(key)) || !running.takes_append(&from, message) {
                     return true;
                 }
                 if !self.fits(&key) {
                     return false;
                 }
-                let mut holders = vec![from];
-                if let Some(taking) = &self.taking {
-                    holders.extend(
-                        taking
-                            .answers
-                            .iter()
-                            .filter(|(peer, offer)| **offer == Some(key) && **peer != from)
-                            .map(|(peer, _)| *peer),
-                    );
-                }
                 let then = Then::First {
                     from,
                     talk: bytes.to_vec(),
                 };
-                self.start_pull(key, named, holders, then, now, outs);
+                self.start_pull(key, named, vec![from], then, now, outs);
                 false
             }
             _ => true,
