@@ -1,7 +1,7 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55, 74, 75, 76]
+decisions: [51, 54, 55, 65, 74, 75, 76]
 ---
 
 # Desktop app
@@ -14,11 +14,12 @@ It is laid out like a desktop app rather than a web page. A sidebar holds the ne
 
 The network switcher lists the networks on this computer, each with whether its peer is running, stopped or not answering. Choosing one selects it for `owc` too, like `owc network use`.
 
-Three screens are for every member:
+Four screens are for every member:
 
 - **Query**, the first screen: a SQL editor that highlights SQL and completes table and column names, the rows a query returns with their count and time, and the tables the peer has, grouped as corpus, parsed and network, each with its columns and their types. The tables come from `SHOW TABLES` and `DESCRIBE`, asked of the peer like any query. Before the first query runs it offers a few starting queries. A running query can be cancelled: the app closes its connection to the peer, which stops the query. A result can be copied, or exported as a CSV file through a save dialog, and a selected row shows every value in full. A query that returns no rows says that zero rows describes the corpus, not the web, and offers to request a crawl.
 - **Crawls**: the member's crawl requests with their state and progress. A new crawl request opens in a sheet (⌘N), and a crawl leads to a query of its site.
 - **Peers**: this computer's peer with its real status: its peer id, whether it is an open peer, how many peers it is connected to, its running crawls and the addresses it listens on. Below it, the member's other peers. If no peer is running for the selected network, a Start button runs `owc peer start` for that network and data folder, with the `owc` the app carries ([installing it](#installing-it)). The peer runs in a process of its own, as when started from a terminal, and keeps running when the window closes. While it starts the button says so, and once `owc peer start` returns the app asks the peer for its status as it always does. If `owc peer start` fails, the app shows what it said. There is no Stop button: `owc peer stop` stops the peer.
+- **Diary** (⌘8): what this computer's peer saw in the selected network, newest first. The app reads up to 250 recent entries from the two local [diary](peers.md) files, even when the peer is stopped. It checks every three seconds while the screen is open. Pause to read, filter the entries by any field, select one to see all its fields, or right-click to copy it. No query is written in the diary and no other peer's diary is fetched ([decision 65](../decisions/065-what-is-written-down.md)).
 
 Admins and owners also see an **Admin** group of four screens:
 
@@ -27,9 +28,9 @@ Admins and owners also see an **Admin** group of four screens:
 - **Members**: the owners and admins, read from the network record. An admin removes a member. An owner also makes an admin an owner, takes the admin role away, and steps down. Members without a role are listed once the `members` table exists, and an admin can then make one an admin.
 - **Network record**: an owner edits the network record's settings as text, in the same `key = value` lines that `owc network edit` opens, and publishes them as a new version after seeing the change. Admins can read it. If another version was published while the owner edited, publishing is refused, and they make the change again on top of it.
 
-That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On macOS the app's own menu also has **Install owc Command…**. On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
+That makes eight screens. The menu bar has Go, with ⌘1 to ⌘8 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On macOS the app's own menu also has **Install owc Command…**. On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
 
-The peer's status, the network switcher, the member's role, and the Query, Access requests, Members and Network record screens are real. Crawls, Content removals and the member's other peers show sample data, marked "Sample data" in the status bar, until the `crawl_requests` and `removals` tables and a way to list a member's peers exist. *(Proposed)*
+The peer's status, the network switcher, the member's role, and the Query, Diary, Access requests, Members and Network record screens are real. Crawls, Content removals and the member's other peers show sample data, marked "Sample data" in the status bar, until the `crawl_requests` and `removals` tables and a way to list a member's peers exist. *(Proposed)*
 
 The screens are organised by feature in `desktop/src/features/`. Each feature has its screen and the hooks that load its data. Every call to the peer goes through `desktop/src/lib/control`, so a screen does not change when its sample data is replaced by a control command.
 

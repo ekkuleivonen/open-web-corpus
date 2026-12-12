@@ -4,6 +4,7 @@ import { sampleCrawls, sampleMemberId, sampleOwnPeers, sampleRemovals } from "./
 import type {
   AccessRequest,
   CrawlRequest,
+  DiaryEntry,
   Member,
   NetworkEntry,
   NetworkRecord,
@@ -97,6 +98,7 @@ async function tables(): Promise<TableInfo[]> {
 }
 
 export const control = {
+  diary: (network: string) => invoke<DiaryEntry[]>("diary", { network }),
   status: () => invoke<NetworkStatus>("status"),
   start: (network: string) => invoke<string>("start", { network }),
   networks: () => invoke<NetworkEntry[]>("networks"),

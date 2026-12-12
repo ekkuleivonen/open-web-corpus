@@ -4,6 +4,7 @@ import { MembersScreen } from "@/features/admin/members-screen";
 import { NetworkRecordScreen } from "@/features/admin/network-record-screen";
 import { RemovalsScreen } from "@/features/admin/removals-screen";
 import { CrawlsScreen } from "@/features/crawls/crawls-screen";
+import { DiaryScreen } from "@/features/diary/diary-screen";
 import { PeersScreen } from "@/features/peers/peers-screen";
 import { QueryScreen } from "@/features/query/query-screen";
 import { Shell } from "./shell";
@@ -14,6 +15,7 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: QueryScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen, staticData: { sampleData: true } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/peers", component: PeersScreen, staticData: { sampleData: true } }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/diary", component: DiaryScreen }),
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/admin",

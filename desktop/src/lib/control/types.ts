@@ -113,3 +113,8 @@ export type Removal = {
   removedAt: string;
   note: string | null;
 };
+
+export type DiaryEntry = {
+  id: string;
+  fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };
+};

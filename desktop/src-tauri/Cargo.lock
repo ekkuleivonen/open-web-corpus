@@ -2198,13 +2198,19 @@ name = "owc-desktop"
 version = "0.1.0"
 dependencies = [
  "owc-control",
+ "owc-diary",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "owc-diary"
+version = "0.1.0"
 
 [[package]]
 name = "pango"

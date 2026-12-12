@@ -1,3 +1,4 @@
+mod diary;
 mod network;
 mod owc_command;
 
@@ -246,10 +247,11 @@ const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 3] = [
+const GO_ITEMS: [(&str, &str, &str); 4] = [
     ("go-query", "Query", "CmdOrCtrl+1"),
     ("go-crawls", "Crawls", "CmdOrCtrl+2"),
     ("go-peers", "Peers", "CmdOrCtrl+3"),
+    ("go-diary", "Diary", "CmdOrCtrl+8"),
 ];
 
 const ADMIN_ITEMS: [(&str, &str, &str); 4] = [
@@ -381,6 +383,7 @@ pub fn run() {
             sql,
             cancel_sql,
             export_csv,
+            diary::diary,
             network::networks,
             network::select_network,
             network::access_requests,
