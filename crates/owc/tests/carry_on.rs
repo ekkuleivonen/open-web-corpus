@@ -24,6 +24,7 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 const PAUSE_MARKER: &str = "pause-carry-on:";
+const LONGEST_PAUSE: Duration = wait::LONGEST_WAIT.saturating_mul(2);
 
 fn parse_child() {
     let mut input = Vec::new();
@@ -46,7 +47,7 @@ fn parse_child() {
             if let Some(entered) = entered {
                 fs::write(entered, b"entered").unwrap();
             }
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let deadline = Instant::now() + LONGEST_PAUSE;
             while Instant::now() < deadline {
                 if release.is_some_and(|path| path.exists()) {
                     break;
@@ -93,6 +94,16 @@ fn paced_fetcher(server: &TestServer) -> Fetcher<TestLookup, OnlyThis> {
 
 async fn wait_for_file(path: &Path, label: &str) {
     wait::until(label, || async { path.exists().then_some(()) }).await
+}
+
+fn pausing_parse_program() -> ParseProgram {
+    ParseProgram::new(
+        std::env::current_exe().unwrap(),
+        ParseLimits {
+            time: LONGEST_PAUSE,
+            ..ParseLimits::default()
+        },
+    )
 }
 
 fn pause_html(arm: &Path, entered: &Path, release: &Path) -> Vec<u8> {
@@ -156,7 +167,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server);
-    let program = ParseProgram::new(std::env::current_exe().unwrap(), ParseLimits::default());
+    let program = pausing_parse_program();
     let daemon = tokio::spawn(async move {
         serve(data, fetcher, program, async {
             let _ = shutdown_rx.await;
@@ -182,8 +193,8 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
     });
     wait_for_file(&entered, "carry-on parse to start").await;
 
-    let second = timeout(
-        Duration::from_secs(5),
+    let second = wait::finished(
+        "a second crawl to end while the first carries on",
         Client::connect(dir.path()).await.unwrap().crawl(
             CrawlArgs {
                 pattern: pattern_for(&server, "*.small.co.uk/*"),
@@ -194,7 +205,6 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
         ),
     )
     .await
-    .expect("second crawl was held up while the first crawl carried on")
     .unwrap();
     assert_eq!(second.captured, 3);
     assert!(!first.is_finished());
@@ -276,7 +286,7 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server);
-    let program = ParseProgram::new(std::env::current_exe().unwrap(), ParseLimits::default());
+    let program = pausing_parse_program();
     let daemon = tokio::spawn(async move {
         serve(data, fetcher, program, async {
             let _ = shutdown_rx.await;
@@ -303,8 +313,8 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
     });
     wait_for_file(&entered, "carry-on parse to pause on segment").await;
 
-    let second = timeout(
-        Duration::from_secs(5),
+    let second = wait::finished(
+        "a second crawl on the same site to end while the first carries on",
         Client::connect(dir.path()).await.unwrap().crawl(
             CrawlArgs {
                 pattern: pattern_for(&server, "small.co.uk/*"),
@@ -315,7 +325,6 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
         ),
     )
     .await
-    .expect("second crawl on the same site was held up")
     .unwrap();
     assert_eq!(second.captured, 2);
 

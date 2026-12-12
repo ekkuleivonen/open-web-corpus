@@ -6,7 +6,7 @@ use owc_control::Client;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-const LONGEST_WAIT: Duration = Duration::from_secs(300);
+pub const LONGEST_WAIT: Duration = Duration::from_secs(300);
 const STEP: Duration = Duration::from_millis(10);
 
 pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T
