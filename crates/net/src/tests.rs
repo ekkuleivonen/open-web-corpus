@@ -6684,3 +6684,46 @@ async fn a_peer_whose_neighbours_hold_another_list_takes_theirs() {
         handle.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn an_owners_restart_list_names_the_peers_that_answered_and_reaches_the_others() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x36, Vec::new());
+    let first = hold_list(&mut config, folder.path(), &[0x36]);
+    let owner = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = owner.status().listen_addresses[0].parse().unwrap();
+    let other = start_with_policy(neighbour_config(0x37, vec![seed]), policy)
+        .await
+        .unwrap();
+    wait_for_list(&other, first, "the other peer holds the first list").await;
+    wait_status(
+        &owner,
+        |status| status.announcements == 2,
+        "the owner holds both announcements",
+        Duration::from_secs(15),
+    )
+    .await;
+    owner.client().restart_list().await.unwrap();
+    let restarted = owner
+        .client()
+        .reliable_list(String::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restarted.mark.restart, 1);
+    let named: Vec<[u8; 32]> = restarted
+        .reliable
+        .iter()
+        .map(|ranked| *ranked.peer)
+        .collect();
+    assert!(named.contains(&owc_id_for_byte(0x37)));
+    wait_for_list(
+        &other,
+        *restarted.mark.fingerprint,
+        "the other peer takes the restart list",
+    )
+    .await;
+    other.shutdown().await.unwrap();
+    owner.shutdown().await.unwrap();
+}
