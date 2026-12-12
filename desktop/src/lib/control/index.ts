@@ -1,14 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { sampleNetworks } from "./samples";
 import type { NetworkEntry, NetworkStatus, QueryResult, TableInfo, Value } from "./types";
 
 export type * from "./types";
-
-const SAMPLE_DELAY_MS = 250;
-
-function sample<T>(value: T): Promise<T> {
-  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), SAMPLE_DELAY_MS));
-}
 
 type Answer = { columns: string[]; rows: Value[][] };
 
@@ -59,11 +52,8 @@ async function tables(): Promise<TableInfo[]> {
 export const control = {
   status: () => invoke<NetworkStatus>("status"),
   start: (network: string) => invoke<string>("start", { network }),
-  networks: (): Promise<NetworkEntry[]> => sample(sampleNetworks),
-  selectNetwork: (name: string): Promise<void> => {
-    for (const network of sampleNetworks) network.selected = network.name === name;
-    return sample(undefined);
-  },
+  networks: () => invoke<NetworkEntry[]>("networks"),
+  selectNetwork: (network: string) => invoke<void>("select_network", { network }),
   tables,
   sql,
 };

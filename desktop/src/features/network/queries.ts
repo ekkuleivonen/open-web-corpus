@@ -17,6 +17,6 @@ export function useSelectNetwork() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: control.selectNetwork,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: networkKeys.networks }),
+    onSuccess: () => queryClient.invalidateQueries(),
   });
 }

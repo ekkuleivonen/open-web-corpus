@@ -54,11 +54,6 @@
       --info-fg: #60a5fa;
     }
 
-    @keyframes owc-cell {
-      0%, 100% { opacity: 0.1; }
-      45% { opacity: 0.65; }
-    }
-
     @keyframes owc-row-in {
       from { opacity: 0; transform: translateY(3px); }
       to { opacity: 1; transform: translateY(0); }
@@ -598,13 +593,6 @@
       opacity: 0.8;
     }
 
-    .side-count {
-      margin-left: auto;
-      font-size: 11px;
-      font-variant-numeric: tabular-nums;
-      opacity: 0.7;
-    }
-
     .center-pane {
       display: flex;
       flex-direction: column;
@@ -821,23 +809,6 @@
     .dot-info { background: var(--info); }
     .dot-idle { background: var(--dim); }
 
-    .tiles {
-      display: inline-flex;
-      gap: 3px;
-      align-items: center;
-    }
-
-    .tile {
-      width: 5px;
-      height: 5px;
-      border-radius: 1.5px;
-      background: var(--fg);
-      opacity: 0.14;
-    }
-
-    .tile.on { opacity: 0.72; }
-    .tile.pulse { animation: owc-cell 3s ease-in-out infinite; }
-
     .status-bar {
       height: 26px;
       padding: 0 12px;
@@ -1018,17 +989,9 @@
                 </button>
               </li>
               <li>
-                <button type="button" class="side-btn" data-screen="crawls">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="4" height="4" rx="1"/><rect x="10" y="9.5" width="4" height="4" rx="1"/><path d="M6 4.5h2a2 2 0 0 1 2 2v3"/></svg>
-                  <span>Crawls</span>
-                  <span class="side-count">2</span>
-                </button>
-              </li>
-              <li>
                 <button type="button" class="side-btn" data-screen="peers">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="6" y="2" width="4" height="3.5" rx="1"/><rect x="2" y="10.5" width="4" height="3.5" rx="1"/><rect x="10" y="10.5" width="4" height="3.5" rx="1"/><path d="M8 5.5V8M4 10.5V8h8v2.5"/></svg>
-                  <span>Peers</span>
-                  <span class="side-count">4</span>
+                  <span>Peer</span>
                 </button>
               </li>
             </ul>
@@ -1072,11 +1035,7 @@
           <span class="status-div"></span>
           <span>main</span>
           <span class="status-div"></span>
-          <span>12 peers connected</span>
-          <span class="status-div"></span>
           <span>2 crawls running</span>
-          <span class="status-div"></span>
-          <span>Reach: open</span>
           <span class="status-right">
             <span class="dot dot-warn"></span>
             <span>Sample data</span>
@@ -1878,15 +1837,6 @@
         return "<table>" + head + body + "</table>";
       }
 
-      function tileBar(filled, working) {
-        let s = '<span class="tiles">';
-        for (let i = 0; i < 8; i++) {
-          const cls = i < filled ? "tile on" : (working && i === filled ? "tile pulse" : "tile");
-          s += '<span class="' + cls + '"></span>';
-        }
-        return s + "</span>";
-      }
-
       function renderScreen() {
         sideButtons.forEach(function (btn) {
           if (btn.getAttribute("data-screen") === activeScreen) {
@@ -1908,29 +1858,14 @@
           sqlBox.style.display = "block";
           sqlBox.innerHTML = v.sql;
           tableArea.innerHTML = renderTable(v.cols, v.rows, v.numCols);
-        } else if (activeScreen === "crawls") {
-          screenTitle.textContent = "Crawls";
-          screenSub.textContent = "Shared crawl requests across the network";
-          actionBtn.style.display = "none";
-          sqlBox.style.display = "none";
-          tableArea.innerHTML =
-            '<table><thead><tr><th>Pattern</th><th>State</th><th>Progress</th><th class="num">Captured</th><th>Requested</th></tr></thead><tbody>' +
-            '<tr class="arrival"><td class="mono">*.gov.uk/*</td><td><span class="state"><span class="dot dot-info"></span>crawling</span></td><td>' + tileBar(5, true) + '</td><td class="num">610,033</td><td class="mono muted">2026-12-06</td></tr>' +
-            '<tr class="arrival" style="animation-delay:18ms;"><td class="mono">docs.python.org/3/*</td><td><span class="state"><span class="dot dot-info"></span>crawling</span></td><td>' + tileBar(3, true) + '</td><td class="num">48,210</td><td class="mono muted">2026-12-06</td></tr>' +
-            '<tr class="arrival" style="animation-delay:36ms;"><td class="mono">news.ycombinator.com/*</td><td><span class="state"><span class="dot dot-ok"></span>done</span></td><td>' + tileBar(8, false) + '</td><td class="num">150,000</td><td class="mono muted">2026-12-01</td></tr>' +
-            '<tr class="arrival" style="animation-delay:54ms;"><td class="mono">*.northharbor.example/*</td><td><span class="state"><span class="dot dot-ok"></span>done</span></td><td>' + tileBar(8, false) + '</td><td class="num">412</td><td class="mono muted">2026-11-18</td></tr>' +
-            '</tbody></table>';
         } else {
-          screenTitle.textContent = "Peers";
-          screenSub.textContent = "Your computers in main";
+          screenTitle.textContent = "Peer";
+          screenSub.textContent = "This computer's peer in main";
           actionBtn.style.display = "none";
           sqlBox.style.display = "none";
           tableArea.innerHTML =
-            '<table><thead><tr><th>Peer</th><th>State</th><th>Reach</th><th class="num">Storage</th><th>Doing</th></tr></thead><tbody>' +
-            '<tr class="arrival"><td class="mono">p_7f3a…c91e<span class="tag">this computer</span></td><td><span class="state"><span class="dot dot-ok"></span>online</span></td><td>open</td><td class="num">42.6 GiB</td><td class="muted">crawling www.gov.uk</td></tr>' +
-            '<tr class="arrival" style="animation-delay:18ms;"><td class="mono">p_2b91…04ad</td><td><span class="state"><span class="dot dot-ok"></span>online</span></td><td>open</td><td class="num">180.0 GiB</td><td class="muted">serving queries</td></tr>' +
-            '<tr class="arrival" style="animation-delay:36ms;"><td class="mono">p_8e44…71bc</td><td><span class="state"><span class="dot dot-ok"></span>online</span></td><td>easy</td><td class="num">24.0 GiB</td><td class="muted">crawling docs.python.org</td></tr>' +
-            '<tr class="arrival" style="animation-delay:54ms;"><td class="mono">p_5c10…f380</td><td><span class="state"><span class="dot dot-idle"></span>offline</span></td><td>hard</td><td class="num">16.2 GiB</td><td class="muted">last seen 3h ago</td></tr>' +
+            '<table><thead><tr><th>Peer</th><th>State</th><th class="num">Crawls running</th><th>Doing</th></tr></thead><tbody>' +
+            '<tr class="arrival"><td class="mono">p_7f3a…c91e<span class="tag">this computer</span></td><td><span class="state"><span class="dot dot-ok"></span>running</span></td><td class="num">2</td><td class="muted">crawling www.gov.uk and docs.python.org</td></tr>' +
             '</tbody></table>';
         }
       }

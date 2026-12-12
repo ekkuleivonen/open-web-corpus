@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use owc_control::{
-    Client, ClientError, StatusInfo, Value, network_dir, resolve_data_dir, resolve_network,
-    validate_network_name,
+    Client, ClientError, StatusInfo, Value, list_networks, network_dir, resolve_data_dir,
+    resolve_network, set_selected_network, validate_network_name,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -42,6 +42,14 @@ impl From<StatusInfo> for PeerStatus {
             active_crawls: info.active_crawls,
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkEntry {
+    name: String,
+    selected: bool,
+    peer: &'static str,
 }
 
 #[derive(Serialize)]
@@ -229,6 +237,40 @@ async fn status() -> Result<NetworkStatus, String> {
     }
 }
 
+async fn peer_state(peer_dir: &Path) -> &'static str {
+    let reply = timeout(STATUS_TIMEOUT, async {
+        Client::connect(peer_dir).await?.status().await
+    })
+    .await;
+    match reply {
+        Ok(Ok(_)) => "running",
+        Ok(Err(ClientError::NotRunning(_))) => "stopped",
+        _ => "unresponsive",
+    }
+}
+
+#[tauri::command]
+async fn networks() -> Result<Vec<NetworkEntry>, String> {
+    let data = resolve_data_dir(None)?;
+    let selected = resolve_network(&data, None).ok();
+    let mut entries = Vec::new();
+    for name in list_networks(&data)? {
+        let peer = peer_state(&network_dir(&data, &name)).await;
+        entries.push(NetworkEntry {
+            selected: selected.as_deref() == Some(name.as_str()),
+            name,
+            peer,
+        });
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
+fn select_network(network: String) -> Result<(), String> {
+    validate_network_name(&network)?;
+    set_selected_network(&resolve_data_dir(None)?, &network)
+}
+
 const MENU_EVENT: &str = "menu";
 const REFRESH: &str = "refresh";
 
@@ -341,7 +383,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
         .invoke_handler(tauri::generate_handler![
-            status, start, sql, cancel_sql, export_csv
+            status,
+            start,
+            networks,
+            select_network,
+            sql,
+            cancel_sql,
+            export_csv
         ])
         .run(tauri::generate_context!())
         .expect("the desktop app failed to start");

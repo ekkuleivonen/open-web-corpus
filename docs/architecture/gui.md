@@ -10,7 +10,7 @@ The desktop app uses the same [control socket](../decisions/054-the-desktop-app-
 
 ## What it does
 
-The app queries the local peer, shows its status, and starts it. Every screen uses the real control interface. Networks of many peers are being designed again from the [network requirements](../network/requirements.md), and the app shows nothing of them.
+The app queries the local peer, shows its status, and starts it. Its network switcher lists the networks in the data folder, whether each one's peer is running, and selects one the same way `owc network use` does. Every screen uses the real control interface. Networks of many peers are being designed again from the [network requirements](../network/requirements.md), and the app shows nothing of them.
 
 The app uses the [default data folder](cli.md), which in v0.1.0 can differ from the terminal’s if `XDG_DATA_HOME` differs. A peer started with a separate `--data` folder, as in getting started, is not visible in the app.
 

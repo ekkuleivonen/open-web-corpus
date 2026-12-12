@@ -32,7 +32,7 @@ A peer applies three limits to every query it answers ([decision 58](../decision
 
 | Limit | What it counts | What to try after failure |
 |---|---|---|
-| Half the memory the peer may use | Query operations such as sorts, joins and grouping; table-reading memory is outside this budget. | Filter earlier or reduce the groups or join inputs. |
+| Half of the machine's memory | Query operations such as sorts, joins and grouping; table-reading memory is outside this budget. | Filter earlier or reduce the groups or join inputs. |
 | 2 minutes | From arrival of the query through its last row | Narrow the query. |
 | 80 MiB | The encoded rows sent to the asker, across all answer frames | Select fewer columns, aggregate or export a narrower selection. |
 
