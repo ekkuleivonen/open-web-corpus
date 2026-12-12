@@ -125,6 +125,13 @@ The window a member opens on their own computer to see and use their network: th
 
 Giving the same output for the same input, every time, on every machine.
 
+## Dial-back
+
+The call a peer makes back to another peer that asked it to check its reach, to the address the asker named, carrying the nonce the asker gave. It is made under a key made for that one dial-back, from a fresh port, and closes once the nonce is answered.
+
+- **It is not** a call-back, which connects two peers to work together. A dial-back carries nothing but its nonce.
+- **Use instead of:** probe connection, dialback, reach probe connection.
+
 ## Diary
 
 The peer’s private record of events, durations and related ids. Its [two rotating files](architecture/peers.md#diary-files-and-lines) stay local. The network does not collect them.
