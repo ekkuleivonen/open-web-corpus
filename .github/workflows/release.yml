@@ -55,7 +55,7 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             bundles: dmg
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             bundles: dmg
           - os: ubuntu-24.04
@@ -96,10 +96,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: thin
         run: cargo build --release -p owc --target "${{ matrix.target }}"
       - run: |
-          host=$(rustc -vV | sed -n 's/^host: //p')
-          if [ "$host" = "${{ matrix.target }}" ]; then
-            "target/${{ matrix.target }}/release/owc" --version | grep -Fq "${{ needs.prepare.outputs.version }}"
-          fi
+          "target/${{ matrix.target }}/release/owc" --version | grep -Fqx "owc ${{ needs.prepare.outputs.version }}"
       - run: |
           mkdir -p dist-release stage desktop/src-tauri/binaries
           cp "target/${{ matrix.target }}/release/owc" stage/owc
@@ -132,19 +129,27 @@ jobs:
             copy_one "dist-release/Open-Web-Corpus-${{ matrix.target }}.AppImage" "$bundle_dir"/appimage/*.AppImage
           fi
       - run: |
+          check() {
+            if [ ! -x "$1" ]; then
+              echo "The installer does not carry owc at $1" >&2
+              exit 1
+            fi
+            if ! "$1" --version | grep -Fqx "owc ${{ needs.prepare.outputs.version }}"; then
+              echo "The owc at $1 is not version ${{ needs.prepare.outputs.version }}" >&2
+              exit 1
+            fi
+          }
+          installer="$PWD/dist-release/Open-Web-Corpus-${{ matrix.target }}"
           if [ "${{ runner.os }}" = "macOS" ]; then
-            bundled="desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Open Web Corpus.app/Contents/MacOS/owc"
+            hdiutil attach -nobrowse -readonly -mountpoint "$PWD/dmg-contents" "$installer.dmg"
+            check "dmg-contents/Open Web Corpus.app/Contents/MacOS/owc"
+            hdiutil detach "$PWD/dmg-contents"
           else
-            dpkg-deb -x "dist-release/Open-Web-Corpus-${{ matrix.target }}.deb" deb-contents
-            bundled=deb-contents/usr/bin/owc
-          fi
-          if [ ! -x "$bundled" ]; then
-            echo "The installer does not carry owc at $bundled" >&2
-            exit 1
-          fi
-          host=$(rustc -vV | sed -n 's/^host: //p')
-          if [ "$host" = "${{ matrix.target }}" ]; then
-            "$bundled" --version | grep -Fqx "owc ${{ needs.prepare.outputs.version }}"
+            dpkg-deb -x "$installer.deb" deb-contents
+            check deb-contents/usr/bin/owc
+            mkdir appimage-contents
+            (cd appimage-contents && "$installer.AppImage" --appimage-extract >/dev/null)
+            check appimage-contents/squashfs-root/usr/bin/owc
           fi
       - uses: actions/upload-artifact@v5
         with:
