@@ -3,12 +3,12 @@ id: 54
 title: "The desktop app is a control client"
 status: decided
 topics: [gui]
-summary: "The desktop app talks to a running peer over its control socket, like any owc command, and never runs a peer inside its own process; it may start one, as `owc peer start` does. It is built with Tauri, Vite, React and shadcn/ui in desktop/, outside the Cargo workspace."
+summary: "The desktop app talks to a running peer over its control socket, like any owc command, and never runs a peer inside its own process; it may start one, by running the `owc` it carries with `owc peer start`. It is built with Tauri, Vite, React and shadcn/ui in desktop/, outside the Cargo workspace."
 ---
 
 # 54. The desktop app is a control client
 
-The [desktop app](../glossary.md#desktop-app) is one more client of a peer's [control socket](../glossary.md#control-socket) (decision 51). It finds the selected network's peer the same way `owc` commands do, sends commands, and shows what comes back. It never runs a peer inside its own process, so closing its window never stops a peer from crawling or answering queries. If no peer is running, it may start one by running `owc peer start` (issue #136), so the peer runs in a process of its own, exactly as when started from a terminal.
+The [desktop app](../glossary.md#desktop-app) is one more client of a peer's [control socket](../glossary.md#control-socket) (decision 51). It finds the selected network's peer the same way `owc` commands do, sends commands, and shows what comes back. It never runs a peer inside its own process, so closing its window never stops a peer from crawling or answering queries. If no peer is running, its Start button runs `owc peer start` with the `owc` its installer carries, so the peer runs in a process of its own, exactly as when started from a terminal.
 
 **Built with.** [Tauri](https://tauri.app) holds the window and calls Rust, which uses `crates/control` directly. The window itself is built with [Vite](https://vite.dev), React and TypeScript, with [shadcn/ui](https://ui.shadcn.com) components so every screen looks the same. Tauri gives installers for macOS, Windows and Linux, and bundling `owc` beside the desktop app, without building that ourselves.
 
@@ -16,4 +16,4 @@ The [desktop app](../glossary.md#desktop-app) is one more client of a peer's [co
 
 **The rules for finding a network live in `crates/control`.** Where the data folder is, which network is selected, and where its folder is are shared by `owc` and the desktop app, so the two can never look at different networks.
 
-**Not yet.** It runs only where the control socket does, on macOS and Linux, until Windows has one (issue #84). Every installer carries the `owc` of the same build: the Linux `.deb` puts it on `PATH`, and the macOS app does when the member asks ([decision 73](073-the-macos-app-links-owc-onto-path.md)); the app does not yet start a peer (#136) or control another machine's peer. A mobile app would be a control client too, and needs remote control first.
+**Not yet.** It runs only where the control socket does, on macOS and Linux, until Windows has one (issue #84). Every installer carries the `owc` of the same build: the Linux `.deb` puts it on `PATH`, and the macOS app does when the member asks ([decision 73](073-the-macos-app-links-owc-onto-path.md)); the app does not yet control another machine's peer. A mobile app would be a control client too, and needs remote control first.

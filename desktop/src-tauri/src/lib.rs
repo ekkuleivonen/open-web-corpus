@@ -2,17 +2,19 @@ mod owc_command;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use owc_control::{
     Client, ClientError, StatusInfo, Value, check_legacy_layout, network_dir, resolve_data_dir,
-    resolve_network,
+    resolve_network, validate_network_name,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use tokio::time::timeout;
@@ -178,6 +180,42 @@ async fn export_csv(app: AppHandle, name: String, contents: String) -> Result<bo
     Ok(true)
 }
 
+fn bundled_owc() -> Result<PathBuf, String> {
+    let app = std::env::current_exe()
+        .map_err(|error| format!("could not find the desktop app's own file: {error}"))?;
+    Ok(app.with_file_name(format!("owc{}", std::env::consts::EXE_SUFFIX)))
+}
+
+async fn start_peer(owc: &Path, data: &Path, network: &str) -> Result<String, String> {
+    let output = Command::new(owc)
+        .arg("--data")
+        .arg(data)
+        .arg("--network")
+        .arg(network)
+        .args(["peer", "start"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|error| format!("could not run {}: {error}", owc.display()))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    }
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if said.is_empty() {
+        Err(format!("owc peer start stopped with {}", output.status))
+    } else {
+        Err(said)
+    }
+}
+
+#[tauri::command]
+async fn start(network: String) -> Result<String, String> {
+    validate_network_name(&network)?;
+    let data = resolve_data_dir(None)?;
+    check_legacy_layout(&data)?;
+    start_peer(&bundled_owc()?, &data, &network).await
+}
+
 #[tauri::command]
 async fn status() -> Result<NetworkStatus, String> {
     let (network, peer_dir) = selected_peer()?;
@@ -333,8 +371,64 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
         .invoke_handler(tauri::generate_handler![
-            status, sql, cancel_sql, export_csv
+            status, start, sql, cancel_sql, export_csv
         ])
         .run(tauri::generate_context!())
         .expect("the desktop app failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundled_owc_of_this_build() -> PathBuf {
+        let binaries = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        std::fs::read_dir(&binaries)
+            .expect("make desktop-sidecar-dev puts owc in binaries/")
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("owc-")
+            })
+            .expect("no owc in binaries/")
+    }
+
+    #[test]
+    fn start_runs_the_peer_the_app_looks_at_and_passes_on_what_owc_says() {
+        let owc = bundled_owc_of_this_build();
+        let data = std::env::temp_dir().join(format!("owc-desktop-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let network = "not-the-selected-one";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (started, reached, again) = runtime.block_on(async {
+            let started = start_peer(&owc, &data, network).await;
+            let reached = match Client::connect(&network_dir(&data, network)).await {
+                Ok(client) => client.status().await.map(|info| info.peer_id),
+                Err(error) => Err(error),
+            };
+            let again = start_peer(&owc, &data, network).await;
+            (started, reached, again)
+        });
+        let stopped = std::process::Command::new(&owc)
+            .arg("--data")
+            .arg(&data)
+            .arg("--network")
+            .arg(network)
+            .args(["peer", "stop"])
+            .status();
+        let _ = std::fs::remove_dir_all(&data);
+        let started = started.unwrap();
+        let peer_id = reached.unwrap();
+        assert!(started.contains(&peer_id), "{started}");
+        assert_eq!(
+            again.unwrap_err(),
+            format!("owc: peer for {network} is already running")
+        );
+        assert!(stopped.unwrap().success());
+    }
 }

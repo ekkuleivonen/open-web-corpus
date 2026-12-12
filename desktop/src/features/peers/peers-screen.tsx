@@ -1,12 +1,13 @@
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
+import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { count } from "@/lib/text";
 import { useSelection } from "@/lib/use-selection";
 import type { NetworkStatus, OwnPeer } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
-import { useOwnPeers, useStatus } from "./queries";
+import { useOwnPeers, useStartPeer, useStatus } from "./queries";
 
 type PeerRow = {
   peerId: string;
@@ -52,7 +53,6 @@ export function PeersScreen() {
     ...(ownPeers.data ?? []).filter((peer) => !peer.thisMachine).map(sampleRow),
   ];
   const { selected, selectedKey, select } = useSelection(rows, (peer) => peer.peerId);
-  const notRunning = status.data !== undefined && status.data.peer === null;
 
   function openMenu(peer: PeerRow) {
     void showContextMenu([{ label: "Copy peer id", action: () => copyText(peer.peerId) }]);
@@ -68,11 +68,7 @@ export function PeersScreen() {
         </Inspector>
       }
     >
-      {notRunning && (
-        <p className="shrink-0 border-b bg-panel px-4 py-2 text-xs text-muted-foreground">
-          This computer's peer is not running. Start it with <code className="font-mono text-foreground">owc peer start</code>.
-        </p>
-      )}
+      {status.data?.peer === null && <StartPeer network={status.data.network} />}
       {status.isError ? (
         <EmptyState>Could not reach the peer: {status.error.message}</EmptyState>
       ) : ownPeers.isError ? (
@@ -90,6 +86,25 @@ export function PeersScreen() {
         />
       )}
     </Screen>
+  );
+}
+
+function StartPeer({ network }: { network: string }) {
+  const start = useStartPeer();
+  return (
+    <div className="flex shrink-0 flex-col gap-1.5 border-b bg-panel px-4 py-2 text-xs text-muted-foreground">
+      <div className="flex items-center gap-3">
+        <span className="min-w-0 flex-1">This computer's peer is not running in {network}.</span>
+        <Button size="xs" disabled={start.isPending} onClick={() => start.mutate(network)}>
+          {start.isPending ? "Starting…" : "Start"}
+        </Button>
+      </div>
+      {start.isError && (
+        <p role="alert" className="whitespace-pre-wrap text-destructive-foreground select-text">
+          {start.error instanceof Error ? start.error.message : String(start.error)}
+        </p>
+      )}
+    </div>
   );
 }
 
