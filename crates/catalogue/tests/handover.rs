@@ -248,6 +248,7 @@ fn a_librarian_that_comes_back_with_an_old_copy_on_the_list_and_not() {
 #[test]
 fn every_rule_holds_across_seeds_with_every_fault_and_lists_that_change() {
     let mut lists = 0;
+    let mut set_back = 0;
     for seed in 0..60 {
         let mut setup = Setup::sites(seed, &[40, 25, 10], 6).harsh();
         setup.pool = 6;
@@ -260,8 +261,10 @@ fn every_rule_holds_across_seeds_with_every_fault_and_lists_that_change() {
         let report = world.run();
         assert_sound(&world, &report, &format!("seed {seed}"));
         lists += report.lists;
+        set_back += u64::from(report.went_on_without > 0);
     }
     assert!(lists > 100, "{lists}");
+    assert!(set_back > 5, "{set_back}");
 }
 
 fn seeded(seed: u64) -> World {

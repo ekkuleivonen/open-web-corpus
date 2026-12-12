@@ -189,6 +189,7 @@ pub enum Who {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     KillLibrarian(usize),
+    KillLibrarianUntil(usize, Time),
     CrashLibrarian(usize),
     ReviveLibrarian(usize),
     FailSave(usize, u64),
@@ -286,6 +287,8 @@ struct PretendLibrarian {
     clock: Clock,
     stuck: bool,
     starts: u64,
+    went_seen: u64,
+    down_until: Time,
     held: BTreeSet<ListName>,
 }
 
@@ -376,13 +379,8 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn set_back(&self) -> bool {
-        self.went_on_without > 0
-    }
-
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        let set_back = self.set_back();
         let mut check = |bad: bool, what: String| {
             if bad {
                 problems.push(what);
@@ -396,7 +394,7 @@ impl Report {
             ),
         );
         check(
-            !set_back && self.two_catalogues > 0,
+            self.two_catalogues > 0,
             format!(
                 "{} leases handed out by a catalogue after a later one had acted",
                 self.two_catalogues
@@ -407,7 +405,7 @@ impl Report {
             format!("{} pages captured twice in one crawl", self.two_captures),
         );
         check(
-            !set_back && self.lost_acted > 0,
+            self.lost_acted > 0,
             format!(
                 "{} acts that the final catalogue does not hold",
                 self.lost_acted
@@ -435,14 +433,14 @@ impl Report {
             ),
         );
         check(
-            !set_back && self.over_whole_crawl > 0,
+            self.over_whole_crawl > 0,
             format!(
                 "{} sites sent more than their rate over the whole crawl",
                 self.over_whole_crawl
             ),
         );
         check(
-            !set_back && self.fetched_twice > 0,
+            self.fetched_twice > 0,
             format!(
                 "{} pages fetched twice, not counting fetches under leases that ran out",
                 self.fetched_twice
@@ -453,7 +451,7 @@ impl Report {
             format!("{} leases carried out twice", self.leases_done_twice),
         );
         check(
-            !set_back && self.leased_twice > 0,
+            self.leased_twice > 0,
             format!("{} addresses held by two running leases", self.leased_twice),
         );
         check(
@@ -538,6 +536,8 @@ pub struct World {
     receipts: BTreeSet<String>,
     running: BTreeMap<LeaseId, (Running, Time)>,
     acted: Vec<Answer>,
+    acted_under: Vec<ListName>,
+    set_back: BTreeSet<ListName>,
     acting: BTreeMap<(ListName, u64), BTreeSet<usize>>,
     told: BTreeSet<LeaseId>,
     lost_with_librarian: BTreeSet<LeaseId>,
@@ -597,6 +597,8 @@ impl World {
                 clock: clock(&mut dice, setup.librarian_speeds),
                 stuck: false,
                 starts: 0,
+                went_seen: 0,
+                down_until: 0,
                 held: BTreeSet::from([first.name]),
             });
         }
@@ -651,6 +653,8 @@ impl World {
             receipts: BTreeSet::new(),
             running: BTreeMap::new(),
             acted: Vec::new(),
+            acted_under: Vec::new(),
+            set_back: BTreeSet::new(),
             acting: BTreeMap::new(),
             told: BTreeSet::new(),
             lost_with_librarian: BTreeSet::new(),
@@ -688,6 +692,7 @@ impl World {
             return;
         };
         place.starts += 1;
+        place.went_seen = 0;
         let now = place.clock.local(self.now);
         let seed = self.setup.seed ^ ((index as u64) << 32) ^ place.starts;
         let lists = place
@@ -920,6 +925,19 @@ impl World {
         }
     }
 
+    fn era(&self, lease: LeaseId) -> usize {
+        self.set_back
+            .iter()
+            .filter(|set_back| **set_back <= lease.list)
+            .count()
+    }
+
+    fn lost_by_a_set_back(&self, older: ListName, later: ListName) -> bool {
+        self.set_back
+            .range((std::ops::Bound::Excluded(older), std::ops::Bound::Unbounded))
+            .any(|set_back| *set_back <= later)
+    }
+
     pub fn holds_lease(&self, peer: usize) -> bool {
         self.peers[peer].alive && matches!(self.peers[peer].state, PeerState::Fetching { .. })
     }
@@ -1128,7 +1146,13 @@ impl World {
         let applied = librarian.take_applied();
         let acted = librarian.take_acted();
         let dropped = librarian.take_dropped();
+        let went = librarian.counts().went_on_without;
+        let name = librarian.name();
         self.lost_with_librarian.extend(dropped);
+        if went > self.librarians[from].went_seen {
+            self.librarians[from].went_seen = went;
+            self.set_back.extend(name);
+        }
         for done in applied {
             self.note_committed(
                 done.list,
@@ -1144,6 +1168,7 @@ impl World {
                 self.lease_acts.push((self.now, list, given.lease));
             }
             self.acted.push(answer);
+            self.acted_under.push(list);
         }
         let Some(librarian) = self.librarians[from].running.as_ref() else {
             return;
@@ -1244,7 +1269,15 @@ impl World {
         let Some(active) = self.active().and_then(|index| self.librarian(index)) else {
             return false;
         };
-        !self.requests.is_empty()
+        let latest = self.latest();
+        let under_latest = active.name().is_some_and(|name| {
+            self.fixed
+                .range(name..)
+                .all(|(_, later)| later.same_librarians(&latest.librarians))
+        });
+        under_latest
+            && self.planned.is_empty()
+            && !self.requests.is_empty()
             && self.requests.iter().all(|request| {
                 active
                     .catalogue()
@@ -1410,9 +1443,17 @@ impl World {
     fn apply_fault(&mut self, fault: Fault) {
         match fault {
             Fault::KillLibrarian(index) => self.kill_librarian(index),
+            Fault::KillLibrarianUntil(index, until) => {
+                self.kill_librarian(index);
+                let place = &mut self.librarians[index];
+                place.down_until = place.down_until.max(until);
+                self.fault(until, Fault::ReviveLibrarian(index));
+            }
             Fault::CrashLibrarian(index) => self.crash_librarian(index),
             Fault::ReviveLibrarian(index) => {
-                if self.librarians[index].running.is_none() {
+                if self.librarians[index].running.is_none()
+                    && self.librarians[index].down_until <= self.now
+                {
                     self.librarians[index].stuck = false;
                     self.start_librarian(index);
                 }
@@ -1658,6 +1699,7 @@ impl World {
         self.running.retain(|_, (running, _)| running.until > now);
         for (other, (running, _)) in &self.running {
             if until > now
+                && self.era(*other) == self.era(given.lease)
                 && *other != given.lease
                 && running.site == given.site
                 && running.crawl == given.crawl
@@ -1985,12 +2027,14 @@ impl World {
             }
         }
         let peers = self.peers.len() as u128;
+        let left_running = self.set_back.len() as u128 * peers * u128::from(settings.lease_pages);
         for (site, requests) in &self.site_requests {
             let rate = highest.get(site).copied().unwrap_or(first_rate);
             let allowed =
                 u128::from(rate) * u128::from(1000 + CLOCK_SLACK) * u128::from(report.took)
                     / 1_000_000_000
-                    + peers;
+                    + peers
+                    + left_running;
             if requests.len() as u128 > allowed {
                 report.over_whole_crawl += 1;
             }
@@ -2074,7 +2118,9 @@ impl World {
                 lease.list == *list
                     && first_acts
                         .range((std::ops::Bound::Excluded(*list), std::ops::Bound::Unbounded))
-                        .any(|(_, first)| *first < committed)
+                        .any(|(later, first)| {
+                            *first < committed && !self.lost_by_a_set_back(*list, *later)
+                        })
             })
             .count() as u64;
         let mut firsts: BTreeMap<ListName, u64> = BTreeMap::new();
@@ -2147,14 +2193,29 @@ impl World {
             .fetch_log
             .iter()
             .filter(|((site, ..), leases)| {
-                leases.iter().filter(|id| !ran_out(site, **id)).count() > 1
+                let mut eras: BTreeMap<usize, usize> = BTreeMap::new();
+                for id in leases.iter().filter(|id| !ran_out(site, **id)) {
+                    *eras.entry(self.era(*id)).or_default() += 1;
+                }
+                eras.values().any(|count| *count > 1)
             })
             .count() as u64;
         report.leases_done_twice = self.started.values().filter(|count| **count > 1).count() as u64;
         report.lost_acted = self
             .acted
             .iter()
-            .filter(|answer| !holds(catalogue, answer))
+            .zip(&self.acted_under)
+            .filter(|(answer, list)| {
+                !holds(catalogue, answer)
+                    && self
+                        .set_back
+                        .range((
+                            std::ops::Bound::Excluded(**list),
+                            std::ops::Bound::Unbounded,
+                        ))
+                        .next()
+                        .is_none()
+            })
             .count() as u64;
         report
     }
@@ -2254,6 +2315,7 @@ impl World {
     pub fn change_lists(&mut self, until: Time, count: u64) {
         let mut moments: Vec<Time> = (0..count).map(|_| self.dice.below(until)).collect();
         moments.sort_unstable();
+        let mut line: Vec<usize> = (0..self.setup.librarians).collect();
         for at in moments {
             let size = self.dice.between(1, 3.min(self.pool.len() as u64)) as usize;
             let mut librarians = Vec::new();
@@ -2263,8 +2325,20 @@ impl World {
                     librarians.push(index);
                 }
             }
+            let mut left_out = Vec::new();
+            for index in line.iter().filter(|index| !librarians.contains(index)) {
+                if !self.dice.chance(500) {
+                    continue;
+                }
+                left_out.push(*index);
+                if self.dice.chance(500) {
+                    let dies = at.saturating_sub(self.dice.below(20_000));
+                    self.fault(dies, Fault::KillLibrarianUntil(*index, at + 400_000));
+                }
+            }
             let spread = self.dice.between(0, 30_000);
-            self.fix_list(at, &librarians, &[], spread);
+            self.fix_list(at, &librarians, &left_out, spread);
+            line = librarians;
         }
     }
 }
