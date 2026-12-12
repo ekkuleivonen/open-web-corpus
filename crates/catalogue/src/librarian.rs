@@ -26,7 +26,7 @@ struct Taking {
 enum Then {
     Newest,
     First { from: PeerId, talk: Vec<u8> },
-    Whole(Box<Message>),
+    Whole { from: PeerId, message: Box<Message> },
 }
 
 struct Pull {
@@ -1041,7 +1041,7 @@ impl<D: Disk> Librarian<D> {
             self.pull_failed(copy, now, outs);
             return;
         }
-        let whole = matches!(pull.then, Then::Whole(_));
+        let whole = matches!(pull.then, Then::Whole { .. });
         if !whole && Catalogue::from_bytes(&held.bytes).is_none() {
             self.refuse_count("copy that cannot be read");
             self.pull_failed(copy, now, outs);
@@ -1060,7 +1060,7 @@ impl<D: Disk> Librarian<D> {
             Then::First { from, talk } => {
                 outs.extend(running.take_first(now, from, &talk, held));
             }
-            Then::Whole(mut message) => {
+            Then::Whole { from, mut message } => {
                 if let Some(snapshot) = message.snapshot.as_mut() {
                     snapshot.data = held.bytes;
                 }
@@ -1147,7 +1147,7 @@ impl<D: Disk> Librarian<D> {
             return;
         }
         if self.pull.as_ref().is_some_and(|pull| {
-            matches!(pull.then, Then::Whole(_)) && pull.key != copy && pull.misses == 0
+            matches!(pull.then, Then::Whole { .. }) && pull.key != copy && pull.misses == 0
         }) {
             return;
         }
@@ -1155,7 +1155,10 @@ impl<D: Disk> Librarian<D> {
             copy,
             named,
             vec![from],
-            Then::Whole(Box::new(message)),
+            Then::Whole {
+                from,
+                message: Box::new(message),
+            },
             now,
             outs,
         );

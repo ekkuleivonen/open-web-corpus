@@ -1692,3 +1692,56 @@ fn a_librarian_whose_catalogue_has_started_pulls_no_copy_for_another_first_chang
     desk.hand(forged_first(5, 3, later, (term, 0, 0), key));
     assert_eq!(desk.librarians[&3].pulling_from(), None);
 }
+
+#[test]
+fn a_whole_copy_named_by_two_active_librarians_is_taken_with_the_message_it_keeps() {
+    use prost::Message as _;
+    let mut desk = Desk::with(&[0, 1, 2], |settings| {
+        settings.compact_after = 2;
+        settings.piece = 1 << 20;
+    });
+    let old = elected(&mut desk, ListName::default());
+    let behind = others(old)[0];
+    let other = others(old)[1];
+    desk.kill(behind);
+    for id in ["a", "b", "c", "d", "e"] {
+        desk.request(old, id);
+        desk.pass(500);
+    }
+    desk.start(behind, &[ListName::default()]);
+    let mut wholes = Vec::new();
+    for _ in 0..100 {
+        desk.tick();
+        wholes.extend(desk.deliver_where(|mail| {
+            mail.to == behind && matches!(mark(&mail.bytes), Mark::Whole { .. })
+        }));
+        if !wholes.is_empty() {
+            break;
+        }
+    }
+    let whole = wholes.remove(0);
+    let mut talk: Talk = minicbor::decode(&whole.bytes).expect("a talk");
+    let mut message = raft::eraftpb::Message::decode(talk.message.as_slice()).expect("a message");
+    let applied = message
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.metadata.as_ref())
+        .expect("a whole copy")
+        .index;
+    desk.hand(whole);
+    let pieces = desk
+        .deliver_where(|mail| mail.to == behind && matches!(mark(&mail.bytes), Mark::Piece { .. }));
+    assert_eq!(pieces.len(), 1);
+    message.from = other as u64 + 1;
+    talk.from = librarian_id(other).into();
+    talk.message = message.encode_to_vec().into();
+    desk.hand(Mail {
+        from: other,
+        to: behind,
+        bytes: minicbor::to_vec(&talk).expect("encodes"),
+    });
+    for mail in pieces {
+        desk.hand(mail);
+    }
+    assert!(desk.librarians[&behind].applied() >= applied);
+}
