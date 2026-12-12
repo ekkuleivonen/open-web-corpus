@@ -7,15 +7,14 @@ The design is split by area of work. Each file starts with a one-line summary an
 | Topic | What it covers |
 |---|---|
 | [project](project.md) | The design rules, the licence, and what is left out on purpose |
-| [peers](peers.md) | What a peer is, whose it is, the two kinds of peer, and what each one holds |
-| [admin](admin.md) | A network's configuration, its admins and owners, and how members join and are removed |
-| [networking](networking.md) | How peers connect, and what others can see of you |
-| [crawling](crawling.md) | Crawl requests, patterns, crawls, which sites a peer works on, librarians, leases, rate limits and quorum |
-| [storage](storage.md) | Captures, text only, parts, segments, copies, repair, and running full |
-| [queries](queries.md) | The tables, SQL, how a query is spread across peers, and its limits |
-| [removal](removal.md) | An admin's removal, what is deleted, the trace that stays, and the blacklist |
-| [cli](cli.md) | The commands a member and an admin type |
+| [peers](peers.md) | What one running peer is made of, its key, its folder and its diary |
+| [crawling](crawling.md) | Crawl requests, patterns, how a crawl runs on one peer, rate limits and fetch rules |
+| [storage](storage.md) | Captures, text only, open files and segments, rows, recovery, and running full |
+| [queries](queries.md) | The tables, SQL on one peer, and its limits |
+| [cli](cli.md) | The commands a member types |
 | [gui](gui.md) | The desktop app, and how it talks to a peer |
+
+A network of many peers is being designed again from its [requirements](../network/requirements.md) and the [facts we learned](../network/facts.md) ([decision 78](../decisions/078-the-network-starts-again.md)). Until then these pages describe one peer.
 
 The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions.
 
@@ -44,19 +43,9 @@ The current roadmap and implementation progress live in GitHub [milestones](http
 | 5 | Peer key and signing | [peers](peers.md) | Build | S1 |
 | 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON and the JSON inside pages to `json`, CSV and TSV to `csv`, and the whole text of every kept capture in `documents` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and xmlparser (which splits XML into its pieces). The rules of XML and the readers for JSON and CSV are our own | S2 |
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
-| 8 | Command line: SQL, crawl requests, settings | [cli](cli.md) | Build | S2 |
-| 9 | Direct connections between peers: making a peer open, and open lines for those that are not | [networking](networking.md) | Build on libp2p | N1a |
-| 10 | Network record, member list, member keys, member ids and membership passes | [admin](admin.md) | Build | N1a |
-| 11 | Crawl request notes, shelves and their librarians, and the frontier, boards and leases of each site | [crawling](crawling.md) | Build | N1a |
-| 12 | The two rate limits across peers | [crawling](crawling.md) | Build | N1a |
-| 13 | Parts and segments, placement, two holders before a capture is confirmed, copies in pieces, topping up and repair | [storage](storage.md) | Build | N1a |
-| 14 | Distributed queries: work at holders, merging at the asking peer | [queries](queries.md) | Build on DataFusion | N1b |
-| 15 | Network tables: members, peers, crawl requests, leases | [queries](queries.md) | Build | N1a |
-| 16 | Resource announcement and limits; how each peer can be reached; each peer's announcement; watchers measuring time online, the list of reliable peers that every peer works out from the ranking it holds and their notes, and moving chores when it changes | [peers](peers.md) | Build | N1a |
-| 17 | Site minimum; adding a member's second peer with a one-time code | [crawling](crawling.md) | Build | N2 |
-| 18 | Removals by admins, and the blacklist | [removal](removal.md) | Build | N2 |
-| 19 | Installers and update notice | [cli](cli.md) | Build | N2 |
-| 20 | Access requests, the `owc member` admin commands, and admins and owners | [admin](admin.md) | Build | N2 |
-| 21 | Browser rendering as a network capability | [crawling](crawling.md) | Reuse an installed browser | SX |
-| 22 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |
-| 23 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |
+| 8 | Command line: SQL, crawl requests, running the peer | [cli](cli.md) | Build | S2 |
+| 9 | Installers and update notice | [cli](cli.md) | Build | N2 |
+| 10 | Browser rendering | [crawling](crawling.md) | Reuse an installed browser | SX |
+| 11 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |
+| 12 | The network: designed again from its [requirements](../network/requirements.md) ([decision 78](../decisions/078-the-network-starts-again.md)) | — | — | N1 |
+| 13 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |

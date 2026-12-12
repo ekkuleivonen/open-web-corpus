@@ -2,7 +2,7 @@
 
 Open Web Corpus (OWC) is an open-source project for a shared, queryable collection of the public web. We want people to spend more time investigating their questions and less time building the machinery to collect evidence.
 
-This is an account of the design and its ambitions. It uses the present tense to explain how the intended network works. For what you can use today, start with the [README](../README.md) and [getting started](getting-started.md).
+This is an account of the design and its ambitions. It uses the present tense to explain what the intended network does. Today one peer crawls, keeps and queries on its own; the network that shares the work is being designed again from its [requirements](network/requirements.md). For what you can use today, start with the [README](../README.md) and [getting started](getting-started.md).
 
 ## Why share web data?
 
@@ -32,7 +32,7 @@ Fixed parsers turn HTML, JSON and CSV into tables. Members cannot insert other d
 
 Every member can query the entire corpus with read-only SQL. The peers holding the data do as much of the computation as possible. A count across a million pages can return just one number. You can also export rows within the [query limits](architecture/queries.md#limits-and-failures).
 
-A query can return no matches even when the pages you want exist on the web. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions. A new capture may appear before its parsed rows. If a query has to use a backup copy of the catalogue, it may miss a newly crawled site until that copy catches up.
+A query can return no matches even when the pages you want exist on the web. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions. A new capture may appear before its parsed rows.
 
 OWC is designed for analysis in seconds to minutes, not instant keyword search. Focusing on particular sites reduces the work. If a known part of the answer is unreachable, the [query](architecture/queries.md) fails and identifies what was missing.
 
@@ -40,25 +40,27 @@ OWC is designed for analysis in seconds to minutes, not instant keyword search. 
 
 Every member contributes storage, bandwidth and computing power. Every peer fetches pages, including pages requested by others. You set your offer subject to the network’s minimums. A [site minimum](glossary.md#site-minimum) lets you require several members to request a site before your peer works on it. Your own requests always qualify.
 
-Sites and connected peers see your peer’s network address. A site blocking it can affect everyone sharing your connection. Members can see who requested a crawl. A distributed query goes only to the peers involved, but they see your member id and the part they answer. [Running a peer](running-a-peer.md) explains the consequences before you join.
+Sites see your peer’s network address. A site blocking it can affect everyone sharing your connection. Members can see who requested a crawl, and peers that answer part of your query see that part and who asked. [Running a peer](running-a-peer.md) explains the consequences before you join.
 
 ## Public pages and network policy
 
 OWC collects text people can read without logging in or paying. Public availability defines the software’s scope; it does not grant permission to crawl a particular site. People disagree about how public pages should be collected. Each network’s owners decide whether to honour `robots.txt`. Rate limits apply to every network. A site owner’s request does not itself halt the crawler; the network’s admins decide how to respond.
 
-Each network sets its own content policy. An [admin](architecture/admin.md) can remove content without a vote. Members can see [what was removed](architecture/removal.md), by whom and any reason given. An owner can revoke admin privileges but cannot restore deleted data. Owners can step down, but nobody can remove them.
+Each network sets its own content policy. An [admin](glossary.md#admin) can remove content without a vote. Members can see [what was removed](network/requirements.md#removal), by whom and any reason given. An owner can revoke admin privileges but cannot restore deleted data. Owners can step down, but nobody can remove them.
 
 If you disagree with the rules, you can choose another network or start your own. The [MIT licence](../LICENSE) also lets you build a service or business on OWC.
 
 ## The tradeoffs behind the design
 
-Each group of sites has up to three peers, called librarians, coordinating its crawls. Changes require a majority. If the network splits, only one side can issue new work **while both sides use the same list of librarians**. A prolonged split can leave the two sides using different lists. Both may then issue work, exceeding a site’s rate limit. The [crawling design](architecture/crawling.md#replacement-and-handover) explains what can be lost or repeated when librarians change.
+Sharing the work has costs, and the design names them rather than hiding them.
 
-Data availability has a similar cost. The network aims for three copies, configurable by its owners, and places surviving copies on reliable peers. It permits fewer when too few peers are willing to hold a site. With one willing peer there is one copy, and leaving with it takes that data out of the network. Replacement copies help with ordinary departures; they cannot recover the only lost copy. The [storage design](architecture/storage.md) describes these choices.
+A network keeps several copies of what it collects, three to start, on different members' peers. When too few peers are willing to hold a site, it keeps fewer, and a peer that leaves with the only copy takes that data out of the network. Copies cannot recover the earlier evidence once every copy is lost: fetching again observes a new moment.
 
-Trust is another limit. A dishonest peer can invent a capture, return a false count or overstate its resources. A dishonest librarian can disrupt crawling and lose catalogue state, though it cannot forge another member’s signed request, capture or removal. Approving members limits who enters, but does not prove their honesty. The design names possible remedies and waits for observed problems before building them. Those remedies are not protections members have now.
+Every site has a rate limit for the whole network. Any situation in which the network could exceed it, such as a network split in two for a long time, is named in the design.
 
-We need real use to learn what crawl delays, contribution levels and query costs are practical. The [architecture](architecture/README.md) describes the mechanisms and the [decisions](decisions/README.md) explain the choices behind them.
+Trust is another limit. A dishonest peer can invent a capture, return a false count or overstate its resources. It cannot forge another member's signed request, capture or removal. Approving members limits who enters, but does not prove their honesty. The design names possible remedies and waits for observed problems before building them. Those remedies are not protections members have now.
+
+We need real use to learn what crawl delays, contribution levels and query costs are practical. The [requirements](network/requirements.md) say what the network must do, the [architecture](architecture/README.md) describes what is built, and the [decisions](decisions/README.md) explain the choices behind them.
 
 ## What we can learn from others
 

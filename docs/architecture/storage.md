@@ -1,26 +1,24 @@
 ---
 topic: storage
-summary: "Capture durability, derived rows, parts, copies, repair and removal."
-decisions: [8, 11, 12, 16, 24, 29, 31, 33, 34, 37, 38, 41, 42, 44, 45, 46, 47, 48, 49, 50, 57, 59, 70]
+summary: "Capture records and documents, open files and segments, rows, recovery, and running full, on one peer."
+decisions: [8, 11, 12, 29, 31, 33, 34, 44, 45, 46, 47, 48, 49, 50, 57, 59]
 ---
 
 # Storage
 
-Storage keeps the evidence of each fetch and builds queryable rows from it. This page describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is, not whether it is implemented.
+Storage keeps the evidence of each fetch and builds queryable rows from it, on one peer. Keeping copies on several peers is a [requirement of the network](../network/requirements.md#keeping-captures) still to be designed. This page describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is, not whether it is implemented.
 
 ## Evidence and derived data
 
-A capture is one fetch of one address at one moment, including a failed fetch. Its signed capture record describes the request, response, observing peer and time. A document is the response body after compression is undone, before character decoding. Its fingerprint covers exactly those bytes. The store keeps the signed encoding and signature unchanged, with the document when one was kept. The part and sequence number sit beside the record, so moving a capture does not change its identity. *(Decided: [capture identity and encoding](../decisions/034-signed-captures.md), [filing captures](../decisions/033-open-files-and-segments.md).)*
+A capture is one fetch of one address at one moment, including a failed fetch. Its signed capture record describes the request, response, observing peer and time. A document is the response body after compression is undone, before character decoding. Its fingerprint covers exactly those bytes. The store keeps the signed encoding and signature unchanged, with the document when one was kept. The part and sequence number sit beside the record, so where a capture is filed does not change its identity. *(Decided: [capture identity and encoding](../decisions/034-signed-captures.md), [filing captures](../decisions/033-open-files-and-segments.md).)*
 
-Rows are derived data. Each holder builds them from its documents and capture records, under one parser version. They can be rebuilt without another fetch. A note is a separate signed statement, such as a crawl request or removal; it does not amend a capture. The [schema](../schema.md) defines the tables and columns.
+Rows are derived data. The peer builds them from its documents and capture records, under one parser version. They can be rebuilt without another fetch. The [schema](../schema.md) defines the tables and columns.
 
 | Kept object | Purpose | If it is lost |
 |---|---|---|
-| Capture record, signature and document | Evidence of the fetch | Another holder must supply it; parsing cannot recover it |
+| Capture record, signature and document | Evidence of the fetch | Lost. Fetching again observes a new moment and cannot recreate it |
 | Rows folder | A segment's rows for one parser version | Rebuild from the segment |
 | Piece folder | Finished rows for a small run of captures in an open file | Rebuild from the open file or segment |
-
-There are no private corpus copies or private corpus data. Each peer holds its share and fetches other data when needed; large objects are not sent to every peer just in case. Small shared state used to find peers has different rules, described in [networking](networking.md) and [decision 24](../decisions/024-fetch-when-needed.md).
 
 ### What a fetch keeps
 
@@ -34,14 +32,14 @@ Observation time comes from the fetching peer's clock. A peer whose operating sy
 
 ## From an open file to a segment
 
-A site is divided into parts, and every capture of one normal-form address belongs to the same part. Each part has one sealing peer, which assigns sequence numbers from 1 without gaps. Sequence order determines segment boundaries on every holder. *(Decided)*
+Every capture of a site is filed in the site's part. Within a part, captures have sequence numbers from 1 without gaps, and sequence order determines segment boundaries. *(Decided)*
 
-1. A holder appends the capture to its part's open file, in Arrow streaming format, and flushes it to disk. Only then does it count as recorded on that holder.
+1. The peer appends the capture to its part's open file, in Arrow streaming format, and flushes it to disk. Only then does it count as recorded.
 2. Queries can read it immediately in `captures` and, where applicable, `pages`. They do not wait for sealing or parsing.
-3. The open file seals into a Parquet segment when adding documents would pass 64 MiB, when a crawl ends, or when a part splits. Sealing on a timer is avoided because slow crawls would produce many small segments.
-4. The segment's name is the fingerprint of its capture ids in sequence order, rather than its file bytes. Two holders can therefore name the same segment despite differences in Parquet encoding.
+3. The open file seals into a Parquet segment when adding documents would pass 64 MiB, or when a crawl ends. Sealing on a timer is avoided because slow crawls would produce many small segments.
+4. The segment's name is the fingerprint of its capture ids in sequence order, rather than its file bytes, so the same captures give the same name however Parquet encodes them.
 
-These rules are settled in [decision 33](../decisions/033-open-files-and-segments.md). Segments remain unchanged during ordinary ingestion. Rewriting segments for removal, under new fingerprints, is **Proposed**; rewriting them during a part split is **Decided** in [decision 70](../decisions/070-part-size-and-splitting.md).
+These rules are settled in [decision 33](../decisions/033-open-files-and-segments.md). Segments remain unchanged during ordinary ingestion. Rewriting segments for removal, under new fingerprints, is **Proposed**.
 
 ### Recovery and its limits
 
@@ -49,21 +47,21 @@ Each program run starts a new open file. After a stop, the store verifies comple
 
 Recovery discards an incomplete final write only when no good capture follows it. Other failed checks make the store refuse to open and delete nothing. Damage to the final capture of an unfinished open file cannot be distinguished from an interrupted write: that capture can be lost even after recording was confirmed.
 
-Checks also cannot detect a whole final segment removed externally, or an open file cut cleanly between captures. There is no separate durable capture count: maintaining one would cost a second flush per capture. Copies on other peers protect against these losses. [Decision 33](../decisions/033-open-files-and-segments.md) records these limits, the need to seal before an Arrow upgrade that changes its layout, and the test gap: SIGKILL crash tests retain the operating system's cache and do not test a power cut.
+Checks also cannot detect a whole final segment removed externally, or an open file cut cleanly between captures. There is no separate durable capture count: maintaining one would cost a second flush per capture. On one peer nothing protects against these losses; copies on other peers are a [requirement of the network](../network/requirements.md#keeping-captures). [Decision 33](../decisions/033-open-files-and-segments.md) records these limits, the need to seal before an Arrow upgrade that changes its layout, and the test gap: SIGKILL crash tests retain the operating system's cache and do not test a power cut.
 
 ## Building and rebuilding rows
 
-The fetching peer parses a document to find its links. Each holder independently builds its stored rows using the same fixed parsers; copying carries capture records and compressed documents, never rows. This saves bandwidth because rows can be larger than their source text. Rows depend on the document, recorded format, declared character set and address used to resolve links. Every holder that finishes the parse produces the same rows. *(Decided: [decision 11](../decisions/011-parsing-at-capture.md).)*
+The peer parses a document to find its links, and builds its stored rows with the same fixed parsers. Rows depend on the document, recorded format, declared character set and address used to resolve links, so every parse that finishes produces the same rows. Rows are never the evidence, and can always be built again from the documents. *(Decided: [decision 11](../decisions/011-parsing-at-capture.md).)*
 
 ### Parsing isolation
 
-Each document is parsed in a fresh process. The starting limits are 1 GiB of parse memory and 30 seconds, alongside the 24 MiB fetch limit; a network record can set other values. A crash affects that document's parse. A stopped parse contributes none of its derived rows, including links and JSON inside a page. The whole kept text remains available in `documents`, whose `parse_error` reports the outcome once its row is built. An `unparsed` document has a `documents` row without format-specific rows. *(Decided: [decision 45](../decisions/045-the-whole-text-is-always-there.md).)*
+Each document is parsed in a fresh process. The starting limits are 1 GiB of parse memory and 30 seconds, alongside the 24 MiB fetch limit. A crash affects that document's parse. A stopped parse contributes none of its derived rows, including links and JSON inside a page. The whole kept text remains available in `documents`, whose `parse_error` reports the outcome once its row is built. An `unparsed` document has a `documents` row without format-specific rows. *(Decided: [decision 45](../decisions/045-the-whole-text-is-always-there.md).)*
 
 The process counts requested allocation bytes rather than everything the operating system assigns it, refuses allocations past the memory limit, and returns rows through its output. The peer stops it at the time limit and distinguishes that from a crash. This process arrangement is **Proposed**. There are no separate limits on row count, text length or tree depth: memory and time cover those costs.
 
 The limit does not bound the peer's total memory use. The peer bounds the output it retains from the process, but the rows reconstructed from that output are not bounded. Measurements in [decision 45](../decisions/045-the-whole-text-is-always-there.md) found the peer itself using about the parse limit again for the largest results of four kinds of document. That is a measurement, not an upper bound; passing rows directly to storage remains **Open**.
 
-A slow holder may time out where another finishes. Each keeps its own result, so a query can differ by that document. Nothing copies rows between holders or selects a holder to force agreement. Malformed input is a property of the document; a timeout, exhausted memory or crash is a property of that holder's parse.
+Malformed input is a property of the document; a timeout, exhausted memory or crash is a property of that parse, so a slower machine can time out where a faster one finishes.
 
 Character decoding follows a fixed format-specific order and never guesses from bytes ([decision 44](../decisions/044-how-a-document-becomes-characters.md)). HTML builds the browser-style tree with scripting enabled; XML is strict and cannot use declarations to read files, fetch addresses or expand entities without end ([decision 47](../decisions/047-what-dom-holds.md)). The detailed rules for [links](../decisions/048-what-links-holds.md), [JSON](../decisions/049-json-rows.md) and [CSV and TSV](../decisions/050-csv-and-tsv.md) live in their decisions. JSON format proof happens in the fetcher without building rows; row building runs in the isolated process.
 
@@ -85,41 +83,8 @@ Every query takes one snapshot of segments, pieces and open files, including the
 
 Sealing retains the open file and its pieces. Once the segment's rows folder is complete, the builder waits for every query that could still need those older files to finish, then deletes them. Reader guards cover every table and worker; the last relevant query wakes the builder, without a timer. *(Decided: [decision 57](../decisions/057-rows-beside-segments.md).)*
 
-## Spreading a site across parts
+## Running full
 
-A part is a contiguous stretch of normal-form addresses ordered by reversed ASCII host labels, then path, query, scheme and port. A site's parts cover it without gaps or overlaps. This keeps a page's history together, makes latest-version comparisons local, and lets queries for hosts and path prefixes select relevant parts. Holders keep every segment of a part; the site's shelf catalogue records those holders. [Decision 70](../decisions/070-part-size-and-splitting.md) defines the exact byte ordering and boundaries. *(Decided)*
+Nothing is dropped to make room. When storage is full, crawling stops and the peer says which resource it lacks, so its member can add capacity. *(Decided: [decision 12](../decisions/012-when-full-stop.md).)*
 
-A part splits after its sealed compressed segments pass 1 GiB, a starting network setting. Compressed bytes measure disk and transfer cost. The sealing peer chooses the address at half the uncompressed record-plus-document bytes, treating each address's history as indivisible. Each side must retain at least a quarter of the bytes; otherwise the part stays oversized.
-
-For a split, the sealing peer seals the open file and names the exact segments and cut. The shelf's active librarian pauses new leases for the site. Participating holders need those segments and rewrite space, and run at most one split each. They rewrite locally into two parts with sequence numbers starting at 1 and segments cut at 64 MiB of documents. They cut rows folders by capture id without parsing again.
-
-The librarian commits one catalogue swap only after two holders confirm matching new segment fingerprints, or one for a one-copy part, and lists only confirming holders. Too few confirmations before the timeout abort the split; uncommitted parts are deleted on abort or startup. Both halves initially keep the sealing peer. After the swap, old parts wait for existing queries to finish before deletion, and one half moves through normal copy-and-drop. An absent holder catches up through top-up or a local rewrite of its retained old segments.
-
-## Copies, repair and loss
-
-The network record sets the target number of copies per part, initially three. Crawling can proceed below that target. Eligible holders are peers whose site minimum the site meets and peers of members who requested the site ([decision 41](../decisions/041-site-minimums.md)). *(Decided: [decision 42](../decisions/042-copies.md).)*
-
-The fetching peer keeps its capture until two peers have stored it. The sealing peer assigns its sequence number and sends it immediately to the other holders, which append in that order and seal matching segments. Only after a second holder stores it does the sealing peer confirm to the fetcher. If only the requesting member's own peer is willing, it confirms after storing the capture itself. Status reports the copy count. Leaving while holding the only copy takes the part out of the network, and the peer warns its member first.
-
-A returning or new holder copies missing segments and asks the sealing peer for missed open-file captures. A librarian regularly tops up under-replicated parts, whether caused by loss, increased interest or changed peer offers. The routine is **Decided**; running daily and after each crawl is **Proposed**.
-
-### Lasting and extra copies
-
-Placement has these constraints and proposals:
-
-- A peer receives no more data than it can compute on; each network sets the required computing per amount held. **Decided**.
-- Lasting copies sit on reliable peers and are repaired when lost. Intermittent peers' extra copies speed queries and are not repaired. If no reliable peer is willing, willing peers hold the site and one seals. **Proposed**.
-- One copy sits on an open peer where a willing one exists, so peers can reach the data despite their connection types. If open peers become overloaded, this rule changes. **Decided**.
-- Copies span different members and, where possible, places and regions. A site held only by one member's peers is the exception. **Proposed**.
-- New copies pull small pieces from all reachable holders at once, spreading transfer cost and speeding repair. Unreachable holders are skipped; data moves directly between peers ([decision 38](../decisions/038-direct-connections.md)). **Proposed**.
-- Repair waits when most copies remain, because an absent holder may return, and starts at once when only one lasting copy remains. Caution against data loss is **Decided**; this rule and its waiting times need measurement and remain **Proposed**.
-
-Redundancy cannot recover data after every copy is lost. Fetching the address again observes a new moment; it cannot recreate the earlier evidence. A peer's claim to provide storage is not checked today. Random stored-item challenges are a named possible remedy if that weakness is misused.
-
-## Capacity and removal
-
-Nothing is dropped to make room. When storage is full, crawling stops and the network says which resource it lacks, so members can add capacity. *(Decided: [decision 12](../decisions/012-when-full-stop.md).)*
-
-The proposed capacity rule measures reliable peers' lasting storage, reserves space for replacement copies, refuses new crawls and pauses running ones with unfinished work kept until space returns. Spare laptop disk does not replace that capacity. For a site no reliable peer will hold, the willing holders' capacity is the limit instead. Status and `peers` expose the shortage. These details are **Proposed**.
-
-Removal is a separate deliberate deletion, authorised by a network admin. It deletes the capture records, documents and derived rows on holders, leaving the signed removal as the trace. A returning peer checks removals before serving data. Rewritten segments get rebuilt rows folders; lifting a removal restores no deleted bytes. The [removal architecture](removal.md) owns the scope, propagation, blacklist and enforcement limits, including the inability to force deletion of copies taken outside the network. See also [decision 16](../decisions/016-removal-is-the-trace.md).
+Removing content is a [requirement of the network](../network/requirements.md#removal), not yet built.

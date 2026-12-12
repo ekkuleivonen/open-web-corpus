@@ -1,27 +1,23 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23, 28, 61, 72]
+decisions: [1, 2, 18, 21, 22, 23, 28, 72, 78]
 ---
 
 # Project
 
 The [overview](../overview.md) explains the aims of OWC. These constraints apply across the design. *(Decided)*
 
-## Software and network policy
+## The network
 
-- Each network starts with [one peer](../decisions/072-a-network-grows-from-one-peer.md). It holds every role until other peers join. The same rules govern networks of every size.
-- [Owners](admin.md) set the network’s rules, including whether to honour `robots.txt`. All networks limit request rates. [Public access](../decisions/002-scope.md) defines scope, not permission to crawl.
-- Members share all captures and contribute to every kind of work, including fetching. They set resource offers and a [site minimum](crawling.md#which-sites-a-peer-works-on), not a list of allowed sites. [Running a peer](../running-a-peer.md) covers connection exposure and other obligations.
-- [Admins decide removals](removal.md). There is no project-wide prohibition list or member vote. A site owner’s request does not automatically stop crawling.
+What a network of many peers must do is on the [requirements page](../network/requirements.md). Its design starts again from that page ([decision 78](../decisions/078-the-network-starts-again.md)).
 
 ## Design rules
 
 - [Storage](storage.md) keeps the original text and capture records. Fixed parsers, not AI, produce rebuildable rows. The [SQL schema](../schema.md) can change independently of the storage layout.
-- [Queries](queries.md) return only requested rows. Ask separately about coverage, provenance or removals. OWC neither judges the purpose of a query nor runs user code on remote peers.
-- There is no global action log. Ordering matters within each shelf’s catalogue, the network record and the sequence of peer rankings. Other signed records can be checked independently. No tokens or blockchain are required.
+- [Queries](queries.md) return only requested rows. Ask separately about coverage, provenance or removals. OWC neither judges the purpose of a query nor runs user code.
 - [Crawls](crawling.md) start from a request, not a private page list or a timer. There is no per-member request budget. [Decision 18](../decisions/018-accepted-weaknesses.md) records which problems would warrant additional measures.
-- Query results are not saved to the corpus. The network promises neither identical reruns nor evidence bundles.
+- Query results are not saved to the corpus. OWC promises neither identical reruns nor evidence bundles.
 
 ## Licence and language
 

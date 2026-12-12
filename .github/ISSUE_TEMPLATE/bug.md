@@ -16,4 +16,4 @@ The commands or app actions, in order, and the smallest example that reproduces 
 OWC version, operating system, and whether this was one peer or a network.
 
 **Output**
-Any error message or relevant log lines, pasted as text. Remove keys, membership passes and other private information before posting.
+Any error message or relevant log lines, pasted as text. Remove keys and other private information before posting.

@@ -16,7 +16,7 @@ A peer fetches over its member's own connection. A block or a "prove you are hum
 
 **A browser is hardware.** A peer says whether it has a browser it can use, as it says how much memory it has. Work that needs a browser goes to peers that have one.
 
-**One visitor's pace.** A peer sends one site what a single visitor might: one request a second, one at a time, until a network record sets another ceiling (decision 32). The ceiling does not rise because a network has many peers.
+**One visitor's pace.** A peer sends one site what a single visitor might: one request a second, one at a time, until the network's settings set another ceiling (decision 32). The ceiling does not rise because a network has many peers.
 
 **Each peer is its own visitor, for now.** A site counts visitors by network address, so peers that share one, such as two of a member's machines at home, or many members behind one university or provider address, look like one visitor sending more than one visitor's pace. For now each peer keeps its own pace, and the slowdown below catches a site that shows strain. This is named, not solved: the likely way, once it is seen to matter, is for peers at one address to find each other and split one allowance between them. The same holds for peers of different networks on one machine, since networks do not know about each other.
 

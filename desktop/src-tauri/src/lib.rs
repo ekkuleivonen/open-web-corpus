@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use owc_control::{
-    Client, ClientError, StatusInfo, Value, check_legacy_layout, network_dir, resolve_data_dir,
-    resolve_network, validate_network_name,
+    Client, ClientError, StatusInfo, Value, list_networks, network_dir, resolve_data_dir,
+    resolve_network, set_selected_network, validate_network_name,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -33,9 +33,6 @@ struct NetworkStatus {
 struct PeerStatus {
     peer_id: String,
     active_crawls: u32,
-    reach: Option<String>,
-    connected_peers: Option<u32>,
-    listen_addresses: Vec<String>,
 }
 
 impl From<StatusInfo> for PeerStatus {
@@ -43,11 +40,16 @@ impl From<StatusInfo> for PeerStatus {
         PeerStatus {
             peer_id: info.peer_id,
             active_crawls: info.active_crawls,
-            reach: info.reach,
-            connected_peers: info.connected_peers,
-            listen_addresses: info.listen_addresses.unwrap_or_default(),
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkEntry {
+    name: String,
+    selected: bool,
+    peer: &'static str,
 }
 
 #[derive(Serialize)]
@@ -96,7 +98,6 @@ struct RunningQueries(Mutex<HashMap<u32, Run>>);
 
 fn selected_peer() -> Result<(String, PathBuf), String> {
     let data = resolve_data_dir(None)?;
-    check_legacy_layout(&data)?;
     let network = resolve_network(&data, None)?;
     let peer_dir = network_dir(&data, &network);
     Ok((network, peer_dir))
@@ -212,7 +213,6 @@ async fn start_peer(owc: &Path, data: &Path, network: &str) -> Result<String, St
 async fn start(network: String) -> Result<String, String> {
     validate_network_name(&network)?;
     let data = resolve_data_dir(None)?;
-    check_legacy_layout(&data)?;
     start_peer(&bundled_owc()?, &data, &network).await
 }
 
@@ -237,30 +237,50 @@ async fn status() -> Result<NetworkStatus, String> {
     }
 }
 
+async fn peer_state(peer_dir: &Path) -> &'static str {
+    let reply = timeout(STATUS_TIMEOUT, async {
+        Client::connect(peer_dir).await?.status().await
+    })
+    .await;
+    match reply {
+        Ok(Ok(_)) => "running",
+        Ok(Err(ClientError::NotRunning(_))) => "stopped",
+        _ => "unresponsive",
+    }
+}
+
+#[tauri::command]
+async fn networks() -> Result<Vec<NetworkEntry>, String> {
+    let data = resolve_data_dir(None)?;
+    let selected = resolve_network(&data, None).ok();
+    let mut entries = Vec::new();
+    for name in list_networks(&data)? {
+        let peer = peer_state(&network_dir(&data, &name)).await;
+        entries.push(NetworkEntry {
+            selected: selected.as_deref() == Some(name.as_str()),
+            name,
+            peer,
+        });
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
+fn select_network(network: String) -> Result<(), String> {
+    validate_network_name(&network)?;
+    set_selected_network(&resolve_data_dir(None)?, &network)
+}
+
 const MENU_EVENT: &str = "menu";
-const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 3] = [
+const GO_ITEMS: [(&str, &str, &str); 2] = [
     ("go-query", "Query", "CmdOrCtrl+1"),
-    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
-    ("go-peers", "Peers", "CmdOrCtrl+3"),
-];
-
-const ADMIN_ITEMS: [(&str, &str, &str); 4] = [
-    ("go-requests", "Access Requests", "CmdOrCtrl+4"),
-    ("go-removals", "Content Removals", "CmdOrCtrl+5"),
-    ("go-members", "Members", "CmdOrCtrl+6"),
-    ("go-record", "Network Record", "CmdOrCtrl+7"),
+    ("go-peer", "Peer", "CmdOrCtrl+2"),
 ];
 
 fn is_app_command(id: &str) -> bool {
-    id == NEW_CRAWL
-        || id == REFRESH
-        || GO_ITEMS
-            .iter()
-            .chain(ADMIN_ITEMS.iter())
-            .any(|(item, _, _)| *item == id)
+    id == REFRESH || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
 }
 
 fn item<R: Runtime>(
@@ -277,11 +297,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         app,
         "File",
         true,
-        &[
-            &item(app, (NEW_CRAWL, "New Crawl Request…", "CmdOrCtrl+N"))?,
-            &separator()?,
-            &PredefinedMenuItem::close_window(app, None)?,
-        ],
+        &[&PredefinedMenuItem::close_window(app, None)?],
     )?;
     let edit = Submenu::with_items(
         app,
@@ -305,10 +321,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )?;
     let go = Submenu::new(app, "Go", true)?;
     for entry in GO_ITEMS {
-        go.append(&item(app, entry)?)?;
-    }
-    go.append(&separator()?)?;
-    for entry in ADMIN_ITEMS {
         go.append(&item(app, entry)?)?;
     }
     go.append(&separator()?)?;
@@ -371,7 +383,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
         .invoke_handler(tauri::generate_handler![
-            status, start, sql, cancel_sql, export_csv
+            status,
+            start,
+            networks,
+            select_network,
+            sql,
+            cancel_sql,
+            export_csv
         ])
         .run(tauri::generate_context!())
         .expect("the desktop app failed to start");
