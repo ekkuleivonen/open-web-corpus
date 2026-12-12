@@ -394,9 +394,9 @@ mod tests {
     #[test]
     fn start_runs_the_peer_the_app_looks_at_and_passes_on_what_owc_says() {
         let owc = bundled_owc_of_this_build();
-        let data = std::env::temp_dir().join(format!("owc-desktop-start-{}", std::process::id()));
+        let data = PathBuf::from("/tmp").join(format!("owcd-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let network = "not-the-selected-one";
+        let network = "other";
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
