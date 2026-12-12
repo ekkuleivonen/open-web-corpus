@@ -72,3 +72,4 @@ desktop-lint: desktop/node_modules version-check desktop-sidecar-dev
 	cd desktop && npm run build
 	cargo fmt $(DESKTOP_CARGO) --check
 	cargo clippy $(DESKTOP_CARGO) --all-targets -- -D warnings
+	cargo test $(DESKTOP_CARGO)
