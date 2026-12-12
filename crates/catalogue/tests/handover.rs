@@ -15,12 +15,13 @@ fn assert_sound(world: &World, report: &Report, what: &str) {
 
 fn summary(report: &Report) -> String {
     format!(
-        "took {} s, {} lists, {} copies taken, {} stops, set back {}, problems {:?}, refused {:?}, stopped {:?}",
+        "took {} s, {} lists, {} copies taken, {} stops, went on without {}, set back {}, problems {:?}, refused {:?}, stopped {:?}",
         report.took / 1000,
         report.lists,
         report.copies_taken,
         report.stops,
         report.went_on_without,
+        report.set_back,
         report.problems(),
         report.refused,
         report.stopped
@@ -250,21 +251,39 @@ fn every_rule_holds_across_seeds_with_every_fault_and_lists_that_change() {
     let mut lists = 0;
     let mut set_back = 0;
     for seed in 0..60 {
-        let mut setup = Setup::sites(seed, &[40, 25, 10], 6).harsh();
-        setup.pool = 6;
-        setup.settings.piece = 256;
-        setup.max_steps = 3_000_000;
-        let mut world = World::new(setup);
-        world.request_every_site(0);
-        world.chaos(150_000, 10);
-        world.change_lists(150_000, 3);
+        let mut world = harsh(seed);
         let report = world.run();
         assert_sound(&world, &report, &format!("seed {seed}"));
         lists += report.lists;
-        set_back += u64::from(report.went_on_without > 0);
+        set_back += u64::from(report.set_back > 0);
     }
     assert!(lists > 100, "{lists}");
-    assert!(set_back > 5, "{set_back}");
+    assert!(set_back > 1, "{set_back}");
+}
+
+fn harsh(seed: u64) -> World {
+    let mut setup = Setup::sites(seed, &[40, 25, 10], 6).harsh();
+    setup.pool = 6;
+    setup.settings.piece = 256;
+    setup.max_steps = 3_000_000;
+    let mut world = World::new(setup);
+    world.request_every_site(0);
+    world.chaos(150_000, 10);
+    world.change_lists(150_000, 3);
+    world
+}
+
+#[test]
+fn a_list_is_set_back_only_where_its_catalogue_started_without_a_change_taken_in_before() {
+    let mut clean = harsh(1);
+    let report = clean.run();
+    assert_sound(&clean, &report, "seed 1");
+    assert!(report.went_on_without > 0, "{}", summary(&report));
+    assert_eq!(report.set_back, 0, "{}", summary(&report));
+    let mut lost = harsh(6);
+    let report = lost.run();
+    assert_sound(&lost, &report, "seed 6");
+    assert!(report.set_back > 0, "{}", summary(&report));
 }
 
 fn seeded(seed: u64) -> World {

@@ -11,8 +11,8 @@ use crate::disk::{Disk, PretendDisk};
 use crate::librarian::{Librarian, Shelf};
 use crate::rules::{Picker, pick};
 use crate::types::{
-    Answer, Ask, Change, CrawlRequest, Entry, FixedList, GiveBack, Input, LeaseGiven, LeaseId,
-    ListName, Out, Outcome, Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why,
+    Answer, Ask, Change, CopyKey, CrawlRequest, Entry, FixedList, GiveBack, Input, LeaseGiven,
+    LeaseId, ListName, Out, Outcome, Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why,
 };
 
 pub const MEMBER: PeerId = [3; 32];
@@ -287,7 +287,6 @@ struct PretendLibrarian {
     clock: Clock,
     stuck: bool,
     starts: u64,
-    went_seen: u64,
     down_until: Time,
     held: BTreeSet<ListName>,
 }
@@ -371,6 +370,7 @@ pub struct Report {
     pub miscounted: u64,
     pub whole_copies_too_large: u64,
     pub went_on_without: u64,
+    pub set_back: u64,
     pub two_catalogues: u64,
     pub two_first_changes: u64,
     pub copies_taken: u64,
@@ -534,11 +534,11 @@ pub struct World {
     blocked: BTreeSet<(Who, Who)>,
     cut_peers_from: BTreeSet<usize>,
     requests: Vec<CrawlRequest>,
-    receipts: BTreeSet<String>,
+    receipts: BTreeMap<String, Time>,
     running: BTreeMap<LeaseId, (Running, Time)>,
     acted: Vec<Answer>,
     acted_under: Vec<ListName>,
-    set_back: BTreeSet<ListName>,
+    set_back: BTreeMap<ListName, Time>,
     acting: BTreeMap<(ListName, u64), BTreeSet<usize>>,
     told: BTreeSet<LeaseId>,
     lost_with_librarian: BTreeSet<LeaseId>,
@@ -598,7 +598,6 @@ impl World {
                 clock: clock(&mut dice, setup.librarian_speeds),
                 stuck: false,
                 starts: 0,
-                went_seen: 0,
                 down_until: 0,
                 held: BTreeSet::from([first.name]),
             });
@@ -652,11 +651,11 @@ impl World {
             blocked: BTreeSet::new(),
             cut_peers_from: BTreeSet::new(),
             requests: Vec::new(),
-            receipts: BTreeSet::new(),
+            receipts: BTreeMap::new(),
             running: BTreeMap::new(),
             acted: Vec::new(),
             acted_under: Vec::new(),
-            set_back: BTreeSet::new(),
+            set_back: BTreeMap::new(),
             acting: BTreeMap::new(),
             told: BTreeSet::new(),
             lost_with_librarian: BTreeSet::new(),
@@ -694,7 +693,6 @@ impl World {
             return;
         };
         place.starts += 1;
-        place.went_seen = 0;
         let now = place.clock.local(self.now);
         let seed = self.setup.seed ^ ((index as u64) << 32) ^ place.starts;
         let lists = place
@@ -943,15 +941,33 @@ impl World {
 
     fn era(&self, lease: LeaseId) -> usize {
         self.set_back
-            .iter()
+            .keys()
             .filter(|set_back| **set_back <= lease.list)
             .count()
+    }
+
+    fn lacks_a_change(&self, list: ListName, copy: Option<CopyKey>) -> bool {
+        let holds = |older: ListName, index: u64| {
+            copy.is_some_and(|key| {
+                older < key.order.list || (older == key.order.list && index <= key.order.index)
+            })
+        };
+        self.committed
+            .range(..(list, 0))
+            .any(|((older, index), (_, entry))| {
+                let carries = match entry.as_ref().map(|entry| &entry.change) {
+                    None => false,
+                    Some(Change::Started { copy: started }) => copy.is_none() && started.is_some(),
+                    Some(_) => true,
+                };
+                carries && !holds(*older, *index)
+            })
     }
 
     fn lost_by_a_set_back(&self, older: ListName, later: ListName) -> bool {
         self.set_back
             .range((std::ops::Bound::Excluded(older), std::ops::Bound::Unbounded))
-            .any(|set_back| *set_back <= later)
+            .any(|(set_back, _)| *set_back <= later)
     }
 
     pub fn holds_lease(&self, peer: usize) -> bool {
@@ -1162,15 +1178,7 @@ impl World {
         let applied = librarian.take_applied();
         let acted = librarian.take_acted();
         let dropped = librarian.take_dropped();
-        let went = librarian.counts().went_on_without;
-        let name = librarian.name();
         self.lost_with_librarian.extend(dropped);
-        if went > self.librarians[from].went_seen {
-            self.librarians[from].went_seen = went;
-            self.set_back.extend(name);
-            let at = self.now + 2_000;
-            self.schedule(at, Event::Member);
-        }
         for done in applied {
             self.note_committed(
                 done.list,
@@ -1261,6 +1269,16 @@ impl World {
             Some(seen) if *seen != (term, entry.clone()) => self.report.disagreements += 1,
             Some(_) => {}
             None => {
+                if let Some(crate::types::Entry {
+                    change: Change::Started { copy },
+                    ..
+                }) = &entry
+                    && self.lacks_a_change(list, *copy)
+                {
+                    self.set_back.entry(list).or_insert(self.now);
+                    let at = self.now + 2_000;
+                    self.schedule(at, Event::Member);
+                }
                 if let Some(crate::types::Entry {
                     change: crate::types::Change::RateSet { site, .. },
                     ..
@@ -1363,7 +1381,8 @@ impl World {
                     match who {
                         Who::Member => {
                             if let Answer::Receipt { crawl_request, .. } = answer {
-                                self.receipts.insert(crawl_request);
+                                let now = self.now;
+                                self.receipts.entry(crawl_request).or_insert(now);
                             }
                         }
                         Who::Peer(peer) => self.peer_answer(peer, from, answer),
@@ -1385,11 +1404,15 @@ impl World {
                     .requests
                     .iter()
                     .filter(|request| {
-                        let lost = active.is_some_and(|catalogue| {
-                            catalogue.crawl_of_request(&request.id).is_none()
+                        let receipt = self.receipts.get(&request.id);
+                        let set_back_since = receipt.is_some_and(|at| {
+                            self.set_back.values().any(|set_back| set_back >= at)
                         });
-                        request.requested_at <= self.now
-                            && (lost || !self.receipts.contains(&request.id))
+                        let lost = set_back_since
+                            && active.is_some_and(|catalogue| {
+                                catalogue.crawl_of_request(&request.id).is_none()
+                            });
+                        request.requested_at <= self.now && (lost || receipt.is_none())
                     })
                     .cloned()
                     .collect();
@@ -1952,7 +1975,7 @@ impl World {
             && after >= before
     }
 
-    fn check_rates(&self, report: &mut Report) {
+    fn check_rates(&self, report: &mut Report) -> BTreeSet<LeaseId> {
         let settings = self.librarian_settings();
         let mut catalogue = Catalogue::not_started(settings.site_pace, settings.ceiling);
         let mut list = None;
@@ -1960,6 +1983,7 @@ impl World {
         let mut highest: BTreeMap<String, u64> = BTreeMap::new();
         let mut handed: BTreeMap<LeaseId, Time> = BTreeMap::new();
         let mut ended: BTreeMap<LeaseId, Time> = BTreeMap::new();
+        let mut ended_late = BTreeSet::new();
         let first_rate = self.setup.settings.site_pace.thousandths();
         for (key, (_, entry)) in &self.committed {
             let Some(entry) = entry else {
@@ -1974,6 +1998,7 @@ impl World {
             if let Change::Started { .. } = &entry.change {
                 if let Some(started) = self.starts.get(&name) {
                     catalogue = started.clone();
+                    rates.clear();
                     for (site, known) in &catalogue.sites {
                         let rate = known.rate.thousandths();
                         rates.insert(site.clone(), rate);
@@ -2035,6 +2060,9 @@ impl World {
                         .is_some_and(|known| known.out.contains_key(lease));
                     if out_before.contains(lease) && !still_out {
                         ended.insert(*lease, at);
+                        if !matches!(entry.change, Change::LeaseReturned { .. }) {
+                            ended_late.insert(*lease);
+                        }
                     }
                 }
                 _ => {}
@@ -2086,6 +2114,7 @@ impl World {
                 .most_pace
                 .insert(site.clone(), most as u64 * 1_000_000 / window);
         }
+        ended_late
     }
 
     pub fn idle_talks(&mut self, length: Time) -> u64 {
@@ -2132,6 +2161,7 @@ impl World {
         report.stuck_questions = counts.stuck_questions;
         report.refused = counts.refused.clone();
         report.went_on_without = counts.went_on_without;
+        report.set_back = self.set_back.len() as u64;
         report.copies_taken = counts.copies_taken;
         report.stops = counts.stops;
         let first_acts: BTreeMap<ListName, Time> =
@@ -2177,7 +2207,7 @@ impl World {
         let Some(catalogue) = self.best() else {
             return report;
         };
-        self.check_rates(&mut report);
+        let ended_late = self.check_rates(&mut report);
         let mut captures: BTreeMap<(String, String), u64> = BTreeMap::new();
         let returned = &self.outcomes_sent;
         for (name, site) in &catalogue.sites {
@@ -2217,18 +2247,6 @@ impl World {
             }
         }
         report.two_captures = captures.values().filter(|count| **count > 1).count() as u64;
-        let ended_late: BTreeSet<LeaseId> = self
-            .committed
-            .values()
-            .filter_map(
-                |(_, entry)| match entry.as_ref().map(|entry| &entry.change) {
-                    Some(
-                        Change::LeaseRanOut { lease, .. } | Change::LeaseRefusedLate { lease, .. },
-                    ) => Some(*lease),
-                    _ => None,
-                },
-            )
-            .collect();
         let ran_out = |site: &str, id: LeaseId| {
             ended_late.contains(&id)
                 || catalogue
