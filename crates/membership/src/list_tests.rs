@@ -918,7 +918,7 @@ fn neighbours_world() -> (World, Lists, ListMark, ListMark) {
 }
 
 #[test]
-fn a_peer_takes_another_list_only_when_more_than_half_of_all_its_neighbours_name_that_list() {
+fn a_peer_takes_another_list_when_more_than_half_of_itself_and_the_peers_it_chose_name_it() {
     let (_, lists, ours, other) = neighbours_world();
     let third = ListMark {
         fingerprint: ByteArray::from([0x66; 32]),
@@ -929,13 +929,11 @@ fn a_peer_takes_another_list_only_when_more_than_half_of_all_its_neighbours_name
         ..other
     };
     assert_eq!(lists.list_to_take(3, [&other]), None);
-    assert_eq!(lists.list_to_take(2, [&other]), None);
-    assert_eq!(lists.list_to_take(3, [&other, &third]), None);
-    assert_eq!(lists.list_to_take(3, [&ours, &ours, &other]), None);
-    assert_eq!(lists.list_to_take(4, [&other, &other]), None);
-    assert_eq!(lists.list_to_take(3, [&elsewhere, &elsewhere]), None);
-    assert_eq!(lists.list_to_take(3, [&other, &other]), Some(other));
-    assert_eq!(lists.list_to_take(1, [&other]), Some(other));
+    assert_eq!(lists.list_to_take(3, [&other, &third, &third]), None);
+    assert_eq!(lists.list_to_take(4, [&ours, &other, &other]), None);
+    assert_eq!(lists.list_to_take(2, [&elsewhere, &elsewhere]), None);
+    assert_eq!(lists.list_to_take(2, [&other, &other]), Some(other));
+    assert_eq!(lists.list_to_take(4, [&other, &other, &other]), Some(other));
 }
 
 #[test]
@@ -947,16 +945,66 @@ fn a_peer_whose_list_is_far_from_its_neighbours_still_takes_theirs() {
         ..other
     };
     assert_eq!(lists.agrees(&behind), None);
-    assert_eq!(
-        lists.list_to_take(3, [&behind, &behind, &ours]),
-        Some(behind)
-    );
-    assert_eq!(lists.list_to_take(3, [&ahead, &ahead, &ours]), Some(ahead));
+    assert_eq!(lists.list_to_take(2, [&behind, &behind]), Some(behind));
+    assert_eq!(lists.list_to_take(2, [&ahead, &ahead]), Some(ahead));
     let same_elsewhere = ListMark { shift: 2, ..ours };
     assert_eq!(
-        lists.list_to_take(3, [&same_elsewhere, &same_elsewhere]),
+        lists.list_to_take(2, [&same_elsewhere, &same_elsewhere]),
         None
     );
+}
+
+fn swap_once(one: &mut Lists, other: &mut Lists) {
+    let (one_mark, other_mark) = (one.last_fixed().unwrap(), other.last_fixed().unwrap());
+    let one_takes = one
+        .list_to_take(1, [&other_mark])
+        .map(|mark| (mark, other.fixed_ranking(&mark).unwrap().clone()));
+    let other_takes = other
+        .list_to_take(1, [&one_mark])
+        .map(|mark| (mark, one.fixed_ranking(&mark).unwrap().clone()));
+    for (lists, taken) in [(one, one_takes), (other, other_takes)] {
+        if let Some((mark, ranking)) = taken {
+            lists
+                .take_base(&mark, mark.shift, ranking, &settings())
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn in_a_network_of_two_the_older_list_gives_way_and_the_two_never_swap() {
+    let world = world(3);
+    let mut stayed = world.lists(10);
+    fix_shifts(&world, &mut stayed, 10..15);
+    let mut slept = world.lists(10);
+    world.advance(&mut slept, 15);
+    let later = stayed.last_fixed().unwrap();
+    assert_ne!(slept.last_fixed(), Some(later));
+    for _ in 0..3 {
+        swap_once(&mut slept, &mut stayed);
+    }
+    assert_eq!(slept.last_fixed(), Some(later));
+    assert_eq!(stayed.last_fixed(), Some(later));
+}
+
+#[test]
+fn two_peers_with_different_lists_of_the_same_shift_come_to_the_same_one() {
+    let world = world(3);
+    let mut first = world.lists(10);
+    let mut second = Lists::default();
+    second.advance(10, &settings());
+    let ranking = three_at_nothing();
+    let other = ListMark {
+        restart: 0,
+        shift: 10,
+        fingerprint: ByteArray::from(ranking.fingerprint()),
+    };
+    second.take_base(&other, 10, ranking, &settings()).unwrap();
+    assert_ne!(first.last_fixed(), second.last_fixed());
+    for _ in 0..3 {
+        swap_once(&mut first, &mut second);
+    }
+    assert_eq!(first.last_fixed(), second.last_fixed());
 }
 
 fn shelf_peers() -> Vec<Ranked> {

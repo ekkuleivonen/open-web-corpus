@@ -33,6 +33,18 @@ impl ListMark {
     pub fn is_newer_than(&self, other: &ListMark) -> bool {
         (self.restart, self.shift) > (other.restart, other.shift)
     }
+
+    fn wins_a_tie_against(&self, other: &ListMark) -> bool {
+        (
+            self.restart,
+            self.shift,
+            std::cmp::Reverse(self.fingerprint),
+        ) > (
+            other.restart,
+            other.shift,
+            std::cmp::Reverse(other.fingerprint),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -317,9 +329,10 @@ impl Lists {
 
     pub fn list_to_take<'a>(
         &self,
-        neighbours: usize,
+        chosen: usize,
         marks: impl IntoIterator<Item = &'a ListMark>,
     ) -> Option<ListMark> {
+        let own = self.last_fixed()?;
         let held: BTreeSet<[u8; 32]> = self
             .fixed
             .iter()
@@ -335,9 +348,12 @@ impl Lists {
                 *named.entry(*mark).or_default() += 1;
             }
         }
+        let counting = chosen + 1;
         named
             .into_iter()
-            .find(|(_, count)| 2 * count > neighbours)
+            .find(|(mark, count)| {
+                2 * count > counting || (2 * count == counting && mark.wins_a_tie_against(&own))
+            })
             .map(|(mark, _)| mark)
     }
 

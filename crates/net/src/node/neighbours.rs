@@ -804,7 +804,7 @@ impl LoopState {
             && (self.neighbours.picked.contains(peer) || self.active_lines.contains_key(peer))
     }
 
-    fn compared_with(&self) -> Vec<PeerId> {
+    pub(super) fn compared_with(&self) -> Vec<PeerId> {
         self.neighbours
             .picked
             .iter()

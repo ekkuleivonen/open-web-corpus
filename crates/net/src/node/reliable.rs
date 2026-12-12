@@ -584,8 +584,8 @@ pub(super) fn on_summary(
         return;
     }
     advance(state);
-    let neighbours = state.neighbours();
-    if neighbours.contains(&peer) {
+    let chosen = state.compared_with();
+    if chosen.contains(&peer) {
         match summary.list {
             Some(mark) => state.reliable.marks.insert(peer, mark),
             None => state.reliable.marks.remove(&peer),
@@ -619,12 +619,12 @@ pub(super) fn on_summary(
     }
     let to_take = if state.reliable.lists.has_base() {
         state.reliable.lists.list_to_take(
-            neighbours.len(),
+            chosen.len(),
             state
                 .reliable
                 .marks
                 .iter()
-                .filter(|(held, _)| neighbours.contains(held))
+                .filter(|(held, _)| chosen.contains(held))
                 .map(|(_, mark)| mark),
         )
     } else {

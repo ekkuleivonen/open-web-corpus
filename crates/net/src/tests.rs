@@ -6579,6 +6579,15 @@ async fn a_neighbour_that_picked_this_peer_only_adds_an_address_to_check_once_a_
 }
 
 fn hold_list(config: &mut NetConfig, folder: &std::path::Path, peers: &[u8]) -> [u8; 32] {
+    hold_list_behind(config, folder, peers, 0)
+}
+
+fn hold_list_behind(
+    config: &mut NetConfig,
+    folder: &std::path::Path,
+    peers: &[u8],
+    behind: u64,
+) -> [u8; 32] {
     let member = MemberKey::from_secret([0xA5; 32]).public();
     let settings = owc_membership::ListSettings::default();
     let mut ranked: Vec<owc_membership::Ranked> = peers
@@ -6598,9 +6607,10 @@ fn hold_list(config: &mut NetConfig, folder: &std::path::Path, peers: &[u8]) -> 
         peers: ranked,
     };
     let fingerprint = ranking.fingerprint();
-    let shift = settings.shift_at(owc_membership::unix_millis());
+    let now = settings.shift_at(owc_membership::unix_millis());
+    let shift = now - behind;
     let mut lists = owc_membership::Lists::default();
-    lists.advance(shift, &settings);
+    lists.advance(now, &settings);
     let mark = owc_membership::ListMark {
         restart: 0,
         shift,
@@ -6638,14 +6648,14 @@ async fn a_newcomer_is_handed_the_list_by_the_first_peer_it_reaches() {
     let folder = tempfile::tempdir().unwrap();
     let mut config = neighbour_config(0x30, Vec::new());
     let first = hold_list(&mut config, folder.path(), &[0x30]);
-    let founder = start_with_policy(config, policy.clone()).await.unwrap();
-    let seed: Multiaddr = founder.status().listen_addresses[0].parse().unwrap();
+    let owner = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = owner.status().listen_addresses[0].parse().unwrap();
     let newcomer = start_with_policy(neighbour_config(0x31, vec![seed]), policy)
         .await
         .unwrap();
-    wait_for_list(&newcomer, first, "the newcomer holds the founder's list").await;
+    wait_for_list(&newcomer, first, "the newcomer holds the owner's list").await;
     newcomer.shutdown().await.unwrap();
-    founder.shutdown().await.unwrap();
+    owner.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -6675,7 +6685,7 @@ async fn a_peer_whose_neighbours_hold_another_list_takes_theirs() {
     }
     sleep(Duration::from_millis(600)).await;
     let mut config = neighbour_config(0x35, seed);
-    let other = hold_list(&mut config, folders[3].path(), &[0x35]);
+    let other = hold_list_behind(&mut config, folders[3].path(), &[0x35], 1);
     assert_ne!(other, held);
     let alone = start_with_policy(config, policy).await.unwrap();
     wait_for_list(
@@ -6691,6 +6701,41 @@ async fn a_peer_whose_neighbours_hold_another_list_takes_theirs() {
     for handle in most {
         handle.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_peer_is_not_moved_by_the_peers_that_chose_it() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut config = neighbour_config(0x3A, Vec::new());
+    config.neighbours = 0;
+    let own = hold_list_behind(&mut config, folders[0].path(), &[0x3A], 1);
+    let chosen = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = chosen.status().listen_addresses[0].parse().unwrap();
+    let mut choosers = Vec::new();
+    let mut theirs = [0u8; 32];
+    for (index, byte) in [0x3Bu8, 0x3C].into_iter().enumerate() {
+        let mut config = neighbour_config(byte, vec![seed.clone()]);
+        theirs = hold_list(&mut config, folders[index + 1].path(), &[0x3B, 0x3C]);
+        choosers.push(start_with_policy(config, policy.clone()).await.unwrap());
+    }
+    assert_ne!(own, theirs);
+    wait_status(
+        &chosen,
+        |status| status.neighbours.len() == 2,
+        "both peers chose it",
+        Duration::from_secs(15),
+    )
+    .await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(list_held(&chosen).await, Some(own));
+    for handle in &choosers {
+        assert_eq!(list_held(handle).await, Some(theirs));
+    }
+    for handle in choosers {
+        handle.shutdown().await.unwrap();
+    }
+    chosen.shutdown().await.unwrap();
 }
 
 #[tokio::test]
