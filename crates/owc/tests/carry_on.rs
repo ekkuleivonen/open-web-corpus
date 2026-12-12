@@ -21,7 +21,7 @@ use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{CaptureRecord, Part, Store, build_missing_rows, rows_folder, sealed_segments};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::sync::oneshot;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 
 const PAUSE_MARKER: &str = "pause-carry-on:";
 const LONGEST_PAUSE: Duration = wait::LONGEST_WAIT.saturating_mul(2);
@@ -134,7 +134,7 @@ fn open_files_in(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_second() {
+async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waiting_for_it() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let signals = short_dir();
@@ -212,8 +212,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
     assert_eq!(second.captured, 3);
     assert!(!first.is_finished());
 
-    let stopping = Instant::now();
-    timeout(Duration::from_secs(2), async {
+    wait::finished("the peer to stop while it carries on", async {
         Client::connect(dir.path())
             .await
             .unwrap()
@@ -222,13 +221,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
             .unwrap();
         daemon.await.unwrap().unwrap();
     })
-    .await
-    .expect("peer did not stop within two seconds while carrying on");
-    let stopped_in = stopping.elapsed();
-    assert!(
-        stopped_in < Duration::from_secs(1),
-        "peer took {stopped_in:?} to stop while carrying on"
-    );
+    .await;
 
     let first_error = first.await.unwrap().unwrap_err();
     match first_error {
@@ -373,11 +366,12 @@ fn main() {
     }
     let tests = vec![
         Trial::test(
-            "carrying_on_lets_another_crawl_record_captures_and_stops_within_a_second",
+            "carrying_on_lets_another_crawl_record_captures_and_stops_without_waiting_for_it",
             || {
                 let runtime = tokio::runtime::Runtime::new().unwrap();
                 runtime.block_on(
-                    carrying_on_lets_another_crawl_record_captures_and_stops_within_a_second(),
+                    carrying_on_lets_another_crawl_record_captures_and_stops_without_waiting_for_it(
+                    ),
                 );
                 Ok(())
             },

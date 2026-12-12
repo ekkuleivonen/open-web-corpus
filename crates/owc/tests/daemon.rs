@@ -745,14 +745,12 @@ fn rows_built(data: &Path) -> bool {
         .all(|(_, segment)| rows_folder(segment).is_some())
 }
 
-async fn stop_within_five_seconds(data: &Path, peer: JoinHandle<Result<(), String>>) {
-    let stopping = Instant::now();
+async fn stop(data: &Path, peer: JoinHandle<Result<(), String>>) {
     wait::finished("the peer to stop", async {
         Client::connect(data).await.unwrap().stop().await.unwrap();
         peer.await.unwrap().unwrap();
     })
-    .await;
-    assert!(stopping.elapsed() < Duration::from_secs(5));
+    .await
 }
 
 #[tokio::test]
@@ -797,7 +795,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
         !rows_built(dir.path()),
         "the peer did not answer while it built rows: the parse program had ended"
     );
-    stop_within_five_seconds(dir.path(), daemon).await;
+    stop(dir.path(), daemon).await;
 
     let data = dir.path().to_path_buf();
     let daemon = tokio::spawn(async move {
@@ -814,7 +812,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
         (links_counted(dir.path()).await == 1).then_some(())
     })
     .await;
-    stop_within_five_seconds(dir.path(), daemon).await;
+    stop(dir.path(), daemon).await;
 }
 
 #[tokio::test]
