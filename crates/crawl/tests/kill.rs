@@ -14,6 +14,7 @@ use owc_crawl::{CEILING, CrawlRequest, Pattern, crawl};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::ParseLimits;
 use owc_store::Store;
+use serde_json::Value;
 
 const PATTERN: &str = "*.small.co.uk/*";
 const RUNS: usize = 60;
@@ -51,7 +52,6 @@ fn keep_crawling(data: &Path, port: u16) {
         )
         .await
         .unwrap();
-        println!("finished");
     });
 }
 
@@ -62,12 +62,38 @@ fn below(seed: &mut u64, limit: u64) -> u64 {
     *seed % limit
 }
 
-fn kill_at_random_moments(data: &Path, server: &TestServer, runtime: &tokio::runtime::Runtime) {
-    let mut seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as u64
-        | 1;
+struct Trace {
+    data: Option<tempfile::TempDir>,
+    seed: u64,
+    runs: Vec<String>,
+    requests: Vec<Value>,
+}
+
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let data = self.data.take().unwrap().keep();
+        let requests: Vec<String> = self.requests.iter().map(Value::to_string).collect();
+        std::fs::write(data.join("requests.jsonl"), requests.join("\n")).unwrap();
+        std::fs::write(data.join("runs.txt"), self.runs.join("\n")).unwrap();
+        println!(
+            "kill test failed: seed {}, data folder kept at {}, with the runs in runs.txt and the server's requests in requests.jsonl",
+            self.seed,
+            data.display()
+        );
+    }
+}
+
+fn kill_at_random_moments(
+    trace: &mut Trace,
+    server: &TestServer,
+    runtime: &tokio::runtime::Runtime,
+) {
+    let data = trace.data.as_ref().unwrap().path().to_owned();
+    let data = data.as_path();
+    let mut seed = trace.seed;
     println!("kill test seed {seed}");
     let (mut kills, mut carried_on) = (0, 0);
     for run in 0..RUNS {
@@ -86,21 +112,49 @@ fn kill_at_random_moments(data: &Path, server: &TestServer, runtime: &tokio::run
                 .collect::<Vec<_>>()
         });
         let last_run = run == RUNS - 1;
+        let mut killed_after = None;
         if !last_run {
-            std::thread::sleep(Duration::from_millis(40 + below(&mut seed, 300)));
+            let moment = 40 + below(&mut seed, 300);
+            std::thread::sleep(Duration::from_millis(moment));
             if child.try_wait().unwrap().is_none() {
                 child.kill().unwrap();
                 kills += 1;
+                killed_after = Some(moment);
             }
         }
         child.wait().unwrap();
         let lines = reader.join().unwrap();
+        let finished = CrawlFile::all(data)
+            .unwrap()
+            .iter()
+            .any(|file| file.state == State::Finished);
+        trace.runs.push(format!(
+            "run {run}: {}, {}, {}",
+            lines.join(", "),
+            match killed_after {
+                Some(moment) => format!("killed after {moment} ms"),
+                None => "not killed".to_owned(),
+            },
+            if finished {
+                "the crawl is finished"
+            } else {
+                "the crawl is not finished"
+            }
+        ));
         carried_on += lines.iter().filter(|line| *line == "carrying on").count();
-        if lines.iter().any(|line| line == "finished") {
+        if finished {
             break;
         }
-        assert!(!last_run, "the crawl never finished");
     }
+    trace.requests = runtime.block_on(server.log());
+    assert!(
+        trace
+            .runs
+            .last()
+            .unwrap()
+            .ends_with("the crawl is finished"),
+        "the crawl never finished"
+    );
     let expected = runtime.block_on(server.expected(PATTERN, None));
     let captures = stored(data, "small.co.uk");
     let urls: Vec<&str> = captures
@@ -108,10 +162,27 @@ fn kill_at_random_moments(data: &Path, server: &TestServer, runtime: &tokio::run
         .map(|stored| stored.record.url.as_str())
         .collect();
     let unique: BTreeSet<String> = urls.iter().map(|url| (*url).to_owned()).collect();
-    assert_eq!(unique.len(), urls.len(), "a page was captured twice");
+    let doubled: Vec<String> = captures
+        .iter()
+        .filter(|stored| {
+            let same = urls.iter().filter(|url| **url == stored.record.url);
+            same.count() > 1
+        })
+        .map(|stored| {
+            format!(
+                "{} as capture {} of crawl {} at {}",
+                stored.record.url, stored.sequence, stored.record.crawl, stored.record.observed_at
+            )
+        })
+        .collect();
+    assert!(
+        doubled.is_empty(),
+        "a page was captured twice:\n{}",
+        doubled.join("\n")
+    );
     assert_eq!(unique, addresses(&expected));
-    let requests = runtime
-        .block_on(server.log())
+    let requests = trace
+        .requests
         .iter()
         .filter(|line| line["listener"] == "main")
         .count();
@@ -139,8 +210,17 @@ fn main() {
     let test = Trial::test("kill_at_random_moments", || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let server = runtime.block_on(TestServer::start());
-        let data = tempfile::tempdir().unwrap();
-        kill_at_random_moments(data.path(), &server, &runtime);
+        let mut trace = Trace {
+            data: Some(tempfile::tempdir().unwrap()),
+            seed: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64
+                | 1,
+            runs: Vec::new(),
+            requests: Vec::new(),
+        };
+        kill_at_random_moments(&mut trace, &server, &runtime);
         Ok(())
     });
     libtest_mimic::run(&Arguments::from_args(), vec![test]).exit();
