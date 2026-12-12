@@ -1,3 +1,5 @@
+mod owc_command;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -293,6 +295,14 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &[
                 &PredefinedMenuItem::about(app, None, None)?,
                 &separator()?,
+                &MenuItem::with_id(
+                    app,
+                    owc_command::INSTALL_OWC,
+                    owc_command::INSTALL_OWC_LABEL,
+                    true,
+                    None::<&str>,
+                )?,
+                &separator()?,
                 &PredefinedMenuItem::services(app, None)?,
                 &separator()?,
                 &PredefinedMenuItem::hide(app, None)?,
@@ -312,7 +322,9 @@ pub fn run() {
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
-            if is_app_command(id)
+            if id == owc_command::INSTALL_OWC {
+                owc_command::install(app);
+            } else if is_app_command(id)
                 && let Err(error) = app.emit(MENU_EVENT, id)
             {
                 eprintln!("could not pass the menu command {id} to the window: {error}");

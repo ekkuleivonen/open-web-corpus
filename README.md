@@ -47,6 +47,16 @@ The [mock session](docs/mock-session.md) walks through joining, querying, reques
 
 The [overview](docs/overview.md) is frank about the hard parts, including what we have chosen not to solve yet.
 
+## Install
+
+Nothing is ready to use yet, but the first parts can be installed on macOS and Linux. `owc` alone, into `~/.local/bin`:
+
+```
+curl -fsSL https://openwebcorpus.org/install.sh | sh
+```
+
+Or the desktop app, from the [latest release](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). It carries `owc` from the same build. The Linux `.deb` puts `owc` on `PATH` at `/usr/bin/owc`. On macOS, choose **Install owc Command…** in the app's menu. The AppImage does not put `owc` on `PATH`; see [installing the desktop app](docs/architecture/gui.md#installing-it).
+
 ## Documents
 
 | Document | What it covers |
