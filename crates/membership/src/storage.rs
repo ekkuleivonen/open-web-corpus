@@ -6,11 +6,12 @@ use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
 use crate::keys::{MemberKey, PeerKey, atomic_write};
+use crate::lists::Lists;
 use crate::state::NetworkState;
 use crate::types::{
-    MAX_SMALL_ENVELOPE_BYTES, MembershipError, NetworkSettings, PeerPass, SignedAccessRequest,
-    SignedEnvelope, SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, decode_strict,
-    encode_cbor,
+    ListSettings, MAX_SMALL_ENVELOPE_BYTES, MembershipError, NetworkSettings, PeerPass,
+    SignedAccessRequest, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
+    SignedRemovedMember, decode_strict, encode_cbor,
 };
 
 pub const TRUST_FILE: &str = "trust.cbor";
@@ -20,6 +21,7 @@ pub const RECORDS_FILE: &str = "records.cbor";
 pub const MEMBERS_FILE: &str = "members.cbor";
 pub const REMOVALS_FILE: &str = "removals.cbor";
 pub const REQUESTS_FILE: &str = "requests.cbor";
+pub const LIST_FILE: &str = "list.cbor";
 const INIT_LOCK_FILE: &str = "membership.lock";
 
 const MAX_STATE_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -105,8 +107,20 @@ pub fn create_network(
         seeds: Vec::new(),
         pending_request: None,
     };
+    let shift = state
+        .latest_record()
+        .map(|record| {
+            record
+                .payload()
+                .settings
+                .list
+                .shift_at(created_at.max(0) as u64)
+        })
+        .unwrap_or_default();
+    let lists = Lists::first(peer_key.public(), member_key.public(), shift);
     save_pass(dir, &pass)?;
     save_shared_state(dir, &state)?;
+    save_lists(dir, &lists)?;
     save_trust(dir, &trust)?;
     Ok(LoadedMembership {
         peer_key,
@@ -343,4 +357,28 @@ fn load_envelopes(path: &Path) -> Result<Vec<SignedEnvelope>, String> {
     let envelopes: Vec<SignedEnvelope> = decode_strict(&bytes, MAX_STATE_FILE_BYTES)
         .map_err(|error: MembershipError| format!("{}: {error}", path.display()))?;
     Ok(envelopes)
+}
+
+pub fn save_lists(dir: &Path, lists: &Lists) -> Result<(), String> {
+    let shared_dir = dir.join(SHARED_DIR);
+    fs::create_dir_all(&shared_dir)
+        .map_err(|error| format!("{}: {error}", shared_dir.display()))?;
+    let path = shared_dir.join(LIST_FILE);
+    atomic_write(&path, &lists.to_bytes(), 0o600)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn load_lists(
+    dir: &Path,
+    now: u64,
+    state: &NetworkState,
+    settings: &ListSettings,
+) -> Result<Lists, String> {
+    let path = dir.join(SHARED_DIR).join(LIST_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => Lists::from_bytes(&bytes, now, state, settings)
+            .map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Lists::default()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
