@@ -2605,7 +2605,8 @@ pub struct CopyTaken {
 }
 
 fn pretend_list(list: &FixedList, fingerprint: Option<[u8; 32]>) -> Held<'_> {
-    Held::Fixed {
+    Held {
+        fixed: true,
         fingerprint: fingerprint.unwrap_or_else(|| {
             crate::fingerprint_of(&minicbor::to_vec(list.name).expect("encodes"))
         }),
@@ -3008,6 +3009,45 @@ mod tests {
         };
         assert_eq!(leased_twice("first", now), 1);
         assert_eq!(leased_twice("first", 0), 0, "a lease whose time had passed");
+    }
+
+    #[test]
+    fn a_different_fingerprint_cannot_stop_the_catalogue() {
+        let mut world = World::new(Setup::new(1, 1, 1));
+        world.run_to_active();
+        let name = world.fix_list(world.now, &[0, 1, 2], &[], 0);
+        while !world.librarians[0].held.contains(&name) || !world.librarians[1].held.contains(&name)
+        {
+            assert!(world.step());
+        }
+        world.librarians[0].fingerprints.insert(name, [4; 32]);
+        world.librarians[1].fingerprints.insert(name, [5; 32]);
+        let ask = minicbor::to_vec(Talk {
+            from: librarian_id(0).into(),
+            to: librarian_id(1).into(),
+            list: name,
+            mark: crate::Mark::AskCopy,
+            message: Vec::new().into(),
+            copy: None,
+            first: false,
+        })
+        .unwrap();
+        let bytes = world.shelf_lists(0).wrap("", &ask).unwrap();
+        let before = world.librarian(1).unwrap().disk().load();
+        let answer = world.receive_talk(1, librarian_id(0), &bytes);
+        let last = message::NamedList {
+            name,
+            fingerprint: [5; 32].into(),
+        };
+        assert_eq!(answer, MessageAnswer::ListNotHeld(Some(last)));
+        assert_eq!(world.librarian(1).unwrap().name(), Some(shift(0)));
+        assert_eq!(world.librarian(1).unwrap().disk().load(), before);
+        world.librarians[1].fingerprints.insert(name, [4; 32]);
+        assert_eq!(
+            world.receive_talk(1, librarian_id(0), &bytes),
+            MessageAnswer::Taken
+        );
+        assert_eq!(world.librarian(1).unwrap().name(), Some(name));
     }
 
     fn shift(shift: u64) -> ListName {
