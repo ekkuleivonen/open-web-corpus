@@ -1,7 +1,7 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55, 73]
+decisions: [51, 54, 55, 73, 75]
 ---
 
 # Desktop app
@@ -51,7 +51,7 @@ It needs Node.js beside Rust, and on Linux the WebKitGTK libraries that Tauri li
 
 ## Installing it
 
-Every installer carries the `owc` built in the same run as the app, with the same version, so the app and `owc` cannot come from different builds. *(Proposed)* A release builds `owc` once for each system, and the same file goes into the `owc` archive that `install.sh` downloads and into the desktop installers. The release stops if an installer does not carry that `owc` where the table below says, or if it does not report the release's version.
+Every installer carries the `owc` built in the same run as the app, with the same version, so the app and `owc` cannot come from different builds. *(Decided: see [decision 75](../decisions/075-the-app-and-owc-come-from-one-build.md).)* A release builds `owc` once for each system, and the same file goes into the `owc` archive that `install.sh` downloads and into the desktop installers. The release stops if an installer does not carry that `owc` where the table below says, or if it does not report the release's version.
 
 | Installer | Where `owc` goes | On `PATH` |
 |---|---|---|
