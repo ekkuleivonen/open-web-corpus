@@ -27,11 +27,11 @@ def wait_for_status(world, peer, predicate, label, timeout=25.0):
     raise AssertionError(f"{peer} never satisfied {label}; last status: {last}")
 
 
-def start_open_cluster(world, names):
+def start_open_cluster(world, names, shift_secs=None):
     addrs = {name: f"/ip4/{world.peer_address(name)}/udp/4001/quic-v1" for name in names}
     ids = {}
     first = names[0]
-    network_id = world.create_network(first)
+    network_id = world.create_network(first, shift_secs=shift_secs)
     world.start_peer(
         first,
         "--listen", "/ip4/0.0.0.0/udp/4001/quic-v1",
