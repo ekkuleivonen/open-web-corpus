@@ -1,0 +1,16 @@
+name: site
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/public/index.html", "site/public/install.sh", ".github/workflows/site.yml"]
+  pull_request:
+    paths: ["site/public/index.html", "site/public/install.sh", ".github/workflows/site.yml"]
+
+jobs:
+  downloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m unittest scripts.tests.test_install

@@ -3583,6 +3583,7 @@ dependencies = [
  "owc-parse",
  "prost",
  "raft",
+ "sha2",
  "slog",
  "url",
 ]

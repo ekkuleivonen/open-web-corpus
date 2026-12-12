@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -3553,13 +3553,20 @@ fn refused_with(result: Result<WorkMessage, WorkError>, problem: &str) {
     }
 }
 
+fn whole_diary_lines(folder: &std::path::Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(folder.join(owc_diary::NEWEST)).unwrap_or_default();
+    let whole = text.rfind('\n').map_or(0, |end| end + 1);
+    text[..whole]
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 async fn diary_lines(folder: &std::path::Path, what: &str, count: usize) -> Vec<serde_json::Value> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let lines: Vec<serde_json::Value> = std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        let lines: Vec<serde_json::Value> = whole_diary_lines(folder)
+            .into_iter()
             .filter(|line| line["what"] == what)
             .collect();
         if lines.len() >= count {
@@ -3753,7 +3760,8 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     let neighbour_folder = tempfile::tempdir().unwrap();
     let mut neighbour_cfg = neighbour_config(0xED, vec![holder_addr.clone()]);
     quiet(&mut neighbour_cfg);
-    neighbour_cfg.diary = owc_diary::Diary::open(neighbour_folder.path());
+    let neighbour_diary = owc_diary::Diary::open(neighbour_folder.path());
+    neighbour_cfg.diary = neighbour_diary.clone();
     let neighbour = start_with_policy(neighbour_cfg, policy.clone())
         .await
         .unwrap();
@@ -3810,17 +3818,9 @@ async fn a_connection_made_for_work_closes_an_idle_time_after_the_work_while_a_n
     asker.shutdown().await.unwrap();
     neighbour.shutdown().await.unwrap();
     holder.shutdown().await.unwrap();
-    assert_eq!(
-        diary_lines(neighbour_folder.path(), "neighbour_picked", 1)
-            .await
-            .len(),
-        1
-    );
-    assert!(
-        diary_lines(neighbour_folder.path(), "neighbour_lost", 0)
-            .await
-            .is_empty()
-    );
+    let written = diary_written(&neighbour_diary, neighbour_folder.path());
+    let count = |what: &str| written.iter().filter(|line| line["what"] == what).count();
+    assert_eq!((count("neighbour_picked"), count("neighbour_lost")), (1, 0));
 }
 
 #[tokio::test]
@@ -4923,7 +4923,8 @@ async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_
     let folder = tempfile::tempdir().unwrap();
     let mut config = neighbour_config(0xD3, Vec::new());
     config.neighbours = 0;
-    config.diary = owc_diary::Diary::open(folder.path());
+    let diary = owc_diary::Diary::open(folder.path());
+    config.diary = diary.clone();
     as_ordinary_member(&mut config);
     let newcomer = start_with_policy(config, policy.clone()).await.unwrap();
 
@@ -4967,10 +4968,9 @@ async fn a_newcomer_cut_off_in_its_first_pull_pulls_the_rest_from_the_next_peer_
     for handle in [newcomer, next, first] {
         handle.shutdown().await.unwrap();
     }
-    let pages = diary_lines(folder.path(), "state_fetched", 1)
-        .await
-        .into_iter()
-        .filter(|line| line["part"] == "announcement_numbers")
+    let pages = diary_written(&diary, folder.path())
+        .iter()
+        .filter(|line| line["what"] == "state_fetched" && line["part"] == "announcement_numbers")
         .count();
     assert!(pages >= 5, "{pages} pages of numbers in the diary");
 }
@@ -5077,11 +5077,35 @@ async fn a_failure_to_save_the_announcements_is_written_in_the_diary() {
     peer.shutdown().await.unwrap();
 }
 
-fn diary_count(folder: &std::path::Path, what: &str, peer: &[u8; 32]) -> usize {
-    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+fn diary_written(diary: &owc_diary::Diary, folder: &std::path::Path) -> Vec<serde_json::Value> {
+    static MARKS: AtomicU64 = AtomicU64::new(0);
+    let mark = MARKS.fetch_add(1, Ordering::Relaxed);
+    diary.write(owc_diary::Line::new("test_mark").number("mark", mark));
+    let started = std::time::Instant::now();
+    loop {
+        let lines = whole_diary_lines(folder);
+        if lines
+            .iter()
+            .any(|line| line["what"] == "test_mark" && line["mark"] == mark)
+        {
+            return lines;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the diary never wrote mark {mark}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn diary_count(
+    diary: &owc_diary::Diary,
+    folder: &std::path::Path,
+    what: &str,
+    peer: &[u8; 32],
+) -> usize {
+    diary_written(diary, folder)
+        .iter()
         .filter(|line| line["what"] == what && line["peer"] == format_peer_id(peer))
         .count()
 }
@@ -5097,14 +5121,15 @@ async fn two_peers_that_find_each_other_are_one_pair_and_one_let_go_does_not_pic
 {
     let policy = AllowIps::of(&["127.0.0.1"]);
     let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let diaries = [0, 1].map(|index| owc_diary::Diary::open(folders[index].path()));
     let mut config = neighbour_config(0x21, Vec::new());
-    config.diary = owc_diary::Diary::open(folders[0].path());
+    config.diary = diaries[0].clone();
     let first = start_with_policy(config, policy.clone()).await.unwrap();
     let mut config = neighbour_config(
         0x22,
         vec![first.status().listen_addresses[0].parse().unwrap()],
     );
-    config.diary = owc_diary::Diary::open(folders[1].path());
+    config.diary = diaries[1].clone();
     let second = start_with_policy(config, policy).await.unwrap();
     for handle in [&first, &second] {
         wait_status(
@@ -5117,10 +5142,12 @@ async fn two_peers_that_find_each_other_are_one_pair_and_one_let_go_does_not_pic
     }
     sleep(Duration::from_millis(500)).await;
     let picked = diary_count(
+        &diaries[0],
         folders[0].path(),
         "neighbour_picked",
         &owc_id_for_byte(0x22),
     ) + diary_count(
+        &diaries[1],
         folders[1].path(),
         "neighbour_picked",
         &owc_id_for_byte(0x21),
@@ -5144,6 +5171,7 @@ struct Pair {
     handles: [NetHandle; 2],
     bytes: [u8; 2],
     picker: usize,
+    diaries: [owc_diary::Diary; 2],
     _folders: [tempfile::TempDir; 2],
 }
 
@@ -5158,9 +5186,10 @@ async fn start_pair_with(
 ) -> Pair {
     let policy = AllowIps::of(&["127.0.0.1"]);
     let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let diaries = [0, 1].map(|index| owc_diary::Diary::open(folders[index].path()));
     let mut config = neighbour_config(bytes[0], Vec::new());
     config.compare_interval = compare_interval;
-    config.diary = owc_diary::Diary::open(folders[0].path());
+    config.diary = diaries[0].clone();
     prepare(0, &mut config);
     let first = start_with_policy(config, policy.clone()).await.unwrap();
     let mut config = neighbour_config(
@@ -5168,7 +5197,7 @@ async fn start_pair_with(
         vec![first.status().listen_addresses[0].parse().unwrap()],
     );
     config.compare_interval = compare_interval;
-    config.diary = owc_diary::Diary::open(folders[1].path());
+    config.diary = diaries[1].clone();
     prepare(1, &mut config);
     let second = start_with_policy(config, policy).await.unwrap();
     for handle in [&first, &second] {
@@ -5184,6 +5213,7 @@ async fn start_pair_with(
     let picker = loop {
         let picked = [0, 1].map(|index| {
             diary_count(
+                &diaries[index],
                 folders[index].path(),
                 "neighbour_picked",
                 &owc_id_for_byte(bytes[1 - index]),
@@ -5200,6 +5230,7 @@ async fn start_pair_with(
         handles: [first, second],
         bytes,
         picker,
+        diaries,
         _folders: folders,
     }
 }
@@ -5307,6 +5338,7 @@ async fn a_sync_of_many_pages_longer_than_the_silence_time_keeps_the_tie_on_both
         assert_eq!(status.neighbours.len(), 1, "{index}: {status:?}");
         assert_eq!(
             diary_count(
+                &pair.diaries[index],
                 pair._folders[index].path(),
                 "neighbour_lost",
                 &owc_id_for_byte(pair.bytes[1 - index]),
@@ -5338,7 +5370,8 @@ async fn a_peer_told_it_is_not_counted_in_the_answer_to_its_crossing_ask_keeps_t
     );
     config.neighbours = 1;
     config.compare_interval = Duration::from_secs(60);
-    config.diary = owc_diary::Diary::open(folder.path());
+    let diary = owc_diary::Diary::open(folder.path());
+    config.diary = diary.clone();
     let peer = start_with_policy(config, policy).await.unwrap();
     let mut kinds = Vec::new();
     timeout(Duration::from_secs(10), async {
@@ -5355,7 +5388,12 @@ async fn a_peer_told_it_is_not_counted_in_the_answer_to_its_crossing_ask_keeps_t
     }
     assert!(!kinds.contains(&STATE_REQ_LET_GO), "{kinds:?}");
     assert_eq!(
-        diary_count(folder.path(), "neighbour_lost", &owc_id_for_byte(0xC8)),
+        diary_count(
+            &diary,
+            folder.path(),
+            "neighbour_lost",
+            &owc_id_for_byte(0xC8)
+        ),
         0
     );
     assert_eq!(peer.status().neighbours.len(), 1);
@@ -5404,7 +5442,7 @@ async fn a_failed_call_counts_against_the_announcement_it_looked_up_not_a_newer_
     let folder = tempfile::tempdir().unwrap();
     let target = [0xCD; 32];
     let addr = unused_quic_addr();
-    let (peer, observer) = start_open_with(
+    let (peer, observer, diary) = start_open_with_diary(
         0xCE,
         vec![open_at(target, 1, vec![addr.clone()])],
         AllowIps::of(&["127.0.0.1"]),
@@ -5435,13 +5473,13 @@ async fn a_failed_call_counts_against_the_announcement_it_looked_up_not_a_newer_
             .is_err()
     );
     let started = Instant::now();
-    while diary_count(folder.path(), "connect_failed", &id) == 0 {
+    while diary_count(&diary, folder.path(), "connect_failed", &id) == 0 {
         assert!(started.elapsed() < Duration::from_secs(10));
         sleep(Duration::from_millis(20)).await;
     }
     assert!(peer.client().reach_peer(id).await.is_err());
     let started = Instant::now();
-    while diary_count(folder.path(), "connect_failed", &id) < 2 {
+    while diary_count(&diary, folder.path(), "connect_failed", &id) < 2 {
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "the second call was never made"
@@ -5520,7 +5558,8 @@ async fn a_peer_that_answers_full_is_left_alone_until_the_next_swap_and_another_
         vec![free.status().listen_addresses[0].parse().unwrap()],
     );
     config.neighbours = 2;
-    config.diary = owc_diary::Diary::open(folder.path());
+    let diary = owc_diary::Diary::open(folder.path());
+    config.diary = diary.clone();
     let asker = start_with_policy(config, policy).await.unwrap();
     wait_status(
         &asker,
@@ -5532,7 +5571,12 @@ async fn a_peer_that_answers_full_is_left_alone_until_the_next_swap_and_another_
     diary_lines(folder.path(), "neighbour_refused", 1).await;
     sleep(Duration::from_secs(1)).await;
     assert_eq!(
-        diary_count(folder.path(), "neighbour_refused", &owc_id_for_byte(0x23)),
+        diary_count(
+            &diary,
+            folder.path(),
+            "neighbour_refused",
+            &owc_id_for_byte(0x23)
+        ),
         1
     );
     for handle in [asker, free, full] {
@@ -5551,6 +5595,17 @@ async fn start_open_with(
     folder: &std::path::Path,
     change: impl FnOnce(&mut NetConfig),
 ) -> (NetHandle, NetHandle) {
+    let (peer, observer, _) = start_open_with_diary(byte, held, policy, folder, change).await;
+    (peer, observer)
+}
+
+async fn start_open_with_diary(
+    byte: u8,
+    held: Vec<SignedEnvelope>,
+    policy: AllowIps,
+    folder: &std::path::Path,
+    change: impl FnOnce(&mut NetConfig),
+) -> (NetHandle, NetHandle, owc_diary::Diary) {
     let mut config = neighbour_config(byte.wrapping_add(1), Vec::new());
     config.neighbours = 0;
     config.accepted_neighbours = 0;
@@ -5560,11 +5615,12 @@ async fn start_open_with(
         vec![observer.status().listen_addresses[0].parse().unwrap()],
     );
     hold_from_start(&mut config, &folder.join("data"), held);
-    config.diary = owc_diary::Diary::open(folder);
+    let diary = owc_diary::Diary::open(folder);
+    config.diary = diary.clone();
     change(&mut config);
     let peer = start_with_policy(config, policy).await.unwrap();
     wait_reach(&peer, Reach::Open, Duration::from_secs(10)).await;
-    (peer, observer)
+    (peer, observer, diary)
 }
 
 #[tokio::test]
@@ -5590,7 +5646,8 @@ async fn an_announced_address_this_peer_may_not_call_is_never_a_reason_to_let_a_
     config.neighbours = 1;
     config.swap_interval = Duration::from_millis(300);
     hold_from_start(&mut config, &folder.path().join("data"), held);
-    config.diary = owc_diary::Diary::open(folder.path());
+    let diary = owc_diary::Diary::open(folder.path());
+    config.diary = diary.clone();
     let peer = start_with_policy(config, policy).await.unwrap();
     wait_status(
         &peer,
@@ -5601,12 +5658,20 @@ async fn an_announced_address_this_peer_may_not_call_is_never_a_reason_to_let_a_
     .await;
     sleep(Duration::from_millis(1_500)).await;
     assert_eq!(
-        diary_count(folder.path(), "neighbour_swapped", &owc_id_for_byte(0x26)),
+        diary_count(
+            &diary,
+            folder.path(),
+            "neighbour_swapped",
+            &owc_id_for_byte(0x26)
+        ),
         0
     );
     for index in 0..uncallable.len() {
         let target = PeerKey::from_secret([0x60 + index as u8; 32]).public();
-        assert_eq!(diary_count(folder.path(), "connect_failed", &target), 0);
+        assert_eq!(
+            diary_count(&diary, folder.path(), "connect_failed", &target),
+            0
+        );
         let reached = timeout(Duration::from_secs(1), peer.client().reach_peer(target))
             .await
             .expect("reaching a peer at no callable address fails at once");
@@ -5635,20 +5700,24 @@ async fn an_announced_address_that_failed_is_left_alone_until_a_newer_announceme
             .iter()
             .map(|secret| open_at(*secret, 1, vec![crowded_addr.clone()])),
     );
-    let (peer, observer) = start_open_with(0x28, held, policy, folder.path(), |config| {
-        config.neighbours = 13;
-    })
-    .await;
+    let (peer, observer, diary) =
+        start_open_with_diary(0x28, held, policy, folder.path(), |config| {
+            config.neighbours = 13;
+        })
+        .await;
     let lone_id = PeerKey::from_secret(lone).public();
     let crowd_ids: Vec<[u8; 32]> = crowd
         .iter()
         .map(|secret| PeerKey::from_secret(*secret).public())
         .collect();
     sleep(Duration::from_secs(2)).await;
-    assert_eq!(diary_count(folder.path(), "connect_failed", &lone_id), 1);
+    assert_eq!(
+        diary_count(&diary, folder.path(), "connect_failed", &lone_id),
+        1
+    );
     let crowd_dials: usize = crowd_ids
         .iter()
-        .map(|id| diary_count(folder.path(), "connect_failed", id))
+        .map(|id| diary_count(&diary, folder.path(), "connect_failed", id))
         .sum();
     assert_eq!(crowd_dials, 8);
 
@@ -5661,7 +5730,10 @@ async fn an_announced_address_that_failed_is_left_alone_until_a_newer_announceme
         .unwrap();
     assert_ne!(answer.kind, STATE_RESP_ERROR, "{answer:?}");
     sleep(Duration::from_millis(600)).await;
-    assert_eq!(diary_count(folder.path(), "connect_failed", &lone_id), 2);
+    assert_eq!(
+        diary_count(&diary, folder.path(), "connect_failed", &lone_id),
+        2
+    );
     for handle in [peer, observer] {
         handle.shutdown().await.unwrap();
     }
@@ -5703,18 +5775,17 @@ async fn a_peer_whose_announced_peers_are_all_gone_gets_round_to_its_starting_pe
     )
     .await;
 
-    let outgoing = |folder: &std::path::Path| {
-        std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+    let outgoing = |diary: &owc_diary::Diary, folder: &std::path::Path| {
+        diary_written(diary, folder)
+            .iter()
             .filter(|line| line["what"] == "connected" && line["direction"] == "out")
             .count()
     };
     let content_folder = tempfile::tempdir().unwrap();
     let mut config = neighbour_config(0x2B, vec![seed_addr]);
     config.neighbours = 0;
-    config.diary = owc_diary::Diary::open(content_folder.path());
+    let content_diary = owc_diary::Diary::open(content_folder.path());
+    config.diary = content_diary.clone();
     let content = start_with_policy(config, policy.clone()).await.unwrap();
 
     let mut config = neighbour_config(0x2C, Vec::new());
@@ -5727,15 +5798,16 @@ async fn a_peer_whose_announced_peers_are_all_gone_gets_round_to_its_starting_pe
         vec![lonely.status().listen_addresses[0].parse().unwrap()],
     );
     config.neighbours = 1;
-    config.diary = owc_diary::Diary::open(refused_folder.path());
+    let refused_diary = owc_diary::Diary::open(refused_folder.path());
+    config.diary = refused_diary.clone();
     let refused = start_with_policy(config, policy).await.unwrap();
     wait_until_connected(&content, 1).await;
     wait_until_connected(&refused, 1).await;
     sleep(Duration::from_secs(1)).await;
     assert!(content.status().neighbours.is_empty());
-    assert_eq!(outgoing(content_folder.path()), 1);
+    assert_eq!(outgoing(&content_diary, content_folder.path()), 1);
     assert!(refused.status().neighbours.is_empty());
-    assert_eq!(outgoing(refused_folder.path()), 1);
+    assert_eq!(outgoing(&refused_diary, refused_folder.path()), 1);
     for handle in [refused, lonely, content, back, seed] {
         handle.shutdown().await.unwrap();
     }
@@ -5919,7 +5991,8 @@ async fn a_peer_with_a_free_place_picks_another_without_letting_a_neighbour_go()
     config.neighbours = 2;
     config.accepted_neighbours = 0;
     config.swap_interval = Duration::from_millis(50);
-    config.diary = owc_diary::Diary::open(folder.path());
+    let diary = owc_diary::Diary::open(folder.path());
+    config.diary = diary.clone();
     let peer = start_with_policy(config, policy.clone()).await.unwrap();
     wait_status(
         &peer,
@@ -5939,7 +6012,12 @@ async fn a_peer_with_a_free_place_picks_another_without_letting_a_neighbour_go()
         Duration::from_secs(10),
     )
     .await;
-    let swapped = diary_count(folder.path(), "neighbour_swapped", &owc_id_for_byte(0x37));
+    let swapped = diary_count(
+        &diary,
+        folder.path(),
+        "neighbour_swapped",
+        &owc_id_for_byte(0x37),
+    );
     for handle in [peer, second, first] {
         handle.shutdown().await.unwrap();
     }
@@ -5952,18 +6030,19 @@ async fn the_rest_after_a_failed_call_doubles_while_the_announcement_stays_the_s
     let folder = tempfile::tempdir().unwrap();
     let secret = [0x70; 32];
     let held = vec![open_at(secret, 1, vec![unused_quic_addr()])];
-    let (peer, observer) = start_open_with(0x2A, held, policy, folder.path(), |config| {
-        config.neighbours = 1;
-    })
-    .await;
+    let (peer, observer, diary) =
+        start_open_with_diary(0x2A, held, policy, folder.path(), |config| {
+            config.neighbours = 1;
+        })
+        .await;
     let id = PeerKey::from_secret(secret).public();
     let started = Instant::now();
-    while diary_count(folder.path(), "connect_failed", &id) == 0 {
+    while diary_count(&diary, folder.path(), "connect_failed", &id) == 0 {
         assert!(started.elapsed() < Duration::from_secs(10));
         sleep(Duration::from_millis(20)).await;
     }
     sleep(Duration::from_secs(7)).await;
-    let failures = diary_count(folder.path(), "connect_failed", &id);
+    let failures = diary_count(&diary, folder.path(), "connect_failed", &id);
     peer.shutdown().await.unwrap();
     observer.shutdown().await.unwrap();
     assert_eq!(failures, 2);
@@ -6003,7 +6082,7 @@ async fn reaching_an_open_peer_by_its_peer_id_keeps_the_rest_after_a_failed_call
     let folder = tempfile::tempdir().unwrap();
     let target = [0x7D; 32];
     let held = vec![open_at(target, 1, vec![unused_quic_addr()])];
-    let (peer, observer) = start_open_with(
+    let (peer, observer, diary) = start_open_with_diary(
         0x3E,
         held,
         AllowIps::of(&["127.0.0.1"]),
@@ -6014,7 +6093,7 @@ async fn reaching_an_open_peer_by_its_peer_id_keeps_the_rest_after_a_failed_call
     let target = PeerKey::from_secret(target).public();
     assert!(peer.client().reach_peer(target).await.is_err());
     let started = Instant::now();
-    while diary_count(folder.path(), "connect_failed", &target) == 0 {
+    while diary_count(&diary, folder.path(), "connect_failed", &target) == 0 {
         assert!(started.elapsed() < Duration::from_secs(10));
         sleep(Duration::from_millis(20)).await;
     }
@@ -6022,7 +6101,7 @@ async fn reaching_an_open_peer_by_its_peer_id_keeps_the_rest_after_a_failed_call
         assert!(peer.client().reach_peer(target).await.is_err());
     }
     sleep(Duration::from_millis(500)).await;
-    let calls = diary_count(folder.path(), "connect_failed", &target);
+    let calls = diary_count(&diary, folder.path(), "connect_failed", &target);
     peer.shutdown().await.unwrap();
     observer.shutdown().await.unwrap();
     assert_eq!(calls, 1);
@@ -6045,7 +6124,8 @@ async fn a_peer_that_is_not_open_rests_an_announced_open_peer_after_a_failed_cal
     );
     config.target_open_lines = 2;
     config.line_maintain_interval = Duration::from_millis(100);
-    config.diary = owc_diary::Diary::open(folder.path());
+    let diary = owc_diary::Diary::open(folder.path());
+    config.diary = diary.clone();
     hold_from_start(
         &mut config,
         &folder.path().join("data"),
@@ -6056,12 +6136,12 @@ async fn a_peer_that_is_not_open_rests_an_announced_open_peer_after_a_failed_cal
         .unwrap();
     let dead = PeerKey::from_secret(dead).public();
     let started = Instant::now();
-    while diary_count(folder.path(), "connect_failed", &dead) == 0 {
+    while diary_count(&diary, folder.path(), "connect_failed", &dead) == 0 {
         assert!(started.elapsed() < Duration::from_secs(10));
         sleep(Duration::from_millis(20)).await;
     }
     sleep(Duration::from_secs(5)).await;
-    let calls = diary_count(folder.path(), "connect_failed", &dead);
+    let calls = diary_count(&diary, folder.path(), "connect_failed", &dead);
     peer.shutdown().await.unwrap();
     holder.shutdown().await.unwrap();
     assert_eq!(calls, 1);
@@ -6112,7 +6192,7 @@ async fn reaching_a_peer_that_is_not_open_calls_its_line_holders_only_at_address
             (PeerKey::from_secret([0x7B; 32]), unused_quic_addr()),
         ],
     )];
-    let (peer, observer) = start_open_with(
+    let (peer, observer, diary) = start_open_with_diary(
         0x3C,
         held,
         AllowIps::of(&["127.0.0.1"]),
@@ -6127,7 +6207,7 @@ async fn reaching_a_peer_that_is_not_open_calls_its_line_holders_only_at_address
     for _ in 0..12 {
         assert!(peer.client().reach_peer(target).await.is_err());
     }
-    let calls = |key: &PeerKey| diary_count(folder.path(), "connect_failed", &key.public());
+    let calls = |key: &PeerKey| diary_count(&diary, folder.path(), "connect_failed", &key.public());
     let counted = (calls(&private), calls(&dead));
     peer.shutdown().await.unwrap();
     observer.shutdown().await.unwrap();
@@ -6164,11 +6244,9 @@ async fn a_peer_with_no_neighbours_does_not_keep_a_connection_open_to_check_its_
     assert_eq!(status.reach, Reach::Open);
 }
 
-fn pull_answers(folder: &std::path::Path, from: u8) -> usize {
-    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+fn pull_answers(lines: &[serde_json::Value], from: u8) -> usize {
+    lines
+        .iter()
         .filter(|line| {
             line["part"] == "announcement_numbers"
                 && line["peer"] == format_peer_id(&owc_id_for_byte(from))
@@ -6188,14 +6266,15 @@ async fn a_pull_that_fails_is_not_started_again_at_once_from_the_same_peer() {
     let mut config = neighbour_config(0x3E, Vec::new());
     config.neighbours = 0;
     config.idle_connection_timeout = Duration::from_millis(600);
-    config.diary = owc_diary::Diary::open(folders[1].path());
+    let diary = owc_diary::Diary::open(folders[1].path());
+    config.diary = diary.clone();
     let puller = start_with_policy(config, policy).await.unwrap();
     puller
         .dial(holder.status().listen_addresses[0].parse().unwrap())
         .await
         .unwrap();
     sleep(Duration::from_secs(3)).await;
-    let answers = pull_answers(folders[1].path(), 0x3D);
+    let answers = pull_answers(&diary_written(&diary, folders[1].path()), 0x3D);
     for handle in [puller, holder] {
         handle.shutdown().await.unwrap();
     }
@@ -6231,7 +6310,9 @@ async fn a_pull_told_to_slow_down_again_and_again_ends_and_lets_the_connection_c
         sleep(Duration::from_millis(500)).await;
         puller.dial(holder_addr).await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(25);
-        while pull_answers(folder.path(), 0x4D) < 2 || puller.status().connected_peers > 0 {
+        while pull_answers(&whole_diary_lines(folder.path()), 0x4D) < 2
+            || puller.status().connected_peers > 0
+        {
             if Instant::now() > deadline {
                 return false;
             }
@@ -6243,7 +6324,7 @@ async fn a_pull_told_to_slow_down_again_and_again_ends_and_lets_the_connection_c
         () = flood => false,
         closed = watch => closed,
     };
-    let slowed = pull_answers(folder.path(), 0x4D);
+    let slowed = pull_answers(&whole_diary_lines(folder.path()), 0x4D);
     for handle in [puller, flooder, holder] {
         handle.shutdown().await.unwrap();
     }
@@ -6266,7 +6347,8 @@ async fn a_peer_compares_with_a_neighbour_it_is_pulling_from() {
         vec![holder.status().listen_addresses[0].parse().unwrap()],
     );
     config.neighbours = 1;
-    config.diary = owc_diary::Diary::open(folders[1].path());
+    let diary = owc_diary::Diary::open(folders[1].path());
+    config.diary = diary.clone();
     let puller = start_with_policy(config, policy).await.unwrap();
     wait_status(
         &puller,
@@ -6275,9 +6357,9 @@ async fn a_peer_compares_with_a_neighbour_it_is_pulling_from() {
         Duration::from_secs(20),
     )
     .await;
-    let compared_before = summaries_from(folders[1].path(), 0x5D);
+    let compared_before = summaries_from(&diary, folders[1].path(), 0x5D);
     sleep(Duration::from_secs(2)).await;
-    let compared = summaries_from(folders[1].path(), 0x5D) - compared_before;
+    let compared = summaries_from(&diary, folders[1].path(), 0x5D) - compared_before;
     let still_pulling = puller.status().announcements < 5_001;
     for handle in [puller, holder] {
         handle.shutdown().await.unwrap();
@@ -6286,11 +6368,9 @@ async fn a_peer_compares_with_a_neighbour_it_is_pulling_from() {
     assert!(compared > 0);
 }
 
-fn summaries_from(folder: &std::path::Path, from: u8) -> usize {
-    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+fn summaries_from(diary: &owc_diary::Diary, folder: &std::path::Path, from: u8) -> usize {
+    diary_written(diary, folder)
+        .iter()
         .filter(|line| {
             line["part"] == "summary" && line["peer"] == format_peer_id(&owc_id_for_byte(from))
         })
