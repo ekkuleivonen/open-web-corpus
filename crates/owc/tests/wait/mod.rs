@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use owc_control::Client;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 pub const LONGEST_WAIT: Duration = Duration::from_secs(300);
 const STEP: Duration = Duration::from_millis(10);
@@ -14,14 +14,15 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<T>>,
 {
-    let deadline = Instant::now() + LONGEST_WAIT;
-    loop {
-        if let Some(found) = check().await {
-            return found;
+    finished(what, async {
+        loop {
+            if let Some(found) = check().await {
+                return found;
+            }
+            sleep(STEP).await;
         }
-        assert!(Instant::now() < deadline, "gave up waiting for {what}");
-        sleep(STEP).await;
-    }
+    })
+    .await
 }
 
 pub async fn finished<F: Future>(what: &str, future: F) -> F::Output {

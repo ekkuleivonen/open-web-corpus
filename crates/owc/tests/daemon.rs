@@ -17,10 +17,11 @@ use owc_control::{
 use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::{ParseLimits, ParseProgram};
-use owc_store::{Part, Store};
+use owc_store::{Part, Store, rows_folder, sealed_segments};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 fn parse_program() -> ParseProgram {
@@ -715,17 +716,43 @@ async fn links_counted(data: &Path) -> i64 {
     }
 }
 
-fn hanging_parse_program(dir: &Path) -> ParseProgram {
+fn hanging_parse_program(dir: &Path, started: &Path) -> ParseProgram {
+    let hang = wait::LONGEST_WAIT.saturating_mul(2);
     let path = dir.join("hanging-parser");
-    fs::write(&path, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nexec sleep {}\n",
+            started.display(),
+            hang.as_secs()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     ParseProgram::new(
         path,
         ParseLimits {
-            time: Duration::from_secs(60),
+            time: hang,
             ..ParseLimits::default()
         },
     )
+}
+
+fn rows_built(data: &Path) -> bool {
+    sealed_segments(data)
+        .unwrap()
+        .iter()
+        .all(|(_, segment)| rows_folder(segment).is_some())
+}
+
+async fn stop_within_five_seconds(data: &Path, peer: JoinHandle<Result<(), String>>) {
+    let stopping = Instant::now();
+    wait::finished("the peer to stop", async {
+        Client::connect(data).await.unwrap().stop().await.unwrap();
+        peer.await.unwrap().unwrap();
+    })
+    .await;
+    assert!(stopping.elapsed() < Duration::from_secs(5));
 }
 
 #[tokio::test]
@@ -742,29 +769,52 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     store.seal(&part).unwrap();
     drop(store);
 
-    for (program, links) in [
-        (hanging_parse_program(programs.path()), 0),
-        (parse_program(), 1),
-    ] {
-        let data = dir.path().to_path_buf();
-        let daemon = tokio::spawn(async move {
-            serve(data, Fetcher::new(), program, std::future::pending()).await
-        });
-        wait::peer_answers(dir.path(), &daemon).await;
-        wait::until("the links to be counted", || async {
-            (links_counted(dir.path()).await == links).then_some(())
-        })
-        .await;
-        let stopping = Instant::now();
-        Client::connect(dir.path())
-            .await
-            .unwrap()
-            .stop()
-            .await
-            .unwrap();
-        daemon.await.unwrap().unwrap();
-        assert!(stopping.elapsed() < Duration::from_secs(5));
-    }
+    let started = programs.path().join("started");
+    let data = dir.path().to_path_buf();
+    let program = hanging_parse_program(programs.path(), &started);
+    let daemon =
+        tokio::spawn(
+            async move { serve(data, Fetcher::new(), program, std::future::pending()).await },
+        );
+    wait::until("the parse program to start", || async {
+        started.exists().then_some(())
+    })
+    .await;
+    wait::until("the peer to answer while it builds rows", || async {
+        assert!(!daemon.is_finished(), "the peer stopped before it answered");
+        Client::connect(dir.path()).await.ok()?.status().await.ok()
+    })
+    .await;
+    assert_eq!(
+        wait::finished(
+            "links to answer while rows are built",
+            links_counted(dir.path())
+        )
+        .await,
+        0
+    );
+    assert!(
+        !rows_built(dir.path()),
+        "the peer did not answer while it built rows: the parse program had ended"
+    );
+    stop_within_five_seconds(dir.path(), daemon).await;
+
+    let data = dir.path().to_path_buf();
+    let daemon = tokio::spawn(async move {
+        serve(
+            data,
+            Fetcher::new(),
+            parse_program(),
+            std::future::pending(),
+        )
+        .await
+    });
+    wait::peer_answers(dir.path(), &daemon).await;
+    wait::until("the links to be counted", || async {
+        (links_counted(dir.path()).await == 1).then_some(())
+    })
+    .await;
+    stop_within_five_seconds(dir.path(), daemon).await;
 }
 
 #[tokio::test]

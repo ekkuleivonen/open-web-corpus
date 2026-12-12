@@ -193,17 +193,20 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
     });
     wait_for_file(&entered, "carry-on parse to start").await;
 
-    let second = wait::finished(
-        "a second crawl to end while the first carries on",
-        Client::connect(dir.path()).await.unwrap().crawl(
-            CrawlArgs {
-                pattern: pattern_for(&server, "*.small.co.uk/*"),
-                from: None,
-                limit: Some(3),
-            },
-            |_| {},
-        ),
-    )
+    let second = wait::finished("a second crawl to end while the first carries on", async {
+        Client::connect(dir.path())
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: pattern_for(&server, "*.small.co.uk/*"),
+                    from: None,
+                    limit: Some(3),
+                },
+                |_| {},
+            )
+            .await
+    })
     .await
     .unwrap();
     assert_eq!(second.captured, 3);
@@ -315,14 +318,20 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
 
     let second = wait::finished(
         "a second crawl on the same site to end while the first carries on",
-        Client::connect(dir.path()).await.unwrap().crawl(
-            CrawlArgs {
-                pattern: pattern_for(&server, "small.co.uk/*"),
-                from: None,
-                limit: Some(2),
-            },
-            |_| {},
-        ),
+        async {
+            Client::connect(dir.path())
+                .await
+                .unwrap()
+                .crawl(
+                    CrawlArgs {
+                        pattern: pattern_for(&server, "small.co.uk/*"),
+                        from: None,
+                        limit: Some(2),
+                    },
+                    |_| {},
+                )
+                .await
+        },
     )
     .await
     .unwrap();
