@@ -1425,6 +1425,36 @@ async fn an_old_connection_repeating_an_address_the_peer_changed_back_to_is_left
 }
 
 #[tokio::test]
+async fn after_a_listener_change_neither_a_second_sighting_nor_an_old_repeat_counts() {
+    let world = Sightings::start(176, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_B).await;
+    let before = world.client.status().listen_addresses;
+    world
+        .client
+        .move_listener("/ip4/127.0.0.30/udp/0/quic-v1".parse().unwrap())
+        .await;
+    wait_status(
+        &world.client,
+        |status| status.listen_addresses.len() == 1 && status.listen_addresses != before,
+        "the listening socket moved",
+        Duration::from_secs(5),
+    )
+    .await;
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    world.reconnect(1, "/ip4/").await;
+    let second = world.see(1, SEEN_B).await;
+    let repeated = world.see(0, SEEN_B).await;
+    let reach = world.v4();
+    world.stop().await;
+    assert_eq!(repeated, second);
+    assert_eq!(reach, Reach::Closed);
+}
+
+#[tokio::test]
 async fn a_change_back_inside_the_cooldown_does_not_hide_the_next_change() {
     let world = Sightings::start(157, 2, false).await;
     world.see(0, SEEN_A).await;

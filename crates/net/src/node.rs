@@ -521,7 +521,10 @@ enum Command {
         reply: oneshot::Sender<()>,
     },
     #[cfg(test)]
-    CloseAllListeners { reply: oneshot::Sender<()> },
+    CloseAllListeners {
+        then_listen: Option<Multiaddr>,
+        reply: oneshot::Sender<()>,
+    },
     #[cfg(test)]
     ReportObserved {
         peer: PeerId,
@@ -1312,10 +1315,20 @@ impl NetHandle {
     #[cfg(test)]
     pub(crate) async fn close_all_listeners(&self) {
         let (tx, rx) = oneshot::channel();
-        let _ = self
-            .client
-            .commands
-            .send(Command::CloseAllListeners { reply: tx });
+        let _ = self.client.commands.send(Command::CloseAllListeners {
+            then_listen: None,
+            reply: tx,
+        });
+        let _ = rx.await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn move_listener(&self, addr: Multiaddr) {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.client.commands.send(Command::CloseAllListeners {
+            then_listen: Some(addr),
+            reply: tx,
+        });
         let _ = rx.await;
     }
 
@@ -3214,11 +3227,14 @@ async fn run_loop<P: DialPolicy>(
                         let _ = reply.send(());
                     }
                     #[cfg(test)]
-                    Some(Command::CloseAllListeners { reply }) => {
+                    Some(Command::CloseAllListeners { then_listen, reply }) => {
                         let ids: Vec<ListenerId> =
                             state.listener_addrs_by_id.keys().copied().collect();
                         for id in ids {
                             let _ = swarm.remove_listener(id);
+                        }
+                        if let Some(addr) = then_listen {
+                            let _ = swarm.listen_on(addr);
                         }
                         let _ = reply.send(());
                     }
