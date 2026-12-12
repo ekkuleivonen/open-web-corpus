@@ -1051,7 +1051,7 @@ impl World {
         };
         self.fixed
             .range(list..)
-            .take_while(|(_, later)| later.librarians == new.librarians)
+            .take_while(|(_, later)| later.same_librarians(&new.librarians))
             .any(|(_, later)| {
                 let named = old
                     .librarians
@@ -1254,6 +1254,7 @@ impl World {
     }
 
     fn dispatch(&mut self, from: usize, outs: Vec<Out>) {
+        let under = self.librarian(from).and_then(Librarian::name);
         self.observe(from, &outs);
         for out in outs {
             match out {
@@ -1263,7 +1264,6 @@ impl World {
                         continue;
                     }
                     let at = self.now + self.delay();
-                    let under = self.librarian(from).and_then(Librarian::name);
                     self.schedule(
                         at,
                         Event::Answer {
