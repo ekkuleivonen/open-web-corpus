@@ -220,7 +220,7 @@ A reliable peer doing a chore for one shelf of sites: keeping its catalogue. Tha
 
 ## List of reliable peers
 
-The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out by one fixed rule from the ranking it holds and the watchers' notes, and the list changes only when notes from at least two-thirds of the shift's watchers are there. A peer that has just joined is handed the last fixed list, with its ranking, by the first peer it reaches, with the fixed lists of the kept shifts before it, and keeps it only until more than half of itself and the peers it chose name another. Every peer works out who holds each role from it, such as a site's librarians. A list is named by its restart number, its shift number and its fingerprint, and it is **fixed** once two-thirds of its own shift's watchers' notes name it: until then a late note can still change it. Every message about a shelf's catalogue names the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list, with a restart number one higher, so that it is newer than every list before it.
+The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out by one fixed rule from the ranking it holds and the watchers' notes, and the list changes only when notes from at least two-thirds of the shift's watchers are there. A peer that has just joined is handed the last fixed list, with its ranking, by the first peer it reaches, with the fixed lists of the kept shifts before it, and keeps it only until more than half of its voices name another. Every peer works out who holds each role from it, such as a site's librarians. A list is named by its restart number, its shift number and its fingerprint, and it is **fixed** once two-thirds of its own shift's watchers' notes name it: until then a late note can still change it. Every message about a shelf's catalogue names the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list, with a restart number one higher, so that it is newer than every list before it.
 
 - **It is not** the member list, which names everyone an admin approved. It is not part of the network record either, and it names no roles: those are worked out from it.
 - **Use instead of:** core list, validator set, roster.
@@ -550,6 +550,13 @@ The rule that decides whether a response is kept: its document must have no cont
 
 - **It is not** the format, which is decided only for documents that pass.
 - **Use instead of:** binary check, text detection.
+
+## Voice
+
+What a peer counts when it checks the list of reliable peers it holds against the lists others hold. The peer itself is one voice, and each member among its neighbours is one: all of that member's peers count once, and not at all where they name different lists. Neighbours here are the peers it picked and the peers it accepted, and for a peer that is not open, the open peers it keeps a line with. A peer takes another list when more than half of its voices name it, and takes an earlier fixed list it was not there to work out only when more than half of its other voices name it.
+
+- **It is not** a vote anyone casts: a peer counts what its neighbours already say whenever they compare what they hold. Nor does a peer that only holds a line on another count as one of its voices.
+- **Use instead of:** vote, quorum, peer count.
 
 ## Watcher
 
