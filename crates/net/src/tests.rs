@@ -42,8 +42,8 @@ use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, R
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_OVERLOADED,
     STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_LET_GO, STATE_REQ_NEIGHBOUR,
-    STATE_RESP_ACCEPTED, STATE_RESP_ERROR, STATE_RESP_ITEMS, StateCodec, StateRequest,
-    StateResponse,
+    STATE_RESP_ACCEPTED, STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_SUMMARY, StateCodec,
+    StateRequest, StateResponse,
 };
 use crate::work::{
     IncomingWork, MAX_ASKED_PER_PEER, MAX_WAITING_PER_PEER, MAX_WORK_BODY_BYTES, MAX_WORK_ID_BYTES,
@@ -381,6 +381,51 @@ async fn verified_dial_back_promotes_peer_to_open() {
 
     client.shutdown().await.unwrap();
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn requests_between_two_peers_are_answered_while_each_dials_the_other_back() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let held_config = |byte: u8, seeds: Vec<Multiaddr>| {
+        let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", seeds);
+        config.hold_dial_back_acks = true;
+        config.verifier_probe_timeout = Duration::from_secs(10);
+        config.probe_request_timeout = Duration::from_secs(10);
+        config.compare_interval = Duration::from_secs(600);
+        config
+    };
+    let first = start_with_policy(held_config(5, Vec::new()), policy.clone())
+        .await
+        .unwrap();
+    let first_addr: Multiaddr = first.status().listen_addresses[0].parse().unwrap();
+    let second = start_with_policy(held_config(6, vec![first_addr]), policy)
+        .await
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while first.held_dial_back_acks().await == 0 || second.held_dial_back_acks().await == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "each peer must be dialled back by the other"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    for (asker, asked) in [
+        (&first, wire_id_for_byte(6)),
+        (&second, wire_id_for_byte(5)),
+    ] {
+        for _ in 0..4 {
+            let answer = asker.send_raw_state(asked, StateRequest::summary()).await;
+            assert!(
+                matches!(&answer, Ok(response) if response.kind == STATE_RESP_SUMMARY),
+                "{answer:?}"
+            );
+        }
+    }
+
+    second.shutdown().await.unwrap();
+    first.shutdown().await.unwrap();
 }
 
 #[tokio::test]

@@ -288,6 +288,8 @@ pub struct NetConfig {
     #[cfg(test)]
     pub(crate) dialback_on_existing: bool,
     #[cfg(test)]
+    pub(crate) hold_dial_back_acks: bool,
+    #[cfg(test)]
     pub(crate) skip_auto_handshake: bool,
 }
 
@@ -349,6 +351,8 @@ impl NetConfig {
             delay_dialback_after_ok: false,
             #[cfg(test)]
             dialback_on_existing: false,
+            #[cfg(test)]
+            hold_dial_back_acks: false,
             #[cfg(test)]
             skip_auto_handshake: false,
         }
@@ -513,6 +517,8 @@ enum Command {
     },
     #[cfg(test)]
     ReleaseHeldRegisterResponses { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    HeldDialBackAcks { reply: oneshot::Sender<usize> },
     FindLines {
         via: Multiaddr,
         target: [u8; 32],
@@ -1263,6 +1269,16 @@ impl NetHandle {
     }
 
     #[cfg(test)]
+    pub(crate) async fn held_dial_back_acks(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::HeldDialBackAcks { reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn send_raw_line_unauth(
         &self,
         peer: PeerId,
@@ -1720,6 +1736,8 @@ struct LoopState {
     announcements_heard: usize,
     #[cfg(test)]
     held_register_responses: Vec<(ResponseChannel<WireResponse>, WireResponse)>,
+    #[cfg(test)]
+    held_dial_back_acks: Vec<oneshot::Sender<bool>>,
     membership: MembershipRuntime,
     work: work::WorkDesk,
     neighbours: neighbours::Neighbours,
@@ -2732,6 +2750,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
         announcements_heard: 0,
         #[cfg(test)]
         held_register_responses: Vec::new(),
+        #[cfg(test)]
+        held_dial_back_acks: Vec::new(),
         membership,
         work: work_desk,
         neighbours: neighbours::Neighbours::new({
@@ -3128,6 +3148,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             let _ = swarm.behaviour_mut().line.send_response(channel, response);
                         }
                         let _ = reply.send(count);
+                    }
+                    #[cfg(test)]
+                    Some(Command::HeldDialBackAcks { reply }) => {
+                        let _ = reply.send(state.held_dial_back_acks.len());
                     }
                     Some(Command::FindLines { via, target, reply }) => {
                         send_via_addr(
@@ -4257,6 +4281,11 @@ fn handle_probe_event<P: DialPolicy>(
             nonce,
             responder,
         } => {
+            #[cfg(test)]
+            if config.hold_dial_back_acks {
+                state.held_dial_back_acks.push(responder);
+                return;
+            }
             state.connection_remote_ips.remove(&connection_id);
             state.connection_remote_addrs.remove(&connection_id);
             state.probe_capable_conns.remove(&connection_id);
