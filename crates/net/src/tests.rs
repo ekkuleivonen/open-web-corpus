@@ -8069,3 +8069,82 @@ async fn three_peers_elect_a_librarian_and_replace_it_when_it_stops() {
         assert!(disk.load().under.is_some());
     }
 }
+
+#[tokio::test]
+async fn one_list_refusal_swaps_both_non_neighbours_notes() {
+    use owc_catalogue::message::{Answer, LIBRARIAN_MESSAGE};
+    let ids = [74, 75];
+    let folders = ids.map(|_| tempfile::tempdir().unwrap());
+    let shift = now_shift();
+    let [mut sender, mut other] = std::array::from_fn(|i| {
+        let mut config = test_config(ids[i], "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+        config.neighbours = 0;
+        config.accepted_neighbours = 0;
+        config.target_open_lines = 0;
+        hold_list_at(
+            &mut config,
+            folders[i].path(),
+            &ids,
+            shift - owc_membership::KEPT_SHIFTS,
+        );
+        config
+    });
+    sender.run_shelves = true;
+    let (tx, mut work) = mpsc::channel(8);
+    other.work_requests = Some(tx);
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let a = start_with_policy(sender, policy.clone()).await.unwrap();
+    let b = start_with_policy(other, policy).await.unwrap();
+    a.dial(b.status().listen_addresses[0].parse().unwrap())
+        .await
+        .unwrap();
+    for peer in [&a, &b] {
+        wait_status(
+            peer,
+            |s| s.peer_members.len() == 1,
+            "connected",
+            Duration::from_secs(10),
+        )
+        .await;
+        let client = peer.client();
+        let view = client.reliable_list(String::new()).await.unwrap().unwrap();
+        client
+            .publish_note(shift, *view.mark.fingerprint, vec![])
+            .await
+            .unwrap();
+    }
+    let ask = timeout(Duration::from_secs(25), work.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    for peer in [&a, &b] {
+        assert!(peer.status().neighbours.is_empty());
+        assert!(
+            !fixed_lists_held(peer)
+                .await
+                .iter()
+                .any(|mark| mark.shift == shift)
+        );
+    }
+    ask.answer(WorkMessage {
+        kind: LIBRARIAN_MESSAGE,
+        body: minicbor::to_vec(Answer::ListNotHeld(None)).unwrap(),
+        ..WorkMessage::default()
+    })
+    .unwrap();
+    for peer in [&a, &b] {
+        timeout(Duration::from_secs(10), async {
+            while !fixed_lists_held(peer)
+                .await
+                .iter()
+                .any(|mark| mark.shift == shift)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("one side did not get the other's note");
+    }
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}

@@ -72,6 +72,7 @@ async fn ask(net: NetClient, request: Request) -> Done {
         .ask_work(request.to, message(request.body), Duration::from_secs(10))
         .await;
     let outcome = match result {
+        Err(WorkError::Busy(_)) => ResultOfCall::Busy,
         Err(WorkError::NotConnected) => ResultOfCall::NotConnected,
         Ok(answer) if answer.kind == LIBRARIAN_MESSAGE => {
             minicbor::decode(&answer.body).map_or(ResultOfCall::NoAnswer, ResultOfCall::Answer)

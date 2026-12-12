@@ -177,6 +177,7 @@ pub struct Calls {
 pub enum ResultOfCall {
     NotConnected,
     Answer(Answer),
+    Busy,
     NoAnswer,
 }
 

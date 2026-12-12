@@ -1,7 +1,8 @@
 use super::*;
+use crate::dice::Dice;
 use crate::disk::PretendDisk;
-use crate::pretend::librarian_id as id;
-use crate::{FixedList, ListName, Mark, Talk, first_list};
+use crate::pretend::{MEMBER, complete_from, librarian_id as id};
+use crate::{CrawlRequest, FixedList, Input, ListName, Mark, Talk, first_list, quorum};
 
 fn fixed(shift: u64, peers: &[usize]) -> FixedList {
     let mut list = first_list(&peers.iter().copied().map(id).collect::<Vec<_>>());
@@ -85,7 +86,7 @@ fn a_running_catalogue_keeps_its_fingerprint_until_it_stops_even_across_a_crash(
     let later = fixed(2, &[1, 2]);
     let mut shelf = peer(0);
     shelf
-        .update(0, held(&[original.clone()]), false, empty)
+        .update(0, held(std::slice::from_ref(&original)), false, empty)
         .unwrap();
     let mut disk = shelf.into_disk().unwrap();
     disk.crash(false);
@@ -99,7 +100,7 @@ fn a_running_catalogue_keeps_its_fingerprint_until_it_stops_even_across_a_crash(
         1
     );
     shelf
-        .update(3, held(&[other.clone()]), false, empty)
+        .update(3, held(std::slice::from_ref(&other)), false, empty)
         .unwrap();
     let ask_other = ask(1, 0, &other);
     assert!(matches!(
@@ -155,9 +156,37 @@ fn no_taken_answer_or_message_escapes_a_failed_stop() {
     );
 }
 
-use crate::dice::Dice;
-use crate::pretend::{MEMBER, complete_from};
-use crate::{CrawlRequest, Input, quorum};
+#[test]
+fn comparisons_are_spaced_per_peer_even_when_refusals_keep_arriving() {
+    let mut calls = Calls::default();
+    let mut refused = |now, peer| {
+        calls.result(
+            now,
+            id(peer),
+            ResultOfCall::Answer(Answer::ListNotHeld(None)),
+        )
+    };
+    assert_eq!(refused(0, 1), Some(Next::CompareNotes));
+    assert_eq!(refused(1_000, 1), None);
+    assert_eq!(refused(1_000, 2), Some(Next::CompareNotes));
+    assert_eq!(refused(2_500, 1), None);
+    assert_eq!(refused(3_500, 1), Some(Next::CompareNotes));
+}
+
+#[test]
+fn the_limit_includes_the_shelf_and_fingerprint() {
+    let mut shelf = peer(0);
+    let list = fixed(1, &[1]);
+    shelf
+        .update(0, held(std::slice::from_ref(&list)), false, empty)
+        .unwrap();
+    let body = ask(1, 0, &list);
+    let (_, sent) = shelf.take(1, id(1), &body, empty).unwrap();
+    shelf.limit = sent[0].body.len() - 1;
+    let (_, sent) = shelf.take(2, id(1), &body, empty).unwrap();
+    assert!(sent.is_empty());
+    assert_eq!(shelf.too_large, 1);
+}
 
 struct Mail {
     due: Time,
@@ -177,6 +206,7 @@ struct World {
     receipt: bool,
     sent: usize,
     compared: usize,
+    dropped: u64,
 }
 
 impl World {
@@ -201,6 +231,7 @@ impl World {
             receipt: false,
             sent: 0,
             compared: 0,
+            dropped: 0,
         }
     }
 
@@ -263,6 +294,7 @@ impl World {
         self.shelves[i].settings = old.settings.clone();
         self.shelves[i].seed = self.dice.roll();
         let lists = old.lists.clone();
+        self.dropped += old.too_large;
         let mut disk = old.into_disk().unwrap();
         disk.crash(self.dice.chance(500));
         self.calls[i] = Calls::default();
@@ -277,7 +309,7 @@ impl World {
         let to = request.to[1] as usize;
         if self.fault(80) {
             assert_eq!(
-                self.calls[from].result(self.now, request.to, ResultOfCall::NoAnswer),
+                self.calls[from].result(self.now, request.to, ResultOfCall::Busy),
                 None
             );
             return;
@@ -331,6 +363,19 @@ impl World {
             }
         }
         let applied = librarian.take_applied();
+        let mut active = std::collections::BTreeSet::new();
+        for librarian in self
+            .shelves
+            .iter()
+            .filter_map(PeerShelf::librarian)
+            .filter(|l| l.is_active())
+        {
+            assert!(
+                active.insert(librarian.name()),
+                "two active under one list at {}",
+                self.now
+            );
+        }
         for entry in applied.into_iter().filter(|entry| entry.took) {
             let mine = self.shelves[i].librarian().unwrap().disk().load();
             let list = mine.under.unwrap();
@@ -445,7 +490,7 @@ fn work_faults_and_lists_arriving_in_different_orders_do_not_lose_a_change() {
         let mut world = World::new(seed);
         world.run();
         sent += world.sent;
-        dropped += world.shelves.iter().map(|s| s.too_large).sum::<u64>();
+        dropped += world.dropped + world.shelves.iter().map(|s| s.too_large).sum::<u64>();
     }
     eprintln!("64 seeds: {sent} requests, {dropped} too large");
 }
