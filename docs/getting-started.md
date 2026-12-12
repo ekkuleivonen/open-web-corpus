@@ -18,7 +18,7 @@ owc --version
 
 The installer downloads the latest release for your operating system and processor, checks its SHA-256 checksum and puts `owc` in `~/.local/bin`. It needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. Set `OWC_VERSION=0.1.0` when running it to select that release. Linux and macOS releases support x86-64 and ARM64. Windows support is planned.
 
-The [desktop installers](architecture/gui.md#installing-it) also carry `owc`. On macOS, move the app to Applications and choose **Install owc Command…** in its menu. The Linux `.deb` installs the command on `PATH`. Check `owc --version` if you have installed both ways: your shell may find a different copy.
+The [desktop installers](architecture/gui.md#installing-it) also carry `owc`. On macOS with v0.1.0, use `install.sh` above for the command line. The **Install owc Command…** menu item is only in builds from `main`. The Linux `.deb` installs the command on `PATH`. Check `owc --version` if you have installed both ways: your shell may find a different copy.
 
 ## Create a network and start its peer
 
@@ -34,7 +34,7 @@ owc --data "$owc_data" status
 
 Creating a network makes you its first owner and creates member and peer keys. `--no-start` lets you start the peer separately here; without it, creation starts the peer automatically. The peer runs in the background and continues after the terminal closes.
 
-Every command for this temporary peer needs `--data "$owc_data"`. Without it, commands use `~/.local/share/owc`, including on macOS. `network use` selects a network within that data folder; `-n first-query` can override the selection for one command. The desktop app uses the default folder and will not see this temporary peer.
+Every command for this temporary peer needs `--data "$owc_data"`. Without it, v0.1.0 uses `$XDG_DATA_HOME/owc` if `XDG_DATA_HOME` is non-empty, otherwise `~/.local/share/owc`. Builds from `main` use `~/.local/share/owc` on both Linux and macOS. `network use` selects a network within that data folder; `-n first-query` can override the selection for one command. The desktop app uses the default folder and will not see this temporary peer.
 
 ## Capture a few pages
 
@@ -78,7 +78,7 @@ Stopping keeps its keys and captures. Start it again with the same data folder a
 
 ## Keep using OWC
 
-For a new collection in the default folder, omit `--data`. This lets the desktop app see your peer. It does not copy the trial’s keys or captures.
+For a new collection in the default folder, omit `--data`. The desktop app can see this peer if it uses the same default folder. On v0.1.0, check that the app and terminal have the same `XDG_DATA_HOME` setting. It does not copy the trial’s keys or captures.
 
 ```sh
 owc network create my-web --no-start

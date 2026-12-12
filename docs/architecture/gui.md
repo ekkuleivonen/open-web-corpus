@@ -6,19 +6,19 @@ decisions: [51, 54, 55, 74, 75, 76]
 
 # Desktop app
 
-The desktop app uses the same [control socket](../decisions/054-the-desktop-app-is-a-control-client.md) as `owc`. It can start a peer as a separate process, never inside the app.
+The desktop app uses the same [control socket](../decisions/054-the-desktop-app-is-a-control-client.md) as `owc`. The peer runs in a separate process.
 
 ## Working features and samples
 
-Only SQL queries, table discovery, this computer’s peer status and starting its peer call the real control interface. The network switcher, membership and roles, crawl requests, other peers, access requests, content removals, members and network record use in-memory samples. Submitting or editing those samples does not change a running peer. This remains true where the corresponding CLI command already works.
+In v0.1.0, SQL queries, table discovery and local peer status use the real control interface. The network switcher, membership and roles, crawl requests, other peers, access requests, content removals, members and network record use in-memory samples. Submitting or editing those samples does not change a running peer. This remains true where the corresponding CLI command already works.
 
-The app always uses the default data folder. A peer started with a separate `--data` folder, as in getting started, is not visible in the app.
+The app uses the [default data folder](cli.md), which in v0.1.0 can differ from the terminal’s if `XDG_DATA_HOME` differs. A peer started with a separate `--data` folder, as in getting started, is not visible in the app.
 
 ## Screen design
 
 **Query** discovers tables and columns through `SHOW TABLES` and `DESCRIBE`. It supports SQL completion, example queries, copying results and CSV export. Cancelling closes the connection to the peer. Zero rows describes the local corpus, not the web.
 
-**Peers** shows this computer’s peer id, reach, connections, listening addresses and running crawls. Start runs the bundled `owc peer start`, then refreshes status or reports the error. Closing the window leaves the peer running. Use `owc peer stop` to stop it.
+**Peers** shows this computer’s peer id, reach, connections, listening addresses and running crawls. In v0.1.0, run `owc peer start` in a terminal. In builds from `main`, **Start** runs the bundled command and refreshes status or reports the error. Closing the window leaves the peer running. Use `owc peer stop` to stop it.
 
 The sample screens illustrate requesting crawls, inspecting other peers and managing access requests, content removals, members and network settings. The sample record uses TOML; the [CLI](cli.md) uses its own `key = value` syntax.
 
@@ -48,11 +48,11 @@ Every installer carries the `owc` built in the same run as the app, with the sam
 |---|---|---|
 | Linux `.deb` | `/usr/bin/owc`, beside `/usr/bin/owc-desktop` | Yes |
 | Linux AppImage | Inside the one AppImage file | No. The AppImage is run, not installed. Use the `.deb` or `install.sh` for `owc` on `PATH`. |
-| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | When the member chooses **Install owc Command…** in the app's menu |
+| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | No in v0.1.0. Optional in builds from `main`. |
 
 Install a newer package to update the app and bundled command together. A separate `install.sh` copy in `~/.local/bin` may take precedence. Check `owc --version`.
 
-On macOS, move the app to Applications before choosing **Install owc Command…**. This links `/usr/local/bin/owc` to the bundled command. [Decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md) covers permissions, replacement and refused locations.
+On macOS with v0.1.0, use [the command-line installer](../getting-started.md#install-owc). With a build from `main`, move the app to Applications before choosing **Install owc Command…**. This links `/usr/local/bin/owc` to the bundled command. [Decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md) covers permissions, replacement and refused locations.
 
 ## Remote control and mobile keys
 

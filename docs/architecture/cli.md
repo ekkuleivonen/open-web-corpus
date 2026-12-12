@@ -10,7 +10,7 @@ Everything a member does is a command at the command line, and an AI agent uses 
 
 Every command accepts two global flags:
 
-- `--data <dir>`: where OWC keeps its data. It defaults to `~/.local/share/owc` on Linux and macOS, worked out from `HOME` alone, so the desktop app and every terminal find the same peers ([decision 74](../decisions/074-one-data-folder.md)). Each network lives in its own folder under `<data>/networks/<name>/`. *(Decided)*
+- `--data <dir>`: where OWC keeps its data. In v0.1.0 the default is `$XDG_DATA_HOME/owc` when `XDG_DATA_HOME` is non-empty, otherwise `~/.local/share/owc`. Builds from `main` use `~/.local/share/owc` on Linux and macOS so the desktop app and terminal agree ([decision 74](../decisions/074-one-data-folder.md)). Each network lives in its own folder under `<data>/networks/<name>/`. *(Decided)*
 - `-n`, `--network <name>`: which network to act on (uses the network selected with `owc network use`, or `owc-main` when none is selected).
 
 For a working local walkthrough, use [getting started](../getting-started.md). The [mock session](../mock-session.md) illustrates the planned network experience with invented output.
