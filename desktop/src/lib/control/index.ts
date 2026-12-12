@@ -1,19 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import {
-  sampleAccessRequests,
-  sampleCrawls,
-  sampleMembers,
-  sampleMembership,
-  sampleNetworks,
-  sampleOwnPeers,
-  sampleRecord,
-  sampleRemovals,
-} from "./samples";
+import { formatTime } from "@/lib/text";
+import { sampleCrawls, sampleMemberId, sampleOwnPeers, sampleRemovals } from "./samples";
 import type {
   AccessRequest,
   CrawlRequest,
   Member,
-  Membership,
   NetworkEntry,
   NetworkRecord,
   NetworkStatus,
@@ -66,6 +57,29 @@ function columnOf(answer: QueryResult, name: string) {
   return answer.rows.map((row) => String(row[index]));
 }
 
+async function accessRequests(): Promise<AccessRequest[]> {
+  const requests = await invoke<{ memberId: string; askedAtMillis: number; note: string | null }[]>("access_requests");
+  return requests.map(({ askedAtMillis, ...request }) => ({ ...request, askedAt: formatTime(askedAtMillis) }));
+}
+
+async function members(): Promise<Member[]> {
+  const record = await invoke<NetworkRecord>("network_record");
+  return [
+    ...record.owners.map((memberId): Member => ({ memberId, role: "owner" })),
+    ...record.admins
+      .filter((memberId) => !record.owners.includes(memberId))
+      .map((memberId): Member => ({ memberId, role: "admin" })),
+  ];
+}
+
+async function setRole({ memberId, role, current }: { memberId: string; role: Role; current: Role }): Promise<void> {
+  if (current === "owner" && role === "admin") await invoke("step_down");
+  else if (role === "owner") await invoke("make_owner", { memberId });
+  else if (role === "admin") await invoke("make_admin", { memberId });
+  else if (current === "admin" && role === "member") await invoke("remove_admin", { memberId });
+  else throw new Error(`A ${current} cannot be made ${role}.`);
+}
+
 async function tables(): Promise<TableInfo[]> {
   const shown = await sql("SHOW TABLES");
   const schemas = columnOf(shown, "table_schema");
@@ -85,12 +99,8 @@ async function tables(): Promise<TableInfo[]> {
 export const control = {
   status: () => invoke<NetworkStatus>("status"),
   start: (network: string) => invoke<string>("start", { network }),
-  membership: (): Promise<Membership> => sample(sampleMembership),
-  networks: (): Promise<NetworkEntry[]> => sample(sampleNetworks),
-  selectNetwork: (name: string): Promise<void> => {
-    for (const network of sampleNetworks) network.selected = network.name === name;
-    return sample(undefined);
-  },
+  networks: () => invoke<NetworkEntry[]>("networks"),
+  selectNetwork: (name: string) => invoke<void>("select_network", { name }),
   tables,
   sql,
   crawls: (): Promise<CrawlRequest[]> => sample(sampleCrawls),
@@ -105,54 +115,29 @@ export const control = {
       captured: 0,
       pending: 0,
       reason: null,
-      requestedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
+      requestedAt: formatTime(Date.now()),
     };
     sampleCrawls.unshift(request);
     return sample(request);
   },
   ownPeers: (): Promise<OwnPeer[]> => sample(sampleOwnPeers),
-  accessRequests: (): Promise<AccessRequest[]> => sample(sampleAccessRequests),
-  approve: (memberId: string): Promise<void> => {
-    const index = sampleAccessRequests.findIndex((request) => request.memberId === memberId);
-    if (index >= 0) sampleAccessRequests.splice(index, 1);
-    sampleMembers.push({ memberId, role: "member", approvedAt: new Date().toISOString().slice(0, 16).replace("T", " ") });
-    return sample(undefined);
-  },
+  accessRequests,
+  approve: (memberId: string) => invoke<void>("approve", { memberId }),
   removals: (): Promise<Removal[]> => sample(sampleRemovals),
   remove: (removal: NewRemoval): Promise<Removal> => {
     const made: Removal = {
       ...removal,
       id: `removal-${sampleRemovals.length + 1}`,
-      removedBy: sampleMembership.memberId,
-      removedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
+      removedBy: sampleMemberId,
+      removedAt: formatTime(Date.now()),
     };
     sampleRemovals.unshift(made);
     return sample(made);
   },
-  members: (): Promise<Member[]> => sample(sampleMembers),
-  networkRecord: (): Promise<NetworkRecord> => sample(sampleRecord),
-  publishRecord: (change: RecordChange): Promise<NetworkRecord> => {
-    if (change.baseVersion !== sampleRecord.version) {
-      return Promise.reject(new Error(`Version ${sampleRecord.version} was published while you edited. Reload it and make your change again.`));
-    }
-    Object.assign(sampleRecord, {
-      version: sampleRecord.version + 1,
-      text: change.text,
-      publishedBy: sampleMembership.memberId,
-      publishedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
-    });
-    return sample(sampleRecord);
-  },
-  setRole: ({ memberId, role }: { memberId: string; role: Role }): Promise<void> => {
-    const member = sampleMembers.find((candidate) => candidate.memberId === memberId);
-    if (member) member.role = role;
-    if (memberId === sampleMembership.memberId) sampleMembership.role = role;
-    return sample(undefined);
-  },
-  removeMember: (memberId: string): Promise<void> => {
-    const index = sampleMembers.findIndex((member) => member.memberId === memberId);
-    if (index >= 0) sampleMembers.splice(index, 1);
-    return sample(undefined);
-  },
+  members,
+  networkRecord: () => invoke<NetworkRecord>("network_record"),
+  publishRecord: ({ baseVersion, text }: RecordChange) =>
+    invoke<NetworkRecord>("publish_network_record", { baseVersion, text }),
+  setRole,
+  removeMember: (memberId: string) => invoke<void>("remove_member", { memberId }),
 };
-

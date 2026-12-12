@@ -113,7 +113,6 @@ function NetworkRecordEditor({ record }: { record: NetworkRecord }) {
         onChange={change}
         readOnly={!isOwner}
         extensions={recordLanguage}
-        placeholder={isOwner ? "This network has no record yet. Write its first version here." : undefined}
         className="flex-1"
       />
       <Dialog open={confirming} onOpenChange={setConfirming}>
@@ -150,8 +149,7 @@ function RecordDetails({ record, isOwner }: { record: NetworkRecord; isOwner: bo
         <PropertyList
           rows={[
             ["Version", String(record.version)],
-            ["Published by", record.publishedBy],
-            ["Published", record.publishedAt],
+            ["Signed by", record.signedBy],
           ]}
         />
       </InspectorSection>

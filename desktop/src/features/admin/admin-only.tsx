@@ -8,10 +8,12 @@ export function AdminOnly({ title, children }: { title: string; children: ReactN
   if (role === "admin" || role === "owner") return children;
   return (
     <Screen title={title}>
-      {membership.isPending ? null : membership.isError ? (
+      {membership.isPending ? null : membership.error ? (
         <EmptyState>Could not read your role: {membership.error.message}</EmptyState>
-      ) : (
+      ) : membership.data ? (
         <EmptyState>Only a network's admins and owners can see this.</EmptyState>
+      ) : (
+        <EmptyState>Your role is known once this computer's peer is running.</EmptyState>
       )}
     </Screen>
   );

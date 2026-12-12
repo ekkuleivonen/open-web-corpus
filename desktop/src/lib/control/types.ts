@@ -4,6 +4,8 @@ export type PeerStatus = {
   reach: string | null;
   connectedPeers: number | null;
   listenAddresses: string[];
+  memberId: string | null;
+  role: Role | null;
 };
 
 export type NetworkStatus = {
@@ -11,11 +13,10 @@ export type NetworkStatus = {
   peer: PeerStatus | null;
 };
 
-export type Role = "member" | "admin" | "owner";
+export type Role = "pending" | "member" | "admin" | "owner" | "removed";
 
 export type Membership = {
   memberId: string;
-  approved: boolean;
   role: Role;
 };
 
@@ -81,14 +82,14 @@ export type AccessRequest = {
 export type Member = {
   memberId: string;
   role: Role;
-  approvedAt: string;
 };
 
 export type NetworkRecord = {
   version: number;
   text: string;
-  publishedBy: string;
-  publishedAt: string;
+  signedBy: string;
+  owners: string[];
+  admins: string[];
 };
 
 export type RecordChange = {

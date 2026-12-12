@@ -1,4 +1,5 @@
 mod owc_command;
+mod network;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ struct PeerStatus {
     reach: Option<String>,
     connected_peers: Option<u32>,
     listen_addresses: Vec<String>,
+    member_id: Option<String>,
+    role: Option<String>,
 }
 
 impl From<StatusInfo> for PeerStatus {
@@ -46,6 +49,8 @@ impl From<StatusInfo> for PeerStatus {
             reach: info.reach,
             connected_peers: info.connected_peers,
             listen_addresses: info.listen_addresses.unwrap_or_default(),
+            member_id: info.member_id,
+            role: info.role,
         }
     }
 }
@@ -371,7 +376,22 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
         .invoke_handler(tauri::generate_handler![
-            status, start, sql, cancel_sql, export_csv
+            status,
+            start,
+            sql,
+            cancel_sql,
+            export_csv,
+            network::networks,
+            network::select_network,
+            network::access_requests,
+            network::approve,
+            network::remove_member,
+            network::network_record,
+            network::publish_network_record,
+            network::make_admin,
+            network::remove_admin,
+            network::make_owner,
+            network::step_down,
         ])
         .run(tauri::generate_context!())
         .expect("the desktop app failed to start");

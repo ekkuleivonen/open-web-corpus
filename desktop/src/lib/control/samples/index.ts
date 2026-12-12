@@ -1,25 +1,6 @@
-import type {
-  AccessRequest,
-  CrawlRequest,
-  Member,
-  Membership,
-  NetworkEntry,
-  NetworkRecord,
-  OwnPeer,
-  Removal,
-} from "../types";
-import recordText from "./network-record.toml?raw";
+import type { CrawlRequest, OwnPeer, Removal } from "../types";
 
-export const sampleMembership: Membership = {
-  memberId: "member-4be2…91c0",
-  approved: true,
-  role: "owner",
-};
-
-export const sampleNetworks: NetworkEntry[] = [
-  { name: "owc-main", selected: true, peer: "running" },
-  { name: "my-lab", selected: false, peer: "stopped" },
-];
+export const sampleMemberId = "member-4be2…91c0";
 
 export const sampleCrawls: CrawlRequest[] = [
   {
@@ -75,31 +56,6 @@ export const sampleOwnPeers: OwnPeer[] = [
     doing: "Crawling 1 site",
   },
 ];
-
-export const sampleAccessRequests: AccessRequest[] = [
-  {
-    memberId: "member-9a01…e55d",
-    askedAt: "2 hours ago",
-    note: "Ana from the data journalism course at Tampere. We met at the open data meetup. I want to track how cities word their AI policies.",
-  },
-  { memberId: "member-31c7…0b4a", askedAt: "yesterday", note: null },
-];
-
-export const sampleMembers: Member[] = [
-  { memberId: "member-4be2…91c0", role: "owner", approvedAt: "2026-01-12 09:00" },
-  { memberId: "member-a11c…90de", role: "admin", approvedAt: "2026-03-02 14:11" },
-  { memberId: "member-c3f0…5d21", role: "admin", approvedAt: "2026-04-18 08:40" },
-  { memberId: "member-83aa…10f4", role: "member", approvedAt: "2026-06-30 17:25" },
-  { memberId: "member-5c1d…e7a2", role: "member", approvedAt: "2026-09-04 11:02" },
-  { memberId: "member-0d55…b3f1", role: "member", approvedAt: "2026-05-21 20:14" },
-];
-
-export const sampleRecord: NetworkRecord = {
-  version: 12,
-  text: recordText,
-  publishedBy: "member-4be2…91c0",
-  publishedAt: "2026-11-28 16:20",
-};
 
 export const sampleRemovals: Removal[] = [
   {

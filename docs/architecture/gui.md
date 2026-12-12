@@ -12,7 +12,7 @@ The desktop app is a window for members who do not live in a terminal. It is a c
 
 It is laid out like a desktop app rather than a web page. A sidebar holds the network switcher and the screens. Each screen fills the window: a list on the left, and the details of the selected row on the right. A status bar along the bottom shows whether this computer's peer is running, in which network, and what it is doing.
 
-The network switcher lists sample networks for now. Choosing one does not change the network `owc` uses.
+The network switcher lists the networks on this computer, each with whether its peer is running, stopped or not answering. Choosing one selects it for `owc` too, like `owc network use`.
 
 Three screens are for every member:
 
@@ -24,12 +24,12 @@ Admins and owners also see an **Admin** group of four screens:
 
 - **Access requests**: the access requests waiting for approval, each with the request's note ([decision 55](../decisions/055-an-access-request-carries-a-note.md)).
 - **Content removals**: every removal, and a way to remove a page, a host or a capture with an optional public note, the removal's note. The screen is called "Content removals" on purpose, to tell removals apart from removing a member. Elsewhere the documents say "removal".
-- **Members**: an admin removes a member or makes one an admin. An owner also makes an admin an owner, takes the admin role away, and steps down.
-- **Network record**: an owner edits the network record as text and publishes it as a new version after seeing the change, like `owc network edit`. Admins can read it. *(Open: the network record's file format is not settled. The sample is TOML.)*
+- **Members**: the owners and admins, read from the network record. An admin removes a member. An owner also makes an admin an owner, takes the admin role away, and steps down. Members without a role are listed once the `members` table exists, and an admin can then make one an admin.
+- **Network record**: an owner edits the network record's settings as text, in the same `key = value` lines that `owc network edit` opens, and publishes them as a new version after seeing the change. Admins can read it. If another version was published while the owner edited, publishing is refused, and they make the change again on top of it.
 
 That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On macOS the app's own menu also has **Install owc Command…**. On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
 
-The peer's status and the Query screen are real. Every other screen shows sample data, marked "Sample data" in the status bar, until its control command exists. *(Proposed)*
+The peer's status, the network switcher, the member's role, and the Query, Access requests, Members and Network record screens are real. Crawls, Content removals and the member's other peers show sample data, marked "Sample data" in the status bar, until the `crawl_requests` and `removals` tables and a way to list a member's peers exist. *(Proposed)*
 
 The screens are organised by feature in `desktop/src/features/`. Each feature has its screen and the hooks that load its data. Every call to the peer goes through `desktop/src/lib/control`, so a screen does not change when its sample data is replaced by a control command.
 

@@ -14,7 +14,7 @@ import { AdminOnly } from "./admin-only";
 import { type MemberAction, memberActions } from "./member-actions";
 import { useMembers, useRemoveMember, useSetRole } from "./queries";
 
-const roleOrder: Record<Role, number> = { owner: 0, admin: 1, member: 2 };
+const roleOrder: Record<Role, number> = { owner: 0, admin: 1, member: 2, pending: 3, removed: 4 };
 
 type Pending = { member: Member; action: MemberAction };
 
@@ -40,7 +40,7 @@ function Members() {
 
   function perform(member: Member, action: MemberAction, onSuccess?: () => void) {
     if (action.kind === "remove") removeMember.mutate(member.memberId, { onSuccess });
-    else setRole.mutate({ memberId: member.memberId, role: action.role }, { onSuccess });
+    else setRole.mutate({ memberId: member.memberId, role: action.role, current: member.role }, { onSuccess });
   }
 
   function request(member: Member, action: MemberAction) {
@@ -72,18 +72,12 @@ function Members() {
       ),
     },
     { key: "role", header: "Role", cell: (member) => member.role },
-    {
-      key: "approved",
-      header: "Approved",
-      className: "font-mono tabular-nums text-muted-foreground",
-      cell: (member) => member.approvedAt,
-    },
   ];
 
   return (
     <Screen
       title="Members"
-      subtitle={`${count(members.length, "member")} · ${count(owners, "owner")}, ${count(admins, "admin")}`}
+      subtitle={`${count(owners, "owner")} and ${count(admins, "admin")}, from the network record. Members without a role are not listed yet.`}
       inspector={
         <Inspector>
           {selected && viewer ? (
@@ -144,12 +138,7 @@ function MemberDetails({ member, viewer, busy, error, onAction }: MemberDetailsP
         <p className="font-mono text-xs break-all select-text">{member.memberId}</p>
       </InspectorSection>
       <InspectorSection title="Membership">
-        <PropertyList
-          rows={[
-            ["Role", member.role],
-            ["Approved", member.approvedAt],
-          ]}
-        />
+        <PropertyList rows={[["Role", member.role]]} />
       </InspectorSection>
       <InspectorSection title="Actions">
         {actions.length === 0 ? (

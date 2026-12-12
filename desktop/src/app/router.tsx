@@ -21,10 +21,10 @@ const routeTree = rootRoute.addChildren([
       throw redirect({ to: "/admin/requests" });
     },
   }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/admin/requests", component: AccessRequestsScreen, staticData: { sampleData: true } }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/admin/requests", component: AccessRequestsScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/admin/removals", component: RemovalsScreen, staticData: { sampleData: true } }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/admin/members", component: MembersScreen, staticData: { sampleData: true } }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/admin/record", component: NetworkRecordScreen, staticData: { sampleData: true } }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/admin/members", component: MembersScreen }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/admin/record", component: NetworkRecordScreen }),
 ]);
 
 export const router = createRouter({ routeTree, history: createHashHistory() });

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { membershipKey } from "@/app/membership";
+import { peerKeys } from "@/features/peers/queries";
 import { control } from "@/lib/control";
 
 export const adminKeys = {
@@ -45,7 +45,10 @@ export function usePublishRecord() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: control.publishRecord,
-    onSuccess: (record) => queryClient.setQueryData(adminKeys.record, record),
+    onSuccess: (record) => {
+      queryClient.setQueryData(adminKeys.record, record);
+      return queryClient.invalidateQueries({ queryKey: adminKeys.members });
+    },
   });
 }
 
@@ -60,7 +63,8 @@ export function useSetRole() {
     onSuccess: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: adminKeys.members }),
-        queryClient.invalidateQueries({ queryKey: membershipKey }),
+        queryClient.invalidateQueries({ queryKey: adminKeys.record }),
+        queryClient.invalidateQueries({ queryKey: peerKeys.status }),
       ]),
   });
 }

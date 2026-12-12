@@ -2,6 +2,7 @@ pub mod frame;
 pub mod networks;
 pub mod offer;
 pub mod protocol;
+pub mod settings_text;
 
 #[cfg(unix)]
 pub mod client;
@@ -31,6 +32,7 @@ pub use protocol::{
     RESPONSE_LINES, RESPONSE_MESSAGES, RESPONSE_NETWORK_RECORD, RESPONSE_OK, RESPONSE_STATUS,
     RESPONSE_STOPPED, Request, Response, SendMessageArgs, StatusInfo, Value,
 };
+pub use settings_text::{format_editable_settings, parse_settings_overrides, settings_diff};
 
 #[cfg(unix)]
 pub use client::{Client, ClientError};
