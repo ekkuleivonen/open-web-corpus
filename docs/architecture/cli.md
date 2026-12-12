@@ -45,9 +45,10 @@ Commands that act on a single peer default to this machine's peer in the selecte
 |---|---|
 | `owc network list` | Lists the networks set up on this machine, marking the selected network and showing whether each network's local peer is running, unresponsive or stopped. |
 | `owc network use <name>` | Selects an existing network on this machine for commands that omit `-n`. |
-| `owc network create <name>` | Starts a new network of one, making you its first owner, and starts its peer automatically (`--no-start` skips starting it). |
+| `owc network create <name>` | Starts a new network of one, making you its first owner, and starts its peer automatically (`--no-start` skips starting it). `--shift-secs` sets how long a shift lasts, 6 hours unless given; it cannot be changed later. |
 | `owc network show` | Prints the current network record. |
-| `owc network restart` | Signs a new first list of reliable peers, for when so many of them are lost at once that the list can no longer change (owners). *(Proposed)* |
+| `owc network reliable` | Prints the list of reliable peers in force: its restart number, shift number and fingerprint, whether it is fixed, how many of the shift's watchers' notes are in, how many peers are ranked, each reliable peer with its score, member, bandwidth and whether it is open, the shift's watchers, and the three librarians the list gives a shelf (`--shelf <name>`, the first shelf by default, which starts at the empty name). |
+| `owc network restart` | Signs a new first list of reliable peers from the peers that answer, for when so many of them are lost at once that the list can no longer change (owners). |
 | `owc network edit` | Opens the network record in an editor, shows the change, and publishes a new version after confirmation (owners). Accepts `--file <path>` and `--yes` for scripts and AI agents. |
 
 ## For admins and owners (`owc member` and `owc remove`)
