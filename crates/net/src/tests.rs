@@ -9,7 +9,7 @@ use futures::io::Cursor;
 use libp2p::core::Transport;
 use libp2p::core::muxing::StreamMuxerBox;
 use libp2p::request_response::{self, Message, ProtocolSupport};
-use libp2p::swarm::{Swarm, SwarmEvent};
+use libp2p::swarm::{ConnectionId, Swarm, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, quic};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
@@ -38,7 +38,10 @@ use crate::node::{
 };
 use crate::policy::{DialPolicy, PublicOnly};
 use crate::probe::{MAX_INBOUND_PER_PEER, PROBE_INVALID, PROBE_OVERLOADED, PROBE_PATH_MISMATCH};
-use crate::reach::{CandidateSource, CandidateStatus, CandidateTable, IpFamily, Reach};
+use crate::reach::{
+    CandidateSource, CandidateStatus, CandidateTable, IpFamily, ObservationGeneration,
+    ObserverReport, Reach, classify_family_nat,
+};
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_OVERLOADED,
     STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_LET_GO, STATE_REQ_NEIGHBOUR,
@@ -1029,6 +1032,377 @@ async fn nat_classification_single_duplicate_ip_easy_hard_and_disconnect() {
     obs1.shutdown().await.unwrap();
 }
 
+struct TwoRouters {
+    observers: Vec<NetHandle>,
+    first: LocalNatRouter,
+    second: LocalNatRouter,
+    client_byte: u8,
+}
+
+impl TwoRouters {
+    async fn start(first_byte: u8, count: u8) -> TwoRouters {
+        let policy = AllowIps::of(&["127.0.0.1", "127.0.0.20", "127.0.0.21"]);
+        let mut observers = Vec::new();
+        let mut first_targets = Vec::new();
+        let mut second_targets = Vec::new();
+        for index in 0..count {
+            let byte = first_byte + index;
+            let mut config = test_config(
+                byte,
+                &format!("/ip4/127.0.0.{}/udp/0/quic-v1", 10 + index),
+                Vec::new(),
+            );
+            config.handshake_timeout = Duration::from_secs(5);
+            let observer = start_with_policy(config, policy.clone()).await.unwrap();
+            let target = socket_addr_from_multiaddr(&observer.status().listen_addresses[0]);
+            first_targets.push((
+                IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10 + index)),
+                target,
+                wire_id_for_byte(byte),
+            ));
+            second_targets.push((
+                IpAddr::V4(Ipv4Addr::new(127, 0, 2, 10 + index)),
+                target,
+                wire_id_for_byte(byte),
+            ));
+            observers.push(observer);
+        }
+        let first = LocalNatRouter::spawn(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+            first_targets,
+            false,
+            false,
+        )
+        .await;
+        let second = LocalNatRouter::spawn(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 21)),
+            second_targets,
+            false,
+            false,
+        )
+        .await;
+        TwoRouters {
+            observers,
+            first,
+            second,
+            client_byte: first_byte + count,
+        }
+    }
+
+    async fn client(&self, seeds: Vec<Multiaddr>) -> NetHandle {
+        let mut allowed = vec!["127.0.0.20".to_owned(), "127.0.0.21".to_owned()];
+        for index in 0..self.observers.len() {
+            allowed.push(format!("127.0.1.{}", 10 + index));
+            allowed.push(format!("127.0.2.{}", 10 + index));
+        }
+        let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+        let mut config = test_config(self.client_byte, "/ip4/127.0.0.30/udp/0/quic-v1", seeds);
+        config.handshake_timeout = Duration::from_secs(5);
+        config.seed_retry_interval = Duration::from_secs(60);
+        start_with_policy(config, AllowIps::of(&allowed))
+            .await
+            .unwrap()
+    }
+
+    fn observer(&self, index: u8) -> PeerId {
+        wire_id_for_byte(self.client_byte - self.observers.len() as u8 + index)
+    }
+
+    fn first_outside(&self) -> Multiaddr {
+        quic_multiaddr(self.first.outside_addrs[0])
+    }
+
+    async fn stop(self, client: NetHandle) {
+        client.shutdown().await.unwrap();
+        self.first.stop();
+        self.second.stop();
+        for observer in self.observers {
+            observer.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_observer_seeing_the_same_new_outside_address_after_the_cooldown_keeps_the_peer_easy()
+ {
+    let world = TwoRouters::start(160, 2).await;
+    let client = world.client(world.first.seed_addrs.clone()).await;
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    client
+        .dial(world.second.seed_addrs[0].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
+    sleep(crate::node::WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    client
+        .dial(world.second.seed_addrs[1].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    world.stop(client).await;
+}
+
+#[tokio::test]
+async fn a_connection_made_on_the_new_outside_address_before_the_change_is_seen_counts() {
+    let world = TwoRouters::start(163, 2).await;
+    let client = world
+        .client(vec![
+            world.first.seed_addrs[0].clone(),
+            world.second.seed_addrs[1].clone(),
+        ])
+        .await;
+    let _ = wait_reach(&client, Reach::Hard, Duration::from_secs(5)).await;
+
+    client
+        .dial(world.second.seed_addrs[0].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    world.stop(client).await;
+}
+
+#[tokio::test]
+async fn an_old_connection_repeating_the_old_outside_address_is_left_out() {
+    let world = TwoRouters::start(166, 3).await;
+    let client = world.client(world.first.seed_addrs.clone()).await;
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    client
+        .dial(world.second.seed_addrs[0].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
+    client
+        .report_observed_outbound(world.observer(1), world.first_outside())
+        .await;
+    let one_new = client.status().reach;
+
+    client
+        .dial(world.second.seed_addrs[1].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+    client
+        .report_observed_outbound(world.observer(2), world.first_outside())
+        .await;
+    let two_new = client.status().reach;
+
+    world.stop(client).await;
+    assert_eq!(one_new, Reach::Closed);
+    assert_eq!(two_new, Reach::Easy);
+}
+
+#[tokio::test]
+async fn a_change_back_inside_the_cooldown_does_not_hide_the_next_change() {
+    let world = TwoRouters::start(170, 3).await;
+    let client = world.client(world.first.seed_addrs.clone()).await;
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    client
+        .dial(world.second.seed_addrs[0].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
+    client
+        .dial(world.first.seed_addrs[0].clone())
+        .await
+        .unwrap();
+    sleep(crate::node::WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    client
+        .dial(world.second.seed_addrs[1].clone())
+        .await
+        .unwrap();
+    client
+        .dial(world.second.seed_addrs[2].clone())
+        .await
+        .unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    world.stop(client).await;
+}
+
+struct Sightings {
+    start: Instant,
+    generations: BTreeMap<IpFamily, ObservationGeneration>,
+    last_ip: HashMap<(IpFamily, PeerId), IpAddr>,
+    reports: BTreeMap<ConnectionId, ObserverReport>,
+}
+
+impl Sightings {
+    fn new() -> Sightings {
+        Sightings {
+            start: Instant::now(),
+            generations: BTreeMap::new(),
+            last_ip: HashMap::new(),
+            reports: BTreeMap::new(),
+        }
+    }
+
+    fn see(
+        &mut self,
+        connection: usize,
+        observer: u8,
+        connected_secs: u64,
+        observed: &str,
+    ) -> bool {
+        let observed: SocketAddr = observed.parse().unwrap();
+        let family = IpFamily::of(observed.ip());
+        let peer_id = wire_id_for_byte(observer);
+        let connected_at = self.start + Duration::from_secs(connected_secs);
+        let previous = self.last_ip.insert((family, peer_id), observed.ip());
+        let started = self
+            .generations
+            .entry(family)
+            .or_insert(ObservationGeneration::new(self.start))
+            .observe(previous, connected_at, observed.ip());
+        let observer_ip = match family {
+            IpFamily::V4 => IpAddr::V4(Ipv4Addr::new(192, 0, 2, observer)),
+            IpFamily::V6 => {
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, observer.into()))
+            }
+        };
+        self.reports.insert(
+            ConnectionId::new_unchecked(connection),
+            ObserverReport {
+                peer_id,
+                observer_ip,
+                observed,
+                family,
+                connected_at,
+            },
+        );
+        started
+    }
+
+    fn close(&mut self, connection: usize) {
+        self.reports
+            .remove(&ConnectionId::new_unchecked(connection));
+    }
+
+    fn listener_changed(&mut self, family: IpFamily, secs: u64) {
+        self.generations.insert(
+            family,
+            ObservationGeneration::new(self.start + Duration::from_secs(secs)),
+        );
+    }
+
+    fn reach(&self, family: IpFamily) -> Reach {
+        let generation = self
+            .generations
+            .get(&family)
+            .copied()
+            .unwrap_or(ObservationGeneration::new(self.start));
+        classify_family_nat(&self.reports, family, &generation, 1).unwrap_or(Reach::Closed)
+    }
+}
+
+const OLD: &str = "198.51.100.1:4000";
+const NEW: &str = "198.51.100.2:4000";
+const LATER: &str = "198.51.100.3:4000";
+
+#[test]
+fn two_observers_reporting_a_new_outside_address_make_the_peer_easy_however_far_apart() {
+    for second_connected in [11, 40] {
+        let mut seen = Sightings::new();
+        seen.see(1, 1, 0, OLD);
+        seen.see(2, 2, 0, OLD);
+        assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+        seen.close(1);
+        assert!(seen.see(3, 1, 10, NEW));
+        assert_eq!(seen.reach(IpFamily::V4), Reach::Closed);
+        assert!(!seen.see(4, 2, second_connected, NEW));
+        assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+    }
+}
+
+#[test]
+fn a_connection_made_after_the_change_counts_when_another_report_shows_the_change_first() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    assert!(seen.see(3, 1, 12, NEW));
+    assert!(!seen.see(4, 2, 10, NEW));
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+}
+
+#[test]
+fn an_old_connection_repeating_the_old_outside_address_neither_counts_nor_starts_a_generation() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    seen.see(3, 3, 0, OLD);
+    assert!(seen.see(4, 1, 10, NEW));
+    seen.see(2, 2, 0, OLD);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Closed);
+    seen.see(5, 2, 11, NEW);
+    assert!(!seen.see(1, 1, 0, OLD));
+    seen.see(3, 3, 0, OLD);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+}
+
+#[test]
+fn after_a_listener_change_only_connections_made_since_count() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    seen.listener_changed(IpFamily::V4, 20);
+    seen.see(3, 1, 21, "198.51.100.1:4001");
+    seen.see(2, 2, 0, OLD);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Closed);
+}
+
+#[test]
+fn a_change_back_inside_the_cooldown_does_not_hide_the_next_change_to_the_same_address() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    seen.see(3, 3, 0, OLD);
+    assert!(seen.see(4, 1, 10, NEW));
+    assert!(seen.see(5, 1, 12, OLD));
+    assert!(seen.see(6, 2, 30, NEW));
+    seen.see(7, 3, 31, NEW);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+}
+
+#[test]
+fn quick_changes_reported_out_of_order_settle_on_the_last_address() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    seen.see(3, 3, 0, OLD);
+    assert!(seen.see(5, 2, 12, LATER));
+    assert!(!seen.see(4, 1, 10, NEW));
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Closed);
+    seen.see(6, 3, 13, LATER);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+    seen.see(7, 1, 14, LATER);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+}
+
+#[test]
+fn fresh_connections_seeing_different_pooled_addresses_make_the_peer_hard() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    assert!(seen.see(3, 1, 10, NEW));
+    seen.see(4, 3, 11, LATER);
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Hard);
+}
+
+#[test]
+fn a_change_in_one_address_family_leaves_the_other_alone() {
+    let mut seen = Sightings::new();
+    seen.see(1, 1, 0, OLD);
+    seen.see(2, 2, 0, OLD);
+    seen.see(3, 1, 0, "[2001:db8::1]:4000");
+    assert!(seen.see(4, 1, 10, "[2001:db8::2]:4000"));
+    assert_eq!(seen.reach(IpFamily::V4), Reach::Easy);
+    assert_eq!(seen.reach(IpFamily::V6), Reach::Closed);
+}
+
 #[tokio::test]
 async fn ephemeral_probe_connections_do_not_pollute_nat_classification() {
     let verifier_policy = AllowIps::of(&["127.0.0.11", "127.0.0.12"]);
@@ -1747,7 +2121,12 @@ fn candidate_table_bounds_eviction_and_generation_bump() {
 
     let empty: BTreeMap<_, _> = BTreeMap::new();
     assert_eq!(
-        crate::reach::classify_family_nat(&empty, IpFamily::V4, 1, 2),
+        crate::reach::classify_family_nat(
+            &empty,
+            IpFamily::V4,
+            &crate::reach::ObservationGeneration::new(t0),
+            2
+        ),
         None
     );
 }
@@ -6604,7 +6983,7 @@ async fn a_neighbour_this_peer_picked_that_connected_to_it_tells_it_a_new_outsid
     for handle in [neighbour, peer, observer] {
         handle.shutdown().await.unwrap();
     }
-    assert!(moved > before);
+    assert_ne!(moved, before);
     assert_eq!(after_port, moved);
     assert!(new_port);
 }

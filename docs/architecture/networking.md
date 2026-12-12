@@ -193,7 +193,7 @@ A verifier refuses any probe whose target IP does not match the requester's own 
 
 ### Two-observer classification
 
-When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections in the same observation generation, deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
+When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections that count in the current observation generation (see [Address changes](#address-changes)), deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
 
 ### Address-restricted filtering caveat
 
@@ -209,7 +209,7 @@ The receiving peer handles reports according to who chose the connection:
 
 | Reporter and connection | What the receiving peer does |
 |---|---|
-| A peer the receiver called, or a neighbour or line holder the receiver chose, on a connection either side made | Compares the report with that reporter’s previous report. A changed address starts a new observation generation and is checked, including when only the port changed. |
+| A peer the receiver called, or a neighbour or line holder the receiver chose, on a connection either side made | Compares the report with that reporter’s previous report. A changed IP can start a new observation generation, as [Address changes](#address-changes) describes; a changed port alone does not. A new address is checked, including when only the port changed. |
 | A peer that chose the receiver, on a connection that reporter made | Adds a candidate at most once a minute per reporter, and only if one of the eight places for observed addresses is free. The report cannot withdraw an address, cancel a check, start a generation, trigger router discovery or displace another candidate. The candidate is announced only after verification. |
 
 The receiver keeps the last report for each peer it called or chose, separately for each address family, even across reconnections. These entries remain until the receiver stops, so memory grows with the number of peers it calls or chooses. For a reporter that chose the receiver, it keeps only the time of the last candidate addition, and only while connected.
@@ -226,7 +226,11 @@ A peer that is not open carries its current reach on its open-line registrations
 
 ## Address changes
 
-Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
+Many home connections get a new network address now and then. An observer sees a connection's outside address when the connection is made, and repeats that same address in every report on that connection for as long as it lasts. So a report tells what the address was when its connection was made, however late the report arrives. Each outbound connection remembers when it was made, and each observation generation, kept separately for each address family, starts at a moment.
+
+A peer starts a new observation generation when a peer it called or chose reports an outside IP different from the one it reported before, on a connection made since the current generation started, and the IP is not the one that started the current generation. The new generation starts at the moment that connection was made. A report counts towards the peer's reach when its connection was made since the generation started, or when it names the generation's IP and its connection was made since the generation before it started: such a connection was made after the change, before any report showed it. Reports on older connections are left out, whatever they say and however often they are repeated, so old and new addresses are never mixed, and an older connection cannot start a generation. Fresh connections that see different addresses still all count, as with pooled-IP carrier NAT, where different observers see different IPs, and make the peer `hard`. A second observer that reports the same new IP joins the generation and does not start another. Opening or closing a listening socket also starts a generation, at that moment.
+
+Starting a generation re-checks the peer's candidates at once, cancels checks in progress, and triggers UPnP rediscovery when enabled, at most once every 5 seconds for each address family. A change within those 5 seconds still starts its generation, so the change after it is seen as a change. The peer re-establishes any dropped open lines under the same peer id and membership pass.
 
 ## Starting and returning
 
