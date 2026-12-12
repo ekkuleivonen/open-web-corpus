@@ -13,16 +13,26 @@ Every command accepts two global flags:
 - `--data <dir>`: where OWC keeps its data. It defaults to `~/.local/share/owc` on Linux and macOS, worked out from `HOME` alone, so the desktop app and every terminal find the same peers ([decision 74](../decisions/074-one-data-folder.md)). Each network lives in its own folder under `<data>/networks/<name>/`. *(Decided)*
 - `-n`, `--network <name>`: which network to act on (uses the network selected with `owc network use`, or `owc-main` when none is selected).
 
-The [mock session](../mock-session.md) shows each command in use. In short: install, join a network (the main network by default), wait for an admin to approve, then query in SQL, ask for crawls, and leave the peer running. More machines and more networks can be added later.
+For a working local walkthrough, use [getting started](../getting-started.md). The [mock session](../mock-session.md) illustrates the planned network experience with invented output.
+
+## Available commands and planned behaviour
+
+The tables below describe the command design. The following commands work in the current implementation: `status`, `sql`, `crawl`, `peer start/run/stop`, local `peer offer`, `peer join --address … --network-id …`, `network list/use/create/show/edit`, and the `member` commands. Crawls and queries run locally; network membership does not yet make them distributed.
+
+`stats`, `remove`, `peer add/list/leave`, `peer join --code` and remote control with `--peer` are accepted by the argument parser but return “not built yet”. `network restart` is proposed and has no command. Help text lists some of these future commands, so appearing in `--help` does not establish availability.
+
+Joining currently requires an explicit peer address and network id. It prepares an access request and starts the peer unless `--no-start` is given; it does not run the interactive setup shown in the mock session. There is no automatic main-network join or resource questionnaire. Approval is checked with `owc status`. The future default-main-network experience remains the choice in [decision 20](../decisions/020-main-network.md).
+
+`network edit` currently accepts settings as one `key = value` per line, with names such as `honour_robots_txt` and `max_crawl_pages`; this is its own settings syntax, not a general TOML parser. Run `network show` to inspect the record and use the editor opened by `network edit` for the editable settings.
 
 ## Daily commands
 
 | Command | What it does |
 |---|---|
-| `owc status` | Shows the network, whether the member was approved, the member's peers, whether this peer is open, what it offers and is doing, and the member's own crawl requests with how many copies their sites have. It is also where the network says what it is short of. Before networking is built, it shows the network, this peer's id and how many crawls are running. As it stands, it shows this peer's reach, the peers it is connected to, its [neighbours](../glossary.md#neighbour) and open lines, and how many announcements it holds with the start of their fingerprint, so two peers that hold the same announcements show the same fingerprint. *(Proposed)* |
+| `owc status` | Currently shows this peer’s network, id, membership and role, reach, connections, [neighbours](../glossary.md#neighbour), open lines, active crawl count and offer. It also shows announcement counts and the start of their fingerprint, so peers holding the same announcements show the same fingerprint. The planned network view adds the member’s other peers, work and storage totals, the member’s crawl requests and their sites’ copy counts, and shortages of network capacity. *(Proposed)* |
 | `owc sql "…"` | Runs a read-only query (or `--file <path>`) and prints the rows, followed by a line with the row count and the time taken. |
-| `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of up to 10,000 patterns, one per line, each with its own `--limit` or `--from` if wanted. A file with a line it cannot read is refused whole, naming the line. Before networking is built, it asks the running peer over its control socket to crawl every pattern locally at once, streams every HTTP request, and prints a line for each pattern when its crawl ends (decisions 36 and 51). |
-| `owc stats` | Shows the numbers a network watches about its connections, such as `owc stats --24h` for the last day, and where the line for reliable peers falls. |
+| `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of up to 10,000 patterns, one per line, each with its own `--limit` or `--from` if wanted. A file with a line it cannot read is refused whole, naming the line. Currently, it asks the running peer over its control socket to crawl every pattern locally at once, streams every HTTP request, and prints a line for each pattern when its crawl ends (decisions 36 and 51). |
+| `owc stats` | Planned. Shows the numbers a network watches about its connections, such as `owc stats --24h` for the last day, and where the line for reliable peers falls. |
 
 ## Peers (`owc peer`)
 
@@ -30,14 +40,14 @@ Commands that act on a single peer default to this machine's peer in the selecte
 
 | Command | What it does |
 |---|---|
-| `owc peer join` | Sets up a peer on this machine for a network (`--address <addr>` with `--network-id <id>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request to the admins, with the request's note if given (`--note <text>`, up to 280 characters, [decision 55](../decisions/055-an-access-request-carries-a-note.md)), and starts the peer automatically (`--no-start` skips starting it). `owc peer join --code <code>` links another of the member's machines instead. |
-| `owc peer add` | Shows a one-time code for adding another machine as one of the member's peers in this network. The code also carries this network's member key to the new machine. |
-| `owc peer list` | Lists the member's peers in the selected network. |
+| `owc peer join` | Sets up a peer on this machine for a network (`--address <addr>` with `--network-id <id>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request to the admins, with the request's note if given (`--note <text>`, up to 280 characters, [decision 55](../decisions/055-an-access-request-carries-a-note.md)), and starts the peer automatically (`--no-start` skips starting it). The planned `owc peer join --code <code>` links another of the member's machines instead. |
+| `owc peer add` | Planned. Shows a one-time code for adding another machine as one of the member's peers in this network. The code also carries this network's member key to the new machine. |
+| `owc peer list` | Planned. Lists the member's peers in the selected network. |
 | `owc peer start` | Starts this machine's peer for the selected network in the background and waits until its control socket is ready. |
 | `owc peer run` | Runs this machine's peer for the selected network in the foreground, for service managers, containers and debugging, holding its store lock and listening on its control socket. |
 | `owc peer stop` | Stops a running peer cleanly: cancels active crawls so they can carry on later, removes the control socket, and releases the store lock. Keeps membership and data intact. |
-| `owc peer offer` | Changes what a peer offers, such as `--storage 500GB`, `--bandwidth 50GB/day`, `--cores 4` or `--memory 8GB`, and its site minimum, with `--asking-members <number>`. Sizes are in B, KB, MB, GB or TB, each a thousand of the one before. What is not given stays as it was, and with nothing given it shows the whole offer. Before networking is built, the offer is kept in the peer's folder and `owc status` shows it, and a query may use half of the memory offered (decision 58). |
-| `owc peer leave` | Leaves the network gracefully: tells the network, makes sure each part it holds has a copy on another willing peer, closes the router port if the program opened it, and stops. Where no other peer is willing to hold a part, it says so first, and that part leaves the network with the peer. The network's data stays behind in its own folder. |
+| `owc peer offer` | Changes what a peer offers, such as `--storage 500GB`, `--bandwidth 50GB/day`, `--cores 4` or `--memory 8GB`, and its site minimum, with `--asking-members <number>`. Sizes are in B, KB, MB, GB or TB, each a thousand of the one before. What is not given stays as it was, and with nothing given it shows the whole offer. Currently, the offer is kept in the peer's folder and `owc status` shows it, and a query may use half of the memory offered (decision 58). |
+| `owc peer leave` | Planned. Leaves the network gracefully: tells the network, makes sure each part it holds has a copy on another willing peer, closes the router port if the program opened it, and stops. Where no other peer is willing to hold a part, it says so first, and that part leaves the network with the peer. The network's data stays behind in its own folder. |
 
 ## Networks (`owc network`)
 
@@ -61,12 +71,12 @@ Commands that act on a single peer default to this machine's peer in the selecte
 | `owc member remove-admin <member>` | Takes the admin role away from an admin (owners). |
 | `owc member make-owner <member>` | Makes an admin an owner (owners). |
 | `owc member step-down` | Gives up the owner's own role, and leaves them an admin. Nobody else can take the role away (owners). |
-| `owc remove` | Removes a capture, a page or a host: `--capture`, `--page` or `--host`, with an optional `--note`. `owc remove --lift <removal>` lifts an earlier removal. |
+| `owc remove` | Planned. Removes a capture, a page or a host: `--capture`, `--page` or `--host`, with an optional `--note`. `owc remove --lift <removal>` lifts an earlier removal. |
 
-## What is not here
+## Interface boundaries
 
 - **No email and no accounts.** A newcomer learns of approval from `owc status`.
 - **No way to flag or vote.** Only admins remove content.
 - **No separate pause state.** Stopping a peer (`owc peer stop`) is reversible and leaves membership and data intact.
 - **Nothing is attached to results.** Coverage, sources and removals are tables to query.
-- **No Windows yet.** `install.sh` installs `owc` alone on macOS and Linux, and the desktop installers carry it beside the [desktop app](gui.md#installing-it). Windows waits for its local control transport (#84).
+- **Windows is planned.** `install.sh` installs `owc` alone on macOS and Linux, and the desktop installers carry it beside the [desktop app](gui.md#installing-it). Windows waits for its local control transport (#84).

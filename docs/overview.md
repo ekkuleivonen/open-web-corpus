@@ -1,147 +1,93 @@
-# Open Web Corpus: Overview and Vision
+# What we want to build
 
-*See also the [architecture](architecture/README.md), the [schema](schema.md), the [decisions](decisions/README.md), the [glossary](glossary.md) and a [mock terminal session](mock-session.md). Project site: openwebcorpus.org.*
+Open Web Corpus (OWC) is an open-source project for a shared, queryable collection of the public web. We want people to spend more time investigating their questions and less time building the machinery to collect evidence.
 
-## 1. What Open Web Corpus is
+This is an account of the design and its ambitions. It uses the present tense to explain how the intended network works. For what you can use today, start with the [README](../README.md) and [getting started](getting-started.md).
 
-Open Web Corpus (OWC) is planned open-source software for networks that hold the public web as data.
+## Why keep the web together?
 
-Think of it as the analytical layer of the web we already know: a second form of the public web, made for queries instead of browsing. The web gives people pages to read, one at a time. OWC gives people and AI agents the same pages as tables, with their history, so they can skip collecting the data and go straight to making sense of it.
+Suppose you want to compare what 5,000 companies say about AI training in their terms of service, and follow how that changes. Before you can investigate, you need a crawler, storage, parsers and somewhere to run the analysis. Another person asking a different question about those companies starts much of that work again.
 
-A network is the computers running OWC that share one corpus and all the work of keeping it. Anyone can start one. The project's maintainer will start the first, and a new installation asks to join it by default.
+Pooling our storage, connections and computing lets us collect once and ask many questions. A student, journalist or small business could work with evidence that would otherwise take an institution’s resources to gather. An AI agent can help write the queries, but it still needs evidence it can reach. OWC supplies data rather than conclusions, and depends on no model or vendor.
 
-None of this is built yet. From here on it uses the present tense.
+Preservation matters just as much as convenience. Pages change and disappear. Much of what we will want to understand about the world in ten years is on the web today; we do not yet know which questions we will ask. Keeping earlier captures gives future readers something to examine even when the original page is gone.
 
-## 2. Why it should exist
+The ambition is that by 2036, investigating large collections of web data with an agent’s help is open to anyone, and more people reason from evidence because of it. That is a reason to build OWC, not a condition on what its members may investigate.
 
-Answering a question like "what do the terms of service of these 5,000 companies say about AI training, and how does that change from here on?" needs a crawler, a place to keep what it collects, and compute to analyze it. Large companies and institutions have these. A student, a local journalist or a small business usually does not.
+## A collection its members run
 
-AI agents have removed one barrier: a person no longer needs to write code to investigate data. But an agent is only as good as the evidence it can reach, and large-scale web evidence is still hard to reach.
+A network is a group of computers running OWC that share one corpus and the work of keeping it. Each computer is a peer. A member has a key of their own and can run several peers. Anyone can start a network; whoever starts it is its first owner. The project’s maintainer intends to start a main network, which new installations ask to join by default. Other networks can make different choices on the same software.
 
-The aim is that by 2036, large-scale web data is something anyone can investigate with an agent's help, and that people reason from evidence more often because of it.
+An admin approves each new member. Their peers offer storage, bandwidth and computing, and a member whose peers meet the network’s minimum can query as soon as they are approved. Both a laptop that sleeps and a server that stays online can contribute. A network is worth joining for what it holds, so whoever starts one also needs to make its collection useful.
 
-OWC is the evidence layer of that future. It never tells you what to conclude.
+A network can begin with one peer, holding every role and all the data. The same rules spread the work as peers join. Reliable peers are the top of a ranking by time online; new peers begin at the bottom. There are two kinds of peer, reliable and not, rather than a separate class of permanent servers.
 
-Pages change and disappear. Much of what we’ll want to know about the world in ten years is on the web today. We just don’t know yet which questions we’ll ask.
+### Collecting and keeping pages
 
-## 3. How it works
+A member requests a crawl of an address pattern: a whole site, a path or one page. A site is a registered domain such as `example.com`, including the hosts under it. Requests can include a page limit, a starting address or a file of patterns. A crawl follows matching links and captures each matching page once. Pages no matching page links to will be missed, and some sites have no practical end. The network also sets a ceiling on a crawl.
 
-### What a member does
+A request is scheduled immediately, sharing capacity with other requests and the site’s rate limits. That does not promise an immediate result. There is no repeating schedule: request another crawl to add another observation. History begins with the first capture and grows only when someone asks again.
 
-1. **Install and join.** You install OWC and it asks to join the main network, unless you point it elsewhere. Your computer, now a *peer*, offers storage, bandwidth and computing, starting from sensible defaults. An admin of the network approves the access request, and `owc status` tells you when. You are then a *member*, with a key of your own, and can add more computers later.
-2. **Query.** You write SQL at a command line and get rows back. An AI agent does the same. Most people start by looking at what the network holds:
+OWC keeps text responses such as HTML, JSON and CSV, together with when and how they were fetched. It reads what the server sends, so a page assembled by JavaScript may be nearly empty. Browser rendering is planned. Logins and paywalls are outside the scope, and bot blockers are never bypassed: the response is kept, and recognised blockers receive a `blocked` flag.
 
-```sql
--- every host in the corpus: its site, how much of it, and how fresh
-SELECT site, host, pages, captures, last_observed_at
-FROM hosts
-ORDER BY pages DESC;
-```
+Fixed parsers turn captures into tables: HTML nodes in `dom`, links in `links`, and rows in `json` and `csv`, including JSON embedded in HTML. `documents` exposes the whole text of every kept response even when no parser understands its format. The same input produces the same rows on every peer that finishes parsing it. No AI makes or changes those rows.
 
-Then they ask their question:
+Captures are never rewritten. Outside datasets, annotations and query results cannot be inserted into the corpus. A page disappearing from the web does not erase its captures. When storage fills, the network stops crawling and reports what it lacks rather than dropping history to make room.
 
-```sql
--- every second-level heading on one site, in its latest version
-SELECT p.url, p.observed_at, d.text
-FROM dom d
-JOIN pages p USING (capture_id)
-WHERE p.site = 'example.com' AND d.name = 'h2';
-```
+### Asking questions
 
-3. **Ask for a site that is missing or stale.** A *site* is a registered domain, such as `example.com`, with every host under it. You ask for a crawl of an address pattern, such as `*.example.com/*` for the whole site, `en.wikipedia.org/wiki/*` for one path, or a single address, with a limit on the number of pages if you like. A file of patterns works too. The network schedules it at once. To have it crawled again later, you request it again.
+Members and their agents use read-only SQL. Every member can query everything in the network, whoever requested it. Holders compute where the data sits and send back as little as possible: a count over a million pages can be one row. Rows can also be exported, within the query limits.
 
-Everything else is a command as well, such as changing what your peer offers and which sites it works on.
+The default limits are half the asking peer’s offered memory, two minutes and 80 MiB of answer, with no spilling to disk. A query that reaches a limit stops and says which one, so it can be narrowed. These are starting values to revisit with measurements, not promises about how much every question needs.
 
-### What the network does
+Coverage, freshness, origin and removals are available in tables rather than attached to every answer. `hosts` and `pages` describe coverage, `captures` records observations and their fetching peers, `crawl_requests` describes requested work, and `removals` and `removed_captures` record removals. Zero rows describes this corpus, not everything on the web. The reader needs to check what was collected before drawing a conclusion about what was absent.
 
-- **It crawls.** A crawl starts from a page and follows the links that match its pattern, up to its limit, capturing each page once. A page that no matching page links to is not found. Nothing repeats on a timer: a new crawl takes a new crawl request. The work is spread across all members' peers. Every peer fetches. Two limits protect each site: one for a single peer, and one for the whole network.
-- **It stores.** Each peer keeps what the server sent, the time, and how the request was made. Only text is kept: HTML, CSV, JSON and the like. Copies are spread over several peers, and the ones that must survive sit on peers that are reliably online, so the data outlives laptops that come and go. Nothing is dropped to make room. When the network is full it stops crawling and says what it is short of, which is the cue for its members to grow it.
-- **It makes tables.** Fixed, repeatable parsers turn each response into rows. An HTML page becomes one row per node (`dom`) and one per link (`links`). JSON and CSV responses get tables of their own, and so does the JSON inside a page. The whole text of every kept response is in `documents`, whether or not a parser reads it. The same input always gives the same rows, on any peer that finishes reading it. No AI is involved.
-- **It answers.** A query runs on the peers that hold the data, so a count over a million pages comes back as one row. You can export rows too, in bulk. Only very large exports are refused: the network is there to compute what you need. A query about named sites is the fastest and the least likely to fail. If some data it needs cannot be reached, the query fails and says what was missing, instead of returning part of an answer.
+Queries naming particular sites are faster and less likely to fail. A whole-corpus query must reach every part it needs. If no holder of a needed part, or no librarian of a needed shelf, can be reached, the query fails and names what was missing. It does not present an incomplete answer as complete. Reads can fall back to a standby librarian; a brand-new site may be absent from that standby’s catalogue until it catches up. Captures and parsed rows also become visible at different moments while a crawl runs. The [query design](architecture/queries.md) explains these limits on freshness.
 
-### What you get back
+OWC aims for analytical answers in seconds to minutes, rather than instant keyword search. Following links repeatedly across the whole corpus and ranking every page are background work for later.
 
-Rows, and nothing you did not ask for. If you want to know how complete or how fresh the data is, who captured a page, or what was removed, you ask in SQL. All of that is in tables: `hosts` and `pages` for coverage, `captures` for every fetch and which peer made it, `crawl_requests` for crawls in progress, and `removals` and `removed_captures` for what was removed.
+## What members agree to share
 
-Zero rows describes the corpus, not the web. Checking coverage is one query away, and it is the reader's job to ask.
+The network shares data and work by default. Every member helps with every kind of work, including fetching; there is no membership that only consumes answers. Owners set the network’s capabilities, minimum contributions and rate limits. There is no crawl-request budget in the design: a budget tied to contributions is a possible response if abuse appears.
 
-### Limits at the start
+Each peer has a **site minimum**: how many distinct members must have requested a site before it fetches and keeps that site. The default is zero, meaning every site. This is a threshold, not a hand-picked list. A member’s own peers always fetch and keep their own requests regardless of the threshold. Keeping a catalogue is outside this control: it holds addresses, not pages. Few willing peers mean slower crawling and fewer copies. Several members acting together can get a site past a low minimum.
 
-1. History begins when a site is first crawled, and grows only as often as members request it again.
-2. Pages are read as the server sends them, so a page that a browser assembles with JavaScript may arrive nearly empty. Browser rendering is planned.
-3. A page behind a bot blocker, such as a "prove you are human" check, is captured as it came back and is never got past. The flagger flags it `blocked` (decision 59).
-4. Every crawl request is queued with all the others. It is scheduled at once, and how soon it comes back depends on how busy the network is. How long that takes is something the first networks will teach us.
+Peers connect directly. Other peers see your peer’s internet address and the member id it belongs to. A peer behind a home router is made reachable where the router allows it, and otherwise keeps lines open to reachable peers. Sites see the address of the peer doing the fetching; a block or challenge can affect ordinary browsing on that connection too.
 
-## 4. Who it is for
+Crawl requests are public within the network under the requesting member’s id. Queries are signed with that key and go to the librarians and holders needed to answer them. Those peers see the part they answer, the member id and the asking peer’s address. Queries are not recorded in a shared table for everyone else to read. Direct connections provide no anonymity from the peers you contact.
 
-Researchers, journalists, analysts and developers who need web evidence, and the AI agents working for them. Beyond that the project has no view on who uses it or why.
+Read [running a peer](running-a-peer.md) before choosing what to offer and which network to join.
 
-The typical member joins a network that already holds what they need, and starts with a query. Today that person would use a hosted scraper, an archiving tool, or a script and a local database, and would spend most of their effort collecting.
+## Public pages and network policy
 
-A network is worth joining for what it holds, and filling it is the job of whoever starts it. The first network grows in steps: machines in one lab, then friends and developers invited a few at a time, each running their own peers, then universities.
+OWC collects text people can read without logging in or paying. Public availability defines the software’s scope; it does not grant permission to crawl a particular site. People disagree about how public pages should be collected. Each network’s owners decide whether to honour `robots.txt`. Rate limits apply to every network. A site owner’s request does not itself halt the crawler; the network’s admins decide how to respond.
 
-## 5. Eight commitments
+The program has no list of forbidden content and does not judge the purpose of a query or the conclusions drawn from it. A capture records what a site said at a moment, not whether it was true. Members need to judge their sources and decide whether a network’s choices suit them.
 
-**1. Evidence for everyone.** Being able to investigate the world with large-scale data should not depend on wealth or connections. Within a network, everything captured is shared and every member can query all of it.
+Only admins remove content. One admin can act alone and immediately; members do not flag or vote on removals. The removal, its reason and the admin’s member id remain public. Admins also approve and remove members and appoint other admins. Owners can change network settings, take away an admin role, appoint owners and restart the reliable-peer list when it can no longer change. An admin cannot remove another admin or an owner. An owner can only step down, and at least one owner must remain.
 
-**2. The public web.** OWC collects text from pages people can read without logging in or paying. People differ on how those pages should be collected. Each network’s owners decide whether to honour `robots.txt`. You can join a network whose rules you agree with or start your own. A site owner’s request to stop does not itself halt crawling. Rate limits apply to every network.
+An admin can make a bad decision. Owners can remove the admin role, but the final recourse for someone who disagrees with the network’s owners is to leave and, if they wish, start another network. The software cannot settle different countries’ laws or remove the consequences of joining a network. Its operators and members have to consider those themselves.
 
-**3. Only the web, as it was.** The only way into a corpus is observing the web. Nobody can add outside datasets, AI-generated claims or annotations, and nothing is stored back from query results. A capture is never rewritten, and a page vanishing from the web removes nothing. Tables are made by fixed rules, never by AI.
+OWC is released under the MIT licence. People can leave, run another network or build a product or business on the code. There is no token, blockchain or requirement that everyone belong to one global archive.
 
-**4. Observation, not judgment.** A capture is evidence of what a site said at a moment. It is not a claim that what the site said is true. Nobody judges what members ask, or what they do with the answers.
+## The tradeoffs behind the design
 
-**5. SQL in, results out.** A query returns what it asked for. Coverage, origin and removals are all there to be queried, and nothing is hidden. But nothing is attached that the member did not ask for.
+Coordinating crawling is a safety problem: a network split must not let two groups both spend a site’s full rate allowance. Sites share shelves, each coordinated by up to three librarian peers. Raft keeps their catalogues in step. Acting on a change requires a quorum to have written it: two of three, both of two, or the one of one. Reads need only one librarian. With too few librarians reachable, new work waits even when some data remains readable. A later fixed list can replace lost librarians; losing their newest catalogue changes can cause work to repeat. Details live in the [crawling design](architecture/crawling.md).
 
-**6. In or out.** A network has one set of rules and capabilities, set by its owners: whether robots.txt is honoured, what the rate limits are, what each peer must contribute. A member does every kind of work it asks, including fetching, or does not join. The one choice a member has is which sites their own computers work on: how many members must have asked for a site, which by default means every site. Data and work are shared without anyone asking. A member whose peers offer the minimum can query as soon as they are approved. There is no limit on crawl requests yet. One tied to what your peers give comes when someone abuses that. A laptop that sleeps and a server that never does are both welcome.
+Data availability has a similar cost. The network aims for three copies, configurable by its owners, and places surviving copies on reliable peers. It permits fewer when too few peers are willing to hold a site. With one willing peer there is one copy, and leaving with it takes that data out of the network. Replacement copies help with ordinary departures; they cannot recover the only lost copy. The [storage design](architecture/storage.md) describes these choices.
 
-**7. Policy belongs to each network, not to the program.** The software carries no legal or moral rules, and no list of forbidden content. What leaves a corpus is decided in one place only: the network's admins. An admin removes content alone and at once, and every removal is public under their member id. Members do not flag or vote. A member who wants a say works toward becoming an admin, and admins make the reliable ones admins. No AI is involved. The check on a network's admins is leaving. Whoever starts a network is its first owner. Only an owner can take the admin role away, and an owner can only step down.
+Trust is another limit. A dishonest peer can invent a capture, return a false count or overstate its resources. A dishonest librarian can disrupt crawling and lose catalogue state, though it cannot forge another member’s signed request, capture or removal. Approving members limits who enters, but does not prove their honesty. The design names possible remedies and waits for observed problems before building them. Those remedies are not protections members have now.
 
-**8. Free to leave, free to build.** The software is open source. Anyone may leave a network, start another, or build a product or a business on the code. It is published under the MIT licence. If a network turns into something you cannot stand behind, you leave and start one with people you trust. Success is that the technology is used, in one network or in many.
+Crawl latency, useful contribution levels and tolerable query costs need measurements from real use. Small networks must remain useful on their own: the work through stage N1b can run on the maintainer’s machines and still be worth keeping if development stops there. Progress belongs in the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), while the [architecture](architecture/README.md) and [decisions](decisions/README.md) record how the design works and why.
 
-## 6. What Open Web Corpus is not
+## What we can learn from others
 
-- **Not a fact-checker.** It records what the web said.
-- **Not a search engine.** It answers analytical questions, aiming for seconds to minutes, not instant keyword lookups. A query that would move too much data stops and says so.
-- **Not an AI product.** It depends on no model or vendor.
-- **Not a cryptocurrency.** No tokens, no blockchain.
-- **Not a way past logins or paywalls.**
-- **Not a private scraper.** You can request single pages, but what you capture is shared with the network.
-- **Not a moderator.** The program holds no list of forbidden content. Each network's admins decide.
-- **Not one global archive.** It is a technology for many networks. If they all fit into one, even better.
-
-## 7. The hard parts, and our position
-
-| Hard part | Our position |
+| Project | What it teaches us |
 |---|---|
-| **Many machines, one polite crawler.** Peers in many homes crawl the same site at once. | Sites share shelves, and each shelf has three librarian peers, one active and the others standing by, that keep each site's to-do list and hand out the work at the network's rate. The active one acts only once another has written the change down, so a network split in two cannot double a site's load. This is built first, at home, because nothing else matters if it fails. |
-| **Data that outlives its peers.** Volunteers come and go. | Each piece is kept on several peers. The copies that must survive sit on reliable peers and are replaced when one is lost. There are two kinds of peer, reliable and not, and no others. |
-| **One query, many machines.** A one-row answer about a million pages must not need a million pages. | The peers that hold the data compute, and send back as little as they can. Bulk export works, and only very large exports are refused. |
-| **Latency.** Every crawl request is scheduled at once, but shares capacity and each site's rate limit with everyone else's. | Measured in the first network. The maintainer decides what is bearable. |
-| **Crawling "all" of a site.** Some sites never end, and some are enormous. | Crawl requests carry a pattern and an optional limit, and the network sets a ceiling. `hosts` shows what has been found and captured, not a share of the real site. |
-| **Connecting peers.** Hiding peers' addresses from each other needs middlemen, and middlemen become bottlenecks. | Peers connect directly and see each other's network addresses, and we say so. A member has one id, and their peers show it, so inside a network a member and their network address are known together. A peer at home is made callable where its router allows, and otherwise keeps a line open to peers that are. |
-| **Whose connection fetches.** A site sees the internet address of whoever fetched. | Every member fetches. A site may block that address or challenge it, which also affects ordinary browsing from the same connection. Joining a network means accepting what it does. What a member can set is which sites their own computers work on. |
-| **What should not be kept, and what should.** Prevention is impossible at scale. | Any member can ask for any site, and no list says which may be crawled. Each member sets which sites their own computers fetch and keep: how many members must have asked for a site. Only admins remove content, each alone and at once. What was removed, by which admin and why, stays public in `removals`. |
-| **An admin can be wrong.** | Accepted. An owner can take the admin role away, and the check on the whole network is leaving. |
-| **Cheating.** A peer can report a page it never saw, return a false count, or claim storage it does not give. A few members together can make a site look more wanted than it is. | Accepted until it is seen. Each has a named remedy that is not built. Admins approving each member keeps this small. |
-| **Different laws in different countries.** | Each network's admins answer for the network, and each member for joining it. There is no partial membership. |
-| **One maintainer.** | Everything up to stage N1b runs on the maintainer's own machines, and is worth having if the work stops there. |
+| Common Crawl | Public web data is useful to many people. Querying page content still takes substantial engineering, and one organisation chooses the crawl. |
+| Internet Archive | Preserving the web matters, and brings legal pressure on the organisation doing it. |
+| ArchiveTeam Warrior | Volunteers can share fetching when the work and coordination are clear, even with central storage. |
+| YaCy | Decentralisation needs a useful service that people want to use. |
+| Federated social networks | Communities can make different choices on shared software, and people can move between them. |
 
-## 8. What others have already taught us
-
-| Project | Lesson for OWC |
-|---|---|
-| Common Crawl (free public crawls, queryable index) | Open web data is widely used. But one organization decides what is crawled, and querying page content takes heavy data engineering. |
-| Internet Archive (preserves and replays the web) | Preservation brings real legal pressure, and one organization carries all of it. |
-| ArchiveTeam Warrior (volunteers crawl, storage is central) | Volunteer fetching works when rules and coordination are clear. |
-| YaCy (peer-to-peer search engine) | Being decentralized is not enough. People must get something they want from it. |
-| Federated social networks | Many communities with their own rules, on shared software, can work. People move when they disagree. |
-
-## 9. How we will know it is working
-
-Success is that the technology is used, in one network or in many. How well it is used shows in two things.
-
-**Coverage**: how many sites and pages a network holds, how completely, how far back and how fresh.
-
-**Truthfulness**: what the server sent is kept, every capture names who observed it, the same input gives the same tables, and query answers are correct.
-
-Failure is simple: nobody uses it, and there is no corpus.
+Success means people use the technology, in one network or many. We can assess its usefulness through coverage—sites, pages, history and freshness—and truthfulness: keeping what the server sent, identifying who observed it, producing repeatable tables and answering queries correctly. A network nobody uses will not build the corpus we hope to preserve.

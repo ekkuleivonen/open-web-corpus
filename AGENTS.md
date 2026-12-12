@@ -1,40 +1,43 @@
 # AGENTS.md
 
-Open Web Corpus is at the design stage. The repository holds the design documents, the first test tooling, and the skeleton of the program.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for contributor paths, documentation conventions and checks. Start with the [overview](docs/overview.md), then open only the architecture topics and decisions your task touches.
 
-## Where things are
+## Where to look
 
-The design is in the repository:
+- [README.md](README.md): what works today; [getting started](docs/getting-started.md): installation and a first query; [running a peer](docs/running-a-peer.md): operating it.
+- [Architecture](docs/architecture/README.md): design by topic and numbered component reference. [Decisions](docs/decisions/README.md): settled choices, grouped by the same topics. Read the index before proposing a change.
+- [Schema](docs/schema.md): tables and columns. [Glossary](docs/glossary.md): terms to use. [Mock session](docs/mock-session.md): an illustration of the planned network.
+- GitHub milestones and issues: roadmap and implementation progress. Discussions: ideas and unresolved questions.
 
-- `README.md`: what the project is, for a newcomer.
-- `docs/overview.md`: the idea, the commitments and the hard parts. Start here.
-- `docs/architecture/`: the design, one file per topic: project, peers, admin, networking, crawling, storage, queries, removal, cli. Its `README.md` is the index, with the numbered parts list. Each file marks its choices as decided, proposed or open. Open only the topics your task touches.
-- `docs/schema.md`: the tables a member can query, column by column.
-- `docs/decisions/`: the choices that are settled, one small file each. Its `README.md` is the index, grouped by the same topics. Each file's front matter has a one-line summary. Open only the decisions your task touches.
-- `docs/glossary.md`: every term, with what it is, what it is not, and the other words it replaces.
-- `docs/mock-session.md`: what using it would look like.
-- `CONTRIBUTING.md`: where things go, and how the documents are written.
+## Code map
 
-The program is in Rust, one Cargo workspace:
+The Rust program is one Cargo workspace in `crates/`. The desktop app has its own workspace.
 
-- `crates/`: one crate per part. `owc` is the program itself. `address` holds the shared public-address check used by `fetcher` and `net`, and the rule for a host's site and suffix used by `fetcher` and `query`. `membership` holds the peer key and member key, signed network records, member approvals, member removals, access requests, membership passes, peers' announcements, transition and fork validation, and on-disk membership state of stage N1a. `fetcher`, `crawl` and `store` are the parts of stage S1, all built. A running peer builds rows through the parse program, on a thread of its own outside the store lock: piece folders of up to 64 new captures as `store` tells it each capture is written, then each sealed segment's rows folder, merged from its pieces with only the rest parsed, and the missing and out-of-date ones. Every query takes one snapshot of segments, pieces and open files, and holds a reader guard in every table and worker; the builder deletes a sealed open file and its pieces only once no query that could see them is running. `catalogue` holds one shelf's catalogue: what each entry means (crawl requests, the to-do lists of each site's crawls, leases, rates, boards and postings, and the three rules of decision 64), kept in step by Raft with the raft-rs library, pinned to a commit and called only from `raft.rs`, which holds the one order its calls must follow. `running.rs` keeps the catalogue started under one list of reliable peers, and `librarian.rs` holds the handover of decision 73: a librarian acts only under the last fixed list it is given, and when a later one gives the shelf other librarians, the old ones stop and keep their copy, and the new ones take the newest copy in pieces and start the catalogue again by Raft under that list. It has no network, disk or clock of its own: messages and time come in from outside, and a disk is a trait. Its pretend network runs librarians and fetching peers in one process, hands each librarian fixed lists at moments of its own and passes the later list between two librarians that talk, as the watchers' notes would, with time the test moves forward and chance from a seed: a disk that saves each unit whole and crashes between units or inside one, messages lost, doubled, late and made to break things, clocks up to 1% fast or slow, stuck librarians, broken disks, one-way cuts, and several sites on a shelf. It measures a site's rate from the requests that reach it, and at the end compares every librarian's catalogue. `make pretend-network` prints what it measured, and `make slow-test` searches many more seeds. raft-rs is under the Apache License, named in `NOTICE`. `diary` holds the diary of decision 65: a peer's two files of a fixed size where it writes one JSON line for each thing that happened to it, written on a thread of its own so that a line never holds up the work it describes. `control` holds the versioned local control protocol between a running peer (`owc peer start` / `owc peer run`) and commands (`owc status`, `owc crawl`, `owc sql`, `owc peer stop`, `owc peer join`, `owc network create`, `owc network show`, `owc network edit`, `owc network list`, `owc network use`, `owc member requests/approve/remove/make-admin/remove-admin/make-owner/step-down`), plus local open-line diagnostic commands driven by `testworld`, and the rules for finding the data folder and the selected network. `parse` holds the parsers of stage S2, and the parse of one document in a process of its own under the memory and time limits; `owc` starts itself as that process, and the tests start the small `owc-parse` program, which `make test` builds. `query` holds the SQL engine of stage S2, on DataFusion: `captures` is one list of columns, each worked out from what the store keeps when it is read, `pages` is a view over it written in SQL, `documents` pairs each segment's or open file's rows with its kept document bytes, reading each source once, when `text` is asked for, `dom` streams a few segments at a time and cuts each node's `text` from the page's text as it is read, `links`, `json` and `csv` stream from each segment's rows folder and each piece folder, `hosts` is a view over `captures`, `pages` and `links` written in SQL, and only questions are answered, under the three limits of decision 58: half of the memory the peer offers, 2 minutes, and 80 MiB of answer. `make query-answers` writes `crates/query/answers.txt` again after a column changes on purpose. `flagger` holds the flagger of decision 59: its rules, and the flags of a capture record that `captures` reads. `net` holds the QUIC peer-to-peer transport, router port mapping, reachability checks (`open`, `easy`, `hard`), open-line protocol (keeping lines, small messages, direct call-backs, and simultaneous dial), membership-pass authentication, newcomer access requests, bounded shared-state sync of stage N1a, every peer's signed announcement and the neighbours it passes them to (decisions 66 and 69, in `node/announce.rs` and `node/neighbours.rs`), `NetClient::reach_peer` to reach a peer by its peer id from its announcement, and the work protocol: work requests between peers, each handed from an authenticated peer to the program over a bounded channel and answered busy when nothing takes it, with `NetClient::ask_work` to send one and wait for its answer. `crates/test_server.rs` starts the test server for the Rust tests of every crate, and `crates/saved_responses.rs` reads the saved responses of `testdata/` for them.
-- `desktop/`: the desktop app, outside the Cargo workspace: Tauri with Vite, React and shadcn/ui. Its Rust calls `crates/control`. `make desktop-dev` runs it with hot reload, `make desktop-build` builds an installer, and `make desktop-lint` checks it and runs its tests, one of which starts a peer with the `owc` it carries. It needs Node.js, and CI checks it on macOS when `desktop/` or `crates/control` changes.
-- `make test` runs the Rust tests and the test server's tests. `make lint` checks formatting and runs clippy. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host; CI runs them nightly when `main` has changed. Pull requests and pushes to `main` that change only documents, `desktop/` or `site/` skip the Rust and test world checks. Changes to the homepage or installer run the Python tests for download links and installation.
-- `make world-test` runs the tests of the program as shipped, in the test world. They need Docker, and `make test` does not.
-- `crates/parse/fingerprints.txt` keeps a fingerprint of how every saved response is parsed, its rows or the reason it has none, with the parser version, the toolchain and every library the parsers pull in. A test fails when any of it changes: raise `PARSER_VERSION` in `crates/parse/src/lib.rs`, then `make fingerprints` writes the file again. `make fingerprint-test` runs that test and the tests of the two limits on a parse. CI runs them on Linux with every pull request, and on macOS and Windows nightly when `main` has changed.
-- `crates/flagger/flags.txt` keeps the flags the flagger gives every saved response, with the flagger version. A test fails when any of them changes: read each change, raise `FLAGGER_VERSION` in `crates/flagger/src/lib.rs`, then `make flags` writes the file again. Another test fails when a rule flags no saved response.
+| Crate | Responsibility |
+|---|---|
+| `owc` | Program entry points, running peer and integration; keep it thin |
+| `address` | Public-address checks, sites and suffixes shared by fetching, networking and queries |
+| `membership` | Keys, signed network records, membership, approvals, passes and announcements |
+| `fetcher`, `crawl`, `store` | Fetching, single-peer crawls and capture storage |
+| `parse`, `query`, `flagger` | Repeatable parsing, DataFusion SQL and capture flags |
+| `catalogue` | Shelf catalogue, Raft agreement and librarian handover |
+| `net` | QUIC transport, reachability, authentication, shared-state sync and work requests |
+| `control` | Local control protocol, data-folder discovery and network selection |
+| `diary` | Bounded event files written on a separate thread |
 
-The test tooling is next to it:
+- `desktop/`: Tauri, React and shadcn/ui; Rust calls `control`.
+- `testserver/`: hostile and saved-response HTTP fixtures; `testdata/`: saved public-web responses. Each has its own README. `crates/test_server.rs` and `crates/saved_responses.rs` share them across Rust tests.
+- `testworld/`: real peers and home routers on a fake internet in Docker; see its README for commands.
+- `site/`: website and installer. `.github/workflows/`: authoritative CI triggers and jobs.
 
-- `testserver/`: a test server that imitates slow, broken and hostile sites and replays saved real responses. Its `README.md` lists every host and path.
-- `testworld/`: a test world. It runs the test server, a home router and peers with the real `owc` on a fake internet in Docker, to act on by hand with `make world-up` and to test in. Its `README.md` lists every command.
-- `testdata/`: real responses from the public web, one compressed batch at a time. Its `README.md` describes the layout.
+## Constraints worth finding first
 
-The plan is on GitHub:
+- The catalogue has no network, disk or clock of its own. Time and messages come from outside; disk access is a trait. Keep raft-rs calls in `catalogue`'s `raft.rs`, in its required order. The pinned dependency is named in `NOTICE`. A librarian acts only under its last fixed list; a later list that changes the librarians stops the old group before the new group restarts from the newest copy ([decision 73](docs/decisions/073-only-the-list-changes-a-shelfs-librarians.md)).
+- Parsing runs in a separate process under memory and time limits. Tests use `owc-parse`; the running program starts itself as that process.
+- Row building runs outside the store lock. Queries hold one snapshot and reader guards across tables and workers; delete sealed open files and pieces only after readers that could see them finish.
+- `crates/parse/fingerprints.txt` records saved-response parser fingerprints, including the parser version and dependencies. For an intentional change, raise `PARSER_VERSION` in `crates/parse/src/lib.rs` and run `make fingerprints`. Review changes to `crates/flagger/flags.txt`, raise `FLAGGER_VERSION` in `crates/flagger/src/lib.rs`, then run `make flags`. Every flagging rule must flag a saved response. After intentional query-column changes, run `make query-answers`.
 
-- Milestones are the roadmap: one per stage, in the order S1, S2, N1a, N1b, N2, SX. Work after them is chosen by measurement and tracked as issues. Each has a "scope and exit test" issue that lists what is built, the test that ends the stage, and the open questions it needs settled.
-- Issues are work that can be done now.
-- Discussions are everything that is not ready to build: ideas, and open questions about the design.
+Choose checks from [CONTRIBUTING.md](CONTRIBUTING.md#choose-checks). Useful commands include `make test`, `make lint`, `make fingerprint-test`, `make pretend-network`, `make slow-test`, `make world-test`, `make desktop-dev`, `make desktop-build` and `make desktop-lint`. `make test` does not run the Docker test world.
 
 ## How we work
 

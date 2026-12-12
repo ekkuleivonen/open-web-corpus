@@ -1,6 +1,6 @@
 # Open Web Corpus: Decisions
 
-*The choices that are settled, one small file each. The [architecture](../architecture/README.md) marks them as Decided where they apply. Open questions are in the project's discussions.*
+The settled design choices and their reasoning, one file per decision. The [architecture](../architecture/README.md) shows where each applies. These are living specifications: `decided` means the choice is settled, not that it is implemented. Proposed details and open questions remain labelled within the files; implementation progress belongs in GitHub issues and milestones.
 
 Decisions are grouped by the same topics as the architecture. Find the ones that matter to your task below and open only those. Each file starts with front matter: its number, title, status, topics and a one-line summary. A decision is listed under its first topic.
 
@@ -41,8 +41,8 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38)
 - [38. Peers connect directly](038-direct-connections.md)
-- [69. A peer keeps a few neighbours](069-a-peer-keeps-a-few-neighbours.md)
 - [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
+- [69. A peer keeps a few neighbours](069-a-peer-keeps-a-few-neighbours.md)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, librarians and rate limits
 
@@ -51,12 +51,6 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [9. A crawl request is the one way in](009-requests.md)
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Librarians need a quorum](026-librarian-quorum.md)
-- [63. A standby has it first](063-a-standby-has-it-first.md)
-- [64. Work is posted on boards, and peers come to it](064-work-is-posted-on-boards.md)
-- [65. What is written down as work happens](065-what-is-written-down.md)
-- [67. Sites share a shelf](067-sites-share-a-shelf.md)
-- [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
-- [73. Only the list changes a shelf's librarians](073-only-the-list-changes-a-shelfs-librarians.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
@@ -65,6 +59,12 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [41. Each peer says which sites it works on](041-site-minimums.md)
 - [53. Bot blockers are not got past](053-bot-blockers-are-not-got-past.md)
 - [60. A rendered page counts once](060-a-rendered-page-counts-once.md)
+- [63. A standby has it first](063-a-standby-has-it-first.md)
+- [64. Work is posted on boards, and peers come to it](064-work-is-posted-on-boards.md)
+- [65. What is written down as work happens](065-what-is-written-down.md)
+- [67. Sites share a shelf](067-sites-share-a-shelf.md)
+- [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
+- [73. Only the list changes a shelf's librarians](073-only-the-list-changes-a-shelfs-librarians.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
@@ -86,7 +86,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 
 - [13. SQL in, results out](013-sql-in-results-out.md)
-- [19. No judgment of use](019-no-judgment-of-use.md)
+- [19. No judgement of use](019-no-judgment-of-use.md)
 - [27. Eight corpus tables](027-corpus-tables.md)
 - [45. The whole text of every kept capture is in documents](045-the-whole-text-is-always-there.md)
 - [56. `hosts` is worked out when asked](056-hosts-is-worked-out-when-asked.md)
@@ -116,4 +116,4 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - **A changed decision** is edited in place.
 - **A reversed decision** keeps its file. Its status becomes `reversed`, with a sentence saying what replaced it, so the trace is not lost.
 
-A decision can be changed, but it takes a strong case. Raise it in the project's discussions before changing a document.
+Wording and references can be corrected in place while preserving the choice and its reasoning. A substantive change needs discussion and a settled answer before the decision is updated. Preserve rejected alternatives and reversals that explain the design. If code and a settled decision disagree, report the conflict rather than changing the decision to match the code.

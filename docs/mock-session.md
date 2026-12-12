@@ -1,6 +1,6 @@
 # Open Web Corpus: Mock Terminal Session
 
-*Nothing here is built. This is a picture of what a member and an admin would type and see. Command, table and column names are working names, and every number is made up. The notes under each scene say which guesses matter most.*
+*This is an imaginary session with the planned network, not a tutorial. All identities, counts, timings and output are invented. Some commands and corpus queries work locally today; others, including `stats`, `remove`, `peer add`, `peer leave` and code-based joining, do not. The interactive joining prompts and distributed answers below are illustrative. Use [getting started](getting-started.md) for commands you can run.*
 
 Three words used throughout:
 
@@ -50,7 +50,7 @@ Other peers can call this computer: your router opened a port when asked.
 Access request sent to example-net. Run `owc status` to see when it is approved.
 ```
 
-*Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the site minimum, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimum here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the request's note, if given, and nothing else (decision 55). There is no email: `owc status` is how you hear back.*
+*Design notes: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the site minimum, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimum here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the request's note, if given, and nothing else (decision 55). There is no email: `owc status` is how you hear back.*
 
 ## 2. Approved
 
@@ -67,7 +67,7 @@ done so far 0.2 GB stored, 310 captures made
 crawls      none
 ```
 
-*Guesses: your peer starts working the moment you are approved. The member line is you, and the peers are your computers. Other members can see which peers are yours. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
+*Design notes: your peer starts working the moment you are approved. The member line is you, and the peers are your computers. Other members can see which peers are yours. Your own crawl requests are listed here, and scene 7 shows that. There is no budget for crawl requests yet.*
 
 ## 3. First look
 
@@ -82,7 +82,7 @@ example.com       shop.example.com          812      2,552  2026-11-03 19:40
 (5 rows, 2.1 s)
 ```
 
-*Guesses: one row per host, with the site it belongs to. "pages" counts the host's rows in `pages`, and "captures" every fetch, failed ones included. While a crawl runs, `hosts` changes as captures arrive, and the crawl's progress is in `crawl_requests`.*
+*Design notes: one row per host, with the site it belongs to. "pages" counts the host's rows in `pages`, and "captures" every fetch, failed ones included. While a crawl runs, `hosts` changes as captures arrive, and the crawl's progress is in `crawl_requests`.*
 
 ## 4. What tables are there?
 
@@ -110,7 +110,7 @@ text_start         integer  where its text begins in the page's text
 text_end           integer  where its text ends
 ```
 
-*Guesses: `documents`, `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest unflagged version of each page.*
+*Design notes: `documents`, `dom`, `links`, `json` and `csv` are keyed by capture and hold every capture. Joining to `pages` on `capture_id` gives the latest unflagged version of each page.*
 
 ## 5. A real question
 
@@ -164,7 +164,7 @@ observed_at       flagged  byte_length
 (3 rows, 0.3 s)
 ```
 
-*Guesses: coverage is read from `captures`: what was fetched, and whether each fetch was flagged. Eighteen answers were a bot blocker's page rather than the shop. Each capture names the peer that fetched it. The third query shows one page with three captures, one per crawl. The host's 812 pages come from a crawl that is far from all of the site, and `crawl_requests` shows whether one is still running.*
+*Design notes: coverage is read from `captures`: what was fetched, and whether each fetch was flagged. Eighteen answers were a bot blocker's page rather than the shop. Each capture names the peer that fetched it. The third query shows one page with three captures, one per crawl. The host's 812 pages come from a crawl that is far from all of the site, and `crawl_requests` shows whether one is still running.*
 
 ## 7. Ask for a site
 
@@ -196,7 +196,7 @@ pattern           requested_by       state    captured  pending
 (1 row, 0.3 s)
 ```
 
-*Guesses: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line, each with its own `--limit` or `--from` if wanted. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
+*Design notes: `crawl_requests` is a table any member can query, and it is where a crawl's progress and pending pages are shown. A crawl request is always an address pattern, where `*` matches anything, with an optional limit. A pattern with no `*` is a single page. A file holds one pattern per line, each with its own `--limit` or `--from` if wanted. When the network is full, new crawl requests wait and running crawls pause. The page named with `--from` is fetched only to find links, and is not kept. To crawl example.org again next month, you run the same command again.*
 
 ## 8. Why is it waiting?
 
@@ -217,7 +217,7 @@ peer-e402…1c9f   100 GB           98 GB             4  31%         24%        
 (4 rows, 0.1 s)
 ```
 
-*Guesses: `peers` has one row per peer, with what it offers and uses and how much of the time it is online. What counts for "full" is the storage of reliable peers: the top third of the network when peers are ranked by their time online over the last 30 and the last 7 days. A new peer starts at the bottom of that ranking and climbs. Yours has been online the whole 2 days since it joined, which is 7% of the last 30. `owc status` already said in words what the network is short of.*
+*Design notes: `peers` has one row per peer, with what it offers and uses and how much of the time it is online. What counts for "full" is the storage of reliable peers: the top third of the network when peers are ranked by their time online over the last 30 and the last 7 days. A new peer starts at the bottom of that ranking and climbs. Yours has been online the whole 2 days since it joined, which is 7% of the last 30. `owc status` already said in words what the network is short of.*
 
 ## 9. Change what you offer
 
@@ -243,7 +243,7 @@ asking_members
 (1 row, 0.1 s)
 ```
 
-*Guesses: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimum, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's librarian looks for more holders on a regular round, and finds them as more members ask for it.*
+*Design notes: any member can ask for any site, and the crawl starts at once. Your own peers always take your own crawl requests. Other peers take the site only if it meets their site minimum, so a site nobody else has asked for is crawled by fewer peers and may have fewer than three copies. The crawl runs all the same. The site's librarian looks for more holders on a regular round, and finds them as more members ask for it.*
 
 ## 11. Which sites this computer works on
 
@@ -254,7 +254,7 @@ Your own crawl requests still run here.
 It holds parts of 4 sites that no longer qualify. It gives up each one once another peer has it.
 ```
 
-*Guesses: the number is set for each computer. 0 means no minimum. One member counts once, however often they ask.*
+*Design notes: the number is set for each computer. 0 means no minimum. One member counts once, however often they ask.*
 
 ## 12. Leaving
 
@@ -273,7 +273,7 @@ Started a network of one. You are its first owner.
 Edit its rules and settings with `owc network edit`, then share its address so others can ask to join.
 ```
 
-*Guesses: leaving is graceful. The peer tells the network, makes sure what it holds has copies elsewhere where another peer is willing, and undoes the one change it made to the router.*
+*Design notes: leaving is graceful. The peer tells the network, makes sure what it holds has copies elsewhere where another peer is willing, and undoes the one change it made to the router.*
 
 ## 13. The admin's side
 
@@ -294,8 +294,8 @@ Removing content. Only admins can, and one admin acts alone:
 $ owc remove --page https://forum.example.net/thread/9912 --note "A private person's home address"
 Removed the page and all 4 of its captures. It will not be fetched again.
 
-$ owc remove --capture cap-88e1…03bb             # one capture only
-$ owc remove --host leaks.example.net            # everything from a host
+$ owc remove --capture cap-88e1…03bb
+$ owc remove --host leaks.example.net
 
 $ owc sql "SELECT target, target_kind, removed_by, removed_at FROM removals WHERE target_kind = 'page' AND removed_by = me()"
 target                                  target_kind  removed_by         removed_at
@@ -341,7 +341,7 @@ $ owc member make-admin member-a11c…90de
 member-a11c…90de is now an admin of example-net.
 ```
 
-*Guesses: an admin sees a newcomer's member id and the request's note, if they left one (decision 55). Whether to believe it, and whose member id it is, an admin judges from outside the program. A removal is public under the admin's member id, with their note. `removed_captures` has one row per removed capture and crawl request, and the query counts removals, not captures, because one removal of a whole host deletes thousands of captures. Removing a member removes all their peers. Nothing removes a member who is gone: an admin does it by hand.*
+*Design notes: an admin sees a newcomer's member id and the request's note, if they left one (decision 55). Whether to believe it, and whose member id it is, an admin judges from outside the program. A removal is public under the admin's member id, with their note. `removed_captures` has one row per removed capture and crawl request, and the query counts removals, not captures, because one removal of a whole host deletes thousands of captures. Removing a member removes all their peers. Nothing removes a member who is gone: an admin does it by hand.*
 
 ## 14. The owner's side
 
@@ -356,7 +356,7 @@ $ owc member step-down
 You are no longer an owner of example-net. You are still an admin.
 ```
 
-*Guesses: whoever starts a network is its first owner. Only an owner takes the admin role away or makes another owner. An owner cannot be removed, and can only step down, so the first owner can hand the network on and leave.*
+*Design notes: whoever starts a network is its first owner. Only an owner takes the admin role away or makes another owner. An owner cannot be removed, and can only step down, so the first owner can hand the network on and leave.*
 
 ## 15. Adding a second computer
 
@@ -391,7 +391,7 @@ peers       2
 ...
 ```
 
-*Guesses: the new computer makes its own peer key, and its membership pass names your member id. The code also carries your member key across, so you can ask for crawls and query from either computer. Whoever holds one of them is you, so both have to be kept safe.*
+*Design notes: the new computer makes its own peer key, and its membership pass names your member id. The code also carries your member key across, so you can ask for crawls and query from either computer. Whoever holds one of them is you, so both have to be kept safe.*
 
 ## 16. How the connections are doing
 
@@ -404,7 +404,7 @@ open peers           carried 38% of the data that moved
 reliable peers       374 of 1,121; the lowest was online 97% of the last 30 days and 99% of the last 7
 ```
 
-*Guesses: the first four lines are the numbers a network watches about its connections. Open, easy and hard are placeholders for how a peer can be reached. The last line shows where the line for reliable peers falls: they are the top third of a ranking, so in a network of machines that come and go this line is the warning.*
+*Design notes: the first four lines are the numbers a network watches about its connections. Open, easy and hard describe how a peer can be reached (see the [glossary](glossary.md)). The last line shows where the line for reliable peers falls: they are the top third of a ranking, so in a network of machines that come and go this line is the warning.*
 
 ## What this session does not show
 

@@ -1,12 +1,12 @@
 # Open Web Corpus: Glossary
 
-*One list of terms for the [overview](overview.md), the [architecture](architecture/README.md), the [schema](schema.md) and the [decisions](decisions/README.md). Nothing here is built yet.*
+*One list of terms for the [overview](overview.md), the [architecture](architecture/README.md), the [schema](schema.md) and the [decisions](decisions/README.md). These definitions describe the design; see the [README](../README.md) for what you can use today.*
 
 Each term has up to three things under it:
 
 - what it is
 - **It is not**: what it gets confused with
-- **Use instead of**: other words for the same thing. The heading is the one word we use. If a word you are about to write appears on one of these lines, write the heading instead.
+- **Use instead of**: other words for the same thing. The heading is the one word we use. Use the heading when you mean this OWC concept. These lines do not ban a word in other contexts, such as a database index or a project maintainer, or change names in code and quoted output.
 
 Terms are in alphabetical order.
 
@@ -60,6 +60,12 @@ What a site puts between a fetch and its page to keep programs out, such as a "p
 
 - **Use instead of:** bot wall, challenge page, captcha page, anti-bot.
 
+## Call-back
+
+A direct connection made when an open peer sends a small request down another peer’s open line asking it to call back. The open peer holding that line carries the request, not the resulting data connection.
+
+- **It is not** simultaneous dial, where both peers call at once.
+
 ## Capability
 
 Something a network does when fetching, set in its network record for all members alike: honouring robots.txt, and rendering pages in a browser.
@@ -73,6 +79,10 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 - **It is not** a page. A page is an address, and it has many captures over time. A failed fetch is a capture too.
 - **Use instead of:** snapshot, crawl result, observation, fetch record.
+
+## Capture id
+
+The SHA-256 fingerprint of a capture record’s deterministic CBOR encoding. The record names its document’s fingerprint, while the peer’s signature is kept beside the record. Moving a capture to another part or changing its sequence number does not change its id ([decision 34](decisions/034-signed-captures.md)).
 
 ## Catalogue
 
@@ -116,6 +126,10 @@ A member's note, signed with their member key and naming their member id, asking
 - **It is not** a query, which is SQL and reads what is already there. It is not a schedule either: crawling again takes a new crawl request. It is not an HTTP request, which a peer sends to a site when it fetches a page.
 - **Use instead of:** request, job, crawl job, order, subscription, collection.
 
+## Data folder
+
+The local folder where OWC keeps network folders and the selected network. On Linux and macOS it defaults to `~/.local/share/owc`, using `HOME`; an explicit `--data` selects another folder for a command. The desktop app uses the default ([decision 74](decisions/074-one-data-folder.md)).
+
 ## Desktop app
 
 The window a member opens on their own computer to see and use their network: the same things `owc` commands do, shown on screen. It talks to a running peer over its control socket.
@@ -129,9 +143,9 @@ Giving the same output for the same input, every time, on every machine.
 
 ## Diary
 
-A peer's own record of what happened to it and how long things took, one line each, with the ids each line concerns. It is a file of a fixed size in the peer's data folder, and the oldest lines go when it is full.
+A peer's own record of what happened to it and how long things took, one line each, with the ids each line concerns. It uses two files of a fixed size in the peer's data folder, discarding the oldest lines as they fill.
 
-- **It is not** a table, and it is not shared. Only the peer's own member reads it, and no query is written in it. What is true for everyone is in the tables.
+- **It is not** a table, and it is not shared. Only the peer's own member reads it, and no query is written in it. The test world collects its own peers’ diaries for analysis ([decision 65](decisions/065-what-is-written-down.md)).
 - **Use instead of:** event log, trace, telemetry, metrics.
 
 ## Document
@@ -150,21 +164,25 @@ One piece of a page's structure, such as a heading, a paragraph or a table cell.
 
 ## Fingerprint
 
-A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Texts are named by their fingerprints, and segments by the fingerprint of their capture ids.
+A short value computed from some bytes, which changes if they change. OWC uses SHA-256. Documents are identified by their fingerprints, and segments by the fingerprint of their capture ids in order.
 
 - **It is not** a way to recognise a browser or a person.
 - **Use instead of:** hash, checksum, digest.
 
+## Fixed list
+
+A list of reliable peers that no longer changes when late watchers’ notes arrive. Under the proposed rule, notes from two-thirds of the next shift’s watchers must name the same list to fix it. The network’s first list and an owner’s restart list are fixed from the start. A shelf’s librarians are determined by the last fixed list, rather than a list still subject to change ([decision 61](decisions/061-watchers-and-the-list.md)).
+
 ## Flag
 
-One reason a capture is not the real page. A capture carries a list of them, empty for the real page, and `pages` never points at a flagged capture. The fetch records what went wrong: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. The flagger adds what came back instead of the page: `blocked` for a bot blocker, `login_wall`, `paywall`, and `empty_shell` for a page whose content its scripts would fill in later.
+One reason a capture is not the real page. The list is empty for an unflagged capture; `pages` never points at a flagged one. The fetch records at most one failure flag in the signed capture record. The flagger adds flags for guard pages and missing script-built content when the capture is read. The [schema](schema.md#captures) lists the flags.
 
 - **It is not** kept for the flagger's flags. They are worked out each time a capture is read, so a better flagger judges old captures again.
 - **Use instead of:** error, tag, incomplete. A capture with no flags is unflagged, never complete, successful or valid.
 
 ## Flagger
 
-The list of fixed rules that flags a capture that is not the real page. Each rule gives one flag when all of its conditions hold. A rule has one or more conditions, each one of these: the status is one of some codes, a header is present or has a value, or the text contains a phrase. It has a version number, raised whenever any capture's flags could come out different.
+The fixed rules that add flags from a capture’s status, headers and text. All of a rule’s conditions must hold. Its version number rises whenever any capture’s flags could change ([decision 59](decisions/059-the-flagger.md)).
 
 - **It is not** a score or a model, and it is not the parsers. It adds flags and never changes rows.
 - **Use instead of:** classifier, detector, rules engine, filter.
@@ -197,6 +215,12 @@ The one way a shelf's librarians change. When the last fixed list of reliable pe
 - **It is not** stepping back, where an active librarian passes its role to another of the same three.
 - **Use instead of:** reconfiguration, failover, migration, recovery.
 
+## Holder
+
+A peer that stores a copy of a part of a site, including its segments and open file, and builds its own rows folders.
+
+- **It is not** necessarily a librarian or a reliable peer. The required copies are kept on reliable peers, but other willing peers can hold copies too.
+
 ## Host
 
 One host name under a site, such as `shop.example.com` under `example.com`. Hosts are found by following links, and listed in the `hosts` table.
@@ -213,14 +237,18 @@ A short-lived permission to fetch a few pages of one site, at a set pace. It say
 
 ## Librarian
 
-A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members where there are that many, one active and the others standing by, and a site's librarians are those of its shelf. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone, and two need each other. They are worked out from the shelf's name and the last fixed list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the shelf's librarians hold it, and with three, two of them can replace it. Only a new fixed list of reliable peers changes which peers a shelf's librarians are, by a handover. They keep their copies in step by Raft.
+A reliable peer that keeps a shelf's catalogue, hands out crawl work at each site's rate, tracks the holders of its parts and arranges missing copies. A shelf has three librarians, or as many as there are reliable peers if fewer. One is active and the others stand by; they keep their copies in step by Raft and need a quorum to act on changes.
 
-- **It is not** a third kind of peer, and it is not chosen by anyone. A reliable peer is a librarian for some sites whatever its site minimum, and open peers come first: it holds a site's list of addresses, never its pages. It has no say over content or membership.
+The last fixed list of reliable peers determines the librarians, favouring open peers from different members and weighting their ranking by offered bandwidth. Only a later fixed list can change them, through a handover. See [decision 26](decisions/026-librarian-quorum.md) for selection and [decision 73](decisions/073-only-the-list-changes-a-shelfs-librarians.md) for handover.
+
+- **It is not** a third kind of peer or an admin role. Keeping a catalogue is not subject to the peer's site minimum: the catalogue holds addresses, not page documents.
 - **Use instead of:** bookkeeper, coordinator, leader, tracker, scheduler, master.
 
 ## List of reliable peers
 
-The numbered list that names a network's reliable peers, each with its score, what it offers and whether it is open. One is in force for each shift. Nobody writes it and nobody signs it: every peer works it out by one fixed rule from the ranking it holds and the watchers' notes, and the list changes only when notes from at least two-thirds of the shift's watchers are there. A peer that has just joined is handed the ranking by the first peer it reaches. Every peer works out who holds each role from it, such as a site's librarians, and every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. If so many reliable peers are lost at once that the list can no longer change, an owner restarts it by signing a new first list.
+The numbered list of a network's reliable peers, with their scores, offers and whether they are open. Every peer derives it from the ranking it holds and the watchers' notes; nobody signs the derived list. A new list needs notes from at least two-thirds of a shift's watchers. An owner can restart the list after a disaster by signing a new first list.
+
+The list determines roles, including librarians. Catalogue messages name its number and fingerprint. A newcomer receives the current ranking and list from another peer rather than replaying every shift. See [decision 61](decisions/061-watchers-and-the-list.md) for how lists change and become fixed.
 
 - **It is not** the member list, which names everyone an admin approved. It is not part of the network record either, and it names no roles: those are worked out from it.
 - **Use instead of:** core list, validator set, roster.
@@ -283,7 +311,7 @@ The least storage, bandwidth, cores and memory a peer must offer to belong to a 
 
 ## Neighbour
 
-One of the few peers a peer keeps a connection to, so that news reaches it: announcements, watchers' notes and the map of shelves are passed from neighbour to neighbour. A peer picks its neighbours at random from the announcements it holds. An open peer swaps one every few minutes. A peer that is not open has the open peers that hold its lines as neighbours, and swaps them rarely.
+One of the few peers a peer keeps a connection to, so that news reaches it: announcements, watchers' notes and the map of shelves are passed from neighbour to neighbour. Neighbours are drawn from the announcements the peer holds. Open peers rotate them regularly; other peers use the open peers holding their lines and change them rarely ([decision 69](decisions/069-a-peer-keeps-a-few-neighbours.md)).
 
 - **It is not** every peer a peer talks to. A connection to a librarian or to a holder is made for a piece of work and closes when the work is done.
 - **Use instead of:** gossip peer, mesh peer, bootstrap peer.
@@ -311,30 +339,36 @@ The signed, numbered configuration of a network: name, rules, capabilities, limi
 
 ## Node
 
-One row of the `dom` table: the document itself, an element, a piece of text, a comment or one of four rarer kinds in a parsed page, with its place in the page's tree.
+One row of the `dom` table: the document itself, an element, a piece of text, a comment or one of four other kinds in a parsed page, with its place in the page's tree.
 
 - **It is not** a computer in the network. That is a peer.
 
 ## Normal form
 
-The one spelling an address is given before a crawl checks whether it has seen it: host name in lowercase, no default port, no `#fragment`, query settings sorted, tracking settings and session ids removed. The rules are in [crawling](architecture/crawling.md). Two addresses with the same normal form are the same page.
+The one spelling an address is given before a crawl checks whether it has seen it: scheme and host name in lowercase, no default port, no `#fragment`, query settings sorted, tracking settings and session ids removed. The full rules are in [decision 30](decisions/030-normal-form.md). Two addresses with the same normal form are the same page.
 
 - **It is not** a guess that two pages have the same content. Case in the path, a trailing slash and `www.` are left as written.
 - **Use instead of:** canonical URL, normalized URL, cleaned URL.
 
 ## Note
 
-A signed statement other than a capture: a crawl request, a removal, a change to the network record, a watcher's count of which peers were online. A note goes straight to the peers that need it and can be fetched from them by anyone.
+A signed statement other than a capture: a crawl request, a removal, a change to the network record, a watcher's count of which peers were online. A note goes to the peers that need it and can be fetched from them by members of the network.
 
 - **It is not** either of two short texts that share the word: the text an admin may attach to a removal, always called "the removal's note", or the text a person may send with their access request, always called "the request's note".
 - **Use instead of:** message, event, transaction.
 
 ## Open file
 
-The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there, and can be queried from then on.
+The file a part's newest captures are written to before they are sealed into a segment. A capture counts as recorded once it is flushed there, and is then queryable in `captures`, and in `pages` if eligible. Its parsed rows become available once the rows builder has built them ([decision 57](decisions/057-rows-beside-segments.md)).
 
-- **It is not** a segment: it grows, and a segment never changes.
+- **It is not** a segment: it grows, whereas a segment is sealed. Removals and part splits can rewrite segments.
 - **Use instead of:** log, journal, write-ahead log, buffer.
+
+## Open line
+
+A connection that a peer which is not open keeps to an open peer so others can send it small messages, ask it to call back or arrange simultaneous dial.
+
+- **It is not** a relay for documents or query results; those travel directly between peers.
 
 ## Open peer
 
@@ -354,7 +388,7 @@ An admin who can also change the settings in the network record, take the admin 
 
 One address on the web with at least one unflagged capture, whose latest unflagged capture is not a redirect. Its row in `pages` points at that capture, and each crawl that reaches it adds a capture.
 
-- **It is not** a capture, and it is not a site. An address whose every capture is flagged, or that now redirects, has captures and no page.
+- **It is not** a capture, and it is not a site. An address whose every capture is flagged, or whose latest unflagged capture redirects, has captures and no page. A later flagged capture does not replace an earlier unflagged one.
 - **Use instead of:** resource, entry, URL record.
 
 ## Parser version
@@ -373,7 +407,7 @@ A contiguous stretch of one site's addresses, in sorted order of reversed ASCII 
 
 ## Pattern
 
-An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single page. A pattern beginning with `*.` must name a site, never a bare suffix (such as `*.co.uk/*` or `*.localhost/*`) or an IP address. It decides both what a crawl captures and which links it follows.
+An address with optional `*` wildcards, which match anything including slashes. `*.example.com/*` is a whole site, `example.com/docs/*` one path, and an address with no `*` a single address. A pattern beginning with `*.` must name a site, never a bare suffix (such as `*.co.uk/*` or `*.localhost/*`) or an IP address. It matches addresses in normal form and decides both what a crawl captures and which links it follows.
 
 - **It is not** a regular expression, and there is no separate way to name a host, a path or a single page.
 - **Use instead of:** filter, glob, scope, seed list.
@@ -422,10 +456,14 @@ More than half of a shelf's librarians: two of three, both of two, the one of on
 
 ## Raft
 
-The method by which a shelf's librarians keep their copies of its catalogue the same, and by which one of them at a time is active. It is not ours: it was made for exactly this, proved, and is run in many databases. The program uses the raft-rs library for it.
+The method by which a shelf's librarians keep their copies of its catalogue the same, and by which one of them at a time is active. The program uses the raft-rs library for it ([decision 68](decisions/068-librarians-agree-by-raft.md)).
 
 - **It is not** what a change to the catalogue means: leases, to-do lists and rates are our own code. It does not guard against a librarian that lies.
 - **Use instead of:** replication protocol, Paxos, agreement protocol.
+
+## Ranking
+
+The network’s ordering of peers by their time online. A peer’s score averages its online shares over the last 30 and 7 days, with the periods set by the network record. Every peer derives the next ranking from the previous one and the watchers’ notes. Its top share supplies the list of reliable peers ([decision 43](decisions/043-reliable-peers-ranking.md)).
 
 ## Rate limit
 
@@ -436,29 +474,29 @@ The most requests per second sent to one site, by one peer and by the whole netw
 
 ## Reach
 
-How other peers can connect to a peer: `open` (others can call it directly), `easy` (not open, behind a router that shows the same outside network address to different peers), `hard` (not open, behind a router that shows a different outside network address to each destination), or `closed` (not open locally, when fewer than two distinct-address observers are available or the NAT kind cannot be classified yet).
+How other peers can connect to a peer: `open` (others can call it directly), `easy` (not open, behind a router that shows the same outside network address to different peers), `hard` (not open, behind a router that shows a different outside network address to each destination), or `closed` (not open locally, when fewer than two distinct-address observers are available or the NAT kind cannot be classified yet). `unknown` means reach has not yet been established.
 
 - **It is not** whether the peer is online or reliable. A peer can change reach without changing its peer id.
 - **Use instead of:** NAT type, reachability class, cone NAT, symmetric NAT.
 
 ## Registered domain
 
-The part of a host name that its owner registered, such as `example.com` for `shop.example.com`, worked out with the public list of domain suffixes. It is what a site is.
+The domain immediately below a registry suffix, such as `example.com` for `shop.example.com`, worked out with the public list of domain suffixes. Private entries in that list do not divide OWC sites: `someone.github.io` belongs to `github.io`. See also site for names without a registered domain.
 
 - **Use instead of:** root domain, apex domain, base domain.
 
 ## Reliable peer
 
-A peer in the top share of its network's ranking by time online, counted over the last 30 and the last 7 days. The share is a third to start with. Reliable peers keep catalogues, take their turn as watchers, hold the shared state, and hold the copies that must survive.
+A peer in the top share of its network’s ranking by time online. The share starts at a third, but includes at least three ranked peers where there are three, and all ranked peers where there are fewer. Reliable peers keep catalogues, take their turn as watchers, hold the shared state, and hold the copies that must survive.
 
-- **It is not** a peer that passed a fixed bar: in a network of machines that come and go, the reliable peers are the best of those. It is not a rank that admins hand out either. It is measured by the watchers, and a peer that stops being reliable loses the chores by itself. There are two kinds of peer, reliable and not, and no others. It is not an open peer either: that is about being called, not about being online.
+- **It is not** a peer that passed a fixed bar: in a network of machines that come and go, the reliable peers are the best of those. It is not a rank that admins hand out either. It is measured by the watchers, and a peer that stops being reliable loses the chores by itself. It is not an open peer either: that is about being called, not about being online.
 - **Use instead of:** server, supernode, full node, core peer, validator.
 
 ## Removal
 
 An admin's signed note that takes a capture, a page or a whole host out of the corpus, with an optional short text saying why. One admin acts alone, and it takes effect at once. The removal stays afterwards as the record of what was removed, and another admin can lift it.
 
-- **It is not** something a member can make or ask for in the program. It is not the removing of a member either, which puts a member id on the removed list. The desktop app lists removals on its "Content removals" screen, named so to tell them apart from removing a member.
+- **It is not** something a member can make or ask for in the program. It is not the removing of a member either, which puts a member id on the removed list. The desktop app calls these "Content removals" to distinguish them from removing members.
 - **Use instead of:** flag, report, takedown, deletion, moderation.
 
 ## Removed list
@@ -467,6 +505,10 @@ The short signed list of member ids that admins have removed from a network.
 
 - **It is not** the blacklist, which holds pages and hosts that admins removed.
 - **Use instead of:** ban list, kick list, revocation list.
+
+## Rows builder
+
+The peer’s background task that parses captures into piece folders and rows folders. It runs outside the store lock so recording a capture does not wait for parsing ([decision 57](decisions/057-rows-beside-segments.md)).
 
 ## Rows folder
 
@@ -526,7 +568,7 @@ A way for two peers that are neither open to connect directly: an open peer hold
 
 ## Site
 
-A registered domain, such as `example.com`, with every host under it. Crawl requests, crawls, rate limits and storage are organised by site.
+A registered domain, such as `example.com`, with every host under it. Crawl requests, crawls, rate limits and storage are organised by site. A host that is all suffix, such as `co.uk` or `localhost`, is its own site; an IP address is its own site too. An unknown suffix uses the last label, so `docs.big.test` belongs to `big.test` ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)).
 
 - **It is not** a host. `shop.example.com` is a host of the site `example.com`. It is not always one publisher's website either: a domain that hosts many people's pages, such as `wordpress.com`, is one site.
 - **Use instead of:** domain, website.
@@ -540,13 +582,13 @@ The number that says which sites a peer fetches and keeps: how many members must
 
 ## Suffix
 
-The part of a host name that anyone can register under, such as `com` or `co.uk`.
+The registry part of a host name under which domains are registered, such as `com` or `co.uk`. OWC ignores private suffix entries. A host that is all suffix is its own suffix; an IP address has none.
 
 - **Use instead of:** TLD, top-level domain, extension.
 
 ## Text check
 
-The rule that decides whether a response is kept: its document must have no control bytes. It looks at the bytes, never at the media type.
+The rule that decides whether a response is kept: its document must contain none of the binary data bytes defined by the WHATWG MIME Sniffing Standard. This permits tab, line feed and other specific control bytes; it is not a ban on every control character. It checks the whole document, including an empty one, never the media type ([decision 29](decisions/029-text-and-format.md)).
 
 - **It is not** the format, which is decided only for documents that pass.
 - **Use instead of:** binary check, text detection.
