@@ -1227,7 +1227,7 @@ impl<D: Disk> Librarian<D> {
                 let Some(Some(key)) = first_of(message) else {
                     return true;
                 };
-                if running.holds(Some(key)) || !running.takes_append(&from, message) {
+                if running.holds(Some(key)) || !running.takes_first(&from, message) {
                     return true;
                 }
                 if !self.fits(&key) {

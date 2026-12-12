@@ -1559,3 +1559,136 @@ fn a_librarian_whose_first_changes_copy_comes_too_late_pulls_the_newest_again() 
     let active = elected_within(&mut desk, later.name, 200_000);
     assert!(desk.holds_request(active, "a"));
 }
+
+enum Hand3 {
+    Nothing,
+    Uncommitted,
+    All,
+}
+
+fn four_voted_in(hand: Hand3) -> (Desk, ListName, CopyKey) {
+    let mut desk = Desk::with(&[0, 1, 2], |settings| settings.piece = 1 << 20);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others(old));
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[old], &[3, 5]);
+    let slow = Settings {
+        election_ticks: 400,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(3, slow.clone());
+    desk.own_settings.insert(5, slow);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let offers = std::cell::RefCell::new(None);
+    for _ in 0..3_000 {
+        desk.tick();
+        desk.deliver_where(|mail| {
+            if mail.to == 5
+                && mail.from != old
+                && let Some(key) = offered(mail)
+            {
+                *offers.borrow_mut() = Some(key);
+            }
+            let first = mail.from == 4 && carries_first(&mail.bytes);
+            let ack = mail.from == 3
+                && mail.to == 4
+                && raft_message(&mail.bytes).is_some_and(|message| {
+                    message.msg_type() == raft::eraftpb::MessageType::MsgAppendResponse
+                        && message.index >= 2
+                });
+            match hand {
+                Hand3::Nothing => first,
+                Hand3::Uncommitted => (first && mail.to == 5) || ack,
+                Hand3::All => first && mail.to == 5,
+            }
+        });
+        let done = match hand {
+            Hand3::Nothing => true,
+            Hand3::Uncommitted => desk.librarians[&3].holds_first(),
+            Hand3::All => desk.librarians[&3].catalogue().is_some(),
+        };
+        if desk.librarians[&4].is_active() && done {
+            break;
+        }
+    }
+    assert!(desk.librarians[&4].is_active());
+    let key = offers.into_inner().expect("5 was offered the copy");
+    assert_eq!(desk.librarians[&5].copy_order(), Some(key.order));
+    assert_ne!(desk.librarians[&4].copy_order(), Some(key.order));
+    (desk, later.name, key)
+}
+
+fn forged_first(
+    from: usize,
+    to: usize,
+    list: ListName,
+    (term, index, log_term): (u64, u64, u64),
+    key: CopyKey,
+) -> Mail {
+    let first = owc_catalogue::Entry {
+        at: 0,
+        change: owc_catalogue::Change::Started { copy: Some(key) },
+    };
+    let mut entries = Vec::new();
+    if index == 0 {
+        entries.push(raft::eraftpb::Entry {
+            index: 1,
+            term,
+            ..Default::default()
+        });
+    }
+    entries.push(raft::eraftpb::Entry {
+        index: index.max(1) + 1,
+        term,
+        data: minicbor::to_vec(&first).expect("encodes"),
+        ..Default::default()
+    });
+    let mut append = raft::eraftpb::Message::default();
+    append.set_msg_type(raft::eraftpb::MessageType::MsgAppend);
+    append.from = from as u64 - 2;
+    append.to = to as u64 - 2;
+    append.term = term;
+    append.index = index;
+    append.log_term = log_term;
+    append.entries = entries;
+    Mail {
+        from,
+        to,
+        bytes: raft_talk(from, to, list, &append),
+    }
+}
+
+#[test]
+fn the_active_librarian_takes_no_first_change_from_an_append_of_its_own_term() {
+    let (mut desk, later, key) = four_voted_in(Hand3::Nothing);
+    let term = desk.librarians[&4].term();
+    desk.hand(forged_first(5, 4, later, (term, 0, 0), key));
+    assert_eq!(desk.librarians[&4].pulling_from(), None);
+    saved_copy_matches_its_first_change(&desk, later);
+}
+
+#[test]
+fn a_first_change_is_taken_only_where_it_opens_the_log() {
+    let (mut desk, later, key) = four_voted_in(Hand3::Uncommitted);
+    assert!(desk.librarians[&3].catalogue().is_none());
+    let term = desk.librarians[&4].term();
+    desk.hand(forged_first(5, 3, later, (term, 2, term), key));
+    assert_eq!(desk.librarians[&3].pulling_from(), None);
+}
+
+#[test]
+fn a_librarian_whose_catalogue_has_started_pulls_no_copy_for_another_first_change() {
+    let (mut desk, later, key) = four_voted_in(Hand3::All);
+    let term = desk.librarians[&4].term() + 1;
+    desk.hand(forged_first(5, 3, later, (term, 0, 0), key));
+    assert_eq!(desk.librarians[&3].pulling_from(), None);
+}

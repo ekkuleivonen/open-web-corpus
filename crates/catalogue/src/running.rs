@@ -665,9 +665,12 @@ impl<D: Disk> Running<D> {
                 .any(|entry| is_first_change(&entry.data))
     }
 
-    pub fn takes_append(&self, from: &PeerId, message: &Message) -> bool {
-        self.raft_id(from)
-            .is_some_and(|id| self.raft.takes_append(id, message, &self.held))
+    pub fn takes_first(&self, from: &PeerId, message: &Message) -> bool {
+        !self.held.catalogue.started
+            && message.index == 0
+            && self
+                .raft_id(from)
+                .is_some_and(|id| self.raft.takes_append(id, message, &self.held))
     }
 
     pub fn copy(&self) -> Option<HeldCopy> {
@@ -1074,10 +1077,7 @@ impl<D: Disk> Running<D> {
         }
         if let Some(copy) = with {
             let named = first_of(&message) == Some(Some(copy.key));
-            if !named
-                || self.held.catalogue.started
-                || !self.raft.takes_append(id, &message, &self.held)
-            {
+            if !named || !self.takes_first(&from, &message) {
                 self.refuse_count("first change too late");
                 return;
             }

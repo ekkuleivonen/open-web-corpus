@@ -636,6 +636,7 @@ impl<D: Disk> Raft<D> {
         self.check(from, message, false, app).is_ok()
             && message.msg_type() == MessageType::MsgAppend
             && message.term >= raw.raft.term
+            && !(raw.raft.state == StateRole::Leader && message.term == raw.raft.term)
             && raw
                 .raft
                 .raft_log
