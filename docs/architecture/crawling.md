@@ -220,7 +220,7 @@ Bandwidth is what keeping a catalogue costs: every matching link a crawl finds p
 
 A librarian does three chores for each site of its shelf: it keeps the to-do list (the frontier: addresses found and not yet fetched in this crawl), it hands out the work at the site's rate limit, and it keeps the list of which peers hold which part, topping up the parts that have too few copies (see [storage](storage.md)). It has no say over content or membership.
 
-**Where the catalogue is kept.** In a small database file on each librarian's disk, the same embedded database every peer uses for its settings. There is one for each shelf. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), each lease with when it was handed out and how it ended, the progress counts, which peers hold which part, and the list of segments in each part.
+**Where the catalogue is kept.** Each librarian keeps a folder for each shelf in the network's folder. The file `state` holds the catalogue as of a numbered unit, and `changes` holds the units saved since. Per site it holds the crawl requests being served, the to-do list (address, state, who has it, when the lease runs out), each lease with when it was handed out and how it ended, the progress counts, which peers hold which part, and the list of segments in each part.
 
 ## Catalogue agreement and quorums
 
