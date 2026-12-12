@@ -228,6 +228,7 @@ enum Event {
     Answer {
         to: PeerId,
         from: usize,
+        under: Option<ListName>,
         answer: Answer,
     },
     Tick(usize),
@@ -1002,38 +1003,63 @@ impl World {
             .count()
     }
 
-    fn lacking(&self, list: ListName, copy: Option<CopyKey>) -> BTreeSet<ListName> {
-        let holds = |older: ListName, index: u64| {
-            copy.is_some_and(|key| {
-                older < key.order.list || (older == key.order.list && index <= key.order.index)
-            })
+    fn covers(&self, copy: Option<CopyKey>, older: ListName, index: u64) -> bool {
+        let Some(key) = copy else {
+            return false;
         };
+        let named = key.order.list;
+        if named == older {
+            return index <= key.order.index;
+        }
+        if named < older {
+            return false;
+        }
+        let started = self
+            .committed
+            .range((named, 0)..(named, u64::MAX))
+            .find_map(
+                |((_, at), (_, entry))| match entry.as_ref().map(|entry| &entry.change) {
+                    Some(Change::Started { copy }) => Some((*at, *copy)),
+                    _ => None,
+                },
+            );
+        started.is_some_and(|(at, from)| {
+            at <= key.order.index
+                && from.is_none_or(|from| from.order.list < named)
+                && self.covers(from, older, index)
+        })
+    }
+
+    fn lacking(&self, list: ListName, copy: Option<CopyKey>) -> BTreeSet<ListName> {
         self.committed
             .range(..(list, 0))
             .filter(|((older, index), (_, entry))| {
-                let carries = match entry.as_ref().map(|entry| &entry.change) {
+                match entry.as_ref().map(|entry| &entry.change) {
                     None => false,
-                    Some(Change::Started { copy: started }) => copy.is_none() && started.is_some(),
-                    Some(_) => true,
-                };
-                carries && !holds(*older, *index)
+                    Some(Change::Started { copy: started }) => started
+                        .is_some_and(|from| !self.covers(copy, from.order.list, from.order.index)),
+                    Some(_) => !self.covers(copy, *older, *index),
+                }
             })
             .map(|((older, _), _)| *older)
             .collect()
     }
 
     fn left_out_by(&self, list: ListName, older: ListName) -> bool {
-        let Some(old) = self.fixed.get(&older) else {
+        let (Some(old), Some(new)) = (self.fixed.get(&older), self.fixed.get(&list)) else {
             return false;
         };
-        self.fixed.range(list..).any(|(_, later)| {
-            let named = old
-                .librarians
-                .iter()
-                .filter(|peer| later.reliable.contains(*peer))
-                .count();
-            named < quorum(old.librarians.len())
-        })
+        self.fixed
+            .range(list..)
+            .take_while(|(_, later)| later.librarians == new.librarians)
+            .any(|(_, later)| {
+                let named = old
+                    .librarians
+                    .iter()
+                    .filter(|peer| later.reliable.contains(*peer))
+                    .count();
+                named < quorum(old.librarians.len())
+            })
     }
 
     fn lost_by_a_set_back(&self, older: ListName, later: ListName) -> bool {
@@ -1237,7 +1263,16 @@ impl World {
                         continue;
                     }
                     let at = self.now + self.delay();
-                    self.schedule(at, Event::Answer { to, from, answer });
+                    let under = self.librarian(from).and_then(Librarian::name);
+                    self.schedule(
+                        at,
+                        Event::Answer {
+                            to,
+                            from,
+                            under,
+                            answer,
+                        },
+                    );
                 }
             }
         }
@@ -1453,13 +1488,18 @@ impl World {
                     }
                 }
             }
-            Event::Answer { to, from, answer } => {
+            Event::Answer {
+                to,
+                from,
+                under,
+                answer,
+            } => {
                 let who = self.who_is(&to);
                 if !self.cut(Who::Librarian(from), who) {
                     match who {
                         Who::Member => {
                             if let Answer::Receipt { crawl_request, .. } = answer
-                                && let Some(list) = self.librarian(from).and_then(Librarian::name)
+                                && let Some(list) = under
                             {
                                 let held = self.receipts.entry(crawl_request).or_insert(list);
                                 *held = (*held).max(list);
@@ -2881,5 +2921,98 @@ mod tests {
         };
         assert_eq!(leased_twice("first", now), 1);
         assert_eq!(leased_twice("first", 0), 0, "a lease whose time had passed");
+    }
+
+    fn shift(shift: u64) -> ListName {
+        ListName { restarts: 0, shift }
+    }
+
+    fn copy_of(list: u64, index: u64) -> CopyKey {
+        CopyKey::of(
+            crate::types::CopyOrder {
+                list: shift(list),
+                term: 1,
+                index,
+            },
+            &[],
+        )
+    }
+
+    fn worked(changes: &[(u64, u64, Change)]) -> World {
+        let mut world = World::new(Setup::new(1, 10, 1));
+        world.committed.clear();
+        for (list, index, change) in changes {
+            let entry = Entry {
+                at: 0,
+                change: change.clone(),
+            };
+            world
+                .committed
+                .insert((shift(*list), *index), (1, Some(entry)));
+        }
+        world
+    }
+
+    fn rate(pace: u64) -> Change {
+        Change::RateSet {
+            site: "site.test".to_owned(),
+            pace: Pace(pace),
+        }
+    }
+
+    #[test]
+    fn a_copy_holds_the_lists_before_its_own_only_through_the_first_change_its_list_committed() {
+        let world = worked(&[
+            (0, 1, Change::Started { copy: None }),
+            (0, 2, rate(1)),
+            (
+                1,
+                1,
+                Change::Started {
+                    copy: Some(copy_of(0, 2)),
+                },
+            ),
+            (
+                2,
+                1,
+                Change::Started {
+                    copy: Some(copy_of(0, 1)),
+                },
+            ),
+        ]);
+        let all = BTreeSet::from([shift(0), shift(1), shift(2)]);
+        assert!(world.lacking(shift(5), Some(copy_of(1, 1))).is_empty());
+        assert_eq!(world.lacking(shift(5), Some(copy_of(3, 9))), all);
+        assert_eq!(
+            world.lacking(shift(5), Some(copy_of(0, 1))),
+            BTreeSet::from([shift(0), shift(1)])
+        );
+        assert_eq!(
+            world.lacking(shift(5), Some(copy_of(2, 1))),
+            BTreeSet::from([shift(0), shift(1)])
+        );
+        assert_eq!(world.lacking(shift(5), Some(copy_of(1, 0))), all);
+    }
+
+    #[test]
+    fn a_list_is_left_out_only_by_lists_that_keep_the_librarians_of_the_new_one() {
+        let peers: Vec<PeerId> = (0..6).map(librarian_id).collect();
+        let list = |name: u64, librarians: &[usize], left_out: &[usize]| FixedList {
+            name: shift(name),
+            librarians: librarians.iter().map(|index| peers[*index]).collect(),
+            reliable: (0..6)
+                .filter(|index| !left_out.contains(index))
+                .map(|index| peers[index])
+                .collect(),
+        };
+        let mut world = worked(&[]);
+        world.fixed = BTreeMap::from([
+            (shift(0), list(0, &[0, 1, 2], &[])),
+            (shift(1), list(1, &[3, 4, 5], &[])),
+            (shift(2), list(2, &[3, 4, 5], &[1])),
+            (shift(3), list(3, &[0, 4, 5], &[1, 2])),
+        ]);
+        assert!(!world.left_out_by(shift(1), shift(0)));
+        assert!(world.left_out_by(shift(3), shift(0)));
     }
 }
