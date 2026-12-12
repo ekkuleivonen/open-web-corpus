@@ -10,26 +10,17 @@ pub const MAX_NETWORK_NAME_LEN: usize = 63;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub fn data_dir(
-    given: Option<PathBuf>,
-    xdg: Option<String>,
-    home: Option<String>,
-) -> Result<PathBuf, String> {
+pub fn data_dir(given: Option<PathBuf>, home: Option<String>) -> Result<PathBuf, String> {
     given
         .or_else(|| {
-            xdg.filter(|xdg| !xdg.is_empty())
-                .map(|xdg| PathBuf::from(xdg).join("owc"))
+            home.filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share/owc"))
         })
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local/share/owc")))
-        .ok_or_else(|| "no --data given, and neither XDG_DATA_HOME nor HOME is set".to_owned())
+        .ok_or_else(|| "no --data given, and HOME is not set".to_owned())
 }
 
 pub fn resolve_data_dir(given: Option<PathBuf>) -> Result<PathBuf, String> {
-    data_dir(
-        given,
-        std::env::var("XDG_DATA_HOME").ok(),
-        std::env::var("HOME").ok(),
-    )
+    data_dir(given, std::env::var("HOME").ok())
 }
 
 pub fn check_legacy_layout(data: &Path) -> Result<(), String> {
@@ -162,18 +153,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_data_folder_follows_the_flag_then_xdg_then_home() {
+    fn the_data_folder_follows_the_flag_then_home() {
         let some = |text: &str| Some(text.to_owned());
         assert_eq!(
-            data_dir(Some("/given".into()), some("/x"), some("/h")),
+            data_dir(Some("/given".into()), some("/h")),
             Ok("/given".into())
         );
-        assert_eq!(data_dir(None, some("/x"), some("/h")), Ok("/x/owc".into()));
-        assert_eq!(
-            data_dir(None, some(""), some("/h")),
-            Ok("/h/.local/share/owc".into())
-        );
-        assert!(data_dir(None, None, None).is_err());
+        assert_eq!(data_dir(None, some("/h")), Ok("/h/.local/share/owc".into()));
+        assert!(data_dir(None, some("")).is_err());
+        assert!(data_dir(None, None).is_err());
     }
 
     #[test]

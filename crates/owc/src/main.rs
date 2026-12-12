@@ -36,7 +36,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Parser)]
 #[command(name = "owc", version)]
 struct Owc {
-    /// Where OWC keeps its data. Defaults to $XDG_DATA_HOME/owc, or ~/.local/share/owc.
+    /// Where OWC keeps its data. Defaults to ~/.local/share/owc.
     #[arg(long, global = true)]
     data: Option<PathBuf>,
     /// Which network to act on. Defaults to the selected network, or owc-main.
