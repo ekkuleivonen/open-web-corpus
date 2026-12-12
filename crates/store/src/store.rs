@@ -18,7 +18,7 @@ use crate::segment::{
     SegmentName, default_compression, hex, read_segment, segment_reader, segments_in, write_segment,
 };
 use crate::snapshot::OpenRecords;
-use owc_membership::{PeerKey, signature_holds};
+use owc_keys::{PeerKey, signature_holds};
 
 pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -393,10 +393,6 @@ impl Store {
 
     pub fn peer(&self) -> [u8; 32] {
         self.key.public()
-    }
-
-    pub fn peer_secret(&self) -> [u8; 32] {
-        self.key.secret()
     }
 
     pub fn tell_when_changed(&mut self, changed: Sender<()>) {

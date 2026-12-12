@@ -1,33 +1,18 @@
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use owc_control::{
-    AccessRequestInfo, COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_LIST,
-    COMMAND_MEMBER_APPROVE, COMMAND_MEMBER_MAKE_ADMIN, COMMAND_MEMBER_MAKE_OWNER,
-    COMMAND_MEMBER_REMOVE, COMMAND_MEMBER_REMOVE_ADMIN, COMMAND_MEMBER_REQUESTS,
-    COMMAND_MEMBER_STEP_DOWN, COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH,
-    COMMAND_REACH_PEER, COMMAND_RESTART_LIST, COMMAND_SEND_DIRECT, COMMAND_SEND_MESSAGE,
-    COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE, COMMAND_TAKE_MESSAGES,
-    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage,
-    LineHolderInfo, ListInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, NetworkRecordView,
-    NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, ReliablePeerInfo, Request,
-    Response, StatusInfo, Value, read_frame_with_limit, write_frame,
+    COMMAND_CRAWL, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent, ControlError,
+    ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES,
+    PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value, read_frame_with_limit,
+    write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
-use owc_membership::{
-    AnnouncedOffer, ListSettings, NetworkCapabilities, NetworkLimits, NetworkSettings,
-    RecordChange, SignedAccessRequest, SignedNetworkRecord, format_id, has_membership,
-    load_membership, parse_id,
-};
-use owc_net::{
-    ConnectError, Multiaddr, NetClient, NetConfig, NetHandle, NetMembershipConfig, format_peer_id,
-    parse_peer_id,
-};
 use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
 use owc_store::{Readers, RowsBuilder, Store};
@@ -39,25 +24,14 @@ use tokio::time::timeout;
 
 use crate::format::{capture_event, crawl_requests, hex};
 
-const OFFER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
-const STORAGE_MEASURE_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
-pub struct NetOptions {
-    pub listen: Vec<Multiaddr>,
-    pub seeds: Vec<Multiaddr>,
-    pub enable_igd: bool,
-}
-
-#[derive(Clone, Debug)]
 pub struct DaemonOptions {
     pub progress_capacity: usize,
     pub write_timeout: Duration,
-    pub net: Option<NetOptions>,
 }
 
 impl Default for DaemonOptions {
@@ -65,7 +39,6 @@ impl Default for DaemonOptions {
         DaemonOptions {
             progress_capacity: DEFAULT_PROGRESS_CAPACITY,
             write_timeout: DEFAULT_WRITE_TIMEOUT,
-            net: None,
         }
     }
 }
@@ -75,7 +48,6 @@ struct ConnectionContext {
     data: Arc<PathBuf>,
     peer_id: Arc<String>,
     active_crawls: Arc<AtomicU32>,
-    net: Option<NetClient>,
     progress_capacity: usize,
     write_timeout: Duration,
     stop_tx: mpsc::UnboundedSender<UnixStream>,
@@ -135,24 +107,20 @@ where
     let DaemonOptions {
         progress_capacity,
         write_timeout,
-        net,
     } = options;
     let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let peer_id = Arc::new(hex(&store.peer()));
     let diary = Diary::open(&data);
     let started = tokio::time::Instant::now();
     diary.write(Line::new("peer_started").text("peer", &peer_id));
-    let (net_handle, listener) = match start_parts(&data, &store, &diary, net).await {
-        Ok(parts) => parts,
+    let listener = match ControlListener::bind(&data) {
+        Ok(listener) => listener,
         Err(error) => {
+            let error = format!("{}: {error}", data.display());
             close_diary(diary, &peer_id, started, Some(&error)).await;
             return Err(error);
         }
     };
-    let net_client = net_handle.as_ref().map(|handle| handle.client());
-    let offer_task = net_client
-        .clone()
-        .map(|net| tokio::spawn(tell_what_this_peer_offers(Arc::new(data.clone()), net)));
     let readers = Readers::new();
     let rows_builder = RowsBuilder::start(
         data.clone(),
@@ -182,7 +150,6 @@ where
         data: Arc::clone(&data),
         peer_id: Arc::clone(&peer_id),
         active_crawls: Arc::clone(&active_crawls),
-        net: net_client,
         progress_capacity,
         write_timeout,
         stop_tx: stop_tx.clone(),
@@ -269,15 +236,6 @@ where
     .await;
     conn_tasks.abort_all();
 
-    if let Some(task) = offer_task {
-        task.abort();
-    }
-    if let Some(handle) = net_handle
-        && let Err(error) = handle.shutdown().await
-    {
-        eprintln!("owc: {error}");
-    }
-
     let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
     close_diary(diary, &peer_id, started, fatal_error.as_deref()).await;
@@ -298,117 +256,6 @@ where
         return Err(error);
     }
     remove_result.map_err(|error| format!("removing control socket failed: {error}"))
-}
-
-fn announced(offer: &Offer) -> AnnouncedOffer {
-    AnnouncedOffer {
-        storage_bytes: offer.storage_bytes,
-        bandwidth_bytes_per_day: offer.bandwidth_bytes_per_day,
-        cores: offer.cores,
-        memory_bytes: offer.memory_bytes,
-        has_browser: false,
-        asking_members: offer.asking_members.unwrap_or(0),
-    }
-}
-
-fn bytes_under(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => bytes_under(&entry.path()),
-            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
-            _ => 0,
-        })
-        .sum()
-}
-
-async fn tell_what_this_peer_offers(data: Arc<PathBuf>, net: NetClient) {
-    let mut storage_used = None;
-    let mut storage_measured = tokio::time::Instant::now();
-    loop {
-        let now = tokio::time::Instant::now();
-        if storage_used.is_none() || now >= storage_measured + STORAGE_MEASURE_INTERVAL {
-            let folder = Arc::clone(&data);
-            storage_used = tokio::task::spawn_blocking(move || bytes_under(&folder))
-                .await
-                .ok();
-            storage_measured = now;
-        }
-        if let Ok(offer) = Offer::load(&data) {
-            net.set_offer(announced(&offer), storage_used.unwrap_or(0));
-        }
-        tokio::time::sleep(OFFER_CHECK_INTERVAL).await;
-    }
-}
-
-async fn start_parts(
-    data: &Path,
-    store: &Store,
-    diary: &Diary,
-    net: Option<NetOptions>,
-) -> Result<(Option<NetHandle>, ControlListener), String> {
-    let net_handle = match net {
-        Some(settings) if has_membership(data) => {
-            let loaded = load_membership(data)?;
-            let mut merged_seeds = settings.seeds;
-            for raw in &loaded.trust.seeds {
-                if let Ok(addr) = raw.parse::<Multiaddr>()
-                    && !merged_seeds.contains(&addr)
-                {
-                    merged_seeds.push(addr);
-                }
-            }
-            let pending_request = loaded
-                .trust
-                .pending_request
-                .as_ref()
-                .map(|env| SignedAccessRequest::from_envelope(env.clone()))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let fetch_full_state = loaded
-                .state
-                .latest_record()
-                .is_some_and(|record| record.is_admin(&loaded.member_key.public()));
-            let membership_config = NetMembershipConfig {
-                dir: Some(data.to_path_buf()),
-                member_key: loaded.member_key,
-                pass: loaded.pass,
-                pending_request,
-                seeds: loaded.trust.seeds,
-                state: loaded.state,
-                fetch_full_state,
-            };
-            let mut config = NetConfig::new(store.peer_secret(), membership_config);
-            config.offer = announced(&Offer::load(data)?);
-            if !settings.listen.is_empty() {
-                config.listen = settings.listen;
-            }
-            config.seeds = merged_seeds;
-            config.enable_igd = settings.enable_igd;
-            config.diary = diary.clone();
-            Some(owc_net::start(config).await?)
-        }
-        Some(settings) if !settings.listen.is_empty() || !settings.seeds.is_empty() => {
-            return Err(
-                "cannot use --listen or --seed before creating or joining a network (`owc network create` or `owc peer join`)"
-                    .to_owned(),
-            );
-        }
-        _ => None,
-    };
-    let listener = match ControlListener::bind(data) {
-        Ok(listener) => listener,
-        Err(error) => {
-            if let Some(handle) = net_handle {
-                let _ = handle.shutdown().await;
-            }
-            return Err(format!("{}: {error}", data.display()));
-        }
-    };
-    Ok((net_handle, listener))
 }
 
 async fn close_diary(
@@ -525,7 +372,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         data,
         peer_id,
         active_crawls,
-        net,
         progress_capacity,
         write_timeout,
         stop_tx,
@@ -569,133 +415,18 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
 
     match request.command {
         COMMAND_STATUS => {
-            let status = net.as_ref().map(NetClient::status);
             let info = StatusInfo {
                 peer_id: (*peer_id).clone(),
                 protocol_version: PROTOCOL_VERSION,
                 active_crawls: active_crawls.load(Ordering::Relaxed),
                 pid: Some(std::process::id()),
-                reach: status
-                    .as_ref()
-                    .map(|status| status.reach.as_str().to_owned()),
-                listen_addresses: status
-                    .as_ref()
-                    .map(|status| status.listen_addresses.clone()),
-                external_addresses: status
-                    .as_ref()
-                    .map(|status| status.external_addresses.clone()),
-                mapped_port: status.as_ref().and_then(|status| status.mapped_port),
-                connected_peers: status.as_ref().map(|status| status.connected_peers),
-                port_map_status: status
-                    .as_ref()
-                    .and_then(|status| status.port_map.status_tag()),
-                open_lines: status.as_ref().map(|status| status.open_lines.clone()),
-                held_lines: status.as_ref().map(|status| status.held_lines),
-                member_id: status.as_ref().map(|status| status.member_id.clone()),
-                network_id: status.as_ref().map(|status| status.network_id.clone()),
-                role: status.as_ref().map(|status| status.role.clone()),
-                network_record_version: status.as_ref().map(|status| status.network_record_version),
-                peer_members: status.as_ref().map(|status| status.peer_members.clone()),
-                neighbours: status.as_ref().map(|status| status.neighbours.clone()),
-                announcements: status.as_ref().map(|status| status.announcements),
-                announcements_fingerprint: status
-                    .as_ref()
-                    .map(|status| status.announcements_fingerprint.clone()),
             };
             let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
-        }
-        COMMAND_LIST => {
-            let response = handle_list(net.as_ref(), request.shelf.unwrap_or_default()).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_RESTART_LIST => {
-            let response = match net.as_ref() {
-                None => Response::error(ErrorCode::Internal, "networking is not enabled"),
-                Some(net) => match net.restart_list().await {
-                    Ok(()) => Response::ok(),
-                    Err(error) => Response::error(ErrorCode::InvalidRequest, error),
-                },
-            };
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_NETWORK_SHOW => {
-            let response = handle_network_show(net.as_ref()).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_NETWORK_EDIT => {
-            let response = handle_network_edit(net.as_ref(), request.settings).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_REQUESTS => {
-            let response = handle_member_requests(net.as_ref()).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_APPROVE => {
-            let response = handle_member_approve(net.as_ref(), request.member).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_REMOVE => {
-            let response = handle_member_remove(net.as_ref(), request.member).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_MAKE_ADMIN => {
-            let response =
-                handle_member_role_change(net.as_ref(), request.member, RecordChange::AddAdmin)
-                    .await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_REMOVE_ADMIN => {
-            let response =
-                handle_member_role_change(net.as_ref(), request.member, RecordChange::RemoveAdmin)
-                    .await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_MAKE_OWNER => {
-            let response =
-                handle_member_role_change(net.as_ref(), request.member, RecordChange::AddOwner)
-                    .await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_MEMBER_STEP_DOWN => {
-            let response = handle_member_step_down(net.as_ref()).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_SYNC_STATE => {
-            let response = handle_sync_state(net.as_ref()).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_REACH_PEER => {
-            let response = handle_reach_peer(net.as_ref(), request.peer).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_FIND_LINES => {
-            let response = handle_find_lines(net.as_ref(), request.line_query).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_SEND_MESSAGE => {
-            let response = handle_send_message(net.as_ref(), request.message).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_SEND_DIRECT => {
-            let response = handle_send_direct(net.as_ref(), request.message).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_CALLBACK => {
-            let response = handle_callback(net.as_ref(), request.line_query).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
             let answering = send_answer(&mut writer, &data, request.sql, &readers);
             let _ = unless_hung_up(&mut reader, answering).await;
-        }
-        COMMAND_PUNCH => {
-            let response = handle_punch(net.as_ref(), request.line_query).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        COMMAND_TAKE_MESSAGES => {
-            let response = handle_take_messages(net.as_ref()).await;
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_STOP => {
             if let Err(error) = stop_tx.send(stream) {
@@ -840,7 +571,7 @@ async fn send_rows(
     readers: &Arc<Readers>,
 ) -> Result<(), Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
-    let limits = QueryLimits::offering(Offer::load(data)?.memory_bytes)?;
+    let limits = QueryLimits::of_this_machine()?;
     let mut answer = owc_query::ask(data, &sql, limits, readers).await?;
     let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {
@@ -952,444 +683,6 @@ impl Framer {
 
     fn finish(mut self) -> Option<Response> {
         (!self.rows.is_empty() || !self.sent_any).then(|| self.flush())
-    }
-}
-
-async fn handle_find_lines(
-    net: Option<&NetClient>,
-    args: Option<owc_control::LineQueryArgs>,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(args) = args else {
-        return Response::error(ErrorCode::InvalidRequest, "missing line query arguments");
-    };
-    let via: Multiaddr = match args.via.parse() {
-        Ok(addr) => addr,
-        Err(error) => {
-            return Response::error(
-                ErrorCode::InvalidRequest,
-                format!("invalid via address: {error}"),
-            );
-        }
-    };
-    let target = match parse_peer_id(&args.target) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.find_lines(via, target).await {
-        Ok(lookup) => Response::lines(
-            lookup.reach.as_str().to_owned(),
-            lookup
-                .holders
-                .into_iter()
-                .map(|holder| LineHolderInfo {
-                    peer_id: format_peer_id(&holder.peer_id),
-                    addrs: holder.addrs,
-                })
-                .collect(),
-        ),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-async fn handle_send_message(
-    net: Option<&NetClient>,
-    args: Option<owc_control::SendMessageArgs>,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(args) = args else {
-        return Response::error(ErrorCode::InvalidRequest, "missing message arguments");
-    };
-    let Some(via_raw) = args.via else {
-        return Response::error(ErrorCode::InvalidRequest, "missing via address");
-    };
-    let via: Multiaddr = match via_raw.parse() {
-        Ok(addr) => addr,
-        Err(error) => {
-            return Response::error(
-                ErrorCode::InvalidRequest,
-                format!("invalid via address: {error}"),
-            );
-        }
-    };
-    let target = match parse_peer_id(&args.target) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.send_small_message(via, target, args.payload).await {
-        Ok(()) => Response::ok(),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-async fn handle_send_direct(
-    net: Option<&NetClient>,
-    args: Option<owc_control::SendMessageArgs>,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(args) = args else {
-        return Response::error(ErrorCode::InvalidRequest, "missing message arguments");
-    };
-    let target = match parse_peer_id(&args.target) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.send_direct_message(target, args.payload).await {
-        Ok(()) => Response::ok(),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-async fn handle_callback(
-    net: Option<&NetClient>,
-    args: Option<owc_control::LineQueryArgs>,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(args) = args else {
-        return Response::error(ErrorCode::InvalidRequest, "missing callback arguments");
-    };
-    let via: Multiaddr = match args.via.parse() {
-        Ok(addr) => addr,
-        Err(error) => {
-            return Response::error(
-                ErrorCode::InvalidRequest,
-                format!("invalid via address: {error}"),
-            );
-        }
-    };
-    let target = match parse_peer_id(&args.target) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.request_callback(via, target).await {
-        Ok(()) => Response::ok(),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-async fn handle_punch(
-    net: Option<&NetClient>,
-    args: Option<owc_control::LineQueryArgs>,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(args) = args else {
-        return Response::error_with_kind(
-            ErrorCode::InvalidRequest,
-            "invalid",
-            "missing punch arguments",
-        );
-    };
-    let via: Multiaddr = match args.via.parse() {
-        Ok(addr) => addr,
-        Err(error) => {
-            return Response::error_with_kind(
-                ErrorCode::InvalidRequest,
-                "invalid",
-                format!("invalid via address: {error}"),
-            );
-        }
-    };
-    let target = match parse_peer_id(&args.target) {
-        Ok(id) => id,
-        Err(error) => {
-            return Response::error_with_kind(
-                ErrorCode::InvalidRequest,
-                "invalid",
-                error.to_string(),
-            );
-        }
-    };
-    match net.request_punch(via, target).await {
-        Ok(()) => Response::ok(),
-        Err(error) => {
-            let code = match error {
-                ConnectError::Invalid(_) => ErrorCode::InvalidRequest,
-                ConnectError::Overloaded(_) => ErrorCode::Busy,
-                ConnectError::NotHeld(_)
-                | ConnectError::HolderUnavailable(_)
-                | ConnectError::CannotPunch(_)
-                | ConnectError::DirectFailed(_)
-                | ConnectError::Unauthorized(_) => ErrorCode::Internal,
-            };
-            Response::error_with_kind(code, error.kind(), error.message())
-        }
-    }
-}
-
-async fn handle_reach_peer(net: Option<&NetClient>, peer: Option<String>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let target = match peer.as_deref().map(parse_peer_id) {
-        Some(Ok(id)) => id,
-        Some(Err(error)) => {
-            return Response::error_with_kind(
-                ErrorCode::InvalidRequest,
-                "invalid",
-                error.to_string(),
-            );
-        }
-        None => {
-            return Response::error_with_kind(ErrorCode::InvalidRequest, "invalid", "missing peer");
-        }
-    };
-    match net.reach_peer(target).await {
-        Ok(()) => Response::ok(),
-        Err(error) => Response::error_with_kind(ErrorCode::Internal, error.kind(), error.message()),
-    }
-}
-
-async fn handle_take_messages(net: Option<&NetClient>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    match net.take_messages().await {
-        Ok(messages) => Response::messages(
-            messages
-                .into_iter()
-                .map(|message| InboxMessage {
-                    from: format_peer_id(&message.from),
-                    payload: message.payload,
-                })
-                .collect(),
-        ),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-fn record_view(record: &SignedNetworkRecord) -> NetworkRecordView {
-    let payload = record.payload();
-    NetworkRecordView {
-        network_id: format_id(&record.network_id()),
-        version: record.version(),
-        name: payload.settings.name.clone(),
-        rules: payload.settings.rules.clone(),
-        honour_robots_txt: payload.settings.capabilities.honour_robots_txt,
-        browser_rendering: payload.settings.capabilities.browser_rendering,
-        per_peer_requests_per_sec: payload.settings.limits.per_peer_requests_per_sec,
-        per_network_requests_per_sec: payload.settings.limits.per_network_requests_per_sec,
-        max_crawl_pages: payload.settings.limits.max_crawl_pages,
-        max_document_bytes: payload.settings.limits.max_document_bytes,
-        max_parse_memory_bytes: payload.settings.limits.max_parse_memory_bytes,
-        max_parse_time_secs: payload.settings.limits.max_parse_time_secs,
-        copies: payload.settings.copies,
-        admins: payload.admins.iter().map(|id| format_id(id)).collect(),
-        former_admins: payload
-            .former_admins
-            .iter()
-            .map(|id| format_id(id))
-            .collect(),
-        owners: payload.owners.iter().map(|id| format_id(id)).collect(),
-        signed_by: format_id(&payload.signed_by),
-        shift_secs: payload.settings.list.shift_secs,
-        watchers: payload.settings.list.watchers,
-        reliable_one_in: payload.settings.list.reliable_one_in,
-        long_period_secs: payload.settings.list.long_period_secs,
-        short_period_secs: payload.settings.list.short_period_secs,
-        bandwidth_cap: payload.settings.list.bandwidth_cap,
-    }
-}
-
-async fn handle_list(net: Option<&NetClient>, shelf: String) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    match net.reliable_list(shelf).await {
-        Ok(Some(view)) => Response::list(ListInfo {
-            shift: view.mark.shift,
-            restart: view.mark.restart,
-            fingerprint: format_id(&view.mark.fingerprint),
-            fixed: view.fixed,
-            notes: view.notes as u64,
-            watchers: view.watchers.iter().map(format_id).collect(),
-            ranked: view.ranked as u64,
-            reliable: view
-                .reliable
-                .iter()
-                .map(|ranked| ReliablePeerInfo {
-                    peer: format_id(&ranked.peer),
-                    member: format_id(&ranked.member),
-                    score: ranked.score(),
-                    open: ranked.open,
-                    bandwidth: ranked.bandwidth,
-                })
-                .collect(),
-            shelf: view.shelf,
-            librarians: view.librarians.iter().map(format_id).collect(),
-        }),
-        Ok(None) => Response::error(
-            ErrorCode::Internal,
-            "this peer holds no list of reliable peers yet",
-        ),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-async fn handle_network_show(net: Option<&NetClient>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let record = match net.network_record().await {
-        Ok(record) => record,
-        Err(_) => {
-            let _ = net.sync_state().await;
-            match net.network_record().await {
-                Ok(record) => record,
-                Err(error) => return Response::error(ErrorCode::Internal, error),
-            }
-        }
-    };
-    Response::network_record(record_view(&record))
-}
-
-async fn handle_network_edit(
-    net: Option<&NetClient>,
-    input: Option<NetworkSettingsInput>,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(input) = input else {
-        return Response::error(ErrorCode::InvalidRequest, "missing network settings");
-    };
-    let settings = NetworkSettings {
-        name: input.name,
-        rules: input.rules,
-        capabilities: NetworkCapabilities {
-            honour_robots_txt: input.honour_robots_txt,
-            browser_rendering: input.browser_rendering,
-        },
-        limits: NetworkLimits {
-            per_peer_requests_per_sec: input.per_peer_requests_per_sec,
-            per_network_requests_per_sec: input.per_network_requests_per_sec,
-            max_crawl_pages: input.max_crawl_pages,
-            max_document_bytes: input.max_document_bytes,
-            max_parse_memory_bytes: input.max_parse_memory_bytes,
-            max_parse_time_secs: input.max_parse_time_secs,
-        },
-        copies: input.copies,
-        list: ListSettings {
-            shift_secs: input.shift_secs,
-            watchers: input.watchers,
-            reliable_one_in: input.reliable_one_in,
-            long_period_secs: input.long_period_secs,
-            short_period_secs: input.short_period_secs,
-            bandwidth_cap: input.bandwidth_cap,
-        },
-    };
-    match net.update_settings(settings).await {
-        Ok(record) => Response::network_record(record_view(&record)),
-        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
-    }
-}
-
-async fn handle_member_requests(net: Option<&NetClient>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    match net.access_requests().await {
-        Ok(requests) => Response::access_requests(
-            requests
-                .into_iter()
-                .map(|req| AccessRequestInfo {
-                    member_id: format_id(&req.member_id()),
-                    requested_at: req.requested_at(),
-                    note: req.note().map(ToOwned::to_owned),
-                })
-                .collect(),
-        ),
-        Err(error) => Response::error(ErrorCode::Internal, error),
-    }
-}
-
-async fn handle_member_approve(net: Option<&NetClient>, member: Option<String>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(member_raw) = member else {
-        return Response::error(ErrorCode::InvalidRequest, "missing member id");
-    };
-    let member_id = match parse_id(&member_raw) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.approve_member(member_id, now_millis()).await {
-        Ok(_) => Response::ok(),
-        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
-    }
-}
-
-async fn handle_member_remove(net: Option<&NetClient>, member: Option<String>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(member_raw) = member else {
-        return Response::error(ErrorCode::InvalidRequest, "missing member id");
-    };
-    let member_id = match parse_id(&member_raw) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.remove_member(member_id, now_millis()).await {
-        Ok(_) => Response::ok(),
-        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
-    }
-}
-
-async fn handle_member_role_change(
-    net: Option<&NetClient>,
-    member: Option<String>,
-    build: fn([u8; 32]) -> RecordChange,
-) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    let Some(member_raw) = member else {
-        return Response::error(ErrorCode::InvalidRequest, "missing member id");
-    };
-    let member_id = match parse_id(&member_raw) {
-        Ok(id) => id,
-        Err(error) => return Response::error(ErrorCode::InvalidRequest, error.to_string()),
-    };
-    match net.apply_record_change(build(member_id)).await {
-        Ok(record) => Response::network_record(record_view(&record)),
-        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
-    }
-}
-
-async fn handle_member_step_down(net: Option<&NetClient>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    match net.apply_record_change(RecordChange::StepDownOwner).await {
-        Ok(record) => Response::network_record(record_view(&record)),
-        Err(error) => Response::error(ErrorCode::InvalidRequest, error),
-    }
-}
-
-async fn handle_sync_state(net: Option<&NetClient>) -> Response {
-    let Some(net) = net else {
-        return Response::error(ErrorCode::Internal, "networking is not enabled");
-    };
-    match net.sync_state().await {
-        Ok(()) => Response::ok(),
-        Err(error) => Response::error(ErrorCode::Internal, error),
     }
 }
 

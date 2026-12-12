@@ -23,27 +23,6 @@ pub fn resolve_data_dir(given: Option<PathBuf>) -> Result<PathBuf, String> {
     data_dir(given, std::env::var("HOME").ok())
 }
 
-pub fn check_legacy_layout(data: &Path) -> Result<(), String> {
-    if data.join(NETWORKS_DIR).exists() {
-        return Ok(());
-    }
-    let has_legacy = ["peer.key", "parts", "crawls"]
-        .into_iter()
-        .any(|entry| data.join(entry).exists());
-    if has_legacy {
-        let target = network_dir(data, MAIN_NETWORK);
-        return Err(format!(
-            "{} holds a store from the older single-folder layout; move its files into {} first (for example: mkdir -p {} && mv {}/{{peer.key,parts,crawls,lock}} {}/)",
-            data.display(),
-            target.display(),
-            target.display(),
-            data.display(),
-            target.display()
-        ));
-    }
-    Ok(())
-}
-
 pub fn validate_network_name(name: &str) -> Result<&str, String> {
     if name.is_empty() || name.len() > MAX_NETWORK_NAME_LEN {
         return Err(format!(
@@ -209,14 +188,5 @@ mod tests {
         }
         let final_name = selected_network(dir.path()).unwrap();
         assert!(matches!(final_name.as_str(), "alpha" | "beta"));
-    }
-
-    #[test]
-    fn legacy_flat_store_is_detected_instead_of_silently_bypassed() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(check_legacy_layout(dir.path()).is_ok());
-        fs::write(dir.path().join("peer.key"), [0u8; 32]).unwrap();
-        let error = check_legacy_layout(dir.path()).unwrap_err();
-        assert!(error.contains("networks/owc-main"));
     }
 }
