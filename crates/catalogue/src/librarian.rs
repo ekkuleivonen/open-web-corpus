@@ -47,6 +47,7 @@ pub struct Librarian<D: Disk> {
     settings: Settings,
     seed: u64,
     lists: BTreeMap<ListName, FixedList>,
+    complete_from: Option<ListName>,
     acts_from: Option<ListName>,
     running: Option<Running<D>>,
     idle: Option<D>,
@@ -73,6 +74,7 @@ impl<D: Disk> Librarian<D> {
         seed: u64,
         now: Time,
         lists: Vec<FixedList>,
+        complete_from: Option<ListName>,
     ) -> Result<Librarian<D>, (Stopped, D)> {
         let saved = match catch_unwind(AssertUnwindSafe(|| disk.load())) {
             Ok(saved) => saved,
@@ -84,6 +86,7 @@ impl<D: Disk> Librarian<D> {
             settings,
             seed,
             lists: lists.into_iter().map(|list| (list.name, list)).collect(),
+            complete_from,
             acts_from: saved.acts_from,
             running: None,
             idle: None,
@@ -308,8 +311,14 @@ impl<D: Disk> Librarian<D> {
         true
     }
 
-    pub fn learn(&mut self, now: Time, list: FixedList) -> Vec<Out> {
+    pub fn learn(
+        &mut self,
+        now: Time,
+        list: FixedList,
+        complete_from: Option<ListName>,
+    ) -> Vec<Out> {
         self.lists.insert(list.name, list);
+        self.complete_from = complete_from;
         self.guard(now, |_, _| {})
     }
 
@@ -531,6 +540,11 @@ impl<D: Disk> Librarian<D> {
         let mine = running.copy_order();
         let waited = now.saturating_sub(taking.since) >= self.settings.old_ones_wait;
         let reliable = &self.lists.values().next_back()?.reliable;
+        let oldest = *self.lists.keys().next()?;
+        let needed = mine.map_or(oldest, |mine| mine.list.max(oldest));
+        if self.complete_from.is_none_or(|from| from > needed) {
+            return None;
+        }
         let mut went_on_without = false;
         for list in self.earlier(name) {
             if mine.is_some_and(|mine| list.name < mine.list) {

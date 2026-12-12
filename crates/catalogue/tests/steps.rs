@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use owc_catalogue::disk::{Disk, PretendDisk};
-use owc_catalogue::pretend::librarian_id;
+use owc_catalogue::pretend::{complete_from, librarian_id};
 use owc_catalogue::{
     Answer, CopyKey, CrawlRequest, FixedList, Input, Librarian, ListName, Mark, Out, PeerId,
     Settings, Shelf, Talk, Time, first_list,
@@ -98,6 +98,8 @@ impl Desk {
             .get(&index)
             .unwrap_or(&self.settings)
             .clone();
+        let held: BTreeSet<ListName> = names.iter().copied().collect();
+        let complete = complete_from(self.lists.iter().map(|list| list.name), &held);
         let librarian = Librarian::start(
             librarian_id(index),
             Shelf::whole_row(),
@@ -106,6 +108,7 @@ impl Desk {
             index as u64 + 1,
             self.now,
             lists,
+            complete,
         )
         .expect("starts");
         self.librarians.insert(index, librarian);
@@ -124,7 +127,10 @@ impl Desk {
     fn learn(&mut self, index: usize, list: &FixedList) {
         let now = self.now;
         if let Some(librarian) = self.librarians.get_mut(&index) {
-            let outs = librarian.learn(now, list.clone());
+            let mut held: BTreeSet<ListName> = librarian.lists().map(|known| known.name).collect();
+            held.insert(list.name);
+            let complete = complete_from(self.lists.iter().map(|known| known.name), &held);
+            let outs = librarian.learn(now, list.clone(), complete);
             self.post(index, outs);
         }
     }
@@ -1435,4 +1441,41 @@ fn a_librarian_forgets_only_lists_older_than_both_the_one_named_and_its_catalogu
     let idle = desk.librarians.get_mut(&5).expect("running");
     idle.forget_lists_before(beyond);
     assert_eq!(names(&desk, 5), [one.name]);
+}
+
+#[test]
+fn a_new_librarian_missing_a_list_in_between_waits_for_it_before_it_is_ready() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let one = desk.list(&[3, 4, 5], &[]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), one.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &one);
+    }
+    let active = elected(&mut desk, one.name);
+    desk.request(active, "b");
+    desk.pass(1_000);
+    assert!(desk.holds_request(active, "b"));
+    let two = desk.list(&[6, 7, 8], &[]);
+    for index in [6, 7, 8] {
+        desk.start(index, &[ListName::default(), two.name]);
+    }
+    for index in [0, 1, 2, 3, 4, 5] {
+        desk.learn(index, &two);
+    }
+    desk.pass(20_000);
+    assert!(
+        [6, 7, 8]
+            .iter()
+            .all(|index| !desk.librarians[index].is_ready(desk.now))
+    );
+    for index in [6, 7, 8] {
+        desk.learn(index, &one);
+    }
+    let active = elected(&mut desk, two.name);
+    assert!(desk.holds_request(active, "a") && desk.holds_request(active, "b"));
 }

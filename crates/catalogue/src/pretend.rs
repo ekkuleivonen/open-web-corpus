@@ -551,6 +551,21 @@ pub struct World {
     pub steps: u64,
 }
 
+pub fn complete_from(
+    fixed: impl DoubleEndedIterator<Item = ListName>,
+    held: &BTreeSet<ListName>,
+) -> Option<ListName> {
+    let last = held.last()?;
+    let mut from = None;
+    for name in fixed.rev().filter(|name| name <= last) {
+        if !held.contains(&name) {
+            break;
+        }
+        from = Some(name);
+    }
+    from
+}
+
 pub fn librarian_id(index: usize) -> PeerId {
     let mut id = [0; 32];
     id[0] = 1;
@@ -700,6 +715,7 @@ impl World {
             .iter()
             .filter_map(|name| self.fixed.get(name).cloned())
             .collect();
+        let complete = complete_from(self.fixed.keys().copied(), &place.held);
         let started = Librarian::start(
             librarian_id(index),
             Shelf::whole_row(),
@@ -708,6 +724,7 @@ impl World {
             seed,
             now,
             lists,
+            complete,
         );
         match started {
             Ok(librarian) => {
@@ -845,23 +862,29 @@ impl World {
     }
 
     fn learn(&mut self, index: usize, name: ListName) {
-        let missing: Vec<FixedList> = self
-            .fixed
-            .range(..=name)
-            .filter(|(known, _)| {
-                **known == name
-                    || !(self.librarians[index].held.contains(known)
-                        || self.never_learned.contains(&(index, **known)))
-            })
-            .map(|(_, list)| list.clone())
-            .collect();
-        for list in missing {
-            self.librarians[index].held.insert(list.name);
+        let Some(list) = self.fixed.get(&name).cloned() else {
+            return;
+        };
+        if self.librarians[index].held.insert(name) {
+            let complete = complete_from(self.fixed.keys().copied(), &self.librarians[index].held);
             let now = self.librarians[index].clock.local(self.now);
             if let Some(librarian) = self.librarians[index].running.as_mut() {
-                let outs = librarian.learn(now, list);
+                let outs = librarian.learn(now, list, complete);
                 self.dispatch(index, outs);
             }
+        }
+        let late: Vec<ListName> = self
+            .fixed
+            .range(..name)
+            .map(|(known, _)| *known)
+            .filter(|known| {
+                !(self.librarians[index].held.contains(known)
+                    || self.never_learned.contains(&(index, *known)))
+            })
+            .collect();
+        for earlier in late {
+            let at = self.now + self.dice.between(200, 4_000);
+            self.fault(at, Fault::Learn(index, earlier));
         }
     }
 
@@ -2453,6 +2476,7 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
         crate::disk::Write::Copy(Some(held)),
     ])
     .expect("saves");
+    let first_name = first.name;
     let lists = vec![first, later];
     let start = |id: PeerId, disk: PretendDisk| {
         Librarian::start(
@@ -2463,6 +2487,7 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
             1,
             0,
             lists.clone(),
+            Some(first_name),
         )
         .map_err(|(stopped, _)| stopped)
         .expect("starts")
