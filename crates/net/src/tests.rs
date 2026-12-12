@@ -1545,6 +1545,26 @@ async fn a_new_observer_seeing_an_address_first_does_not_let_later_sightings_joi
 }
 
 #[tokio::test]
+async fn back_to_the_first_ip_on_a_new_port_with_two_observers_agreeing_is_easy() {
+    let world = Sightings::start(179, 2, false).await;
+    world.see(0, SEEN_A).await;
+    world.see(1, SEEN_A).await;
+    world.wait_v4(Reach::Easy).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, SEEN_B).await;
+    let one_saw_b = world.v4();
+    sleep(WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    world.reconnect(0, "/ip4/").await;
+    world.see(0, "/ip4/198.51.100.1/udp/4001/quic-v1").await;
+    world.reconnect(1, "/ip4/").await;
+    world.see(1, "/ip4/198.51.100.1/udp/4001/quic-v1").await;
+    let reach = world.v4();
+    world.stop().await;
+    assert_eq!(one_saw_b, Reach::Closed);
+    assert_eq!(reach, Reach::Easy);
+}
+
+#[tokio::test]
 async fn a_change_of_the_ipv6_outside_address_leaves_the_ipv4_generation_alone() {
     let world = Sightings::start(167, 2, true).await;
     world.see(0, SEEN_A).await;
