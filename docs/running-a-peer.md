@@ -18,9 +18,9 @@ The software collects text from public pages without logging in or paying. That 
 
 In the design, every member offers storage, bandwidth and computing, and every peer fetches. There is no membership that lets you query while declining fetching or storage work. Approved members whose peers meet the minimum can query the whole corpus. Laptops that sleep and servers that stay online both participate; reliable peers take the chores that need staying power.
 
-You state what each peer offers. The program allocates work rather than asking you about each task. Today's offer settings are saved and announced, and the memory offer limits local queries; they do not yet allocate shared work or guarantee that all resource offers are enforced. See [peers](architecture/peers.md) for the design.
+You state what each peer offers. The program allocates work rather than asking you about each task. The peer saves your offer and uses the memory setting to limit local queries. Builds from `main` also announce offers to other peers. The settings do not yet allocate shared work or enforce every resource limit. See [peers](architecture/peers.md) for the design.
 
-Your choice of sites is a **site minimum**: how many distinct members must have requested a crawl of a site before your peer fetches and keeps it. A site is a registered domain with its hosts. The default minimum is 0, meaning every site. Raising it reduces which sites use your connection and disk; it is not a list of permitted content, and members acting together can meet it.
+Your choice of sites is a **site minimum**: how many distinct members must have requested a crawl of a site before your peer fetches and keeps it. A [site](glossary.md#site) normally includes a registered domain and all its hosts. The default minimum is 0, meaning every site. Raising it reduces which sites use your connection and disk; it is not a list of permitted content, and members acting together can meet it.
 
 Your own peers always fetch and keep your own crawl requests, regardless of their minimum. A minimum does not exclude catalogues, which contain addresses rather than page content. Today the setting is recorded, but shared assignment by site minimum is not built. [Decision 41](decisions/041-site-minimums.md) gives the rules.
 
@@ -38,13 +38,13 @@ Per-peer rate limits and slowdown when a site shows strain reduce load; bot bloc
 
 Your member key represents you in one network; each peer has its own peer key too. In the design every one of your peers holds the member key, so losing control of one machine exposes that identity. This includes a rented server's operator. Linking another peer with a one-time code is designed but not built today.
 
-Keep the member key safe. There is no account reset that recreates a lost secret. For a compromised ordinary member key, the designed response is to ask an admin to remove the old member id and approve a new one. An owner must first take away a compromised admin's role. Nobody can remove an owner, including one whose key was stolen. An owner can only step down voluntarily, with another owner remaining. See [member keys](decisions/037-member-key.md) and [accepted key risks](architecture/peers.md#weaknesses-accepted-on-purpose).
+Keep the member key safe. There is no account reset that recreates a lost secret. For a compromised ordinary member key, the designed response is to ask an admin to remove the old member id and approve a new one. An owner must first take away a compromised admin's role. Nobody can remove an owner, including one whose key was stolen. An owner can only step down voluntarily, with another owner remaining. See [member keys](decisions/037-member-key.md) and [accepted key risks](architecture/peers.md#limitations-and-possible-remedies).
 
 ## Shared data and sensitive questions
 
 The designed corpus is shared with every member. Your peer may keep pages another member requested, and your own captures become available to everyone in the network. A site minimum changes assignment, not access permissions. A page disappearing from the web does not remove its captures.
 
-Queries are not published in a table, but the librarians and holders answering a distributed query see the part they answer, your member id and your peer's address. They are therefore not confidential from those participants. Consider this before putting sensitive information in a query. Today queries run locally. See [who sees a query](architecture/queries.md#how-a-query-runs).
+Queries are not published in a table, but the librarians and holders answering a distributed query see the part they answer, your member id and your peer's address. They are therefore not confidential from those participants. Consider this before putting sensitive information in a query. Today queries run locally. See [who sees a query](architecture/queries.md#how-a-network-query-runs).
 
 ## Stopping, leaving and losing data
 
@@ -56,6 +56,6 @@ Only admins remove corpus content, each acting alone. Members cannot flag or vot
 
 ## What trust still requires
 
-Signed identities establish who made a statement, not whether a page was really fetched or a query answer is true. Member approval limits admission, but the design accepts dishonest captures, false answers and excessive requests until observed misuse justifies more machinery. Duplicate checks and contribution-based budgets are possible remedies, not current protections. The architecture names these [crawling](architecture/crawling.md#weaknesses-accepted-on-purpose) and [query](architecture/queries.md#weaknesses-accepted-on-purpose) weaknesses.
+Signed identities establish who made a statement, not whether a page was really fetched or a query answer is true. Member approval limits admission, but the design accepts dishonest captures, false answers and excessive requests until observed misuse justifies more machinery. Duplicate checks and contribution-based budgets are possible remedies, not current protections. The architecture names these [crawling](architecture/crawling.md#weaknesses-accepted-on-purpose) and [query](architecture/queries.md#deferred-work-and-accepted-weaknesses) weaknesses.
 
 An admin can remove content you wanted, and an owner can change rules you accepted. Public records make those acts visible; they do not reverse their consequences. If the network no longer suits you, you can leave or start another with people you trust.

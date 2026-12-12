@@ -56,7 +56,7 @@ This section describes the planned distributed execution. The choices are settle
 - Work on a page's whole history, such as its latest version or what changed since the crawl before, because a page's captures all sit in one part.
 - Send results packed column by column and compressed.
 
-**Who sees a query.** A query is signed with the member key, and goes straight to the librarians and the holders it needs. Each of them sees the part it answers, the member id, and the network address of the peer that asked. Queries are in no table, so nobody else sees them. *(Decided: see decision 37.)*
+**Who sees a query.** A query is signed with the member key, and goes straight to the librarians and the holders it needs. Each of them sees the part it answers, the member id, and the network address of the peer that asked. Queries are not published in a shared table. *(Decided: see decision 37.)*
 
 **What only your peer can do.** Plan the query, find out which parts hold the data, merge the partial results, finish joins between data held in different places, sort the final answer, and enforce the limits. There is no central server: for any one query, the only meeting points are your own peer and the librarians of the shelves it touches, who say which peers hold which parts.
 

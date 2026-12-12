@@ -8,7 +8,7 @@ You can already use OWC to crawl a site, keep its responses and query them on yo
 
 A running peer follows links within an address pattern, keeps text responses and their capture times, and turns them into tables. You can query pages, document text, HTML nodes and links, JSON and CSV with read-only SQL. Crawl the same pages again to build a history. The desktop app and the `owc` command both control the same peer.
 
-Membership, network settings and peer connections are implemented too. Peers can authenticate each other and exchange membership state and announcements. They do not yet share the crawling, stored corpus or query execution: your crawls and queries use your local peer’s data. The catalogue that will coordinate shared crawling is tested in a simulated network, but is not connected to the running program.
+You can create a network, approve members and connect peers. Crawls, storage and queries still run locally. The development version on `main` also exchanges peer announcements.
 
 Start with [getting started](docs/getting-started.md) for installation, a first crawl and a query. Read [running a peer](docs/running-a-peer.md) before leaving one running, particularly if you plan to offer your own connection and disk.
 

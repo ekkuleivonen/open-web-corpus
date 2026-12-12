@@ -36,7 +36,7 @@ Every command in this guide needs `--data "$owc_data"`. Without it, commands use
 
 ## Capture a few pages
 
-Fetching uses your connection’s network address. Sites can rate-limit or challenge that address, affecting others who share the connection. Use a small limit and a site you have chosen to crawl. For a first request:
+Choose a site you have permission to crawl. The current crawler does not check `robots.txt`, even when the network setting is enabled. Fetching uses your connection’s network address. Sites can rate-limit or challenge that address, affecting others who share the connection. Use a small limit. For a first request:
 
 ```sh
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3

@@ -16,7 +16,7 @@ Follow the work through [requests](#requests-and-crawls), [scheduling](#finding-
 
 ### The site is the unit
 
-A site is a registered domain, such as `example.com` or `wikipedia.org`, worked out with the public list of domain suffixes, using its registry entries such as `com` and `co.uk` and not the ones added by hosting companies. Every host name under it, such as `shop.example.com` or `en.wikipedia.org`, belongs to that site and appears in `hosts`. Crawl requests, crawls, librarians, rate limits and storage are all organised by site. *(Decided: one concept. Proposed: the details.)*
+A [site](../glossary.md#site) is normally a registered domain, such as `example.com` or `wikipedia.org`, worked out with the public list of domain suffixes, using its registry entries such as `com` and `co.uk` and not the ones added by hosting companies. Every host name under it, such as `shop.example.com` or `en.wikipedia.org`, belongs to that site and appears in `hosts`. Crawl requests, crawls, librarians, rate limits and storage are all organised by site. *(Decided: one concept. Proposed: the details.)*
 
 One consequence: a crawl request for a domain that hosts many people's sites, such as `wordpress.com`, covers every site hosted there, under one rate limit.
 
@@ -28,7 +28,7 @@ A member requests an address pattern, and their peer sends a crawl request note,
 - `example.com/*`: every page on that one host.
 - `en.wikipedia.org/wiki/*`: one path on one host.
 - `en.wikipedia.org/wiki/*/world`: a wildcard in the middle.
-- `example.com/foo/bar/12`: a pattern with no `*` matches only itself, so it is one page, fetched once.
+- `example.com/foo/bar/12`: a pattern with no `*` matches only itself, so it selects a single address.
 
 The site is worked out from the pattern. A pattern that starts with `*.` is allowed only when the name that follows is neither all suffix (such as `co.uk`, `com` or `localhost`) nor an IP address; bare `co.uk/*` without `*.` still maps to the site `co.uk` ([decision 56](../decisions/056-hosts-is-worked-out-when-asked.md), [decision 70](../decisions/070-part-size-and-splitting.md)). `--from` names a page to start from. `--limit` caps how many pages a crawl request captures, and the network record sets a ceiling no crawl request can exceed. A member can also request a file of patterns, one per line, each with its own limit if needed, up to 10,000 lines at a time. Single addresses are just patterns without a `*`, so there is only one kind of crawl request. Crawl requests are the only way anything enters the corpus. Every crawl request is scheduled at once; how soon it comes back depends on how busy the network is. *(Decided)*
 
@@ -42,7 +42,7 @@ Each crawl request is served by one crawl. Where it starts: *(Decided)*
 - `--from` names a starting page instead.
 - A starting page that does not match the pattern is fetched only to find links. It is not kept.
 
-From there the crawl follows only links that match the pattern and captures each page once; a link to the `http` or `https` form of a page already seen is not followed ([decision 36](../decisions/036-how-a-crawl-runs.md)). A link is whatever a browser would navigate to, on any page, error pages included, and a link in a sitemap or a feed. Decisions [36](../decisions/036-how-a-crawl-runs.md) and [48](../decisions/048-what-links-holds.md) list the links; decision 36 also describes carrying on after the program stops. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, each page once per crawl, no intervals, patterns and limits. Proposed: the rest.)*
+The crawl follows matching links. Ordinary links to an address already seen under either HTTP or HTTPS are skipped. A redirect or refresh can still switch schemes, so the same page can be captured once under each scheme. A link is whatever a browser would navigate to, on any page, error pages included, and a link in a sitemap or a feed. Decisions [36](../decisions/036-how-a-crawl-runs.md) and [48](../decisions/048-what-links-holds.md) list the links; decision 36 also describes carrying on after the program stops. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, once per scheme per crawl, no intervals, patterns and limits. Proposed: the rest.)*
 
 ### Joining and finishing a crawl
 
@@ -104,7 +104,7 @@ Every peer’s clock, a librarian’s too, may run up to 1% fast or slow against
 
 A librarian holds a lease’s addresses 5% longer than the lease lasts, counted on its own clock from when it handed the lease out, and by the length written in the lease, not its own setting. So the fastest librarian and the slowest peer still never let two peers hold one address at once.
 
-That rule is for one crawl: two crawls of a site whose patterns overlap each lease the addresses they share, since each crawl captures each of its pages once and a crawl asked for again keeps its own captures too ([decision 35](../decisions/035-crawl-and-crawl-request.md)). Both crawls' fetches count against the site's one rate.
+That rule is for one crawl: two crawls of a site whose patterns overlap each lease the addresses they share, since a crawl asked for again keeps its own captures too ([decision 35](../decisions/035-crawl-and-crawl-request.md)). Both crawls' fetches count against the site's one rate.
 
 Each ask carries a number, and a lease names the ask it answers, so a peer counts from that ask even when the answer comes late or is sent again.
 
@@ -224,7 +224,7 @@ A librarian does three chores for each site of its shelf: it keeps the to-do lis
 
 ### A quorum has it first
 
-The active librarian writes each change to the catalogue as a numbered entry and sends it to both standbys. It acts on the entry only once a quorum of the shelf's librarians hold it, which with three is itself and one standby: before it hands out a lease, accepts the links a peer returned, or takes in a crawl request. So every entry that was acted on is held by two of the three, a takeover loses nothing, and no link a peer returned goes missing. It costs one exchange for each lease, not for each page, so a site is fetched as fast as before. *(Decided: see [decision 63](../decisions/063-a-standby-has-it-first.md).)*
+The active librarian numbers each catalogue entry and sends it to the standbys, if any. It waits for a quorum to record the change before acting on a crawl request, handing out a lease or accepting returned links. This costs one exchange per lease rather than per page. Within a fixed list, a change of active librarian preserves committed entries. Replacing the list has different [handover rules](#replacement-and-handover). *(Decided: see [decision 63](../decisions/063-a-standby-has-it-first.md).)*
 
 ### Quorum sizes
 

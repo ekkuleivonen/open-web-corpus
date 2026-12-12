@@ -22,7 +22,7 @@ So a member who sees something odd can put one query in an issue, and whoever re
 
 **What one peer saw goes in its diary.** A peer writes one line for each thing that happened to it and each thing that took time: watching a board, asking for a lease, trying to connect to another peer. Each line has the time, what happened, how long it took, and the ids it concerns.
 
-- The diary is a file of a fixed size in the peer's data folder. When it is full, the oldest lines go.
+- The peer rotates between two size-limited [diary files](../architecture/peers.md#diary-files-and-lines). When the current file fills, it replaces the older one.
 - Only the peer's own member reads it. It never leaves the machine by itself.
 - No query is written in it, so a query is still seen only by the peers that answer it.
 

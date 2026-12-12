@@ -104,8 +104,8 @@ One row per host name in the corpus.
 | Column | Type | Meaning |
 |---|---|---|
 | `host` | text | The host name, such as `shop.example.com` |
-| `site` | text | The registered domain it belongs to, such as `example.com`; for an IP host, the address itself |
-| `suffix` | text | The part anyone can register under, such as `com` or `co.uk`. Empty for a host written as an IP address |
+| `site` | text | The [site](glossary.md#site), normally a registered domain. An IP address or a host consisting entirely of a suffix is its own site |
+| `suffix` | text | The registry [suffix](glossary.md#suffix), ignoring private entries. `NULL` for an IP address |
 | `pages` | integer | Its pages: the rows `pages` has for this host |
 | `captures` | integer | Every fetch of this host, failed ones included |
 | `first_observed_at` | timestamp | The earliest capture |
@@ -122,7 +122,7 @@ One row per address with at least one unflagged capture, unless its latest unfla
 |---|---|---|
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
-| `site` | text | Its registered domain |
+| `site` | text | Its [site](glossary.md#site) |
 | `capture_id` | text | Its latest unflagged capture |
 | `observed_at` | timestamp | When that capture was made |
 | `last_attempt_at` | timestamp | When the address was last fetched, whatever came of it |
@@ -139,7 +139,7 @@ One row per fetch.
 | `capture_id` | text | The capture's id: the SHA-256 of its deterministically encoded record, in hex. The signature is kept separately |
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
-| `site` | text | Its registered domain |
+| `site` | text | Its [site](glossary.md#site) |
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |

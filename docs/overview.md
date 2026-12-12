@@ -24,7 +24,7 @@ A network can begin with one peer, holding every role and all the data. The same
 
 ### Collecting and keeping pages
 
-A member requests a crawl of an address pattern: a whole site, a path or one page. A site is a registered domain such as `example.com`, including the hosts under it. Requests can include a page limit, a starting address or a file of patterns. A crawl follows matching links and captures each matching page once. Pages no matching page links to will be missed, and some sites have no practical end. The network also sets a ceiling on a crawl.
+A member requests a crawl of an address pattern: a whole site, a path or one page. A [site](glossary.md#site) is usually a registered domain such as `example.com`, including the hosts under it. Requests can include a page limit, a starting address or a file of patterns. A crawl follows matching links. A redirect between HTTP and HTTPS can produce a capture under each scheme. Pages no matching page links to will be missed, and some sites have no practical end. The network also sets a ceiling on a crawl.
 
 A request is scheduled immediately, sharing capacity with other requests and the site’s rate limits. That does not promise an immediate result. There is no repeating schedule: request another crawl to add another observation. History begins with the first capture and grows only when someone asks again.
 
@@ -54,7 +54,7 @@ Each peer has a **site minimum**: how many distinct members must have requested 
 
 Peers connect directly. Other peers see your peer’s internet address and the member id it belongs to. A peer behind a home router is made reachable where the router allows it, and otherwise keeps lines open to reachable peers. Sites see the address of the peer doing the fetching; a block or challenge can affect ordinary browsing on that connection too.
 
-Crawl requests are public within the network under the requesting member’s id. Queries are signed with that key and go to the librarians and holders needed to answer them. Those peers see the part they answer, the member id and the asking peer’s address. Queries are not recorded in a shared table for everyone else to read. Direct connections provide no anonymity from the peers you contact.
+Crawl requests are public within the network under the requesting member’s id. Queries are signed with the member key and go to the librarians and holders needed to answer them. Those peers see the part they answer, the member id and the asking peer’s address. Queries are not recorded in a shared table for everyone else to read. Direct connections provide no anonymity from the peers you contact.
 
 Read [running a peer](running-a-peer.md) before choosing what to offer and which network to join.
 
@@ -72,7 +72,7 @@ OWC is released under the MIT licence. People can leave, run another network or 
 
 ## The tradeoffs behind the design
 
-Coordinating crawling is a safety problem: a network split must not let two groups both spend a site’s full rate allowance. Sites share shelves, each coordinated by up to three librarian peers. Raft keeps their catalogues in step. Acting on a change requires a quorum to have written it: two of three, both of two, or the one of one. Reads need only one librarian. With too few librarians reachable, new work waits even when some data remains readable. A later fixed list can replace lost librarians; losing their newest catalogue changes can cause work to repeat. Details live in the [crawling design](architecture/crawling.md).
+Each group of sites has up to three peers, called librarians, coordinating its crawls. Changes require a majority. If the network splits, only one side can issue new work **while both sides use the same list of librarians**. A prolonged split can leave the two sides using different lists. Both may then issue work, exceeding a site’s rate limit. The [crawling design](architecture/crawling.md#replacement-and-handover) explains what can be lost or repeated when librarians change.
 
 Data availability has a similar cost. The network aims for three copies, configurable by its owners, and places surviving copies on reliable peers. It permits fewer when too few peers are willing to hold a site. With one willing peer there is one copy, and leaving with it takes that data out of the network. Replacement copies help with ordinary departures; they cannot recover the only lost copy. The [storage design](architecture/storage.md) describes these choices.
 

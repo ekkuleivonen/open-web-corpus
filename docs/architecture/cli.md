@@ -29,7 +29,7 @@ Joining currently requires an explicit peer address and network id. It prepares 
 
 | Command | What it does |
 |---|---|
-| `owc status` | Currently shows this peer’s network, id, membership and role, reach, connections, [neighbours](../glossary.md#neighbour), open lines, active crawl count and offer. It also shows announcement counts and the start of their fingerprint, so peers holding the same announcements show the same fingerprint. The planned network view adds the member’s other peers, work and storage totals, the member’s crawl requests and their sites’ copy counts, and shortages of network capacity. *(Proposed)* |
+| `owc status` | Shows the local peer’s network, identity, role, reach, connections, open lines, active crawls and offer. Builds from `main` also show [neighbours](../glossary.md#neighbour), announcement counts and a fingerprint for comparing announcement sets. The proposed network view adds other peers, work and storage totals, crawl requests, copy counts and capacity shortages. |
 | `owc sql "…"` | Runs a read-only query (or `--file <path>`) and prints the rows, followed by a line with the row count and the time taken. |
 | `owc crawl <pattern>` | Asks for one crawl of an address pattern. `--limit` caps the pages, `--from` names a starting page, and `--file` takes a file of up to 10,000 patterns, one per line, each with its own `--limit` or `--from` if wanted. A file with a line it cannot read is refused whole, naming the line. Currently, it asks the running peer over its control socket to crawl every pattern locally at once, streams every HTTP request, and prints a line for each pattern when its crawl ends (decisions 36 and 51). |
 | `owc stats` | Planned. Shows the numbers a network watches about its connections, such as `owc stats --24h` for the last day, and where the line for reliable peers falls. |
@@ -40,7 +40,7 @@ Commands that act on a single peer default to this machine's peer in the selecte
 
 | Command | What it does |
 |---|---|
-| `owc peer join` | Sets up a peer on this machine for a network (`--address <addr>` with `--network-id <id>`): creates this network's member key, states the risks of fetching from this connection, proposes what the peer offers and which sites it works on, sends the access request to the admins, with the request's note if given (`--note <text>`, up to 280 characters, [decision 55](../decisions/055-an-access-request-carries-a-note.md)), and starts the peer automatically (`--no-start` skips starting it). The planned `owc peer join --code <code>` links another of the member's machines instead. |
+| `owc peer join` | Use `--address <addr> --network-id <id>` to request access. Include an optional `--note <text>` of up to 280 characters ([decision 55](../decisions/055-an-access-request-carries-a-note.md)). `--no-start` skips starting the peer. The interactive questions and `--code` option in the mock session are planned. |
 | `owc peer add` | Planned. Shows a one-time code for adding another machine as one of the member's peers in this network. The code also carries this network's member key to the new machine. |
 | `owc peer list` | Planned. Lists the member's peers in the selected network. |
 | `owc peer start` | Starts this machine's peer for the selected network in the background and waits until its control socket is ready. |
