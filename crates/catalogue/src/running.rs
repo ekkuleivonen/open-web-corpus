@@ -5,8 +5,8 @@ use minicbor::bytes::{ByteArray, ByteVec};
 use raft::eraftpb::{Message, MessageType};
 
 use crate::catalogue::{Catalogue, Crawl, How, Start, site_of, start_of};
-use crate::disk::Disk;
-use crate::raft::{Applies, Raft, Refused, Stopped, Timing, encode, panic_text};
+use crate::disk::{Disk, Write};
+use crate::raft::{Applies, DISK_FAILED, Raft, Refused, Stopped, Timing, encode, panic_text};
 use crate::rules::{self, Comer, SiteNow};
 use crate::types::{
     Answer, Ask, Change, CopyKey, CopyOrder, CrawlRequest, Entry, Fetch, GiveBack, HeldCopy, Input,
@@ -56,6 +56,13 @@ pub fn first_copy(data: &[u8]) -> Option<Option<CopyKey>> {
     }
 }
 
+pub fn first_of(message: &Message) -> Option<Option<CopyKey>> {
+    message
+        .entries
+        .iter()
+        .find_map(|entry| first_copy(&entry.data))
+}
+
 pub fn is_first_change(data: &[u8]) -> bool {
     matches!(
         Entry::decode_sound(data),
@@ -72,6 +79,7 @@ struct Held {
     rate: Pace,
     ceiling: u64,
     copy: Option<HeldCopy>,
+    first: Option<(u64, Option<CopyKey>)>,
     applied: Vec<Applied>,
     unreadable: bool,
     missing_copy: bool,
@@ -86,6 +94,7 @@ impl Held {
             rate: settings.site_pace,
             ceiling: settings.ceiling,
             copy,
+            first: None,
             applied: Vec::new(),
             unreadable: false,
             missing_copy: false,
@@ -119,6 +128,7 @@ impl Applies for Held {
                 Some(catalogue) => {
                     started_from = Some(Box::new(catalogue.clone()));
                     self.catalogue = catalogue;
+                    self.first = Some((index, *copy));
                     true
                 }
                 None => {
@@ -369,7 +379,8 @@ pub struct Running<D: Disk> {
     me: PeerId,
     line: Vec<PeerId>,
     name: ListName,
-    giving: Option<HeldCopy>,
+    giving: BTreeMap<PeerId, (HeldCopy, Time)>,
+    offered: Option<(HeldCopy, Time)>,
     shelf: Shelf,
     settings: Settings,
     raft: Raft<D>,
@@ -418,15 +429,6 @@ impl<D: Disk> Running<D> {
         now: Time,
         copy: Option<HeldCopy>,
     ) -> Result<Running<D>, (Stopped, D)> {
-        Running::started(place, disk, now, copy)
-    }
-
-    fn started(
-        place: Place,
-        disk: D,
-        now: Time,
-        copy: Option<HeldCopy>,
-    ) -> Result<Running<D>, (Stopped, D)> {
         let Place {
             me,
             line,
@@ -462,7 +464,8 @@ impl<D: Disk> Running<D> {
             me,
             line,
             name,
-            giving: None,
+            giving: BTreeMap::new(),
+            offered: None,
             shelf,
             settings,
             raft,
@@ -556,22 +559,115 @@ impl<D: Disk> Running<D> {
         self.held.copy = copy;
     }
 
-    pub fn copy_bytes(&self, key: &CopyKey) -> Option<&[u8]> {
-        [self.held.copy.as_ref(), self.giving.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|held| held.key == *key)
+    pub fn copy_bytes(&mut self, key: &CopyKey, to: &PeerId, now: Time) -> Option<&[u8]> {
+        if let Some((given, at)) = self.giving.get_mut(to)
+            && given.key == *key
+        {
+            *at = now;
+            return Some(given.bytes.as_slice());
+        }
+        if let Some((offered, at)) = self.offered.as_mut()
+            && offered.key == *key
+        {
+            *at = now;
+            return Some(offered.bytes.as_slice());
+        }
+        self.held
+            .copy
+            .as_ref()
+            .filter(|held| held.key == *key)
             .map(|held| held.bytes.as_slice())
     }
 
+    pub fn copy_to_give(&mut self, now: Time) -> Option<CopyKey> {
+        if !self.holds_first() {
+            return self.held.copy.as_ref().map(|held| held.key);
+        }
+        let order = CopyOrder {
+            list: self.name,
+            term: self.raft.last_term(),
+            index: self.raft.last_index(),
+        };
+        match self.offered.as_mut() {
+            Some((offered, at)) if offered.key.order == order => {
+                *at = now;
+                Some(offered.key)
+            }
+            _ => {
+                let copy = self.copy()?;
+                let key = copy.key;
+                self.offered = Some((copy, now));
+                Some(key)
+            }
+        }
+    }
+
+    pub fn tidy(&mut self, now: Time) -> Vec<Out> {
+        self.guard(|me, outs| me.tidied(now, outs))
+    }
+
+    fn tidied(&mut self, now: Time, outs: &mut Vec<Out>) {
+        let idle = self.settings.copy_ask_again.saturating_mul(4);
+        let given: Vec<PeerId> = self
+            .giving
+            .iter()
+            .filter(|(peer, (copy, at))| {
+                let has_it = self
+                    .raft_id(peer)
+                    .is_some_and(|id| self.raft.matched(id) >= copy.key.order.index);
+                has_it || now.saturating_sub(*at) >= idle
+            })
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in given {
+            self.giving.remove(&peer);
+        }
+        if self
+            .offered
+            .as_ref()
+            .is_some_and(|(_, at)| now.saturating_sub(*at) >= idle)
+        {
+            self.offered = None;
+        }
+        let needed = self
+            .held
+            .first
+            .is_some_and(|(index, copy)| copy.is_some() && index >= self.raft.first_index());
+        if self.held.copy.is_none() || !self.held.catalogue.started || needed {
+            return;
+        }
+        if self
+            .raft
+            .disk_mut()
+            .save_whole(vec![Write::Copy(None)])
+            .is_err()
+        {
+            self.fail(Stopped(DISK_FAILED.to_owned()), outs);
+            return;
+        }
+        self.held.copy = None;
+    }
+
+    pub fn holds(&self, copy: Option<CopyKey>) -> bool {
+        copy.is_none() || self.held.copy.as_ref().map(|held| held.key) == copy
+    }
+
+    pub fn started(&self) -> bool {
+        self.held.catalogue.started
+    }
+
     pub fn holds_first(&self) -> bool {
-        let held = self.held.copy.as_ref().map(|held| held.key);
         self.held.catalogue.started
             || self
                 .raft
                 .unapplied()
                 .iter()
-                .any(|entry| first_copy(&entry.data) == Some(held))
+                .any(|entry| first_copy(&entry.data).is_some_and(|copy| self.holds(copy)))
+    }
+
+    pub fn takes_append(&self, from: &PeerId, message: &Message) -> bool {
+        self.raft_id(from)
+            .is_some_and(|id| self.raft.takes_append(id, message, &self.held))
     }
 
     pub fn copy(&self) -> Option<HeldCopy> {
@@ -1515,7 +1611,7 @@ impl<D: Disk> Running<D> {
                 return;
             }
             for message in done.messages {
-                self.send(message, outs);
+                self.send(message, now, outs);
             }
             self.update_role(now, outs);
             if let Some(active) = self.active.as_mut() {
@@ -1537,7 +1633,7 @@ impl<D: Disk> Running<D> {
         self.answer_watchers(now, outs);
     }
 
-    fn send(&mut self, mut message: Message, outs: &mut Vec<Out>) {
+    fn send(&mut self, mut message: Message, now: Time, outs: &mut Vec<Out>) {
         let Some(to) = message
             .to
             .checked_sub(1)
@@ -1559,7 +1655,15 @@ impl<D: Disk> Running<D> {
                 self.counts.whole_copies_too_large += 1;
                 return;
             }
-            self.giving = Some(HeldCopy { key, bytes });
+            let taking = self.settings.copy_ask_again.saturating_mul(2);
+            if self
+                .giving
+                .get(&to)
+                .is_some_and(|(given, at)| given.key != key && now.saturating_sub(*at) < taking)
+            {
+                return;
+            }
+            self.giving.insert(to, (HeldCopy { key, bytes }, now));
             self.say(to, Mark::Whole { copy: key }, encode(&message), outs);
             return;
         }
@@ -2364,9 +2468,24 @@ mod tests {
     fn a_first_change_counts_only_while_its_copy_is_held() {
         const OTHER: PeerId = [2; 32];
         let line = [ME, OTHER];
+        let copy_of = |latest: u64, term: u64| {
+            let mut catalogue = Catalogue::new(Pace(1), 1_000);
+            catalogue.latest = latest;
+            let bytes = catalogue.to_bytes();
+            let order = CopyOrder {
+                list: ListName::default(),
+                term,
+                index: term,
+            };
+            HeldCopy {
+                key: CopyKey::of(order, &bytes),
+                bytes,
+            }
+        };
+        let first = copy_of(1, 1);
         let start = |me: PeerId| {
             let place = Place { me, ..place(&line) };
-            Running::start(place, PretendDisk::new(), 0, None).expect("starts")
+            Running::start(place, PretendDisk::new(), 0, Some(first.clone())).expect("starts")
         };
         let mut pair = [start(ME), start(OTHER)];
         let mut now = 0;
@@ -2399,18 +2518,7 @@ mod tests {
             .expect("checked above");
         assert!(active.holds_first());
         assert!(!active.held.catalogue.started);
-        let mut other = Catalogue::new(Pace(1), 1_000);
-        other.latest = 42;
-        let bytes = other.to_bytes();
-        let order = CopyOrder {
-            list: ListName::default(),
-            term: 9,
-            index: 9,
-        };
-        let held = HeldCopy {
-            key: CopyKey::of(order, &bytes),
-            bytes,
-        };
+        let held = copy_of(42, 9);
         active.hold_copy(Some(held.clone()));
         assert!(!active.holds_first());
         assert_eq!(active.copy(), Some(held));

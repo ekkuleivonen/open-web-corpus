@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use owc_catalogue::disk::{Disk, PretendDisk};
 use owc_catalogue::pretend::librarian_id;
 use owc_catalogue::{
-    Answer, CrawlRequest, FixedList, Input, Librarian, ListName, Mark, Out, PeerId, Settings,
-    Shelf, Talk, Time, first_list,
+    Answer, CopyKey, CrawlRequest, FixedList, Input, Librarian, ListName, Mark, Out, PeerId,
+    Settings, Shelf, Talk, Time, first_list,
 };
 
 const MEMBER: PeerId = [41; 32];
@@ -24,6 +24,7 @@ struct Desk {
     answers: Vec<(usize, PeerId, Answer)>,
     cut: BTreeSet<(usize, usize)>,
     settings: Settings,
+    own_settings: BTreeMap<usize, Settings>,
 }
 
 fn mark(bytes: &[u8]) -> Mark {
@@ -36,12 +37,17 @@ fn list_of(bytes: &[u8]) -> ListName {
 
 impl Desk {
     fn new(first: &[usize]) -> Desk {
-        let settings = Settings {
+        Desk::with(first, |_| {})
+    }
+
+    fn with(first: &[usize], edit: impl FnOnce(&mut Settings)) -> Desk {
+        let mut settings = Settings {
             election_ticks: 20,
             heartbeat_ticks: 4,
             piece: 256,
             ..Settings::default()
         };
+        edit(&mut settings);
         let line: Vec<PeerId> = first.iter().map(|index| librarian_id(*index)).collect();
         let mut desk = Desk {
             librarians: BTreeMap::new(),
@@ -52,6 +58,7 @@ impl Desk {
             answers: Vec::new(),
             cut: BTreeSet::new(),
             settings,
+            own_settings: BTreeMap::new(),
         };
         for index in first {
             desk.start(*index, &[ListName::default()]);
@@ -86,10 +93,15 @@ impl Desk {
             .filter(|list| names.contains(&list.name))
             .cloned()
             .collect();
+        let settings = self
+            .own_settings
+            .get(&index)
+            .unwrap_or(&self.settings)
+            .clone();
         let librarian = Librarian::start(
             librarian_id(index),
             Shelf::whole_row(),
-            self.settings.clone(),
+            settings,
             disk,
             index as u64 + 1,
             self.now,
@@ -164,17 +176,41 @@ impl Desk {
         self.deliver_where(|_| false);
     }
 
+    fn tick(&mut self) {
+        self.now += 100;
+        let now = self.now;
+        let indexes: Vec<usize> = self.librarians.keys().copied().collect();
+        for index in indexes {
+            let outs = self.librarians.get_mut(&index).expect("running").tick(now);
+            self.post(index, outs);
+        }
+    }
+
     fn pass(&mut self, length: Time) {
         for _ in 0..length / 100 {
-            self.now += 100;
-            let now = self.now;
-            let indexes: Vec<usize> = self.librarians.keys().copied().collect();
-            for index in indexes {
-                let outs = self.librarians.get_mut(&index).expect("running").tick(now);
-                self.post(index, outs);
-            }
+            self.tick();
             self.deliver();
         }
+    }
+
+    fn pass_holding(&mut self, length: Time, hold: impl Fn(&Mail) -> bool) -> Vec<Mail> {
+        let mut held = Vec::new();
+        for _ in 0..length / 100 {
+            self.tick();
+            held.extend(self.deliver_where(&hold));
+        }
+        held
+    }
+
+    fn say(&mut self, from: usize, to: usize, list: ListName, mark: Mark) {
+        let bytes = talk(from, to, list, mark);
+        self.hand(Mail { from, to, bytes });
+    }
+
+    fn sent(&self, from: usize, to: usize, wanted: impl Fn(&Mark) -> bool) -> bool {
+        self.mail
+            .iter()
+            .any(|mail| mail.from == from && mail.to == to && wanted(&mark(&mail.bytes)))
     }
 
     fn active(&self) -> Option<usize> {
@@ -259,7 +295,11 @@ fn carries_first(bytes: &[u8]) -> bool {
 }
 
 fn elected(desk: &mut Desk, name: ListName) -> usize {
-    for _ in 0..600 {
+    elected_within(desk, name, 60_000)
+}
+
+fn elected_within(desk: &mut Desk, name: ListName, length: Time) -> usize {
+    for _ in 0..length / 100 {
         desk.pass(100);
         if let Some(active) = desk.active()
             && desk.librarians[&active].name() == Some(name)
@@ -375,10 +415,14 @@ fn a_late_or_repeated_ask_naming_the_list_already_started_stops_nothing() {
 }
 
 fn desk_ask(list: ListName, to: usize) -> Vec<u8> {
+    talk(3, to, list, Mark::AskCopy)
+}
+
+fn talk(from: usize, to: usize, list: ListName, mark: Mark) -> Vec<u8> {
     minicbor::to_vec(Talk {
-        from: librarian_id(3).into(),
+        from: librarian_id(from).into(),
         to: librarian_id(to).into(),
-        mark: Mark::AskCopy,
+        mark,
         message: Vec::new().into(),
         list,
         copy: None,
@@ -638,4 +682,415 @@ fn a_librarian_voted_in_keeps_the_copy_its_first_change_names_when_a_newer_one_a
     desk.request(active, "c");
     desk.pass(2_000);
     assert!(desk.holds_request(active, "c"));
+}
+
+fn others(old: usize) -> Vec<usize> {
+    [0, 1, 2]
+        .into_iter()
+        .filter(|index| *index != old)
+        .collect()
+}
+
+fn offered(mail: &Mail) -> Option<CopyKey> {
+    match mark(&mail.bytes) {
+        Mark::HasCopy { copy } => copy,
+        _ => None,
+    }
+}
+
+#[test]
+fn a_late_first_change_of_an_older_term_leaves_the_copy_held_alone() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    for index in others(old) {
+        desk.kill(index);
+    }
+    let later = desk.list(&[3, 4, 5], &[0, 1, 2]);
+    desk.cut_between(&[old], &[4, 5]);
+    let slow = Settings {
+        election_ticks: 400,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(3, slow);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    desk.learn(old, &later);
+    desk.pass(5_000);
+    assert!(desk.librarians[&3].copy_order().is_some());
+    let mut late = Vec::new();
+    let mut gone = None;
+    for _ in 0..4_000 {
+        desk.tick();
+        let held = desk.deliver_where(|mail| mail.from != 3 && carries_first(&mail.bytes));
+        if let Some(first) = held.first() {
+            gone = Some(first.from);
+            late.extend(held.into_iter().filter(|mail| mail.to == 3));
+            break;
+        }
+    }
+    let gone = gone.expect("4 or 5 was voted in");
+    assert!(!late.is_empty(), "the first change was not sent to 3");
+    desk.kill(gone);
+    assert_eq!(elected_within(&mut desk, later.name, 200_000), 3);
+    for mail in late {
+        desk.hand(mail);
+    }
+    desk.deliver();
+    desk.kill(3);
+    desk.start(3, &[ListName::default(), later.name]);
+    assert!(desk.holds_request(3, "a"));
+}
+
+#[test]
+fn an_offer_whose_copy_is_gone_is_forgotten_and_its_holder_asked_again() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let rest = others(old);
+    let (lag, third) = (rest[0], rest[1]);
+    desk.cut_between(&[lag], &[old, third]);
+    desk.request(old, "b");
+    desk.pass(2_000);
+    let later = desk.list(&[lag, 3, 4], &[old, third]);
+    desk.cut_between(&[old, third], &[3, 4]);
+    for index in [3, 4] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    desk.learn(lag, &later);
+    let first = desk.librarians[&lag].copy_order();
+    assert!(first.is_some());
+    let from_lag = |mail: &Mail| mail.from == lag && offered(mail).is_some();
+    let mut held = desk.pass_holding(1_000, from_lag);
+    desk.cut.clear();
+    desk.cut_between(&[old, third], &[3, 4]);
+    desk.learn(old, &later);
+    desk.learn(third, &later);
+    held.extend(desk.pass_holding(5_000, from_lag));
+    assert!(desk.librarians[&lag].copy_order() > first);
+    desk.kill(old);
+    desk.kill(third);
+    let gone: Vec<Mail> = held
+        .into_iter()
+        .filter(|mail| offered(mail).map(|key| key.order) == first)
+        .collect();
+    assert!(!gone.is_empty(), "the lagging one offered nothing");
+    for mail in gone {
+        desk.hand(mail);
+    }
+    desk.deliver();
+    let active = elected_within(&mut desk, later.name, 400_000);
+    assert!(desk.holds_request(active, "a") && desk.holds_request(active, "b"));
+}
+
+#[test]
+fn a_librarian_that_cannot_take_a_first_changes_copy_from_its_sender_takes_it_from_others() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[5], &[0, 1, 2]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let mut gone = None;
+    for _ in 0..1_200 {
+        desk.tick();
+        desk.deliver_where(|mail| {
+            (carries_first(&mail.bytes) && mail.to != 5)
+                || (mail.to == 5 && matches!(mark(&mail.bytes), Mark::Piece { .. }))
+        });
+        if let Some(from) = desk.librarians[&5].pulling_from() {
+            gone = (3..5).find(|index| librarian_id(*index) == from);
+            break;
+        }
+    }
+    let gone = gone.expect("the first change reached 5");
+    desk.kill(gone);
+    desk.cut.clear();
+    let active = elected(&mut desk, later.name);
+    assert!(desk.holds_request(active, "a"));
+}
+
+#[test]
+fn old_librarians_that_a_later_list_with_the_same_librarians_leaves_out_are_not_waited_for() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let lost = others(old);
+    for index in &lost {
+        desk.kill(*index);
+    }
+    let later = desk.list(&[3, 4, 5], &[]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    desk.learn(old, &later);
+    desk.pass(10_000);
+    let again = desk.list(&[3, 4, 5], &lost);
+    for index in [old, 3, 4, 5] {
+        desk.learn(index, &again);
+    }
+    let active = elected_within(&mut desk, later.name, 400_000);
+    assert!(desk.holds_request(active, "a"));
+}
+
+#[test]
+fn an_ask_or_a_piece_request_naming_a_list_a_later_one_changed_is_refused() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let one = desk.list(&[3], &[]);
+    let two = desk.list(&[4, 5, 6], &[]);
+    desk.start(3, &[ListName::default(), one.name]);
+    desk.start(4, &[ListName::default(), one.name, two.name]);
+    for index in [0, 1, 2] {
+        desk.learn(index, &one);
+        desk.learn(index, &two);
+    }
+    let offers = desk.pass_holding(5_000, |mail| mail.to == 4 && offered(mail).is_some());
+    let key = offers
+        .iter()
+        .find(|mail| mail.from == old)
+        .and_then(offered)
+        .expect("the old one offered its copy for the later list");
+    desk.kill(4);
+    desk.say(
+        3,
+        old,
+        one.name,
+        Mark::WantPiece {
+            copy: key,
+            piece: 0,
+        },
+    );
+    desk.say(
+        9,
+        old,
+        two.name,
+        Mark::WantPiece {
+            copy: key,
+            piece: 0,
+        },
+    );
+    let piece = |mark: &Mark| matches!(mark, Mark::Piece { .. });
+    assert!(!desk.sent(old, 3, piece) && !desk.sent(old, 9, piece));
+    desk.deliver();
+    desk.pass(330_000);
+    assert!(desk.librarians[&3].catalogue().is_none());
+    assert!(desk.refused(old, "older list") > 0);
+}
+
+#[test]
+fn a_librarian_a_later_list_left_out_is_not_answered_by_the_catalogue_it_was_left_out_of() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let one = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[3], &[0, 1, 2, 4, 5]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), one.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &one);
+    }
+    elected(&mut desk, one.name);
+    let two = desk.list(&[0, 4, 5], &[3]);
+    for index in [0, 1, 2, 4, 5] {
+        desk.learn(index, &two);
+    }
+    elected(&mut desk, two.name);
+    desk.cut.clear();
+    let answers = desk.pass_holding(10_000, |mail| {
+        mail.to == 3 && matches!(mark(&mail.bytes), Mark::HasCopy { .. } | Mark::Piece { .. })
+    });
+    assert!(answers.is_empty(), "{} answers", answers.len());
+    assert!(desk.refused(0, "older list") > 0);
+}
+
+#[test]
+fn any_message_from_a_librarian_naming_a_later_list_stops_an_older_catalogue() {
+    let none = CopyKey {
+        order: Default::default(),
+        length: 0,
+        fingerprint: [0; 32].into(),
+    };
+    for mark in [
+        Mark::HasCopy { copy: None },
+        Mark::WantPiece {
+            copy: none,
+            piece: 0,
+        },
+        Mark::Piece {
+            copy: none,
+            piece: 0,
+        },
+        Mark::NoPiece { copy: none },
+    ] {
+        let mut desk = Desk::new(&[0, 1, 2]);
+        elected(&mut desk, ListName::default());
+        let _between = desk.list(&[3, 4, 5], &[]);
+        let again = desk.list(&[0, 1, 2], &[]);
+        desk.learn(0, &again);
+        assert_eq!(desk.librarians[&0].name(), Some(ListName::default()));
+        desk.say(1, 0, again.name, mark);
+        assert_eq!(
+            desk.librarians[&0].acts_from(),
+            Some(again.name),
+            "{mark:?}"
+        );
+    }
+}
+
+#[test]
+fn a_librarian_takes_no_copy_larger_than_it_holds() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let later = desk.list(&[0, 1, 3], &[]);
+    let small = Settings {
+        most_copy: 64,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(3, small);
+    desk.start(3, &[ListName::default(), later.name]);
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    elected(&mut desk, later.name);
+    desk.pass(10_000);
+    assert_eq!(desk.librarians[&3].counts().copies_taken, 0);
+    assert!(desk.librarians[&3].catalogue().is_none());
+}
+
+#[test]
+fn a_librarian_behind_takes_no_whole_copy_larger_than_it_holds() {
+    let mut desk = Desk::with(&[0, 1, 2], |settings| settings.compact_after = 2);
+    let old = elected(&mut desk, ListName::default());
+    let behind = others(old)[0];
+    desk.kill(behind);
+    for id in ["a", "b", "c", "d", "e"] {
+        desk.request(old, id);
+        desk.pass(500);
+    }
+    let small = Settings {
+        most_copy: 64,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(behind, small);
+    desk.start(behind, &[ListName::default()]);
+    desk.pass(10_000);
+    assert!(desk.holds_request(old, "a"));
+    assert!(!desk.holds_request(behind, "a"));
+    assert!(desk.librarians[&behind].counts().whole_copies_too_large > 0);
+}
+
+#[test]
+fn a_new_librarian_holding_a_copy_waits_for_no_list_older_than_it() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let one = desk.list(&[3, 4, 5], &[]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), one.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &one);
+    }
+    elected(&mut desk, one.name);
+    desk.pass(2_000);
+    for index in [0, 1, 2] {
+        desk.kill(index);
+    }
+    let two = desk.list(&[3, 4, 6], &[]);
+    desk.start(6, &[ListName::default(), one.name, two.name]);
+    for index in [3, 4, 5] {
+        desk.learn(index, &two);
+    }
+    let active = elected(&mut desk, two.name);
+    assert!(desk.holds_request(active, "a"));
+}
+
+#[test]
+fn a_librarian_not_ready_votes_for_one_that_holds_the_first_change() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[5], &[0, 1, 2, 3, 4]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let first = elected(&mut desk, later.name);
+    desk.pass(2_000);
+    desk.kill(first);
+    desk.cut.clear();
+    desk.cut_between(&[5], &[0, 1, 2]);
+    let other = if first == 3 { 4 } else { 3 };
+    assert_eq!(elected(&mut desk, later.name), other);
+    assert!(desk.holds_request(other, "a"));
+}
+
+fn tampered(bytes: &[u8]) -> Vec<u8> {
+    let mut talk: Talk = minicbor::decode(bytes).expect("a talk");
+    let mut message = talk.message.to_vec();
+    for at in 0..message.len().saturating_sub(10) {
+        if &message[at..at + 11] == b"example.com" {
+            message[at + 2] = b'b';
+        }
+    }
+    talk.message = message.into();
+    minicbor::to_vec(&talk).expect("encodes")
+}
+
+#[test]
+fn a_copy_that_does_not_match_its_fingerprint_is_never_taken() {
+    let mut desk = Desk::with(&[0, 1, 2], |settings| settings.piece = 1 << 20);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let later = desk.list(&[3, 4, 5], &[]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let mut tampered_pieces = 0;
+    for _ in 0..300 {
+        desk.tick();
+        for _ in 0..50 {
+            let pieces = desk.deliver_where(|mail| matches!(mark(&mail.bytes), Mark::Piece { .. }));
+            if pieces.is_empty() {
+                break;
+            }
+            for mail in pieces {
+                tampered_pieces += 1;
+                let bytes = tampered(&mail.bytes);
+                desk.hand(Mail { bytes, ..mail });
+            }
+        }
+    }
+    assert!(tampered_pieces > 0);
+    for index in [3, 4, 5] {
+        let catalogue = desk.librarians[&index].catalogue();
+        assert!(catalogue.is_none_or(|catalogue| catalogue.site("exbmple.com").is_none()));
+    }
+    assert!(desk.refused(3, "copy that does not add up") > 0);
 }

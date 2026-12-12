@@ -1377,11 +1377,13 @@ impl World {
             })
             .map(|(site, pace)| (site.clone(), *pace))
             .collect();
-        let mut outs = Vec::new();
         for (site, pace) in differ {
-            outs.extend(librarian.set_rate(now, &site, pace));
+            let Some(librarian) = self.librarians[index].running.as_mut() else {
+                return;
+            };
+            let outs = librarian.set_rate(now, &site, pace);
+            self.dispatch(index, outs);
         }
-        self.dispatch(index, outs);
     }
 
     pub fn crash_librarian(&mut self, index: usize) {

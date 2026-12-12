@@ -8,7 +8,7 @@ use raft::eraftpb::{Message, MessageType};
 use crate::catalogue::Catalogue;
 use crate::disk::{Disk, Write};
 use crate::raft::{Stopped, panic_text};
-use crate::running::{Applied, Counts, Place, Running, first_copy, is_first_change};
+use crate::running::{Applied, Counts, Place, Running, first_of};
 use crate::types::{
     Answer, CopyKey, CopyOrder, FixedList, HeldCopy, Input, LeaseId, ListName,
     MOST_AROUND_A_MESSAGE, Mark, Out, Pace, PeerId, Posting, Settings, Talk, Time, Why, Work,
@@ -21,7 +21,7 @@ struct Taking {
     asked_at: Option<Time>,
     answers: BTreeMap<PeerId, Option<CopyKey>>,
     went_on_without: bool,
-    first_seen: bool,
+    first_seen: Option<Time>,
 }
 
 enum Then {
@@ -279,6 +279,9 @@ impl<D: Disk> Librarian<D> {
 
     fn guard(&mut self, now: Time, work: impl FnOnce(&mut Self, &mut Vec<Out>)) -> Vec<Out> {
         let mut outs = Vec::new();
+        self.applied.clear();
+        self.acted.clear();
+        self.dropped.clear();
         if self.failed.is_some() {
             return outs;
         }
@@ -309,6 +312,16 @@ impl<D: Disk> Librarian<D> {
     pub fn learn(&mut self, now: Time, list: FixedList) -> Vec<Out> {
         self.lists.insert(list.name, list);
         self.guard(now, |_, _| {})
+    }
+
+    pub fn forget_lists_before(&mut self, name: ListName) {
+        let last = self.last_list();
+        let kept = self
+            .running
+            .as_ref()
+            .map_or(name, |running| running.name().min(name));
+        self.lists
+            .retain(|known, _| *known >= kept || Some(*known) == last);
     }
 
     fn settle(&mut self, now: Time, outs: &mut Vec<Out>) {
@@ -451,6 +464,27 @@ impl<D: Disk> Librarian<D> {
         self.lists.get(&list).is_some_and(|known| known.gives(peer))
     }
 
+    fn current(&self, named: ListName) -> bool {
+        let Some(list) = self.lists.get(&named) else {
+            return false;
+        };
+        self.lists
+            .range((std::ops::Bound::Excluded(named), std::ops::Bound::Unbounded))
+            .all(|(_, later)| later.same_librarians(&list.librarians))
+    }
+
+    fn speaks_for(&self, named: ListName, peer: &PeerId) -> bool {
+        self.gives(named, peer) && self.current(named)
+    }
+
+    fn fits(&mut self, key: &CopyKey) -> bool {
+        if key.length > self.settings.most_copy {
+            self.counts.whole_copies_too_large += 1;
+            return false;
+        }
+        true
+    }
+
     fn earlier(&self, name: ListName) -> Vec<FixedList> {
         self.lists
             .range(..name)
@@ -489,7 +523,7 @@ impl<D: Disk> Librarian<D> {
         let name = running.name();
         let mine = running.copy_order();
         let waited = now.saturating_sub(taking.since) >= self.settings.old_ones_wait;
-        let reliable = self.lists.get(&name).map(|list| &list.reliable);
+        let reliable = &self.lists.values().next_back()?.reliable;
         let mut went_on_without = false;
         for list in self.earlier(name) {
             if mine.is_some_and(|mine| list.name < mine.list) {
@@ -503,10 +537,10 @@ impl<D: Disk> Librarian<D> {
             if answered >= quorum(list.librarians.len()) {
                 continue;
             }
-            let left_out = list.librarians.iter().all(|peer| {
-                self.answered(peer, mine)
-                    || reliable.is_some_and(|reliable| !reliable.contains(peer))
-            });
+            let left_out = list
+                .librarians
+                .iter()
+                .all(|peer| self.answered(peer, mine) || !reliable.contains(peer));
             if waited && left_out {
                 went_on_without = true;
                 continue;
@@ -521,9 +555,10 @@ impl<D: Disk> Librarian<D> {
     }
 
     fn ticked(&mut self, now: Time, outs: &mut Vec<Out>) {
-        let Some(running) = &self.running else {
+        let Some(running) = self.running.as_mut() else {
             return;
         };
+        outs.extend(running.tidy(now));
         if running.holds_first() {
             self.taking = None;
             if self
@@ -649,15 +684,26 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("unknown list");
             return;
         }
+        if self.speaks_for(named, &from) {
+            self.stop_before(named, now, outs);
+            if self.failed.is_some() {
+                return;
+            }
+        }
         let older = self.acts_from.is_some_and(|from| named < from);
         match talk.mark {
             Mark::AskCopy => self.asked(now, from, named, outs),
             Mark::HasCopy { copy } => self.has_copy(now, from, named, copy, outs),
-            Mark::WantPiece { copy, piece } => self.want_piece(from, named, copy, piece, outs),
-            Mark::Piece { copy, piece } => {
-                self.piece(now, from, copy, piece, talk.message.to_vec(), outs)
-            }
-            Mark::NoPiece { copy } => self.no_piece(now, from, copy, outs),
+            Mark::WantPiece { copy, piece } => self.want_piece(now, from, named, copy, piece, outs),
+            Mark::Piece { copy, piece } => self.piece(
+                now,
+                from,
+                named,
+                (copy, piece),
+                talk.message.as_slice(),
+                outs,
+            ),
+            Mark::NoPiece { copy } => self.no_piece(now, from, named, copy, outs),
             Mark::Whole { .. }
             | Mark::No
             | Mark::AskStuck { .. }
@@ -701,12 +747,12 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("stranger");
             return;
         }
-        self.stop_before(named, now, outs);
-        if self.failed.is_some() {
+        if !self.current(named) {
+            self.refuse_count("older list");
             return;
         }
-        let copy = match &self.running {
-            Some(running) => running.held_copy().map(|held| held.key),
+        let copy = match self.running.as_mut() {
+            Some(running) => running.copy_to_give(now),
             None => self.copy.as_ref().map(|held| held.key),
         };
         self.say(from, named, Mark::HasCopy { copy }, Vec::new(), outs);
@@ -728,12 +774,37 @@ impl<D: Disk> Librarian<D> {
         }
         let known =
             self.gives(named, &from) || self.earlier(named).iter().any(|list| list.gives(&from));
-        if !known || copy.is_some_and(|key| key.length > self.settings.most_copy) {
+        if !known {
             self.refuse_count("stranger");
             return;
         }
-        if let Some(taking) = self.taking.as_mut() {
-            taking.answers.insert(from, copy);
+        if let Some(key) = &copy {
+            if key.order.list > named {
+                self.refuse_count("copy of a later list");
+                return;
+            }
+            if !self.fits(key) {
+                return;
+            }
+        }
+        let Some(taking) = self.taking.as_mut() else {
+            return;
+        };
+        let order = |offer: &Option<CopyKey>| offer.map(|key| key.order);
+        if taking
+            .answers
+            .get(&from)
+            .is_some_and(|before| order(before) > order(&copy))
+        {
+            return;
+        }
+        taking.answers.insert(from, copy);
+        if let Some(key) = copy
+            && let Some(pull) = self.pull.as_mut()
+            && pull.key == key
+            && !pull.from.contains(&from)
+        {
+            pull.from.push(from);
         }
         self.pull_newest(now, outs);
     }
@@ -745,7 +816,12 @@ impl<D: Disk> Librarian<D> {
         let Some(taking) = &self.taking else {
             return;
         };
-        if taking.first_seen {
+        let first_wait = self.settings.copy_ask_again.saturating_mul(2);
+        if running.holds_first()
+            || taking
+                .first_seen
+                .is_some_and(|seen| now.saturating_sub(seen) < first_wait)
+        {
             return;
         }
         let mine = running.copy_order();
@@ -787,19 +863,18 @@ impl<D: Disk> Librarian<D> {
         now: Time,
         outs: &mut Vec<Out>,
     ) {
-        if key.length > self.settings.most_copy {
-            self.counts.whole_copies_too_large += 1;
-            return;
-        }
         if let Some(pull) = self.pull.as_mut()
             && pull.key == key
+            && pull.list == list
         {
             for peer in from {
                 if !pull.from.contains(&peer) {
                     pull.from.push(peer);
                 }
             }
-            pull.then = then;
+            if matches!(pull.then, Then::Newest) {
+                pull.then = then;
+            }
             return;
         }
         self.pull = Some(Pull {
@@ -821,12 +896,28 @@ impl<D: Disk> Librarian<D> {
             return;
         };
         let Some(to) = pull.from.get(pull.at).copied() else {
-            self.pull = None;
+            self.give_up(now, outs);
             return;
         };
         pull.asked_at = now;
         let (list, copy, piece) = (pull.list, pull.key, pull.next);
         self.say(to, list, Mark::WantPiece { copy, piece }, Vec::new(), outs);
+    }
+
+    fn give_up(&mut self, now: Time, outs: &mut Vec<Out>) {
+        if let Some(pull) = self.pull.take() {
+            self.pull_failed(pull.key, &pull.then, now, outs);
+        }
+    }
+
+    fn pull_failed(&mut self, key: CopyKey, then: &Then, now: Time, outs: &mut Vec<Out>) {
+        if let Some(taking) = self.taking.as_mut() {
+            taking.answers.retain(|_, offer| *offer != Some(key));
+            if matches!(then, Then::First) {
+                taking.first_seen = None;
+            }
+        }
+        self.pull_newest(now, outs);
     }
 
     fn retry_pull(&mut self, now: Time, outs: &mut Vec<Out>) {
@@ -838,16 +929,8 @@ impl<D: Disk> Librarian<D> {
             return;
         }
         pull.misses += 1;
-        if matches!(pull.then, Then::Newest) && pull.misses >= 2 * pull.from.len() {
-            let pull = self.pull.take().expect("checked above");
-            if let Some(taking) = self.taking.as_mut() {
-                for peer in &pull.from {
-                    if taking.answers.get(peer) == Some(&Some(pull.key)) {
-                        taking.answers.remove(peer);
-                    }
-                }
-            }
-            self.pull_newest(now, outs);
+        if pull.misses >= 2 * pull.from.len().max(1) {
+            self.give_up(now, outs);
             return;
         }
         pull.at = (pull.at + 1) % pull.from.len().max(1);
@@ -856,6 +939,7 @@ impl<D: Disk> Librarian<D> {
 
     fn want_piece(
         &mut self,
+        now: Time,
         from: PeerId,
         named: ListName,
         copy: CopyKey,
@@ -866,23 +950,27 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("stranger");
             return;
         }
+        if !self.current(named) {
+            self.refuse_count("older list");
+            return;
+        }
         let size = self.settings.piece.max(1);
-        let bytes = match &self.running {
-            Some(running) => running.copy_bytes(&copy),
-            None => self
-                .copy
-                .as_ref()
-                .filter(|held| held.key == copy)
-                .map(|held| held.bytes.as_slice()),
-        };
-        let slice = bytes.and_then(|bytes| {
+        let cut = |bytes: &[u8]| {
             let start = piece.checked_mul(size)?;
             if start >= bytes.len() as u64 && !(start == 0 && bytes.is_empty()) {
                 return None;
             }
             let end = start.saturating_add(size).min(bytes.len() as u64);
             Some(bytes[start as usize..end as usize].to_vec())
-        });
+        };
+        let slice = match self.running.as_mut() {
+            Some(running) => running.copy_bytes(&copy, &from, now).and_then(cut),
+            None => self
+                .copy
+                .as_ref()
+                .filter(|held| held.key == copy)
+                .and_then(|held| cut(&held.bytes)),
+        };
         match slice {
             Some(slice) => {
                 self.counts.pieces_sent += 1;
@@ -896,28 +984,28 @@ impl<D: Disk> Librarian<D> {
         &mut self,
         now: Time,
         from: PeerId,
-        copy: CopyKey,
-        piece: u64,
-        bytes: Vec<u8>,
+        named: ListName,
+        (copy, piece): (CopyKey, u64),
+        bytes: &[u8],
         outs: &mut Vec<Out>,
     ) {
         let size = self.settings.piece.max(1);
         let Some(pull) = self.pull.as_mut() else {
             return;
         };
-        if pull.key != copy || pull.next != piece || pull.from.get(pull.at) != Some(&from) {
+        if pull.list != named
+            || pull.key != copy
+            || pull.next != piece
+            || pull.from.get(pull.at) != Some(&from)
+        {
             return;
         }
         let left = copy.length - pull.got.len() as u64;
         if bytes.len() as u64 != left.min(size) {
-            *self
-                .counts
-                .refused
-                .entry("piece of the wrong size".to_owned())
-                .or_default() += 1;
+            self.refuse_count("piece of the wrong size");
             return;
         }
-        pull.got.extend_from_slice(&bytes);
+        pull.got.extend_from_slice(bytes);
         pull.next += 1;
         pull.misses = 0;
         if pull.next < copy.pieces(size) {
@@ -925,61 +1013,79 @@ impl<D: Disk> Librarian<D> {
             return;
         }
         let pull = self.pull.take().expect("checked above");
-        if CopyKey::of(copy.order, &pull.got) != copy {
-            self.refuse_count("copy that does not add up");
-            return;
-        }
-        self.counts.copies_taken += 1;
         let held = HeldCopy {
             key: copy,
             bytes: pull.got,
         };
+        if CopyKey::of(copy.order, &held.bytes) != copy {
+            self.refuse_count("copy that does not add up");
+            self.pull_failed(copy, &pull.then, now, outs);
+            return;
+        }
+        let whole = matches!(pull.then, Then::Whole(_));
+        if !whole && Catalogue::from_bytes(&held.bytes).is_none() {
+            self.refuse_count("copy that cannot be read");
+            self.pull_failed(copy, &pull.then, now, outs);
+            return;
+        }
+        self.counts.copies_taken += 1;
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
         match pull.then {
-            Then::Newest if self.holds_first() => {}
-            Then::Newest | Then::First => self.hold(Some(held), now, outs),
+            Then::Newest => {
+                if !running.holds_first() && running.copy_order() < Some(copy.order) {
+                    self.hold(held, now, outs);
+                }
+            }
+            Then::First => {
+                if !running.started() && !running.is_active() {
+                    self.hold(held, now, outs);
+                }
+            }
             Then::Whole(mut message) => {
                 if let Some(snapshot) = message.snapshot.as_mut() {
                     snapshot.data = held.bytes;
                 }
-                if let Some(running) = self.running.as_mut()
-                    && running.name() == pull.list
-                {
+                if running.name() == pull.list {
                     outs.extend(running.take_whole(now, from, *message));
                 }
             }
         }
     }
 
-    fn hold(&mut self, held: Option<HeldCopy>, now: Time, outs: &mut Vec<Out>) {
-        if Catalogue::from_bytes(held.as_ref().map_or(&[][..], |held| &held.bytes)).is_none()
-            && held.is_some()
-        {
-            self.refuse_count("copy that cannot be read");
-            return;
-        }
-        if !self.save(vec![Write::Copy(held.clone())]) {
+    fn hold(&mut self, held: HeldCopy, now: Time, outs: &mut Vec<Out>) {
+        if !self.save(vec![Write::Copy(Some(held.clone()))]) {
             return;
         }
         match self.running.as_mut() {
-            Some(running) => running.hold_copy(held),
-            None => self.copy = held,
+            Some(running) => running.hold_copy(Some(held)),
+            None => self.copy = Some(held),
         }
         self.pull_newest(now, outs);
     }
 
-    fn no_piece(&mut self, now: Time, from: PeerId, copy: CopyKey, outs: &mut Vec<Out>) {
+    fn no_piece(
+        &mut self,
+        now: Time,
+        from: PeerId,
+        named: ListName,
+        copy: CopyKey,
+        outs: &mut Vec<Out>,
+    ) {
         let Some(pull) = self.pull.as_mut() else {
             return;
         };
-        if pull.key != copy || pull.from.get(pull.at) != Some(&from) {
+        if pull.list != named || pull.key != copy || pull.from.get(pull.at) != Some(&from) {
             return;
         }
         pull.from.remove(pull.at);
-        if pull.from.is_empty() {
-            self.pull = None;
-            return;
+        pull.at %= pull.from.len().max(1);
+        if let Some(taking) = self.taking.as_mut()
+            && taking.answers.get(&from) == Some(&Some(copy))
+        {
+            taking.answers.remove(&from);
         }
-        pull.at %= pull.from.len();
         self.ask_piece(now, outs);
     }
 
@@ -1003,20 +1109,33 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("unreadable");
             return;
         };
-        let meta = message
+        let Some(meta) = message
             .snapshot
             .as_ref()
-            .and_then(|snapshot| snapshot.metadata.clone())
-            .unwrap_or_default();
+            .and_then(|snapshot| snapshot.metadata.as_ref())
+        else {
+            self.refuse_count("WholeCopy");
+            return;
+        };
+        let order = CopyOrder {
+            list: named,
+            term: meta.term,
+            index: meta.index,
+        };
         if message.msg_type() != MessageType::MsgSnapshot
-            || copy.order
-                != (CopyOrder {
-                    list: named,
-                    term: meta.term,
-                    index: meta.index,
-                })
+            || copy.order != order
+            || message.term < running.term()
+            || meta.index <= running.applied()
         {
             self.refuse_count("WholeCopy");
+            return;
+        }
+        if !self.fits(&copy) {
+            return;
+        }
+        if self.pull.as_ref().is_some_and(|pull| {
+            matches!(pull.then, Then::Whole(_)) && pull.key != copy && pull.misses == 0
+        }) {
             return;
         }
         self.start_pull(
@@ -1081,7 +1200,8 @@ impl<D: Disk> Librarian<D> {
         let running = self.running.as_ref().expect("checked by the caller");
         match message.msg_type() {
             MessageType::MsgRequestVote | MessageType::MsgRequestPreVote => {
-                if running.holds_first() || talk.first {
+                let holds_first = talk.first && message.index > 0 && message.log_term > 0;
+                if running.holds_first() || holds_first {
                     return true;
                 }
                 if !self.ready(now) || talk.copy < running.copy_order() {
@@ -1098,28 +1218,35 @@ impl<D: Disk> Librarian<D> {
                 true
             }
             MessageType::MsgAppend => {
-                let first = message.entries.iter().find_map(|entry| {
-                    is_first_change(&entry.data).then(|| first_copy(&entry.data))
-                });
-                let Some(copy) = first.flatten() else {
+                let Some(Some(key)) = first_of(message) else {
                     return true;
                 };
-                let held = running.held_copy().map(|held| held.key);
-                match copy {
-                    Some(key) if held != Some(key) => {
-                        self.refuse_count("first change of a copy not held");
-                        if let Some(taking) = self.taking.as_mut() {
-                            taking.first_seen = true;
-                        }
-                        self.start_pull(key, named, vec![from], Then::First, now, outs);
-                        false
-                    }
-                    None if held.is_some() => {
-                        self.hold(None, now, outs);
-                        self.failed.is_none()
-                    }
-                    _ => true,
+                let its_own_term = running.is_active() && message.term <= running.term();
+                if running.holds(Some(key))
+                    || running.started()
+                    || its_own_term
+                    || !running.takes_append(&from, message)
+                {
+                    return true;
                 }
+                if !self.fits(&key) {
+                    return false;
+                }
+                self.refuse_count("first change of a copy not held");
+                let Some(taking) = self.taking.as_mut() else {
+                    return false;
+                };
+                taking.first_seen = Some(now);
+                let mut holders = vec![from];
+                holders.extend(
+                    taking
+                        .answers
+                        .iter()
+                        .filter(|(peer, offer)| **offer == Some(key) && **peer != from)
+                        .map(|(peer, _)| *peer),
+                );
+                self.start_pull(key, named, holders, Then::First, now, outs);
+                false
             }
             _ => true,
         }
@@ -1133,7 +1260,7 @@ impl Taking {
             asked_at: None,
             answers: BTreeMap::new(),
             went_on_without: false,
-            first_seen: false,
+            first_seen: None,
         }
     }
 }

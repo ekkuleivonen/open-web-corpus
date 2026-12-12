@@ -583,6 +583,31 @@ impl<D: Disk> Raft<D> {
             .unwrap_or_default()
     }
 
+    pub fn takes_append(&self, from: u64, message: &Message, app: &impl Applies) -> bool {
+        let Some(raw) = self.raw.as_ref() else {
+            return false;
+        };
+        self.check(from, message, false, app).is_ok()
+            && message.term >= raw.raft.term
+            && raw
+                .raft
+                .raft_log
+                .match_term(message.index, message.log_term)
+    }
+
+    pub fn first_index(&self) -> u64 {
+        self.raw
+            .as_ref()
+            .map_or(0, |raw| raw.raft.raft_log.first_index())
+    }
+
+    pub fn matched(&self, id: u64) -> u64 {
+        self.raw
+            .as_ref()
+            .and_then(|raw| raw.raft.prs().get(id))
+            .map_or(0, |progress| progress.matched)
+    }
+
     pub fn last_term(&self) -> u64 {
         self.raw
             .as_ref()
