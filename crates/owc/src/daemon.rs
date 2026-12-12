@@ -42,6 +42,7 @@ const STORAGE_MEASURE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct NetOptions {
@@ -530,7 +531,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         readers,
     } = ctx;
     let request: Request = match timeout(
-        write_timeout,
+        REQUEST_TIMEOUT,
         read_frame_with_limit(&mut stream, MAX_REQUEST_FRAME_BYTES),
     )
     .await
