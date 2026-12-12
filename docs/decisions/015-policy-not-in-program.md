@@ -10,7 +10,7 @@ summary: "The program holds no list of forbidden content. Only a network's admin
 
 The program includes no project-wide list of forbidden content. Each network's admins decide what to remove from its corpus.
 
-An admin removes a capture, a page or a whole host with one signed removal. One admin acts alone, and the removal takes effect at once. Members do not flag and do not vote, and the program has no way to ask for a removal. A member who wants a say works toward becoming an admin: what each member has done is public, and admins make the reliable ones admins (decision 17).
+An admin removes a capture, a page or a whole host with one signed removal. One admin acts alone, and the removal takes effect at once. Members do not flag and do not vote, and the program has no way to ask for a removal. Members can contact an admin outside the program. Admins review members’ public activity when deciding whom to make an admin (decision 17).
 
 This replaces flags, claims, principles and computed votes. Admins already chose the claims, the defaults and the members, and so could tip any vote. Direct removal makes that authority explicit.
 

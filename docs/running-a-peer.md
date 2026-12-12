@@ -1,38 +1,30 @@
 # Running a peer
 
-Running a peer means offering your computer, connection and disk to a network whose rules you accept. This guide explains the choices and consequences before you join.
-
-## What works today
-
-OWC can crawl and query on one machine. Membership, direct connections and shared-state exchange are built, but peers do not yet share crawling, corpus storage or query execution as the design describes. The rest of this guide describes that intended participation model, with current limits marked where they affect a choice. See [getting started](getting-started.md) for working instructions and the [overview](overview.md) for the wider design.
+A peer runs on your computer and uses your internet connection. Today you can [crawl and query locally](getting-started.md), create a network, approve members and connect peers. Sharing crawls, storage and queries is still under development. This guide explains what joining will involve.
 
 ## Choose a network and its rules
 
-Each network has its own corpus and owners. Owners set its rules, resource minimums, rate limits and whether to honour `robots.txt`. Admins approve each member, remove members and content, and appoint other admins. Only owners can change the settings or take an admin's role away. These are powers of people in that network; the project does not prescribe one policy for all networks. Read the network's rules and settings and ask its owners about anything unclear before joining. The [admin reference](architecture/admin.md) explains their powers and limits.
+Ask the owners about the network’s rules, rates and minimum contributions. [Admins](architecture/admin.md) approve members and decide what content to remove. Owners can change the rules after you join.
 
-The software collects text from public pages without logging in or paying. That scope does not itself give permission to crawl a site. A site owner's request to stop does not automatically halt crawling; complaints need to reach the network's admins outside the program.
-
-**Today, the software records the owners' `robots.txt` choice but the crawler does not check `robots.txt`.** Selecting honouring does not yet provide enforcement. See [decision 2](decisions/002-scope.md).
+The owners choose whether to honour `robots.txt`. **The current crawler records the choice but does not check `robots.txt`.** Check site rules yourself. OWC fetches public text without logging in or paying. A site owner’s request does not itself stop the crawler.
 
 ## What your computer contributes
 
-In the design, every member offers storage, bandwidth and computing, and every peer fetches. There is no membership that lets you query while declining fetching or storage work. Approved members whose peers meet the minimum can query the whole corpus. Laptops that sleep and servers that stay online both participate; reliable peers take the chores that need staying power.
+Every peer will fetch pages and contribute storage, bandwidth and computing. There is no query-only membership. A laptop can participate even if it sleeps. [Reliable peers](glossary.md#reliable-peer) take work that needs continuous availability.
 
-You state what each peer offers. The program allocates work rather than asking you about each task. The peer saves your offer and uses the memory setting to limit local queries. Builds from `main` also announce offers to other peers. The settings do not yet allocate shared work or enforce every resource limit. See [peers](architecture/peers.md) for the design.
+You set an offer for each peer. The memory setting limits local queries. Builds from `main` also announce offers, but not every resource limit is enforced yet.
 
-Your choice of sites is a **site minimum**: how many distinct members must have requested a crawl of a site before your peer fetches and keeps it. A [site](glossary.md#site) normally includes a registered domain and all its hosts. The default minimum is 0, meaning every site. Raising it reduces which sites use your connection and disk; it is not a list of permitted content, and members acting together can meet it.
-
-Your own peers always fetch and keep your own crawl requests, regardless of their minimum. A minimum does not exclude catalogues, which contain addresses rather than page content. Today the setting is recorded, but shared assignment by site minimum is not built. [Decision 41](decisions/041-site-minimums.md) gives the rules.
+The [site minimum](decisions/041-site-minimums.md) sets how many distinct members must request a site before your peer fetches or stores its pages. Zero allows every site. Your own requests always qualify. This threshold cannot exclude specific content, prevent coordinated requests or restrict catalogues of addresses. It is recorded today for future shared work.
 
 ## Your connection and identity are visible
 
 Peers exchange data directly. A peer you connect to sees your peer id, member id and IP address together. Announcements tell peers how to reach each other. Separate member keys keep your ids distinct across networks, but peers on the same connection can still share an IP address.
 
-The program tries to make your peer callable, including asking your router to open a port. Where that fails, it keeps outgoing lines to open peers so they can arrange direct connections. This exposes a network service on your connection where possible; it provides no anonymity. See [direct connections](decisions/038-direct-connections.md).
+The program tries to make your peer callable, including asking your router to open a port. Where that fails, it keeps outgoing lines to open peers so they can arrange direct connections. This exposes a network service on your connection where possible; it provides no anonymity. If someone floods an open peer with traffic, everyone sharing its connection can lose internet access. There is no setting to keep your peer closed. See [direct connections](decisions/038-direct-connections.md).
 
 Sites your peer fetches see your connection's address. Blocks and human checks can affect ordinary browsing by everyone sharing it. Complaints may reach your connection provider. Consider what running it means for a home, workplace or university connection and the people sharing it.
 
-Per-peer rate limits and slowdown when a site shows strain reduce load; bot blockers are not bypassed. They do not prevent blocks or complaints. Peers sharing one public address currently count separately, and different networks do not coordinate their load. Sharing one allowance per address is a possible later remedy. The proposed slowdown across all sites when an address is in trouble has no settled detection rules. See [protecting the connection](decisions/040-protecting-the-connection.md).
+Rate limits reduce load on each site, not your exposure to complaints. Peers sharing an address count separately. Different networks do not coordinate. [Connection-wide slowdown](decisions/040-protecting-the-connection.md) and shared allowances per address are not protections to rely on.
 
 ## Keep control of your keys
 
@@ -56,6 +48,6 @@ Only admins remove corpus content, each acting alone. Members cannot flag or vot
 
 ## What trust still requires
 
-Signed identities establish who made a statement, not whether a page was really fetched or a query answer is true. Member approval limits admission, but the design accepts dishonest captures, false answers and excessive requests until observed misuse justifies more machinery. Duplicate checks and contribution-based budgets are possible remedies, not current protections. The architecture names these [crawling](architecture/crawling.md#weaknesses-accepted-on-purpose) and [query](architecture/queries.md#deferred-work-and-accepted-weaknesses) weaknesses.
+A signature identifies who made a claim. It does not prove a fetch happened or a count is accurate. Approval restricts admission but cannot prevent dishonest answers or excessive requests. Comparing answers from multiple holders and tying budgets to contributions are [possible remedies](architecture/queries.md#deferred-work-and-accepted-weaknesses), not current safeguards.
 
-An admin can remove content you wanted, and an owner can change rules you accepted. Public records make those acts visible; they do not reverse their consequences. If the network no longer suits you, you can leave or start another with people you trust.
+Owners can change rules and admins can delete content. A public record will show what changed but cannot reverse it. You can leave or start another network.

@@ -4,71 +4,51 @@ Open Web Corpus (OWC) is an open-source project for a shared, queryable collecti
 
 This is an account of the design and its ambitions. It uses the present tense to explain how the intended network works. For what you can use today, start with the [README](../README.md) and [getting started](getting-started.md).
 
-## Why keep the web together?
+## Why share web data?
 
-Suppose you want to compare what 5,000 companies say about AI training in their terms of service, and follow how that changes. Before you can investigate, you need a crawler, storage, parsers and somewhere to run the analysis. Another person asking a different question about those companies starts much of that work again.
+How are companies changing what they say about AI training in their terms of service? To answer that across 5,000 companies, you need to collect the terms, keep earlier versions and compare them. Someone looking at cancellation policies needs many of the same pages.
 
-Pooling our storage, connections and computing lets us collect once and ask many questions. A student, journalist or small business could work with evidence that would otherwise take an institution’s resources to gather. An AI agent can help write the queries, but it still needs evidence it can reach. OWC supplies data rather than conclusions, and depends on no model or vendor.
+We want a student, journalist or small business to be able to investigate questions like these without first building a crawler or paying for the storage and computing alone. If members keep copies on different computers, they needn’t rely on one organisation to preserve the collection.
 
-Preservation matters just as much as convenience. Pages change and disappear. Much of what we will want to understand about the world in ten years is on the web today; we do not yet know which questions we will ask. Keeping earlier captures gives future readers something to examine even when the original page is gone.
+Much of what we’ll want to know about the world in ten years is on the web today. We just don’t know yet which questions we’ll ask.
 
-The ambition is that by 2036, investigating large collections of web data with an agent’s help is open to anyone, and more people reason from evidence because of it. That is a reason to build OWC, not a condition on what its members may investigate.
+Our ambition for 2036 is that anyone can investigate web data at scale, with an AI agent’s help if they wish. OWC provides evidence. People draw their own conclusions.
 
 ## A collection its members run
 
-A network is a group of computers running OWC that share one corpus and the work of keeping it. Each computer is a peer. A member has a key of their own and can run several peers. Anyone can start a network; whoever starts it is its first owner. The project’s maintainer intends to start a main network, which new installations ask to join by default. Other networks can make different choices on the same software.
+A network starts with one computer running OWC, called a *peer*. Its first member owns the network. As members join, their peers share the work of collecting, storing and querying the same corpus. Members can run several peers. Laptops can contribute alongside servers; the network assigns work that needs continuous availability to peers with the best record of staying online.
 
-An admin approves each new member. Their peers offer storage, bandwidth and computing, and a member whose peers meet the network’s minimum can query as soon as they are approved. Both a laptop that sleeps and a server that stays online can contribute. A network is worth joining for what it holds, so whoever starts one also needs to make its collection useful.
-
-A network can begin with one peer, holding every role and all the data. The same rules spread the work as peers join. Reliable peers are the top of a ranking by time online; new peers begin at the bottom. There are two kinds of peer, reliable and not, rather than a separate class of permanent servers.
+Anyone can start a network. The [planned default](decisions/020-main-network.md) is to ask to join one started by the project’s maintainer. Each network’s admins approve its members.
 
 ### Collecting and keeping pages
 
-A member requests a crawl of an address pattern: a whole site, a path or one page. A [site](glossary.md#site) is usually a registered domain such as `example.com`, including the hosts under it. Requests can include a page limit, a starting address or a file of patterns. A crawl follows matching links. A redirect between HTTP and HTTPS can produce a capture under each scheme. Pages no matching page links to will be missed, and some sites have no practical end. The network also sets a ceiling on a crawl.
+Ask for a single page, a path or a whole site. A [crawl](architecture/crawling.md) follows links that match your pattern, so it can miss pages that nothing links to. You can set a page limit. Requests share capacity and site rate limits, and a new request is needed for each revisit.
 
-A request is scheduled immediately, sharing capacity with other requests and the site’s rate limits. That does not promise an immediate result. There is no repeating schedule: request another crawl to add another observation. History begins with the first capture and grows only when someone asks again.
+OWC keeps what the server sent, when and how it was fetched. A page built by JavaScript may contain little useful text until browser rendering is available. A recognised bot challenge is recorded and flagged rather than bypassed.
 
-OWC keeps text responses such as HTML, JSON and CSV, together with when and how they were fetched. It reads what the server sends, so a page assembled by JavaScript may be nearly empty. Browser rendering is planned. Logins and paywalls are outside the scope, and bot blockers are never bypassed: the response is kept, and recognised blockers receive a `blocked` flag.
-
-Fixed parsers turn captures into tables: HTML nodes in `dom`, links in `links`, and rows in `json` and `csv`, including JSON embedded in HTML. `documents` exposes the whole text of every kept response even when no parser understands its format. The same input produces the same rows on every peer that finishes parsing it. No AI makes or changes those rows.
-
-Captures are never rewritten. Outside datasets, annotations and query results cannot be inserted into the corpus. A page disappearing from the web does not erase its captures. When storage fills, the network stops crawling and reports what it lacks rather than dropping history to make room.
+Fixed parsers turn HTML, JSON and CSV into tables. Members cannot insert other datasets, annotations or query results. No AI rewrites the observations. If storage fills up, crawling stops rather than discarding older captures. Pages disappearing from the web do not erase their history here.
 
 ### Asking questions
 
-Members and their agents use read-only SQL. Every member can query everything in the network, whoever requested it. Holders compute where the data sits and send back as little as possible: a count over a million pages can be one row. Rows can also be exported, within the query limits.
+Every member can query the entire corpus with read-only SQL. The peers holding the data do as much of the computation as possible. A count across a million pages can return just one number. You can also export rows within the [query limits](architecture/queries.md#limits-and-failures).
 
-The default limits are half the asking peer’s offered memory, two minutes and 80 MiB of answer, with no spilling to disk. A query that reaches a limit stops and says which one, so it can be narrowed. These are starting values to revisit with measurements, not promises about how much every question needs.
+A query can return no matches even when the pages you want exist on the web. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions. A new capture may appear before its parsed rows. If the active librarian is unreachable, a standby may omit a new site until it catches up.
 
-Coverage, freshness, origin and removals are available in tables rather than attached to every answer. `hosts` and `pages` describe coverage, `captures` records observations and their fetching peers, `crawl_requests` describes requested work, and `removals` and `removed_captures` record removals. Zero rows describes this corpus, not everything on the web. The reader needs to check what was collected before drawing a conclusion about what was absent.
-
-Queries naming particular sites are faster and less likely to fail. A whole-corpus query must reach every part it needs. If no holder of a needed part, or no librarian of a needed shelf, can be reached, the query fails and names what was missing. It does not present an incomplete answer as complete. Reads can fall back to a standby librarian; a brand-new site may be absent from that standby’s catalogue until it catches up. Captures and parsed rows also become visible at different moments while a crawl runs. The [query design](architecture/queries.md) explains these limits on freshness.
-
-OWC aims for analytical answers in seconds to minutes, rather than instant keyword search. Following links repeatedly across the whole corpus and ranking every page are background work for later.
+OWC is designed for analysis in seconds to minutes, not instant keyword search. Focusing on particular sites reduces the work. If a known part of the answer is unreachable, the [query](architecture/queries.md) fails and identifies what was missing.
 
 ## What members agree to share
 
-The network shares data and work by default. Every member helps with every kind of work, including fetching; there is no membership that only consumes answers. Owners set the network’s capabilities, minimum contributions and rate limits. There is no crawl-request budget in the design: a budget tied to contributions is a possible response if abuse appears.
+Every member contributes storage, bandwidth and computing power. Every peer fetches pages, including pages requested by others. You set your offer subject to the network’s minimums. A [site minimum](glossary.md#site-minimum) lets you require several members to request a site before your peer works on it. Your own requests always qualify.
 
-Each peer has a **site minimum**: how many distinct members must have requested a site before it fetches and keeps that site. The default is zero, meaning every site. This is a threshold, not a hand-picked list. A member’s own peers always fetch and keep their own requests regardless of the threshold. Keeping a catalogue is outside this control: it holds addresses, not pages. Few willing peers mean slower crawling and fewer copies. Several members acting together can get a site past a low minimum.
-
-Peers connect directly. Other peers see your peer’s internet address and the member id it belongs to. A peer behind a home router is made reachable where the router allows it, and otherwise keeps lines open to reachable peers. Sites see the address of the peer doing the fetching; a block or challenge can affect ordinary browsing on that connection too.
-
-Crawl requests are public within the network under the requesting member’s id. Queries are signed with the member key and go to the librarians and holders needed to answer them. Those peers see the part they answer, the member id and the asking peer’s address. Queries are not recorded in a shared table for everyone else to read. Direct connections provide no anonymity from the peers you contact.
-
-Read [running a peer](running-a-peer.md) before choosing what to offer and which network to join.
+Sites and connected peers see your peer’s network address. A site blocking it can affect everyone sharing your connection. Members can see who requested a crawl. A distributed query goes only to the peers involved, but they see your member id and the part they answer. [Running a peer](running-a-peer.md) explains the consequences before you join.
 
 ## Public pages and network policy
 
 OWC collects text people can read without logging in or paying. Public availability defines the software’s scope; it does not grant permission to crawl a particular site. People disagree about how public pages should be collected. Each network’s owners decide whether to honour `robots.txt`. Rate limits apply to every network. A site owner’s request does not itself halt the crawler; the network’s admins decide how to respond.
 
-The program has no list of forbidden content and does not judge the purpose of a query or the conclusions drawn from it. A capture records what a site said at a moment, not whether it was true. Members need to judge their sources and decide whether a network’s choices suit them.
+Each network sets its own content policy. An [admin](architecture/admin.md) can remove content without a vote. Members can see [what was removed](architecture/removal.md), by whom and any reason given. An owner can revoke admin privileges but cannot restore deleted data. Owners can step down, but nobody can remove them.
 
-Only admins remove content. One admin can act alone and immediately; members do not flag or vote on removals. The removal, its reason and the admin’s member id remain public. Admins also approve and remove members and appoint other admins. Owners can change network settings, take away an admin role, appoint owners and restart the reliable-peer list when it can no longer change. An admin cannot remove another admin or an owner. An owner can only step down, and at least one owner must remain.
-
-An admin can make a bad decision. Owners can remove the admin role, but the final recourse for someone who disagrees with the network’s owners is to leave and, if they wish, start another network. The software cannot settle different countries’ laws or remove the consequences of joining a network. Its operators and members have to consider those themselves.
-
-OWC is released under the MIT licence. People can leave, run another network or build a product or business on the code. There is no token, blockchain or requirement that everyone belong to one global archive.
+If you disagree with the rules, you can choose another network or start your own. The [MIT licence](../LICENSE) also lets you build a service or business on OWC.
 
 ## The tradeoffs behind the design
 
@@ -78,7 +58,7 @@ Data availability has a similar cost. The network aims for three copies, configu
 
 Trust is another limit. A dishonest peer can invent a capture, return a false count or overstate its resources. A dishonest librarian can disrupt crawling and lose catalogue state, though it cannot forge another member’s signed request, capture or removal. Approving members limits who enters, but does not prove their honesty. The design names possible remedies and waits for observed problems before building them. Those remedies are not protections members have now.
 
-Crawl latency, useful contribution levels and tolerable query costs need measurements from real use. Small networks must remain useful on their own: the work through stage N1b can run on the maintainer’s machines and still be worth keeping if development stops there. Progress belongs in the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), while the [architecture](architecture/README.md) and [decisions](decisions/README.md) record how the design works and why.
+We need real use to learn what crawl delays, contribution levels and query costs are practical. The [architecture](architecture/README.md) describes the mechanisms and the [decisions](decisions/README.md) explain the choices behind them.
 
 ## What we can learn from others
 

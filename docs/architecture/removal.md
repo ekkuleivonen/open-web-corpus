@@ -6,15 +6,13 @@ decisions: [15, 16, 17, 23]
 
 # Removal
 
-A network’s admins decide what content leaves its corpus. An admin’s removal is the only designed way content leaves; content is not evicted to make room. Each admin can remove content alone, without another admin’s agreement. These are the design rules; `owc remove` is not built yet. See the [README](../../README.md) for available features.
+Admins decide what to remove. The network does not evict content to make space. The following describes the design; `owc remove` is not yet available.
 
 ## Raising a concern
 
-A member or site owner who wants content removed must reach an admin of the network outside OWC. The program has no way to send a removal request, and specifies no contact channel. Members do not flag or vote on content. A member who wants authority to make removals can seek the admin role; [admin](admin.md) explains how admins are appointed. *(Decided: see [decision 15](../decisions/015-policy-not-in-program.md).)*
+Contact a network admin outside OWC. There is no built-in reporting channel or member vote. A site owner’s request does not automatically stop crawling, and taking a page offline does not remove existing captures. A reporting command is a possible future addition.
 
-A site owner’s request does not itself halt crawling. Each network’s owners choose whether to honour `robots.txt`; the software enforces rate limits in every network. Taking a page off the web does not remove captures already held. An admin decides whether to remove them under that network’s policy. *(Decided)*
-
-The software has no legal or moral rules or built-in list of forbidden content. Admins apply their judgement and must look at content to judge it; AI has no part in that decision. Earlier proposals used flags, claims and votes, but admins could already control the claims, defaults and membership and thereby tip the result. Giving admins the removal decision makes that authority explicit. *(Decided)*
+Admins inspect the content and apply their network’s policy. [Decision 15](../decisions/015-policy-not-in-program.md) explains why they decide directly rather than through automated rules or voting.
 
 ## Making a removal
 
@@ -40,10 +38,6 @@ Removed pages and hosts form the blacklist and are skipped in later crawls. Anot
 
 ## Reviewing an admin’s actions
 
-A removal is public under the admin’s member id, but publication does not prevent an admin from deleting anything, including a whole host. An owner can take away the admin role; that does not restore deleted content. Members who disagree can leave and start another network. No further protection against an admin’s removal decision is built into the design. *(Decided)*
+Public records expose mistakes but cannot undo them. An owner can revoke the admin role. Members can leave, but neither action restores deleted content.
 
-Admins can query removals to see whether one member’s crawl requests repeatedly lead to them, and may remove that member. Count removals rather than deleted captures: one host removal may delete thousands of captures. A broad crawl request, such as a whole hosting domain, may lead to many removals without ill intent. People judge the pattern; there is no automatic mechanism. *(Decided)*
-
-Members can also set which sites their own peers fetch and keep through their [site minimum](crawling.md). That choice does not remove content from the network. *(Decided)*
-
-A possible later addition is a way to send an admin a note about content. It is named as a remedy if the lack of a request channel becomes a problem, and provides no channel today. *(Decided)*
+Admins investigating repeated removals should count decisions, not captures: one host removal may delete thousands of captures. A broad request covering a hosting domain may lead to many removals without ill intent. Member removal requires human judgement.

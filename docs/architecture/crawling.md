@@ -42,7 +42,9 @@ Each crawl request is served by one crawl. Where it starts: *(Decided)*
 - `--from` names a starting page instead.
 - A starting page that does not match the pattern is fetched only to find links. It is not kept.
 
-The crawl follows matching links. Ordinary links to an address already seen under either HTTP or HTTPS are skipped. A redirect or refresh can still switch schemes, so the same page can be captured once under each scheme. A link is whatever a browser would navigate to, on any page, error pages included, and a link in a sitemap or a feed. Decisions [36](../decisions/036-how-a-crawl-runs.md) and [48](../decisions/048-what-links-holds.md) list the links; decision 36 also describes carrying on after the program stops. So a pattern limits both what is captured and what is followed: a matching page that is not linked from the start or from another matching page is not found, and neither is a host that nothing links to. The crawl ends when nothing is left to fetch or the limit is reached. Nothing repeats by itself: to crawl a site again, a member requests it again. A crawl request whose scope is already covered by a running crawl joins that crawl, and the crawl records every crawl request it serves. *(Decided: crawl by links, once per scheme per crawl, no intervals, patterns and limits. Proposed: the rest.)*
+The crawl follows matching links, including those in error pages, sitemaps and feeds. It ignores ordinary links to an address already seen under either HTTP or HTTPS. Redirects and refreshes can switch schemes, so an address can be captured once under each scheme. Unlinked pages and hosts can be missed.
+
+A crawl ends at its limit or when it runs out of links. Revisit by making another request. See [decision 36](../decisions/036-how-a-crawl-runs.md) for resuming interrupted crawls and [decision 48](../decisions/048-what-links-holds.md) for link types. *(Decided)*
 
 ### Joining and finishing a crawl
 
@@ -104,7 +106,7 @@ Every peer’s clock, a librarian’s too, may run up to 1% fast or slow against
 
 A librarian holds a lease’s addresses 5% longer than the lease lasts, counted on its own clock from when it handed the lease out, and by the length written in the lease, not its own setting. So the fastest librarian and the slowest peer still never let two peers hold one address at once.
 
-That rule is for one crawl: two crawls of a site whose patterns overlap each lease the addresses they share, since a crawl asked for again keeps its own captures too ([decision 35](../decisions/035-crawl-and-crawl-request.md)). Both crawls' fetches count against the site's one rate.
+Overlapping crawls can each lease the same address. They keep [separate captures](../decisions/035-crawl-and-crawl-request.md) but share the site’s rate limit.
 
 Each ask carries a number, and a lease names the ask it answers, so a peer counts from that ask even when the answer comes late or is sent again.
 
@@ -228,7 +230,7 @@ The active librarian numbers each catalogue entry and sends it to the standbys, 
 
 ### Quorum sizes
 
-A quorum is more than half of the shelf’s librarians, including the active one. The two sides of a split cannot both hold two of three, and a librarian that has been replaced gets nothing confirmed. So if the network splits, and while both sides hold the same fixed list, at most one side keeps handing out work, from the first moment, and the site's crawl pauses on the other until they can reach each other again. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone and a second joins it when a fixed list gives one, and two need each other and a third joins them when a fixed list gives one. *(Decided: see [decision 26](../decisions/026-librarian-quorum.md), [decision 63](../decisions/063-a-standby-has-it-first.md), [decision 68](../decisions/068-librarians-agree-by-raft.md), [decision 72](../decisions/072-a-network-grows-from-one-peer.md), [decision 73](../decisions/073-only-the-list-changes-a-shelfs-librarians.md).)*
+A quorum includes the active librarian and requires a majority. While both sides of a split use the same fixed list, at most one can issue work. The other pauses. A new fixed list can change the number of librarians ([decision 72](../decisions/072-a-network-grows-from-one-peer.md)).
 
 | Librarians on the shelf | Needed to act |
 |---|---|
@@ -266,7 +268,7 @@ A catalogue keeps a whole copy of itself every 1,000 entries and drops the entri
 
 ### Reading the catalogue
 
-Any one of the three says which peers hold a site. An old answer does no harm: a holder that is gone does not answer, and the asking peer tries another. *(Decided)*
+Any librarian can identify holders without a quorum. A stale answer can omit a new site. See [query routing and retries](queries.md#how-a-network-query-runs). *(Decided)*
 
 ### Tracing work
 
@@ -308,17 +310,9 @@ Two librarians do not bring in a third by themselves. When one of the three is g
 
 ### A new fixed list
 
-[Decision 73](../decisions/073-only-the-list-changes-a-shelfs-librarians.md) gives the handover rules, including how copies are ordered, readiness across earlier fixed lists and voting before and after the first change.
+A change of librarians stops work under the old list. Old librarians persist the stop even if they have no catalogue. They retain their copies for the new librarians, who compare copies across earlier fixed lists and start Raft under the new list. No work resumes until a quorum commits the initial copy. Retaining an old quorum usually avoids a transfer.
 
-A shelf's librarians are those the last fixed list gives, and there is one way for them to change. A librarian that learns of a later fixed list that gives the shelf other librarians stops under every older list, and writes that to disk also where it holds no catalogue: it hands out no work and confirms nothing, and keeps the copy it holds.
-
-The new ones ask the old ones for the catalogue, and take the newest copy there is, sent in pieces. A new librarian is ready once it holds every fixed list of the shifts a peer keeps from the one its copy was started under, a quorum of the old ones have answered, and it holds, whole, a copy at least as new as any of them offered: then the old cannot act any more, and its copy has every change that was ever acted on.
-
-The new ones then start the catalogue again by Raft, under the new list: the first change of the one voted in is its copy, which is the newest among them, and it acts on nothing until a quorum of them hold it.
-
-Where the list keeps a quorum of the old ones, they hold the catalogue already and the shelf stops for a moment. Otherwise its crawls pause for as long as a copy takes.
-
-Every message between a shelf's librarians names the list the catalogue was started under, and one that names an older list is refused. A lease is known by that list and its number, and its return is taken only where the catalogue holds it as out. *(Decided: see [decision 73](../decisions/073-only-the-list-changes-a-shelfs-librarians.md).)*
+Each message names the list under which the catalogue started. That list and the lease number identify a lease. A return counts only if the catalogue still shows it outstanding. [Decision 73](../decisions/073-only-the-list-changes-a-shelfs-librarians.md) specifies how to order copies, check readiness and vote. *(Decided)*
 
 #### Handover transfer details
 
@@ -340,7 +334,9 @@ A librarian drops a copy it gives in pieces once the taker holds it or has asked
 
 ### Losing two librarians
 
-If a second of a shelf's librarians is lost before a fixed list has left the first out, the one that is left cannot act. The crawls of the shelf's sites pause, and it keeps the catalogue. The next list of reliable peers, or the one after, leaves the lost ones out, and is fixed a shift later, as long as new lists are being worked out. The librarians it gives ask the old ones for the catalogue. No quorum of the old answers, but the ones that do not answer are ones the list has left out, so after five minutes the new ones go on with the newest copy they got, which is that of the one that was left. A new librarian keeps waiting for an old one that the list still names as a reliable peer. The last changes that were acted on may be missing from the copy they start from, so pages may be fetched twice, and a crawl request that was taken in among them, or any running crawl where the new ones started empty, is gone and has to be asked for again: the receipt a member holds does not bring it back. No capture is lost by it. *(Decided: see [decision 26](../decisions/026-librarian-quorum.md), [decision 73](../decisions/073-only-the-list-changes-a-shelfs-librarians.md). Proposed: the five minutes.)*
+The remaining librarian keeps its copy but cannot act. If shifts continue, the next list or its successor excludes the missing peers and becomes fixed a shift later. New librarians can proceed without an old quorum only after the proposed five-minute wait and only if every missing librarian is off the reliable list. Otherwise they wait.
+
+The newest available copy may lack committed changes. Pages may be fetched twice, and members must resubmit lost requests even if they have receipts. This does not erase existing captures. See [decision 73](../decisions/073-only-the-list-changes-a-shelfs-librarians.md).
 
 ### Losing all three librarians
 

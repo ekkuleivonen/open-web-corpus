@@ -2,15 +2,7 @@
 
 Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer. The aim is a shared database of the public web, kept on its members’ computers and queried with SQL.
 
-You can already use OWC to crawl a site, keep its responses and query them on your own computer. The shared corpus is still being built. There is no public network to join and query yet.
-
-## What you can use today
-
-A running peer follows links within an address pattern, keeps text responses and their capture times, and turns them into tables. You can query pages, document text, HTML nodes and links, JSON and CSV with read-only SQL. Crawl the same pages again to build a history. The desktop app and the `owc` command both control the same peer.
-
-You can create a network, approve members and connect peers. Crawls, storage and queries still run locally. The development version on `main` also exchanges peer announcements.
-
-Start with [getting started](docs/getting-started.md) for installation, a first crawl and a query. Read [running a peer](docs/running-a-peer.md) before leaving one running, particularly if you plan to offer your own connection and disk.
+You can crawl sites and query the results on your own computer. You can also create a network and approve members, but peers do not yet share crawling, storage or queries. There is no public network to join yet.
 
 ## Try it
 
@@ -20,9 +12,9 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the desktop app from the [latest release](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). It carries `owc` from the same build. The Linux `.deb` installs the command at `/usr/bin/owc`. On macOS, choose **Install owc Command…** in the app’s menu. The AppImage does not put `owc` on `PATH`; see [desktop installation](docs/architecture/gui.md#installing-it).
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). Both the app and the command line use the same local peer.
 
-Once you have followed the setup in getting started and captured some pages, this query shows what your local corpus holds:
+Follow [Getting started](docs/getting-started.md) to create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
 ```sql
 SELECT site, host, pages, captures, last_observed_at
@@ -30,17 +22,17 @@ FROM hosts
 ORDER BY pages DESC;
 ```
 
-The [schema](docs/schema.md) explains the columns and how to join the tables. Queries have limits: half the memory your peer offers, two minutes and 80 MiB of answer. A query that reaches a limit stops and says which one; narrow it and try again.
+OWC keeps text such as HTML, JSON and CSV. It follows links but does not run JavaScript, log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`, even when the network setting is enabled.
 
-The crawler reads what the server sends. It does not render JavaScript, log in, cross paywalls or bypass bot blockers. Network owners can record whether their network honours `robots.txt`, but the crawler does not yet enforce that setting. Check a site’s rules before crawling it.
+Crawl the same pages again to build a history. Use the [schema](docs/schema.md) to compare versions or inspect the text, links and flags for each capture. Queries are read-only and subject to [memory, time and answer limits](docs/architecture/queries.md#limits-and-failures).
 
 ## Where this is going
 
 In the planned network, members ask for crawls and share what they collect. The peers holding the data do the computing, so counting matches across a million pages can return one number rather than a million pages. Every member can query the whole collection, regardless of who requested it. Anyone can start a network with its own owners, admins and rules.
 
-Sharing also has consequences. Peers connect directly and see each other’s internet addresses. Sites see the address of the peer fetching them. Crawl requests are public within the network under a member id; queries are visible to the peers that answer them. Running a peer means helping with other members’ work. The [overview](docs/overview.md) explains these commitments and tradeoffs, and the [mock session](docs/mock-session.md) illustrates the planned experience with sample output.
+A peer will fetch pages for other members using your connection. Sites and other peers can see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
 
-Implementation work and stage exit tests live in the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues. The sequence moves from local crawling and SQL to peers working together, outside members, and browser-rendered pages; later work is chosen by measurement.
+See the [mock session](docs/mock-session.md) for an example of the planned experience and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
 
 ## Find your way around
 

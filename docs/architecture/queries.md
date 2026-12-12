@@ -24,7 +24,7 @@ The SQL engine uses DataFusion. Each query takes one snapshot of segments, piece
 
 `documents`, `links`, `dom`, `json` and `csv` are keyed by capture and hold history for kept documents. A query about the present joins them to `pages`, and a query about history joins them to `captures`. In the planned network, that join costs nothing extra over the network: a page's row and all its captures sit in the same part, so each holder does it locally.
 
-A capture that is not the real page, such as a bot blocker's page, a login wall, a paywall or an empty shell, is flagged, and `pages` never points at it. The flagger's flags are worked out by fixed rules each time a capture is read. *(Decided: see decisions 53 and 59.)*
+The [flagger](../decisions/059-the-flagger.md) checks captures when read. `pages` excludes flagged responses such as recognised login walls and bot challenges.
 
 ## Limits and failures
 
@@ -44,7 +44,7 @@ Queries can read the registered tables only, with no access to files, the networ
 
 This section describes the planned distributed execution. The choices are settled unless marked otherwise.
 
-**The point is to work where the data is.** A query is split so that each peer holding the data does as much of the work as it can and sends back as little as it can: aggregates, summaries, shortlists. Rows can be exported too, in bulk. Only very large exports are refused, because the network is there to compute what you need, not to be copied down. *(Decided)*
+Holders compute locally to minimise traffic. Members can also export rows within the [answer limit](#limits-and-failures).
 
 **Where the small tables come from.** Nothing large is kept on every peer just in case. `hosts` is not kept anywhere: it is worked out from what the holders hold when a query asks for it, each holder counting its own parts and the asking peer adding them up, `links_to` included. So `hosts` shows the same captures as every other corpus table, and changes as captures arrive while a crawl runs (decision 56). A running crawl's progress is in `crawl_requests` and its leases are in `leases`, both answered by that site's librarians from the catalogue (decision 65). A peer answers `peers` from what it holds itself: every peer's announcement, and the ranking it holds, which it works out each shift from the ranking before and the watchers' notes (decision 66). Any reliable peer also answers `members`, `removals` and `removed_captures`. The site a query needs is worked out from its `site`, `host` or `url` conditions.
 
@@ -79,7 +79,7 @@ A standby can be behind just after a site's first crawl, so a brand-new site may
 - If the first holder asked is slow, your peer asks another holder of the same part and takes whichever answers first.
 - If no librarian of a needed shelf or no holder of some needed part can be reached, the query fails loudly, with a message naming what it could not reach. It never returns partial rows as if they were complete, rather than waiting indefinitely. *(Decided: see decision 71.)*
 
-**Speed.** Expect seconds to minutes. A query that names sites is the fastest. A query on the corpus tables that names no site reads every part in the corpus, is the slowest, and fails if any one part cannot be reached, so on a large network it is expected to be rare. A query that names no site and reads `crawl_requests` or `leases` asks one librarian for each shelf and no holder of the corpus. A new capture can be queried as soon as a holder of its part has written it to its open file, within seconds of its fetch (decision 33). In `documents`, `dom`, `links`, `json` and `csv` it also waits for its rows, which are built as it is written (decision 57). While a crawl runs, two holders of a part can answer a moment apart. How many seconds it takes is measured in stage N1b. *(Decided)*
+**Speed.** Expect seconds to minutes. Naming sites reduces the number of parts needed. Holders can expose captures within seconds of writing them, but parsed tables wait for rows. Two holders can give answers from slightly different moments during a crawl. *(Decided: see decisions 33 and 57.)*
 
 ## Deferred work and accepted weaknesses
 

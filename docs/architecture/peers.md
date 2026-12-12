@@ -21,7 +21,7 @@ A peer is a single program with these parts.
 | Query engine | Runs SQL over local tables and asks other peers for the rest. Uses Apache DataFusion; see [queries](queries.md). |
 | Network module | Finds peers, moves data and notes, takes and hands out work. Uses libp2p over QUIC; see [networking](networking.md). |
 | Command line | SQL and every other action. |
-| Local database | A small embedded database (SQLite) for settings, work in progress and notes. |
+| Local database | SQLite for settings, work in progress and notes. *(Proposed)* |
 | Diary | Two files of a fixed size recording what happened to the peer and how long it took. |
 
 ## Peer identity
@@ -30,12 +30,9 @@ Every peer creates an Ed25519 key pair on first run. The private half is its **p
 
 ## Members and their peers
 
-A member is a person, with one **member key** for each network they join. The **member id** is the public id made from that key. A member runs one peer or many, and each peer's membership pass names the member id. Any member can therefore see which peers belong to another member, and a peer that connects to another sees its member id beside its network address. *(Decided: see decision 37.)*
+The first peer creates the member key. Every additional peer in that network receives a copy and has its own peer key. Membership passes identify peers belonging to the same member. See [keys and identity](admin.md#keys-and-identity) for approval, transfer and exposure. *(Decided)*
 
-- **The first peer.** It creates the member key, and with it the member id. [Admin](admin.md) says how it is approved.
-- **Another peer.** It is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved. *(Decided)*
-- **Every peer holds the member key.** So a member can ask for a crawl and query from any of their machines, and each one is a backup of the key. Keeping the machines safe is the member's own responsibility: whoever holds one of them is that member. *(Decided)*
-- **One member's peers are one person's.** They are not treated as independent of each other. Where other members have peers that can do it, one member's peers do not hold every copy of a part, keep the same shelf's catalogue together or fill a shift's watchers, and a peer whose work is checked is checked by another member's peer. Where they are the only ones, as in a lab where one person runs every machine, they do: one member's peers hold every copy of a site that nobody else is willing to hold (see [storage](storage.md)), and fill the places that are left among a site's librarians and a shift's watchers. *(Proposed)*
+Where possible, spread copies of a part, librarians for a shelf and watchers for a shift across members. Have a different member’s peer check work. If there are too few willing members, one member’s peers may fill the remaining roles or hold every copy. *(Proposed)*
 
 ## One network per peer
 
@@ -103,7 +100,7 @@ A role added later is one more rule of the same kind, and the list still names o
 
 ## State held by each peer
 
-Nothing large is copied to everyone: it is fetched when needed. The small things a peer needs to find the others are on every peer. Everything shared is signed, by an admin or by the member or the peer it belongs to, so it can be fetched from any peer and checked. The list of reliable peers is the exception: nobody signs it, and a peer checks it by working it out from the ranking it holds and the watchers' signed notes. A peer that has just joined, or was away for a long time, starts from the ranking the first peer it reaches hands it. *(Decided: see decisions 24, 61, 66 and 72. Proposed: the rest of the split.)*
+Signatures allow peers to check shared records regardless of their source. Peers derive ordinary lists of reliable peers from the previous ranking and signed watcher notes. An owner signs a restart list. New or long-absent peers bootstrap from the ranking supplied by their first contact. *(Decided: see decisions 24, 61, 66 and 72. Proposed: the rest of the split.)*
 
 | Who | Holds |
 |---|---|

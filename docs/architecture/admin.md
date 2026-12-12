@@ -6,23 +6,17 @@ decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53, 55, 61, 70, 73]
 
 # Admin
 
-This document describes the design of membership and administration. See the [README](../../README.md) for available features.
-
-A network is the peers that share one corpus. Whoever starts it is its first **owner**. A new installation asks to join the main network, the first one, started by this project, by default. *(Decided)*
+Whoever creates a network is its first owner. The [planned default](../decisions/020-main-network.md) is to request access to the main network. See the [CLI](cli.md) for the current join procedure.
 
 ## Before joining
 
-Read the network’s rules, capabilities and limits. Owners choose them within the software’s technical limits; the plain-word rules are not interpreted by the program. Every member does every kind of work, including fetching. A site sees the fetching peer’s network address and may block or challenge it, affecting ordinary browsing from that connection too. Setup explains this before sending the access request. Your choice within the network is which sites your peers fetch and keep, through their [site minimum](crawling.md). *(Decided)*
-
-Your first peer sends an access request. An admin must approve you; no automatic rule can admit you instead. Check `owc status` for the answer. To run a network under your own configuration, use `owc network create`; its creator becomes its first owner. *(Decided)*
+The design calls for setup to explain the network’s rules and fetching risks before sending a request. Every peer fetches. A site may block its address, affecting everyone sharing the connection. [Running a peer](../running-a-peer.md) explains the resource settings, site minimum and other consequences.
 
 ## Keys and identity
 
-You have one secret **member key** per network and a public **member id** made from it. Every one of your peers in that network holds the member key, so you can request crawls and query from any of them. Each peer also has its own peer key, which signs its captures and other work. Keep every machine holding the member key safe: whoever obtains it can act as you, including exercising any admin or owner authority you hold. *(Decided: see [decision 37](../decisions/037-member-key.md).)*
+A member has a separate key per network. All their peers in that network hold it, so compromising any one exposes their authority, including admin and owner powers. A compromised machine exposes all keys on it. Separate ids do not conceal a shared network address.
 
-Separate member keys keep ids distinct across networks and limit what a stolen key grants access to. A compromised machine still exposes every network key stored on it, and peers on that machine share a network address. A connecting peer sees the other peer’s peer id, member id and network address; the `peers` table also shows which peers belong to each member. Membership does not hide that association. *(Decided)*
-
-In the design, you add a peer using a one-time code from one you already run. The new peer makes its own peer key and receives the member key protected by the code, without another admin approval. *(Decided)*
+Each peer signs captures with its own peer key. The planned one-time code transfers the member key to another peer without a fresh approval. See [decision 37](../decisions/037-member-key.md) for identity and visibility. *(Decided)*
 
 ## The network record
 
@@ -41,17 +35,23 @@ A network has a signed, numbered **network record**. It holds the network's conf
 
 ## Admins
 
-Admins decide whom to admit and what content to remove. *(Decided: see decisions 17, 37 and 52.)*
+### Admission and passes
 
-- **Approve.** A person joins by sending an access request from their first peer. It carries their member id and an optional short note, up to 280 characters, that only admins see: who they are, or why they want to join. Resource offers are announced by peers once they are in. *(Decided: see [decision 55](../decisions/055-an-access-request-carries-a-note.md).)* An admin approves it by signing the member id, and that signature puts the member on the member list. The newcomer learns of it from `owc status`. There is no email.
-- **An admin approves a person, once.** Every member is approved by an admin. No rule admits people in an admin's place. The request shows a member id beside a network address. How an admin knows whose member id it is happens outside the program.
-- **Passes.** The admin's signature on a member id is the member's **membership pass**. A peer's pass is a signature on its peer id made with its member's key, together with the admin's signature on that member id. A peer shows its pass when it connects to another peer, and anyone can check it knowing only the admins' ids. The ids of former admins stay in the network record, so the passes they signed stay valid after they lose the role. A former admin’s key can also sign new passes that check out. Taking away the admin role does not revoke that ability.
-- **Remove a member.** An admin signs the removal of a member id, naming the network record version it was made under, which goes on a short removed list that every peer holds. Because it names that version, it stays valid even if the admin who signed it later loses the admin role. As peers learn the removal, the member’s crawl requests and queries stop and all their peers are refused. Until the removal reaches a peer, it still accepts them. What they asked for stays in the corpus, and the copies their peers held are made again from the other holders. An admin cannot remove a member who is an admin or an owner. Removal blocks the member id; the same person can make a new key and ask to join again. Admins must judge that new request themselves.
-- **Clear out members who are gone.** Nothing removes a member whose peers have not been seen for a long time. An admin finds them with a query on `peers` and removes them by hand.
-- **Remove content.** Only admins can (see [removal](removal.md)).
-- **Make other members admins.** What a member has done is public under their member id: their crawl requests, what their peers offer and have done, and how long they have been a member. An admin reads that and decides. An admin signs with their member key, and is known by their member id.
-- The command interface uses `owc member` for membership. Content removal is designed as `owc remove`, which is not built yet; see [removal](removal.md).
-- Each change to the network record is a new version of it, making one kind of change at a time and signed by whoever may make that change: an owner for the settings, and for the lists of admins and owners whoever the table below allows. Approving and removing members do not change it. A change names the version and fingerprint it builds on. If two valid chains diverge, compare at the first version where they differ: an owner at the parent version beats a non-owner admin, then the signer whose member id sorts first stands, breaking equal-signer ties by the smaller record fingerprint, and the other branch is redone on top of it. *(Proposed)*
+The first peer sends the member id and an optional [note](../decisions/055-an-access-request-carries-a-note.md) of up to 280 characters. Only admins see the note. They see a network address, but must establish identity outside OWC. An admin approves the person once by signing the member id. No rule admits them automatically. Check `owc status` for approval. Peers announce offers after admission.
+
+That signature is the member’s **membership pass**. A peer presents it with the member’s signature on its peer id. Peers can verify both without the member list. The network record retains former admin ids to keep existing passes valid. This also lets a former admin’s key sign new passes that verify.
+
+### Removing a member
+
+An admin signs the member id and the network record version authorising the removal. All peers hold this removed list. The signature remains valid if the admin later loses the role. Each peer refuses the removed member’s peers, requests and queries once it learns of the removal. Other holders retain the captures and replace missing copies. [Removing content](removal.md) is a separate action.
+
+Admins cannot remove other admins or owners. A person with a new key can apply again. Inactivity alone never removes a member: an admin can check `peers` and act manually.
+
+### Changes to the record
+
+Ordinary admissions and removals do not change the network record. An admin can promote a member after reviewing their public requests, contributions and time in the network.
+
+Each signed version makes one kind of change and names its parent version and fingerprint. If valid chains diverge, compare the first conflicting records. An owner at the parent version outranks a non-owner admin. Otherwise prefer the lowest signer id, then the smaller fingerprint. Redo the losing change on the winning chain. *(Proposed)*
 
 ## Owners
 
@@ -68,13 +68,10 @@ An owner is an admin who can do four things more. *(Decided: see decision 17.)*
 | Make an admin an owner | | | yes |
 | Restart the list of reliable peers | | | yes |
 
-- The lists of admins and owners are in the network record. Peers accept a change to either list only when it is signed by someone the table allows.
-- **Nobody can remove an owner. An owner can only step down, and at least one owner must remain.** The last owner cannot step down until they make another admin an owner. So a network can have many owners, can never lock itself with zero owners, and can outlive its first, who makes others owners and steps down.
-- An owner who steps down is still an admin. *(Proposed)*
-- **Admins and owners have no part in who does the network's chores.** Watchers measure which peers are online, and fixed rules pick every role from that (see [peers](peers.md)). The one exception is the restart: when so many reliable peers are lost at once that the list can no longer change, the network cannot recover by itself, and an owner signs a new first list of reliable peers. *(Decided: see decision 61.)*
+Peers accept only changes signed by an authorised member. Owners cannot be removed, even after key theft. They can step down only if another owner remains. Keeping the admin role after stepping down is proposed.
 
 ## Authority and its limits
 
-Making someone an owner grants authority nobody else can revoke. An owner who abuses it, or someone who steals their key, cannot be removed by the other owners. Choose additional owners with that consequence in mind. An owner can also restart the list of reliable peers without a disaster and thereby name those peers; every peer sees the restart. The software does not prevent that misuse. *(Decided)*
+Watchers measure availability; [fixed rules](peers.md#assigning-roles) assign work. An owner can sign a new first list of reliable peers if the network cannot recover. An unnecessary restart could also let an owner choose those peers. The restart is visible but the software does not prevent misuse.
 
-Admins, and anyone holding their keys, control admission and content removal. An owner can take away an admin’s role, but passes signed with that key still check out as described above. Members who disagree with the network’s administration can leave and start another network. The design provides no further mechanism against these uses of authority; it names the risks without adding protections before misuse is seen. *(Decided: see [decision 18](../decisions/018-accepted-weaknesses.md).)*
+An owner can revoke admin privileges but cannot undo removals or invalidate all passes signed by that admin. Members can leave or start another network. [Decision 18](../decisions/018-accepted-weaknesses.md) records the remaining risks.

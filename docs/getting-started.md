@@ -7,9 +7,11 @@ This guide runs one peer, crawls a small amount of public web text and queries w
 On Linux or macOS, download and inspect the installer, then run it:
 
 ```sh
-curl -fsSL https://openwebcorpus.org/install.sh -o /tmp/owc-install.sh
-less /tmp/owc-install.sh
-sh /tmp/owc-install.sh
+installer=$(mktemp)
+curl -fsSL https://openwebcorpus.org/install.sh -o "$installer"
+less "$installer"
+sh "$installer"
+rm "$installer"
 export PATH="$HOME/.local/bin:$PATH"
 owc --version
 ```

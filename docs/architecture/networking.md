@@ -68,25 +68,31 @@ The following neighbour and shared-state mechanics are **Proposed**.
 
 ### Asking
 
-A peer asks another to be its neighbour over the same protocol as the rest of the shared state, `/owc/state/2.0.0`. An open peer accepts up to 32 peers that asked it. When it has 32 it answers that it is full, and the asker leaves that peer alone for the time between swaps and picks another. A peer that is not open accepts nobody, and says it is full. One that does not know yet whether it is open accepts nobody either, and says so; the asker tries it again 2 seconds later.
+Peers request a neighbour relationship over `/owc/state/2.0.0`. The response depends on the recipient’s reach:
+
+| Recipient | Response | Caller action |
+|---|---|---|
+| Open with fewer than 32 accepted neighbours | Accept | Count it as picked if a slot remains; otherwise let go immediately |
+| Full or not open | Full | Skip it for one swap interval and pick another |
+| Reach unknown | Not yet known | Retry after 2 seconds |
 
 ### One neighbour relationship per pair
 
-Two peers are neighbours of each other once, whichever of them asked: a peer does not ask a peer it has accepted, and when two ask each other at the same moment, the one with the smaller peer id counts as the one that picked. A peer this peer picked stays picked when it asks back, so on each side a pair counts against one number, the picked or the accepted, and both numbers hold on every path: a peer that is told yes when it already has as many picked neighbours as its number lets that one go at once.
+A pair uses one slot per side, picked on one side and accepted on the other. Never pick an accepted neighbour. A return request does not reclassify a picked neighbour. If requests cross, the smaller peer id counts as the picker.
 
-Letting go ends the tie for both, and each leaves the other alone for the time between swaps. A let-go is the quick way, but nothing depends on it arriving: messages between two peers can arrive in any order, and a let-go can be lost.
+Letting go ends the relationship. Both sides wait one swap interval before picking each other again. Delivery is not guaranteed.
 
 ### Confirming neighbour relationships
 
-Every question a peer asks about the shared state says whether it counts the peer it asks as a neighbour: the comparing it does every 15 seconds with each neighbour it picked, and any other. A peer told so by a neighbour has heard from it. Every answer says whether the one asked counts the asker as a neighbour, also when it refuses the question for being asked too often, and also while the asker pulls page after page of the shared state; only the answers to a let-go and to an ask to be a neighbour do not, since those change the tie themselves.
+Every shared-state request reports whether the sender counts the recipient as a neighbour. Replies do the same, including rate refusals and paginated replies, except replies to requests that change the relationship (pick or let go).
 
-A peer told that it is not counted ends the tie on its side at once. A peer that has heard nothing of that kind from a neighbour for four rounds of comparing, a minute, ends the tie on its side. A let-go is taken whenever it comes, however often that peer has asked.
+Compare state with picked neighbours every 15 seconds. End a relationship after four rounds without confirmation, or immediately on a negative report. Always accept a let-go, even if delayed or over the rate limit.
 
 ### Who is picked
 
-A peer picks among the peers whose announcement says they are open at an address it may call: a public IPv4 or IPv6 address with a UDP port and QUIC, the same check it makes before any other call. A name to look up, a private address, a TCP address, or none at all does not count, for neighbours, for open lines or for reaching a peer by its peer id.
+Neighbours, open lines and calls by peer id all require a public IPv4 or IPv6 address with a UDP port and QUIC. Reject host names, private addresses and TCP addresses.
 
-It calls the addresses that pass. As announcements change, it keeps which peers are announced open at such an address, and picks among them at random, without going through every announcement. It picks only once it knows it is open itself. While its reach is not known yet, it keeps the neighbours it has and picks no new ones. When it finds it is not open, it lets go of every neighbour it picked or accepted, and from then on the open peers that hold its lines are its neighbours.
+Maintain a pool of eligible open peers as announcements change. An open peer picks randomly without scanning all announcements. While reach is unknown, keep existing neighbours without picking more. A peer found not to be open drops both picked and accepted neighbours and uses its open-line holders instead.
 
 ### Swapping
 
@@ -224,7 +230,9 @@ Many home connections get a new network address now and then. When the same obse
 
 ## Starting and returning
 
-A new peer needs the address of at least one open peer. The program ships with a list, and every peer remembers many others it has seen, so the list matters only the first time a peer starts. *(Proposed)* Once a peer has its membership pass, the first peer it reaches hands it what every peer holds, or says where to get it: the admins' ids and the removed list, the announcements, the list of reliable peers and the ranking in force, the watchers' notes of the last few shifts, and the map of shelves. A peer that comes back after a long time is handed the same. It picks its neighbours from those announcements. *(Decided: see decisions 61, 69 and 72.)*
+A joining peer needs an open peer’s address. A bundled list would help on first use; returning peers remember previous contacts. *(Proposed)*
+
+After checking the membership pass, the first contact supplies the [state every peer needs](peers.md#state-held-by-each-peer) or identifies sources for it. A peer returning after a long absence follows the same procedure. Announcements supply the initial neighbour pool. *(Decided: see decisions 61, 69 and 72.)*
 
 ## Open peers in a small network
 
