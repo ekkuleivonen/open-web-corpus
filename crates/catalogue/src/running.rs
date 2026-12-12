@@ -580,7 +580,7 @@ impl<D: Disk> Running<D> {
     }
 
     pub fn copy_to_give(&mut self, now: Time) -> Option<CopyKey> {
-        if !self.holds_first() {
+        if !self.started() {
             return self.held.copy.as_ref().map(|held| held.key);
         }
         let order = CopyOrder {
@@ -674,7 +674,7 @@ impl<D: Disk> Running<D> {
     }
 
     pub fn copy(&self) -> Option<HeldCopy> {
-        if !self.holds_first() {
+        if !self.started() {
             return self.held.copy.clone();
         }
         let mut held = Held::new(self.name, &self.settings, self.held.copy.clone());

@@ -339,3 +339,48 @@ fn every_rule_holds_across_many_more_seeds_with_lists_that_change() {
         assert_sound(&world, &report, &format!("seed {seed}"));
     }
 }
+
+#[test]
+fn a_librarian_whose_catalogue_has_not_started_gives_the_copy_it_held_before() {
+    let mut setup = Setup::new(1, 100, 1);
+    setup.librarians = 3;
+    setup.pool = 6;
+    setup.settings.election_ticks = 20;
+    setup.settings.heartbeat_ticks = 4;
+    let mut world = World::new(setup);
+    world.request(0, "site.test/*", None, None);
+    world.fix_list(10_000, &[3, 4, 5], &[], 1);
+    world.request(25_000, "site.test/p/1", None, None);
+    for index in [3, 4, 5] {
+        world.fault(28_000, Fault::KillLibrarian(index));
+    }
+    let between = world.fix_list(29_000, &[0, 1, 2], &[3, 4, 5], 1);
+    let alone = |world: &World| {
+        (0..3).find(|index| {
+            world.librarian(*index).is_some_and(|librarian| {
+                librarian.is_active()
+                    && librarian.name() == Some(between)
+                    && librarian.holds_first()
+                    && librarian.catalogue().is_none()
+            })
+        })
+    };
+    let active = loop {
+        if let Some(index) = alone(&world) {
+            break index;
+        }
+        assert!(
+            world.now < 600_000 && world.step(),
+            "no librarian held a first change alone"
+        );
+    };
+    let now = world.now;
+    let others: Vec<usize> = (0..3).filter(|index| *index != active).collect();
+    for index in &others {
+        world.fault(now, Fault::CrashLibrarian(*index));
+        world.fault(now + 5_000, Fault::ReviveLibrarian(*index));
+    }
+    world.fix_list(now, &[active, others[0]], &[3, 4, 5], 1);
+    let report = world.run();
+    assert_sound(&world, &report, "a list in between that never started");
+}
