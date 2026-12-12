@@ -498,7 +498,7 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What a network's peers hold in common, apart from the corpus and the catalogues: the network record, the member list, the removals, every peer's announcement, the ranking in force and the watchers' notes with the list of reliable peers worked out from them, and the map of shelves. Every peer holds the announcements, the ranking, the notes, the list and the map. The reliable peers hold all of it.
+What a network's peers hold in common, apart from the corpus and the catalogues: the network record, the member list, the removals, every peer's announcement, the ranking in force and the watchers' notes with the list of reliable peers and the fixed lists of the last few shifts worked out from them, and the map of shelves. Every peer holds the announcements, the ranking, the notes, the list and the map. The reliable peers hold all of it.
 
 - **It is not** the corpus. Only its small parts are on every peer: what a peer needs to find the others. An ordinary peer fetches the rest when it needs it.
 - **Use instead of:** metadata, control plane, ledger, global state.
