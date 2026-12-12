@@ -135,3 +135,100 @@ impl Files for PretendFiles {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::{Disk, DiskFailed, Write, record};
+    use raft::eraftpb::{HardState, Snapshot};
+
+    fn vote(term: u64) -> Vec<Write> {
+        vec![Write::Hard(HardState {
+            term,
+            vote: term,
+            ..HardState::default()
+        })]
+    }
+
+    #[test]
+    fn every_cut_leaves_the_last_confirmed_vote_and_room_for_another() {
+        let mut disk = PretendDisk::new();
+        disk.save_whole(vote(1)).unwrap();
+        disk.fail_after(0);
+        assert_eq!(disk.save_whole(vote(2)), Err(DiskFailed));
+        for cut in 0..disk.unsynced() {
+            let mut restarted = disk.clone();
+            restarted.crash_after(cut);
+            assert_eq!(restarted.load().hard.vote, 1, "cut at byte {cut}");
+            restarted.save_whole(vote(3)).unwrap();
+            restarted.crash(false);
+            assert_eq!(restarted.load().hard.vote, 3, "cut at byte {cut}");
+        }
+    }
+
+    #[test]
+    fn losing_power_as_changes_is_replaced_cannot_lose_the_vote() {
+        let mut disk = PretendDisk::new();
+        disk.save_whole(vote(4)).unwrap();
+        disk.files.lose_power_after_changes_replaced = true;
+        assert_eq!(disk.rewrite(), Err(DiskFailed));
+        disk.crash(false);
+        assert_eq!(disk.load().hard.vote, 4);
+    }
+
+    #[test]
+    fn old_changes_cannot_undo_a_vote_already_in_state() {
+        let mut disk = PretendDisk::new();
+        disk.save_whole(vote(1)).unwrap();
+        disk.save_whole(vote(2)).unwrap();
+        disk.fail_after(1);
+        assert_eq!(disk.rewrite(), Err(DiskFailed));
+        *disk
+            .files
+            .files
+            .get_mut(CHANGES)
+            .unwrap()
+            .last_mut()
+            .unwrap() ^= 1;
+        disk.crash(false);
+        assert_eq!(disk.load().hard.vote, 2);
+    }
+
+    #[test]
+    fn only_the_last_unit_may_be_damaged_and_no_number_may_be_missing() {
+        let mut disk = PretendDisk::new();
+        disk.save_whole(vote(1)).unwrap();
+        let mut next = record::encode(2, vote(2)).unwrap();
+        *next.last_mut().unwrap() ^= 1;
+        let later = record::encode(3, vote(3)).unwrap();
+        for middle in [&[][..], &next[..5], &next] {
+            let mut files = disk.files.clone();
+            let changes = files.files.get_mut(CHANGES).unwrap();
+            changes.extend(middle);
+            changes.extend(&later);
+            assert!(PretendDisk::start(files).is_err());
+        }
+        disk.files.files.get_mut(CHANGES).unwrap().extend(next);
+        disk.crash(false);
+        assert_eq!(disk.load().hard.vote, 1);
+    }
+
+    #[test]
+    fn rewriting_waits_until_changes_is_larger_than_both_limits() {
+        let mut disk = PretendDisk::new();
+        let install = |size| {
+            vec![Write::Install(Snapshot {
+                data: vec![1; size],
+                ..Snapshot::default()
+            })]
+        };
+        disk.save_whole(install(9 << 20)).unwrap();
+        assert!(!disk.files.files[CHANGES].is_empty());
+        disk.save_whole(install(18 << 20)).unwrap();
+        assert!(disk.files.files[CHANGES].is_empty());
+        disk.save_whole(install(17 << 20)).unwrap();
+        assert!(!disk.files.files[CHANGES].is_empty());
+        disk.crash(false);
+        assert_eq!(disk.saved.snapshot.data.len(), 17 << 20);
+    }
+}

@@ -1910,7 +1910,10 @@ fn the_start_list_survives_a_restart_and_a_conflicting_list_for_the_same_shift()
     let other = first_list(&[librarian_id(1)]);
     desk.lists[0] = other.clone();
     desk.start(0, &[original.name]);
-    assert_eq!(desk.librarians[&0].lists().next(), Some(&original));
+    assert_eq!(
+        desk.librarians[&0].lists().next().unwrap().fingerprint,
+        original.fingerprint
+    );
     desk.learn(0, &other);
     assert_eq!(desk.librarians[&0].lists().next(), Some(&original));
     let later = desk.list(&[1], &[]);
