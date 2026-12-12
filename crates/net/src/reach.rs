@@ -114,13 +114,53 @@ pub(crate) struct ObserverReport {
     pub(crate) observer_ip: IpAddr,
     pub(crate) observed: SocketAddr,
     pub(crate) family: IpFamily,
-    pub(crate) generation: u64,
+    pub(crate) connected_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ObservationGeneration {
+    pub(crate) since: Instant,
+    pub(crate) previous_since: Instant,
+    pub(crate) outside_ip: Option<IpAddr>,
+}
+
+impl ObservationGeneration {
+    pub(crate) fn new(now: Instant) -> ObservationGeneration {
+        ObservationGeneration {
+            since: now,
+            previous_since: now,
+            outside_ip: None,
+        }
+    }
+
+    pub(crate) fn counts(&self, connected_at: Instant, observed_ip: IpAddr) -> bool {
+        connected_at >= self.since
+            || (connected_at >= self.previous_since && self.outside_ip == Some(observed_ip))
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        previous_ip: Option<IpAddr>,
+        connected_at: Instant,
+        observed_ip: IpAddr,
+    ) -> bool {
+        let changed = previous_ip.is_some_and(|previous| previous != observed_ip);
+        if !changed || connected_at < self.since || self.outside_ip == Some(observed_ip) {
+            return false;
+        }
+        *self = ObservationGeneration {
+            since: connected_at,
+            previous_since: self.since,
+            outside_ip: Some(observed_ip),
+        };
+        true
+    }
 }
 
 pub(crate) fn classify_family_nat(
     reports: &BTreeMap<ConnectionId, ObserverReport>,
     family: IpFamily,
-    current_generation: u64,
+    generation: &ObservationGeneration,
     listener_count: usize,
 ) -> Option<Reach> {
     if listener_count != 1 {
@@ -128,7 +168,8 @@ pub(crate) fn classify_family_nat(
     }
     let mut by_peer: BTreeMap<PeerId, (IpAddr, BTreeSet<SocketAddr>)> = BTreeMap::new();
     for report in reports.values() {
-        if report.family != family || report.generation != current_generation {
+        if report.family != family || !generation.counts(report.connected_at, report.observed.ip())
+        {
             continue;
         }
         by_peer

@@ -69,8 +69,8 @@ use crate::probe::{
     PROBE_UNREACHABLE, PROBE_VERSION, ProbeBehaviour, ProbeEvent, ProbeWireResponse,
 };
 use crate::reach::{
-    CandidateSource, CandidateStatus, CandidateTable, FamilyReachStatus, IpFamily, ObserverReport,
-    Reach, classify_family_nat,
+    CandidateSource, CandidateStatus, CandidateTable, FamilyReachStatus, IpFamily,
+    ObservationGeneration, ObserverReport, Reach, classify_family_nat,
 };
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_INVALID,
@@ -523,7 +523,7 @@ enum Command {
         peer: PeerId,
         observed: Multiaddr,
         outbound: bool,
-        reply: oneshot::Sender<(u64, bool)>,
+        reply: oneshot::Sender<(ObservationGeneration, bool)>,
     },
     #[cfg(test)]
     HoldRegisterResponses {
@@ -1269,7 +1269,11 @@ impl NetHandle {
     }
 
     #[cfg(test)]
-    pub(crate) async fn report_observed(&self, peer: PeerId, observed: Multiaddr) -> (u64, bool) {
+    pub(crate) async fn report_observed(
+        &self,
+        peer: PeerId,
+        observed: Multiaddr,
+    ) -> (ObservationGeneration, bool) {
         let (tx, rx) = oneshot::channel();
         let _ = self.client.commands.send(Command::ReportObserved {
             peer,
@@ -1711,6 +1715,7 @@ struct OutboundConnInfo {
     peer_id: PeerId,
     remote_ip: IpAddr,
     family: IpFamily,
+    connected_at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -1745,10 +1750,10 @@ struct LoopState {
     listener_addrs_by_id: HashMap<ListenerId, HashSet<Multiaddr>>,
     candidates: CandidateTable,
     non_public_observed: HashSet<IpFamily>,
-    family_obs_gen: BTreeMap<IpFamily, u64>,
+    observation: BTreeMap<IpFamily, ObservationGeneration>,
     last_observed_ip_by_peer: HashMap<(IpFamily, PeerId), IpAddr>,
     address_heard_at: HashMap<PeerId, Instant>,
-    last_wan_change: HashMap<IpFamily, (Instant, IpAddr)>,
+    last_wan_change_at: HashMap<IpFamily, Instant>,
     outbound_connections: HashMap<ConnectionId, OutboundConnInfo>,
     inbound_established_at: HashMap<ConnectionId, Instant>,
     observer_reports: BTreeMap<ConnectionId, ObserverReport>,
@@ -1814,13 +1819,13 @@ struct LoopState {
 }
 
 impl LoopState {
-    fn family_obs_gen(&self, family: IpFamily) -> u64 {
-        self.family_obs_gen.get(&family).copied().unwrap_or(1)
+    fn observation(&self, family: IpFamily) -> ObservationGeneration {
+        self.observation[&family]
     }
 
-    fn bump_family_obs_gen(&mut self, family: IpFamily) {
-        let entry = self.family_obs_gen.entry(family).or_insert(1);
-        *entry = entry.wrapping_add(1).max(1);
+    fn start_observation(&mut self, family: IpFamily, now: Instant) {
+        self.observation
+            .insert(family, ObservationGeneration::new(now));
     }
 
     fn listener_count(&self, family: IpFamily) -> usize {
@@ -1933,7 +1938,7 @@ impl LoopState {
             return classify_family_nat(
                 &self.observer_reports,
                 family,
-                self.family_obs_gen(family),
+                &self.observation(family),
                 self.listener_count(family),
             )
             .unwrap_or(Reach::Closed);
@@ -2766,10 +2771,13 @@ async fn run_loop<P: DialPolicy + Unpin>(
         listener_addrs_by_id,
         candidates,
         non_public_observed: HashSet::new(),
-        family_obs_gen: BTreeMap::new(),
+        observation: BTreeMap::from([
+            (IpFamily::V4, ObservationGeneration::new(now)),
+            (IpFamily::V6, ObservationGeneration::new(now)),
+        ]),
         last_observed_ip_by_peer: HashMap::new(),
         address_heard_at: HashMap::new(),
-        last_wan_change: HashMap::new(),
+        last_wan_change_at: HashMap::new(),
         outbound_connections: HashMap::new(),
         inbound_established_at: HashMap::new(),
         observer_reports: BTreeMap::new(),
@@ -3059,6 +3067,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         let opts = match embedded_p2p(&addr) {
                             Some(peer) => DialOpts::peer_id(peer)
                                 .addresses(vec![strip_p2p(&addr)])
+                                .condition(PeerCondition::Always)
                                 .build(),
                             None => DialOpts::unknown_peer_id().address(addr).build(),
                         };
@@ -3191,7 +3200,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             );
                         }
                         let _ = reply.send((
-                            state.family_obs_gen(IpFamily::V4),
+                            state.observation(IpFamily::V4),
                             state.candidates.get(&observed).is_some(),
                         ));
                     }
@@ -3840,7 +3849,7 @@ fn handle_swarm_event<P: DialPolicy>(
                     .or_default()
                     .insert(listener_id);
                 if is_new_listener {
-                    state.bump_family_obs_gen(family);
+                    state.start_observation(family, now);
                 }
                 if policy.allows(ip) {
                     state
@@ -3886,7 +3895,7 @@ fn handle_swarm_event<P: DialPolicy>(
                 }
             }
             for family in changed_families {
-                state.bump_family_obs_gen(family);
+                state.start_observation(family, now);
             }
             state.recompute_reach(swarm, config, status_tx, now);
         }
@@ -3935,6 +3944,7 @@ fn handle_swarm_event<P: DialPolicy>(
                         peer_id,
                         remote_ip: ip,
                         family: IpFamily::of(ip),
+                        connected_at: now,
                     },
                 );
             }
@@ -5633,13 +5643,19 @@ fn apply_identify_info<P: DialPolicy>(
         match parse_direct_quic_addr(&raw_observed, None, policy) {
             Ok((clean_addr, obs_ip)) if IpFamily::of(obs_ip) == conn.family => {
                 if let Some(socket_addr) = quic_socket_addr(&clean_addr) {
-                    let wan_changed = state
+                    let previous_ip = state
                         .last_observed_ip_by_peer
-                        .insert((conn.family, peer_id), obs_ip)
-                        .is_some_and(|prev_ip| prev_ip != obs_ip);
-                    if wan_changed {
-                        outside_ip_changed(state, config, igd, conn.family, obs_ip, now);
-                    }
+                        .insert((conn.family, peer_id), obs_ip);
+                    outside_ip_seen(
+                        state,
+                        config,
+                        igd,
+                        conn.family,
+                        previous_ip,
+                        conn.connected_at,
+                        obs_ip,
+                        now,
+                    );
                     state.observer_reports.insert(
                         connection_id,
                         ObserverReport {
@@ -5647,7 +5663,7 @@ fn apply_identify_info<P: DialPolicy>(
                             observer_ip: conn.remote_ip,
                             observed: socket_addr,
                             family: conn.family,
-                            generation: state.family_obs_gen(conn.family),
+                            connected_at: conn.connected_at,
                         },
                     );
                     state
@@ -5674,13 +5690,24 @@ fn apply_identify_info<P: DialPolicy>(
     {
         let family = IpFamily::of(remote_ip);
         if state.chose(&peer_id) {
-            let wan_changed = state
+            let previous_ip = state
                 .last_observed_ip_by_peer
-                .insert((family, peer_id), obs_ip)
-                .is_some_and(|prev_ip| prev_ip != obs_ip);
-            if wan_changed {
-                outside_ip_changed(state, config, igd, family, obs_ip, now);
-            }
+                .insert((family, peer_id), obs_ip);
+            let connected_at = state
+                .inbound_established_at
+                .get(&connection_id)
+                .copied()
+                .unwrap_or(now);
+            outside_ip_seen(
+                state,
+                config,
+                igd,
+                family,
+                previous_ip,
+                connected_at,
+                obs_ip,
+                now,
+            );
             state
                 .candidates
                 .upsert(clean_addr, obs_ip, CandidateSource::Observed, now);
@@ -5702,22 +5729,30 @@ fn apply_identify_info<P: DialPolicy>(
     }
 }
 
-fn outside_ip_changed(
+#[allow(clippy::too_many_arguments)]
+fn outside_ip_seen(
     state: &mut LoopState,
     config: &NetConfig,
     igd: &mut IgdSlot,
     family: IpFamily,
+    previous_ip: Option<IpAddr>,
+    connected_at: Instant,
     observed_ip: IpAddr,
     now: Instant,
 ) {
-    let new = state.last_wan_change.get(&family).is_none_or(|&(at, ip)| {
-        ip != observed_ip && now.saturating_duration_since(at) >= WAN_CHANGE_COOLDOWN
-    });
-    if !new {
+    let mut generation = state.observation(family);
+    if !generation.observe(previous_ip, connected_at, observed_ip) {
         return;
     }
-    state.last_wan_change.insert(family, (now, observed_ip));
-    state.bump_family_obs_gen(family);
+    state.observation.insert(family, generation);
+    let rested = state
+        .last_wan_change_at
+        .get(&family)
+        .is_none_or(|&at| now.saturating_duration_since(at) >= WAN_CHANGE_COOLDOWN);
+    if !rested {
+        return;
+    }
+    state.last_wan_change_at.insert(family, now);
     state.candidates.schedule_immediate_recheck(family, now);
     state.cancel_pending_probes_for_family(family);
     if family == IpFamily::V4 && config.enable_igd {
