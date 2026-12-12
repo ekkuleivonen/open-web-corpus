@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Menu } from "@tauri-apps/api/menu";
 import { useEffect, useEffectEvent } from "react";
+import { connectionGeneration } from "@/lib/control";
 
 export const isMac = navigator.userAgent.includes("Mac");
 
@@ -26,6 +27,7 @@ export type ContextMenuItem = { label: string; action: () => void; enabled?: boo
 let openMenu: Menu | null = null;
 
 export async function showContextMenu(items: ContextMenuItem[]) {
+  const generation = connectionGeneration();
   const previous = openMenu;
   openMenu = null;
   await previous?.close();
@@ -33,7 +35,13 @@ export async function showContextMenu(items: ContextMenuItem[]) {
     items: items.map((item) =>
       item === "separator"
         ? { item: "Separator" as const }
-        : { text: item.label, enabled: item.enabled ?? true, action: item.action },
+        : {
+            text: item.label,
+            enabled: item.enabled ?? true,
+            action: () => {
+              if (connectionGeneration() === generation) item.action();
+            },
+          },
     ),
   });
   openMenu = menu;

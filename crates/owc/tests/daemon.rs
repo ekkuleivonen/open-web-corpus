@@ -658,9 +658,9 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
     wait_ready(dir.path()).await;
 
     let mut rows = 0;
-    Client::connect(dir.path())
-        .await
-        .unwrap()
+    let mut client = Client::connect(dir.path()).await.unwrap();
+    client.check_target().await.unwrap();
+    client
         .sql(
             "WITH t(n) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)) SELECT repeat('x', 2000) AS x FROM t a, t b, t c".to_owned(),
             |part| {

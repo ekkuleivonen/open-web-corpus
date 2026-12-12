@@ -5,7 +5,8 @@ import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useStatus } from "@/features/peers/queries";
-import { control, type DiaryEntry } from "@/lib/control";
+import type { DiaryEntry } from "@/lib/control";
+import { diaryQuery } from "./queries";
 import { copyText, showContextMenu } from "@/lib/native";
 import { useSelection } from "@/lib/use-selection";
 
@@ -29,37 +30,29 @@ const columns: Column<DiaryEntry>[] = [
 
 export function DiaryScreen() {
   const status = useStatus();
-  const network = status.data?.network;
-  if (!network) return <Screen title="Diary"><EmptyState>{status.error?.message ?? "Finding the network…"}</EmptyState></Screen>;
-  return <Diary key={network} network={network} />;
+  if (!status.isSuccess || !status.data.peer) return null;
+  const { generation, network, ssh } = status.data;
+  return <Diary key={generation} generation={generation} network={network} computer={ssh ?? "This computer"} />;
 }
 
-function Diary({ network }: { network: string }) {
+function Diary({ generation, network, computer }: { generation: number; network: string; computer: string }) {
   const [filter, setFilter] = useState("");
   const [paused, setPaused] = useState(false);
-  const diary = useQuery({
-    queryKey: ["diary", network],
-    queryFn: () => control.diary(network),
-    refetchInterval: paused ? false : 3000,
-    refetchOnWindowFocus: !paused,
-    gcTime: 0,
-  });
+  const diary = useQuery(diaryQuery(generation, paused));
   const search = filter.trim().toLowerCase();
-  const entries = diary.data ?? [];
+  const entries = diary.isError ? [] : diary.data ?? [];
   const rows = search ? entries.filter(({ fields }) => JSON.stringify(fields).toLowerCase().replaceAll("_", " ").includes(search.replaceAll("_", " "))) : entries;
   const { selected, selectedKey, select } = useSelection(rows, (entry) => entry.id);
 
   return (
     <Screen
       title="Diary"
-      subtitle={`This computer · ${network} · ${paused ? "Paused" : "Newest first"}`}
+      subtitle={`${computer} · ${network} · ${paused ? "Paused" : "Newest first"}`}
       actions={
         <>
           <Input type="search" className="h-7 w-40 text-xs" aria-label="Filter recent entries" placeholder="Filter recent entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
-          <Button size="sm" variant="outline" onClick={() => {
-            if (paused) void diary.refetch();
-            setPaused(!paused);
-          }}>{paused ? "Resume" : "Pause"}</Button>
+          <Button size="sm" variant="outline" disabled={diary.isFetching} onClick={() => void diary.refetch()}>Refresh</Button>
+          <Button size="sm" variant="outline" onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</Button>
         </>
       }
       inspector={

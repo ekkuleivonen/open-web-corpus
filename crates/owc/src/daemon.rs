@@ -529,78 +529,83 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         crawl_req_tx,
         readers,
     } = ctx;
-    let request: Request = match timeout(
-        write_timeout,
-        read_frame_with_limit(&mut stream, MAX_REQUEST_FRAME_BYTES),
-    )
-    .await
-    {
-        Ok(Ok(Some(request))) => request,
-        Ok(Ok(None)) | Err(_) => return,
-        Ok(Err(error)) => {
-            let _ = write_bounded(
-                &mut stream,
-                &Response::error(ErrorCode::InvalidRequest, error.to_string()),
-                write_timeout,
-            )
-            .await;
+    let mut checked = false;
+    let request = loop {
+        let request: Request = match timeout(
+            write_timeout,
+            read_frame_with_limit(&mut stream, MAX_REQUEST_FRAME_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(Some(request))) => request,
+            Ok(Ok(None)) | Err(_) => return,
+            Ok(Err(error)) => {
+                let _ = write_bounded(
+                    &mut stream,
+                    &Response::error(ErrorCode::InvalidRequest, error.to_string()),
+                    write_timeout,
+                )
+                .await;
+                return;
+            }
+        };
+
+        if request.version != PROTOCOL_VERSION {
+            let message = format!(
+                "unsupported control protocol version {}; peer speaks version {PROTOCOL_VERSION}",
+                request.version
+            );
+            let response = Response::error(ErrorCode::IncompatibleVersion, message);
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
             return;
         }
-    };
 
-    if request.version != PROTOCOL_VERSION {
-        let _ = write_bounded(
-            &mut stream,
-            &Response::error(
-                ErrorCode::IncompatibleVersion,
-                format!(
-                    "unsupported control protocol version {}; peer speaks version {PROTOCOL_VERSION}",
-                    request.version
-                ),
-            ),
-            write_timeout,
-        )
-        .await;
-        return;
-    }
-
-    match request.command {
-        COMMAND_STATUS => {
-            let status = net.as_ref().map(NetClient::status);
-            let info = StatusInfo {
-                peer_id: (*peer_id).clone(),
-                protocol_version: PROTOCOL_VERSION,
-                active_crawls: active_crawls.load(Ordering::Relaxed),
-                pid: Some(std::process::id()),
-                reach: status
-                    .as_ref()
-                    .map(|status| status.reach.as_str().to_owned()),
-                listen_addresses: status
-                    .as_ref()
-                    .map(|status| status.listen_addresses.clone()),
-                external_addresses: status
-                    .as_ref()
-                    .map(|status| status.external_addresses.clone()),
-                mapped_port: status.as_ref().and_then(|status| status.mapped_port),
-                connected_peers: status.as_ref().map(|status| status.connected_peers),
-                port_map_status: status
-                    .as_ref()
-                    .and_then(|status| status.port_map.status_tag()),
-                open_lines: status.as_ref().map(|status| status.open_lines.clone()),
-                held_lines: status.as_ref().map(|status| status.held_lines),
-                member_id: status.as_ref().map(|status| status.member_id.clone()),
-                network_id: status.as_ref().map(|status| status.network_id.clone()),
-                role: status.as_ref().map(|status| status.role.clone()),
-                network_record_version: status.as_ref().map(|status| status.network_record_version),
-                peer_members: status.as_ref().map(|status| status.peer_members.clone()),
-                neighbours: status.as_ref().map(|status| status.neighbours.clone()),
-                announcements: status.as_ref().map(|status| status.announcements),
-                announcements_fingerprint: status
-                    .as_ref()
-                    .map(|status| status.announcements_fingerprint.clone()),
-            };
-            let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
+        let check = request.command == owc_control::protocol::COMMAND_CHECK_TARGET;
+        if !check && request.command != COMMAND_STATUS {
+            break request;
         }
+        if checked {
+            return;
+        }
+        let status = net.as_ref().map(NetClient::status);
+        let info = StatusInfo {
+            peer_id: (*peer_id).clone(),
+            protocol_version: PROTOCOL_VERSION,
+            active_crawls: active_crawls.load(Ordering::Relaxed),
+            pid: Some(std::process::id()),
+            reach: status
+                .as_ref()
+                .map(|status| status.reach.as_str().to_owned()),
+            listen_addresses: status
+                .as_ref()
+                .map(|status| status.listen_addresses.clone()),
+            external_addresses: status
+                .as_ref()
+                .map(|status| status.external_addresses.clone()),
+            mapped_port: status.as_ref().and_then(|status| status.mapped_port),
+            connected_peers: status.as_ref().map(|status| status.connected_peers),
+            port_map_status: status
+                .as_ref()
+                .and_then(|status| status.port_map.status_tag()),
+            open_lines: status.as_ref().map(|status| status.open_lines.clone()),
+            held_lines: status.as_ref().map(|status| status.held_lines),
+            member_id: status.as_ref().map(|status| status.member_id.clone()),
+            network_id: status.as_ref().map(|status| status.network_id.clone()),
+            role: status.as_ref().map(|status| status.role.clone()),
+            network_record_version: status.as_ref().map(|status| status.network_record_version),
+            peer_members: status.as_ref().map(|status| status.peer_members.clone()),
+            neighbours: status.as_ref().map(|status| status.neighbours.clone()),
+            announcements: status.as_ref().map(|status| status.announcements),
+            announcements_fingerprint: status
+                .as_ref()
+                .map(|status| status.announcements_fingerprint.clone()),
+        };
+        if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
+            return;
+        }
+        checked = true;
+    };
+    match request.command {
         COMMAND_NETWORK_SHOW => {
             let response = handle_network_show(net.as_ref()).await;
             let _ = write_bounded(&mut stream, &response, write_timeout).await;

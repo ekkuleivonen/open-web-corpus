@@ -279,6 +279,17 @@ async fn cli_runs_two_networks_side_by_side_and_switches_selected() {
     let main_still_up = run_cli(&["--data", data_arg, "-n", "owc-main", "status"]).await;
     assert!(main_still_up.status.success());
 
+    let json = run_cli(&["--data", data_arg, "network", "list", "--json"]).await;
+    assert!(json.status.success(), "{json:?}");
+    let reply: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(
+        reply,
+        serde_json::json!({"version":1, "controlProtocol":owc_control::PROTOCOL_VERSION, "networks":[
+            {"name":"owc-main","state":"running","networkId":null,"peerId":line_value(&main_status,"peer ").unwrap()},
+            {"name":"work","state":"stopped","networkId":null,"peerId":line_value(&work_status,"peer ").unwrap()}
+        ]})
+    );
+
     let listed_after = run_cli(&["--data", data_arg, "network", "list"]).await;
     let listed_after_text = String::from_utf8(listed_after.stdout).unwrap();
     assert!(listed_after_text.contains("  owc-main  running"));
@@ -473,10 +484,12 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
 
 #[tokio::test]
 async fn cli_status_and_network_list_do_not_hang_on_unresponsive_socket() {
+    assert!(run_cli(&["--version"]).await.status.success());
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
     let peer_dir = network_dir(dir.path(), MAIN_NETWORK);
     fs::create_dir_all(&peer_dir).unwrap();
+    owc_membership::PeerKey::load_or_create(&peer_dir).unwrap();
     let listener = ControlListener::bind(&peer_dir).unwrap();
     let holder = tokio::spawn(async move {
         let mut kept = Vec::new();
@@ -501,6 +514,9 @@ async fn cli_status_and_network_list_do_not_hang_on_unresponsive_socket() {
     assert!(!peer_start.status.success());
     assert!(String::from_utf8_lossy(&peer_start.stderr).contains("unresponsive"));
 
+    let listed = run_cli(&["--data", data_arg, "network", "list", "--json"]).await;
+    let reply: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(reply["networks"][0]["state"], "unresponsive");
     holder.abort();
 }
 
@@ -791,4 +807,61 @@ async fn cli_membership_commands_and_restart_persistence() {
             .success()
     );
     assert!(restarted_a.wait().await.unwrap().success());
+}
+
+#[tokio::test]
+async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    let created = run_cli(&["--data", data, "network", "create", "lab", "--no-start"]).await;
+    let text = String::from_utf8(created.stdout).unwrap();
+    let folder = network_dir(dir.path(), "lab");
+    let newest = folder.join(owc_diary::NEWEST);
+    let args = [
+        "--data",
+        data,
+        "--network",
+        "lab",
+        "peer",
+        "diary",
+        "--json",
+    ];
+    fs::write(&newest, "{\"time\":\"a\",\"what\":\"first\"}\n").unwrap();
+    let first: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
+    fs::rename(&newest, folder.join(owc_diary::OLDER)).unwrap();
+    let lines: String = (0..249)
+        .map(|i| {
+            format!(
+                "{{\"time\":\"b\",\"what\":\"{i}\",\"note\":\"{}\"}}\n",
+                "x".repeat(1200)
+            )
+        })
+        .collect();
+    fs::write(
+        &newest,
+        format!("{lines}broken\n{{\"time\":\"c\",\"what\":\"partial\"}}"),
+    )
+    .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
+    assert_eq!(
+        reply["networkId"],
+        line_value(&text, "network id ").unwrap()
+    );
+    assert_eq!(reply["peerId"], line_value(&text, "peer ").unwrap());
+    let entries = reply["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 250);
+    assert_eq!(entries[249], first["entries"][0]);
+    for (i, entry) in entries[..249].iter().enumerate() {
+        assert_eq!(entry["fields"]["what"], (248 - i).to_string());
+    }
+    for limit in ["0", "251", "1"] {
+        let output = run_cli(&[args.as_slice(), &["--limit", limit]].concat()).await;
+        if limit == "1" {
+            let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["entries"], serde_json::json!([entries[0]]));
+        } else {
+            assert!(!output.status.success() && output.stdout.is_empty());
+        }
+    }
+    assert!(!socket_path(&folder).exists());
 }

@@ -13,7 +13,7 @@ const rootRoute = createRootRoute({ component: Shell });
 
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: QueryScreen }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen, staticData: { sampleData: true } }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/peers", component: PeersScreen, staticData: { sampleData: true } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/diary", component: DiaryScreen }),
   createRoute({

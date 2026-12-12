@@ -1,3 +1,5 @@
+mod reads;
+
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -133,6 +135,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PeerCommand {
+    /// Read the most recent diary entries, even while the peer is stopped.
+    Diary {
+        #[arg(long, required = true)]
+        json: bool,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u16).range(1..=250))]
+        limit: u16,
+    },
     /// Start this peer in the background and wait until it is ready.
     Start {
         /// QUIC multiaddr to listen on (repeatable).
@@ -223,7 +232,10 @@ enum PeerCommand {
 #[derive(Subcommand)]
 enum NetworkCommand {
     /// List the networks set up on this machine.
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     /// Choose the selected network for commands on this machine.
     Use {
         /// Name of an existing network on this machine.
@@ -699,6 +711,10 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
         Command::Stats { .. } => not_built("owc stats"),
         Command::Remove { .. } => not_built("owc remove"),
         Command::Peer { command } => match command {
+            PeerCommand::Diary { limit, .. } => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                reads::diary(&network_dir(&data, &network), usize::from(limit)).map(Some)
+            }
             PeerCommand::Start {
                 listen,
                 seed,
@@ -845,7 +861,8 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             PeerCommand::Leave { .. } => not_built("owc peer leave"),
         },
         Command::Network { command } => match command {
-            NetworkCommand::List => run_network_list(&data).await,
+            NetworkCommand::List { json: false } => run_network_list(&data).await,
+            NetworkCommand::List { json: true } => reads::networks(&data).await.map(Some),
             NetworkCommand::Use { name } => {
                 set_selected_network(&data, &name)?;
                 Ok(Some(format!("selected network: {name}")))

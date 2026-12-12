@@ -1,13 +1,16 @@
+import { useContext, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { RunPeerAction } from "./peer-action";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
-import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { count } from "@/lib/text";
 import { useSelection } from "@/lib/use-selection";
 import type { NetworkStatus, OwnPeer } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
-import { useOwnPeers, useStartPeer, useStatus } from "./queries";
+import { useOwnPeers, useStatus } from "./queries";
 
 type PeerRow = {
   peerId: string;
@@ -61,17 +64,19 @@ export function PeersScreen() {
   return (
     <Screen
       title="Peers"
-      subtitle={status.data ? `Your computers in ${status.data.network}` : "Your computers"}
+      subtitle={status.data ? `${status.data.ssh ?? "This computer"} · ${status.data.network}` : "Your computers"}
       inspector={
         <Inspector>
           {selected ? <PeerDetails peer={selected} /> : <EmptyState className="h-full">No peer selected</EmptyState>}
+          {status.data?.peer && selected?.peerId === status.data.peer.peerId && (
+            <InspectorSection title="Connected peer">
+              <PeerControls status={status.data} />
+            </InspectorSection>
+          )}
         </Inspector>
       }
     >
-      {status.data?.peer === null && <StartPeer network={status.data.network} />}
-      {status.isError ? (
-        <EmptyState>Could not reach the peer: {status.error.message}</EmptyState>
-      ) : ownPeers.isError ? (
+      {ownPeers.isError ? (
         <EmptyState>Could not read your peers: {ownPeers.error.message}</EmptyState>
       ) : status.isPending || ownPeers.isPending || rows.length === 0 ? null : (
         <DataTable
@@ -86,25 +91,6 @@ export function PeersScreen() {
         />
       )}
     </Screen>
-  );
-}
-
-function StartPeer({ network }: { network: string }) {
-  const start = useStartPeer();
-  return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-b bg-panel px-4 py-2 text-xs text-muted-foreground">
-      <div className="flex items-center gap-3">
-        <span className="min-w-0 flex-1">This computer's peer is not running in {network}.</span>
-        <Button size="xs" disabled={start.isPending} onClick={() => start.mutate(network)}>
-          {start.isPending ? "Starting…" : "Start"}
-        </Button>
-      </div>
-      {start.isError && (
-        <p role="alert" className="whitespace-pre-wrap text-destructive-foreground select-text">
-          {start.error instanceof Error ? start.error.message : String(start.error)}
-        </p>
-      )}
-    </div>
   );
 }
 
@@ -131,7 +117,7 @@ function thisMachineRow(status: NetworkStatus | undefined): PeerRow[] {
   return [
     {
       peerId: peer.peerId,
-      thisMachine: true,
+      thisMachine: !status.ssh,
       online: true,
       reach: peer.reach ?? "unknown",
       storage: "",
@@ -140,6 +126,7 @@ function thisMachineRow(status: NetworkStatus | undefined): PeerRow[] {
         ["Reach", peer.reach ?? "unknown"],
         ["Connected peers", peer.connectedPeers?.toString() ?? "unknown"],
         ["Active crawls", peer.activeCrawls.toString()],
+        ["Computer", status.ssh ?? "This computer"],
         ["Listening on", peer.listenAddresses.join("\n") || "nothing yet"],
       ],
     },
@@ -164,4 +151,39 @@ function sampleRow(peer: OwnPeer): PeerRow {
 
 function shorten(peerId: string) {
   return peerId.length > 20 ? `${peerId.slice(0, 8)}…${peerId.slice(-6)}` : peerId;
+}
+
+function PeerControls({ status }: { status: NetworkStatus }) {
+  const [action, setAction] = useState<"stop" | "restart" | null>(null);
+  const run = useContext(RunPeerAction);
+  const label = action === "stop" ? "Stop peer" : "Restart peer";
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => setAction("restart")}>
+          Restart peer
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setAction("stop")}>
+          Stop peer
+        </Button>
+      </div>
+      <Dialog open={!!action} onOpenChange={(open) => !open && setAction(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{label}?</DialogTitle>
+            <DialogDescription className="wrap-anywhere">
+              This interrupts active crawls and queries on {status.ssh ?? "this computer"} in {status.network}.
+              {action === "stop"
+                ? " You’ll return to the start page. The peer will stay stopped."
+                : " The app will reconnect once the same peer answers again."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAction(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => action && run(action)}>{label}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }

@@ -10,7 +10,7 @@ import { Kbd } from "@/components/ui/kbd";
 import type { CrawlRequest, CrawlState } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
-import { openNewCrawl, openQuery } from "@/app/session";
+import { openNewCrawl, openQuery, reportActionError } from "@/app/session";
 import { siteQuery } from "@/features/query/sql-templates";
 import { useSelection } from "@/lib/use-selection";
 import { useCrawls, useRequestCrawl } from "./queries";
@@ -43,13 +43,13 @@ export function CrawlsScreen() {
   const requestCrawl = useRequestCrawl();
   const navigate = useNavigate();
   const { selected, selectedKey, select } = useSelection(crawls, (crawl) => crawl.id);
-  const running = crawls.filter((crawl) => crawl.state === "crawling").length;
 
   const querySite = (crawl: CrawlRequest) => {
     openQuery(siteQuery(crawl.site));
     void navigate({ to: "/" });
   };
-  const requestAgain = (crawl: CrawlRequest) => requestCrawl.mutate({ pattern: crawl.pattern, from: null, limit: crawl.limit });
+  const requestAgain = (crawl: CrawlRequest) =>
+    requestCrawl.mutate({ pattern: crawl.pattern, from: null, limit: crawl.limit }, { onError: reportActionError });
 
   function openMenu(crawl: CrawlRequest) {
     void showContextMenu([
@@ -63,7 +63,7 @@ export function CrawlsScreen() {
   return (
     <Screen
       title="Crawls"
-      subtitle={`${count(crawls.length, "request")}, ${formatNumber(running)} crawling`}
+      subtitle={`${count(crawls.length, "completed request")} in this connection`}
       actions={
         <Button variant="outline" size="sm" onClick={openNewCrawl}>
           <Plus />
@@ -84,7 +84,7 @@ export function CrawlsScreen() {
       {crawlsQuery.isError ? (
         <EmptyState>Could not read your crawl requests: {crawlsQuery.error.message}</EmptyState>
       ) : crawlsQuery.isPending ? null : crawls.length === 0 ? (
-        <EmptyState>You have not asked for any crawls yet. Press {shortcut("N")} to ask for one.</EmptyState>
+        <EmptyState>No crawls have completed in this connection. Press {shortcut("N")} to ask for one.</EmptyState>
       ) : (
         <DataTable
           label="Crawl requests"

@@ -72,7 +72,7 @@ export function CrawlForm({ onDone }: { onDone: () => void }) {
           Cancel
         </Button>
         <Button type="submit" size="sm" disabled={requestCrawl.isPending || pattern.trim() === ""}>
-          Request crawl
+          {requestCrawl.isPending ? "Crawling…" : "Request crawl"}
         </Button>
       </div>
     </form>

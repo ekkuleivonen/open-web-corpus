@@ -1,25 +1,9 @@
-use std::path::Path;
-use std::time::Duration;
-
+use crate::connection::Connections;
 use owc_control::{
-    Client, ClientError, NetworkRecordView, check_legacy_layout, format_editable_settings,
-    list_networks, network_dir, parse_settings_overrides, resolve_data_dir, selected_network,
-    set_selected_network, settings_diff,
+    Client, NetworkRecordView, format_editable_settings, parse_settings_overrides, settings_diff,
 };
 use serde::Serialize;
-use tokio::time::timeout;
-
-use crate::selected_peer;
-
-const PEER_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetworkEntry {
-    name: String,
-    selected: bool,
-    peer: &'static str,
-}
+use tauri::State;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,58 +35,15 @@ impl From<NetworkRecordView> for NetworkRecord {
     }
 }
 
-async fn peer() -> Result<Client, String> {
-    let (_, peer_dir) = selected_peer()?;
-    Client::connect(&peer_dir)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-async fn peer_state(peer_dir: &Path) -> &'static str {
-    let reply = timeout(PEER_CHECK_TIMEOUT, async {
-        Client::connect(peer_dir).await?.status().await
-    })
-    .await;
-    match reply {
-        Ok(Ok(_)) => "running",
-        Ok(Err(ClientError::NotRunning(_))) => "stopped",
-        _ => "unresponsive",
-    }
-}
-
 #[tauri::command]
-pub async fn networks() -> Result<Vec<NetworkEntry>, String> {
-    let data = resolve_data_dir(None)?;
-    check_legacy_layout(&data)?;
-    let selected = selected_network(&data)?;
-    let mut names = list_networks(&data)?;
-    if !names.contains(&selected) {
-        names.push(selected.clone());
-    }
-    let mut entries = Vec::with_capacity(names.len());
-    for name in names {
-        entries.push(NetworkEntry {
-            peer: peer_state(&network_dir(&data, &name)).await,
-            selected: name == selected,
-            name,
-        });
-    }
-    Ok(entries)
-}
-
-#[tauri::command]
-pub fn select_network(name: String) -> Result<(), String> {
-    let data = resolve_data_dir(None)?;
-    set_selected_network(&data, &name)
-}
-
-#[tauri::command]
-pub async fn access_requests() -> Result<Vec<AccessRequest>, String> {
-    let requests = peer()
-        .await?
-        .member_requests()
-        .await
-        .map_err(|error| error.to_string())?;
+pub async fn access_requests(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<Vec<AccessRequest>, String> {
+    let requests = state
+        .session(generation)?
+        .call(false, Client::member_requests)
+        .await?;
     Ok(requests
         .into_iter()
         .map(|request| AccessRequest {
@@ -114,43 +55,26 @@ pub async fn access_requests() -> Result<Vec<AccessRequest>, String> {
 }
 
 #[tauri::command]
-pub async fn approve(member_id: String) -> Result<(), String> {
-    peer()
-        .await?
-        .member_approve(member_id)
+pub async fn network_record(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<NetworkRecord, String> {
+    state
+        .session(generation)?
+        .call(false, Client::network_show)
         .await
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub async fn remove_member(member_id: String) -> Result<(), String> {
-    peer()
-        .await?
-        .member_remove(member_id)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub async fn network_record() -> Result<NetworkRecord, String> {
-    let record = peer()
-        .await?
-        .network_show()
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(record.into())
+        .map(Into::into)
 }
 
 #[tauri::command]
 pub async fn publish_network_record(
+    state: State<'_, Connections>,
+    generation: u64,
     base_version: u64,
     text: String,
 ) -> Result<NetworkRecord, String> {
-    let current = peer()
-        .await?
-        .network_show()
-        .await
-        .map_err(|error| error.to_string())?;
+    let session = state.session(generation)?;
+    let current = session.call(false, Client::network_show).await?;
     if current.version != base_version {
         return Err(format!(
             "Version {} was published while you edited. Reload it and make your change again.",
@@ -161,50 +85,83 @@ pub async fn publish_network_record(
     if settings_diff(&current, &settings).is_empty() {
         return Err("The edit changes no setting.".to_owned());
     }
-    let published = peer()
-        .await?
-        .network_edit(settings)
+    session
+        .call(true, |client| client.network_edit(settings))
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(published.into())
+        .map(Into::into)
 }
 
 #[tauri::command]
-pub async fn make_admin(member_id: String) -> Result<NetworkRecord, String> {
-    let record = peer()
-        .await?
-        .member_make_admin(member_id)
+pub async fn approve(
+    state: State<'_, Connections>,
+    generation: u64,
+    member_id: String,
+) -> Result<(), String> {
+    state
+        .session(generation)?
+        .call(true, |client| client.member_approve(member_id))
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(record.into())
 }
 
 #[tauri::command]
-pub async fn remove_admin(member_id: String) -> Result<NetworkRecord, String> {
-    let record = peer()
-        .await?
-        .member_remove_admin(member_id)
+pub async fn remove_member(
+    state: State<'_, Connections>,
+    generation: u64,
+    member_id: String,
+) -> Result<(), String> {
+    state
+        .session(generation)?
+        .call(true, |client| client.member_remove(member_id))
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(record.into())
 }
 
 #[tauri::command]
-pub async fn make_owner(member_id: String) -> Result<NetworkRecord, String> {
-    let record = peer()
-        .await?
-        .member_make_owner(member_id)
+pub async fn make_admin(
+    state: State<'_, Connections>,
+    generation: u64,
+    member_id: String,
+) -> Result<NetworkRecord, String> {
+    state
+        .session(generation)?
+        .call(true, |client| client.member_make_admin(member_id))
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(record.into())
+        .map(Into::into)
 }
 
 #[tauri::command]
-pub async fn step_down() -> Result<NetworkRecord, String> {
-    let record = peer()
-        .await?
-        .member_step_down()
+pub async fn remove_admin(
+    state: State<'_, Connections>,
+    generation: u64,
+    member_id: String,
+) -> Result<NetworkRecord, String> {
+    state
+        .session(generation)?
+        .call(true, |client| client.member_remove_admin(member_id))
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(record.into())
+        .map(Into::into)
+}
+
+#[tauri::command]
+pub async fn make_owner(
+    state: State<'_, Connections>,
+    generation: u64,
+    member_id: String,
+) -> Result<NetworkRecord, String> {
+    state
+        .session(generation)?
+        .call(true, |client| client.member_make_owner(member_id))
+        .await
+        .map(Into::into)
+}
+
+#[tauri::command]
+pub async fn step_down(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<NetworkRecord, String> {
+    state
+        .session(generation)?
+        .call(true, |client| client.member_step_down())
+        .await
+        .map(Into::into)
 }

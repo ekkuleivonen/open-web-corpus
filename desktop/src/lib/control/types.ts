@@ -1,4 +1,5 @@
 export type PeerStatus = {
+  pendingApproval: boolean;
   peerId: string;
   activeCrawls: number;
   reach: string | null;
@@ -8,7 +9,15 @@ export type PeerStatus = {
   role: Role | null;
 };
 
+export type Target = { ssh: string | null; network: string; data: string | null };
+export type Connection = { target: Target; networkId: string | null; peerId: string };
+
+export type Choices = { generation: number; selected: Target | null; saved: Connection[] };
+
 export type NetworkStatus = {
+  generation: number;
+  ssh: string | null;
+  confirm: Connection | null;
   network: string;
   peer: PeerStatus | null;
 };
@@ -22,8 +31,9 @@ export type Membership = {
 
 export type NetworkEntry = {
   name: string;
-  selected: boolean;
-  peer: "running" | "unresponsive" | "stopped";
+  networkId: string | null;
+  peerId: string;
+  state: "running" | "unresponsive" | "stopped";
 };
 
 export type Column = {
@@ -117,4 +127,31 @@ export type Removal = {
 export type DiaryEntry = {
   id: string;
   fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };
+};
+
+export type RemoteCheck = {
+  computer: { ssh: string; user: string; home: string; arch: string; installed: boolean };
+  cores: number;
+  memoryMb: number;
+  storageMb: number;
+  version: string;
+};
+
+export type FirstPeer = {
+  computer: RemoteCheck["computer"];
+  network: string;
+  networkId: string;
+  address: string;
+  note: string;
+  storage: string;
+  memory: string;
+  bandwidth: string;
+  cores: number;
+};
+
+export type UpdateReview = {
+  installed: { ssh: string; user: string; home: string; version: string; protocol: number | null; networks: NetworkEntry[] };
+  proposed: string;
+  protocol: number;
+  blocked: string | null;
 };

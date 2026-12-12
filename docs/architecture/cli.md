@@ -1,7 +1,7 @@
 ---
 topic: cli
 summary: "The commands a member and an admin type."
-decisions: [13, 15, 17, 20, 36, 37, 38, 40, 41, 43, 51, 61, 74]
+decisions: [13, 15, 17, 20, 36, 37, 38, 40, 41, 43, 51, 61, 74, 78]
 ---
 
 # Command line
@@ -14,6 +14,24 @@ Every command accepts two global flags:
 - `-n`, `--network <name>`: which network to act on (uses the network selected with `owc network use`, or `owc-main` when none is selected).
 
 The [mock session](../mock-session.md) shows each command in use. In short: install, join a network (the main network by default), wait for an admin to approve, then query in SQL, ask for crawls, and leave the peer running. More machines and more networks can be added later.
+
+## Reads for the desktop app
+
+These two commands read files on the computer where `owc` runs, even if the peer is stopped. Neither starts a peer nor changes the terminal’s selected network. The app runs the bundled `owc` locally or `"$HOME/.local/bin/owc"` over SSH. This is separate from `--peer` ([decision 78](../decisions/078-structured-network-and-diary-reads.md)).
+
+`owc network list --json` returns the networks in name order. `controlProtocol` is the version supported by this executable, not necessarily by an already running peer. An empty `networks` array means none are configured. `state` describes the peer: `running` means its status matches the files, `stopped` means no listening socket, and `unresponsive` means the peer did not give a matching answer within two seconds. Without `--json` the usual list still marks the selected network.
+
+```json
+{"version":1,"controlProtocol":7,"networks":[{"name":"lab","networkId":"<network id>","peerId":"<peer id>","state":"stopped"}]}
+```
+
+`owc --network lab peer diary --json --limit 1` returns the newest complete entries first, across both diary files. The limit is 1 to 250 and defaults to 250. Each entry has an opaque `id` that follows it through rotation and `fields` containing the original diary object. Incomplete or malformed lines are skipped.
+
+```json
+{"version":1,"networkId":"<network id>","peerId":"<peer id>","entries":[{"id":"123:0","fields":{"time":"2026-12-12T01:00:00.000Z","what":"peer_started","peer":"<peer id>"}}]}
+```
+
+The placeholders stand for 64 hexadecimal digits. `networkId` is `null` for a local store that has not joined a network. Both commands write one JSON object to standard output on success. A read failure gives a nonzero exit status and a diagnostic on standard error. A failed command, incomplete reply or unsupported version is not an empty result.
 
 ## Daily commands
 

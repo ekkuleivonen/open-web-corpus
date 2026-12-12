@@ -1,9 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { formatTime } from "@/lib/text";
-import { sampleCrawls, sampleMemberId, sampleOwnPeers, sampleRemovals } from "./samples";
+import { sampleMemberId, sampleOwnPeers, sampleRemovals } from "./samples";
 import type {
   AccessRequest,
+  FirstPeer,
+  UpdateReview,
+  RemoteCheck,
   CrawlRequest,
+  Connection,
+  Choices,
+  Target,
   DiaryEntry,
   Member,
   NetworkEntry,
@@ -22,6 +28,34 @@ import type {
 
 export type * from "./types";
 
+let generation = 0;
+let crawls: CrawlRequest[] = [];
+
+export function connectionGeneration() {
+  return generation;
+}
+
+async function choices(command: string, args = {}) {
+  const result = await invoke<Choices>(command, args);
+  if (result.generation < generation) throw new Error("The connection changed.");
+  if (result.generation !== generation) crawls = [];
+  generation = result.generation;
+  return result;
+}
+
+async function status({ queryKey }: { queryKey: readonly unknown[] }) {
+  const result = await invoke<NetworkStatus>("status");
+  if (result.generation !== generation || result.generation !== queryKey[1]) throw new Error("The connection changed.");
+  return result;
+}
+
+async function workspace<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const current = generation;
+  const result = await invoke<T>(command, { ...args, generation: current });
+  if (current !== generation) throw new Error("The connection changed.");
+  return result;
+}
+
 const SAMPLE_DELAY_MS = 250;
 
 function sample<T>(value: T): Promise<T> {
@@ -33,10 +67,11 @@ type Answer = { columns: string[]; rows: Value[][] };
 async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
   const [id] = crypto.getRandomValues(new Uint32Array(1));
   const startedAt = performance.now();
-  const cancel = () => void invoke("cancel_sql", { id });
+  const runGeneration = generation;
+  const cancel = () => void invoke("cancel_sql", { id, generation: runGeneration });
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const answer = await invoke<Answer>("sql", { id, sql: query });
+    const answer = await workspace<Answer>("sql", { id, sql: query });
     return { ...answer, elapsedMs: Math.round(performance.now() - startedAt) };
   } finally {
     signal?.removeEventListener("abort", cancel);
@@ -59,12 +94,12 @@ function columnOf(answer: QueryResult, name: string) {
 }
 
 async function accessRequests(): Promise<AccessRequest[]> {
-  const requests = await invoke<{ memberId: string; askedAtMillis: number; note: string | null }[]>("access_requests");
+  const requests = await workspace<{ memberId: string; askedAtMillis: number; note: string | null }[]>("access_requests");
   return requests.map(({ askedAtMillis, ...request }) => ({ ...request, askedAt: formatTime(askedAtMillis) }));
 }
 
 async function members(): Promise<Member[]> {
-  const record = await invoke<NetworkRecord>("network_record");
+  const record = await workspace<NetworkRecord>("network_record");
   return [
     ...record.owners.map((memberId): Member => ({ memberId, role: "owner" })),
     ...record.admins
@@ -74,10 +109,10 @@ async function members(): Promise<Member[]> {
 }
 
 async function setRole({ memberId, role, current }: { memberId: string; role: Role; current: Role }): Promise<void> {
-  if (current === "owner" && role === "admin") await invoke("step_down");
-  else if (role === "owner") await invoke("make_owner", { memberId });
-  else if (role === "admin") await invoke("make_admin", { memberId });
-  else if (current === "admin" && role === "member") await invoke("remove_admin", { memberId });
+  if (current === "owner" && role === "admin") await workspace("step_down");
+  else if (role === "owner") await workspace("make_owner", { memberId });
+  else if (role === "admin") await workspace("make_admin", { memberId });
+  else if (current === "admin" && role === "member") await workspace("remove_admin", { memberId });
   else throw new Error(`A ${current} cannot be made ${role}.`);
 }
 
@@ -98,33 +133,40 @@ async function tables(): Promise<TableInfo[]> {
 }
 
 export const control = {
-  diary: (network: string) => invoke<DiaryEntry[]>("diary", { network }),
-  status: () => invoke<NetworkStatus>("status"),
-  start: (network: string) => invoke<string>("start", { network }),
-  networks: () => invoke<NetworkEntry[]>("networks"),
-  selectNetwork: (name: string) => invoke<void>("select_network", { name }),
+  diary: (generation: number) => invoke<DiaryEntry[]>("diary", { generation }),
+  status,
+  savedConnections: () => choices("saved_connections"),
+  selectConnection: (target: Target | null) => choices("select_connection", { target, generation }),
+  confirmConnection: (connection: Connection) => choices("confirm_connection", { generation, connection }),
+  peerAction: (action: "start" | "stop" | "restart", generation: number) => choices("peer_action", { action, generation }),
+  inspectUpdate: (ssh: string) => invoke<UpdateReview>("inspect_update", { ssh }),
+  updateRemote: (installed: UpdateReview["installed"]) => workspace<void>("update_remote", { installed }),
+  checkRemote: (ssh: string) => invoke<RemoteCheck>("check_remote", { ssh }),
+  prepareRemote: (request: FirstPeer) => workspace<Connection>("prepare_remote", { request }),
+  discover: (ssh: string | null, data: string | null = null) => invoke<NetworkEntry[]>("discover", { ssh, data }),
+  forgetConnection: (connection: Connection) => choices("forget_connection", { generation, connection }),
+  saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
-  crawls: (): Promise<CrawlRequest[]> => sample(sampleCrawls),
-  requestCrawl: (crawl: NewCrawl): Promise<CrawlRequest> => {
-    const site = crawl.pattern.replace(/^\*\./, "").split("/")[0];
+  crawls: async () => [...crawls],
+  requestCrawl: async (crawl: NewCrawl): Promise<CrawlRequest> => {
+    const requestedAt = formatTime(Date.now());
+    const [id, captured, capped] = await workspace<[string, number, boolean]>("crawl", crawl);
     const request: CrawlRequest = {
-      id: `crawl-${sampleCrawls.length + 1}`,
+      id, captured, requestedAt,
       pattern: crawl.pattern,
-      site,
+      site: crawl.pattern.replace(/^\*\./, "").split("/")[0],
       limit: crawl.limit,
-      state: "waiting",
-      captured: 0,
+      state: "done",
       pending: 0,
-      reason: null,
-      requestedAt: formatTime(Date.now()),
+      reason: capped ? "Page limit reached" : null,
     };
-    sampleCrawls.unshift(request);
-    return sample(request);
+    crawls = [request, ...crawls.filter((old) => old.id !== id)];
+    return request;
   },
   ownPeers: (): Promise<OwnPeer[]> => sample(sampleOwnPeers),
   accessRequests,
-  approve: (memberId: string) => invoke<void>("approve", { memberId }),
+  approve: (memberId: string) => workspace<void>("approve", { memberId }),
   removals: (): Promise<Removal[]> => sample(sampleRemovals),
   remove: (removal: NewRemoval): Promise<Removal> => {
     const made: Removal = {
@@ -137,9 +179,9 @@ export const control = {
     return sample(made);
   },
   members,
-  networkRecord: () => invoke<NetworkRecord>("network_record"),
+  networkRecord: () => workspace<NetworkRecord>("network_record"),
   publishRecord: ({ baseVersion, text }: RecordChange) =>
-    invoke<NetworkRecord>("publish_network_record", { baseVersion, text }),
+    workspace<NetworkRecord>("publish_network_record", { baseVersion, text }),
   setRole,
-  removeMember: (memberId: string) => invoke<void>("remove_member", { memberId }),
+  removeMember: (memberId: string) => workspace<void>("remove_member", { memberId }),
 };

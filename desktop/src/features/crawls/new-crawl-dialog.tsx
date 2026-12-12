@@ -11,7 +11,7 @@ export function NewCrawlDialog() {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New crawl request</DialogTitle>
-          <DialogDescription>Ask for a site that is missing or stale. The network schedules it at once.</DialogDescription>
+          <DialogDescription>The connected peer will fetch pages using its network address. Closing this window does not stop the crawl.</DialogDescription>
         </DialogHeader>
         <CrawlForm onDone={() => newCrawlSheet.set(false)} />
       </DialogContent>

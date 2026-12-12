@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useMembership } from "@/app/membership";
 import { FormError } from "@/components/ui/form-error";
 import { useSelection } from "@/lib/use-selection";
-import type { Member, Membership, Role } from "@/lib/control";
+import type { Member, Role } from "@/lib/control";
 import { copyText, showContextMenu } from "@/lib/native";
 import { Tag } from "@/components/ui/tag";
 import { count } from "@/lib/text";
@@ -38,12 +38,19 @@ function Members() {
   const owners = members.filter((member) => member.role === "owner").length;
   const admins = members.filter((member) => member.role === "admin").length;
 
+  function actionsFor(member: Member) {
+    return viewer ? memberActions(viewer, member, owners) : [];
+  }
+
+  if (pending?.member.role === "owner" && owners < 2) setPending(null);
+
   function perform(member: Member, action: MemberAction, onSuccess?: () => void) {
     if (action.kind === "remove") removeMember.mutate(member.memberId, { onSuccess });
     else setRole.mutate({ memberId: member.memberId, role: action.role, current: member.role }, { onSuccess });
   }
 
   function request(member: Member, action: MemberAction) {
+    if (!action.enabled || busy) return;
     setRole.reset();
     removeMember.reset();
     if (action.confirm) setPending({ member, action });
@@ -52,7 +59,7 @@ function Members() {
 
   function openMenu(member: Member) {
     if (!viewer) return;
-    const actions = memberActions(viewer, member);
+    const actions = actionsFor(member);
     void showContextMenu([
       ...actions.map((action) => ({ label: action.label, enabled: action.enabled && !busy, action: () => request(member, action) })),
       ...(actions.length > 0 ? (["separator"] as const) : []),
@@ -83,7 +90,7 @@ function Members() {
           {selected && viewer ? (
             <MemberDetails
               member={selected}
-              viewer={viewer}
+              actions={actionsFor(selected)}
               busy={busy}
               error={pending ? null : (setRole.error ?? removeMember.error)}
               onAction={(action) => request(selected, action)}
@@ -123,15 +130,13 @@ function Members() {
 
 type MemberDetailsProps = {
   member: Member;
-  viewer: Membership;
+  actions: MemberAction[];
   busy: boolean;
   error: Error | null;
   onAction: (action: MemberAction) => void;
 };
 
-function MemberDetails({ member, viewer, busy, error, onAction }: MemberDetailsProps) {
-  const actions = memberActions(viewer, member);
-
+function MemberDetails({ member, actions, busy, error, onAction }: MemberDetailsProps) {
   return (
     <>
       <InspectorSection>
@@ -180,9 +185,12 @@ function ConfirmAction({ pending, busy, error, onCancel, onConfirm }: ConfirmAct
     <Dialog open={pending !== null} onOpenChange={(open) => !open && onCancel()}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>
-            {pending?.action.label} {pending && <span className="font-mono font-normal">{pending.member.memberId}</span>}?
+          <DialogTitle className="pr-6">
+            {pending?.member.role === "owner" ? "Step down as owner" : pending?.action.label}?
           </DialogTitle>
+          {pending && pending.member.role !== "owner" && (
+            <p className="font-mono text-xs break-all select-text">{pending.member.memberId}</p>
+          )}
           <DialogDescription>{pending?.action.confirm}</DialogDescription>
         </DialogHeader>
         <FormError error={error} />

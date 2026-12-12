@@ -4,7 +4,7 @@ export type MemberAction =
   | { kind: "set-role"; label: string; role: Role; enabled: boolean; reason?: string; confirm?: string }
   | { kind: "remove"; label: string; enabled: boolean; reason?: string; confirm: string };
 
-export function memberActions(viewer: Membership, member: Member): MemberAction[] {
+export function memberActions(viewer: Membership, member: Member, ownerCount: number): MemberAction[] {
   const isOwner = viewer.role === "owner";
   const isSelf = viewer.memberId === member.memberId;
 
@@ -15,7 +15,8 @@ export function memberActions(viewer: Membership, member: Member): MemberAction[
             kind: "set-role",
             label: "Step down",
             role: "admin",
-            enabled: true,
+            enabled: ownerCount > 1,
+            reason: ownerCount > 1 ? undefined : "You’re the only owner. Make another admin an owner before stepping down.",
             confirm: "You will stay an admin. Only another owner can make you an owner again.",
           },
         ]

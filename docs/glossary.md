@@ -81,6 +81,12 @@ What a shelf's librarians keep, each in a copy of their own, for every site on t
 - **It is not** the corpus: it holds a site's addresses, never its pages. It is not shared state either: only that shelf's librarians hold it.
 - **Use instead of:** books, ledger, index, site state.
 
+## Connection
+
+In the desktop app, the way to reach one peer in one network on one computer, directly or through SSH. A saved connection remembers the computer, network and expected ids. Only one connection can be active at a time.
+
+- **It is not** a connection between two peers. Disconnecting the desktop app does not stop a peer.
+
 ## Contribution
 
 The work a member's peers have done for the network: crawling, storing, answering queries, and for reliable peers also keeping catalogues and holding the shared state. Every peer names its member, so it can be added up per member, and may later limit what a member can request.
@@ -92,7 +98,7 @@ The work a member's peers have done for the network: crawling, storing, answerin
 
 The local socket a running peer listens on, inside a private directory in its data folder, so `owc` commands on the same machine can talk to it.
 
-- **It is not** a network port, and no other machine can reach it.
+- **It is not** a network port, and no other machine can reach it directly. With SSH, the connection to the socket is made on the peer’s computer.
 - **Use instead of:** IPC socket, admin socket, daemon socket, RPC socket.
 
 ## Corpus
@@ -118,7 +124,7 @@ A member's note, signed with their member key and naming their member id, asking
 
 ## Desktop app
 
-The window a member opens on their own computer to see and use their network: the same things `owc` commands do, shown on screen. It talks to a running peer over its control socket.
+The window a member opens on their own computer to see and use their network: the same things `owc` commands do, shown on screen. It talks to a running peer over its control socket. The member chooses a peer on this computer or one reached through SSH. Until that peer answers, the window shows only the start page.
 
 - **It is not** a peer, and closing it does not stop one. It is not a web page that others can reach.
 - **Use instead of:** GUI, graphical interface, app, frontend, dashboard.
@@ -538,6 +544,10 @@ The number that says which sites a peer fetches and keeps: how many members must
 - **It is not** a list of sites, and nobody else sets it. It does not stop a crawl either: a member's own peers always take the member's own crawl requests. It is not the minimum resources, which say what a peer must offer.
 - **Use instead of:** whitelist, allowlist, risk level, site filter.
 
+## Start page
+
+The desktop app's page for choosing a computer and network, connecting to a peer or setting one up. It stays available even if the chosen peer cannot be reached.
+
 ## Suffix
 
 The part of a host name that anyone can register under, such as `com` or `co.uk`.
@@ -564,3 +574,7 @@ What one peer asks another about crawl work, such as asking for a lease or watch
 
 - **It is not** a crawl request, which is a member's signed note asking for a crawl, nor a note, which is signed and passed on to the peers that need it. It is not a query either.
 - **Use instead of:** RPC, job request.
+
+## Workspace
+
+The screens for using the peer the desktop app is connected to. The workspace opens only after the peer answers and the app checks its identity. Disconnecting returns the member to the start page.
