@@ -1,7 +1,7 @@
 ---
 topic: admin
 summary: "A network's configuration, its admins and owners, and how members join and are removed."
-decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53, 55, 61, 70]
+decisions: [4, 5, 17, 20, 26, 37, 40, 43, 52, 53, 55, 61, 70, 73]
 ---
 
 # Admin
@@ -19,7 +19,7 @@ A network has a signed, numbered **network record**. It holds the network's conf
 - its **default site minimum**, which setup proposes for a new peer (see [crawling](crawling.md))
 - how many copies of the data are kept
 - its settings for the reliable peers: the share of the ranking that counts as reliable (`reliable_one_in`, one peer in three to start with), the two periods their time online is counted over (`long_period_secs` and `short_period_secs`), how long a shift lasts (`shift_secs`, set when the network is created and never changed, because shift numbers are counted from it), and how many watchers a shift has (`watchers`) (see [peers](peers.md))
-- how long a shelf's librarians wait before they replace a stuck active one, and before they bring in a new third, the most one peer's bandwidth offer may count for when librarians are picked (`bandwidth_cap`, ten times the middle offer on the list), and how heavy a shelf may be before it splits (see [crawling](crawling.md))
+- how long a shelf's librarians wait before they replace a stuck active one, the most one peer's bandwidth offer may count for when librarians are picked (`bandwidth_cap`, ten times the middle offer on the list), and how heavy a shelf may be before it splits (see [crawling](crawling.md))
 - its other settings: how much storage is kept free, how much computing a peer needs per amount of data, the part size that triggers a split and the split timeout (decision 70), and the limits on queries
 - its **admins** and its **owners**
 
