@@ -1,13 +1,15 @@
 # Open Web Corpus: Schema
 
-*The tables a member can query. Nothing here is built yet. Read the [overview](overview.md) first. The architecture says where each table's rows live ([storage](architecture/storage.md)) and how a query reaches them ([queries](architecture/queries.md)). Terms are defined in the [glossary](glossary.md).*
+*The tables and columns available to SQL. Read the [overview](overview.md) first. The architecture says where each table's rows live ([storage](architecture/storage.md)) and how a query reaches them ([queries](architecture/queries.md)). Terms are defined in the [glossary](glossary.md).*
 
 Everything a member can ask is asked in SQL against these tables. They are read-only. A query returns the rows it asked for and nothing else.
 
 The tables come in two sets:
 
-- **Corpus tables** hold what was captured from the web. The eight tables and their columns are decided.
-- **Network tables** hold the state of the network itself. Their columns are proposed, and the names are working names.
+- **Corpus tables work today on one peer.** They hold what was captured from the web. The eight tables and their columns are decided.
+- **Network tables are planned and cannot be queried yet.** They describe the state of the network itself. Their columns are proposed, and the names are working names.
+
+Query limits and failure behaviour are described in [queries](architecture/queries.md#limits-and-failures).
 
 Types are written plainly: text, integer, timestamp (always UTC), boolean, map, array.
 
@@ -26,26 +28,71 @@ hosts ──< pages ──1 captures ──1 documents
 - **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
-- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. So does one whose parse gave no rows, and `parse_error` there says why.
-- All five are keyed by `capture_id` and carry nothing else about the page. They cover every capture, so they hold history.
-- **Every table shows what its holders have written.** A capture appears in these tables as soon as a holder of its part has written it to its open file ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one written so far, and two holders can answer a moment apart. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
+- **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
+- All five are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
+- **Each query reads a snapshot of what its peer has written.** A capture appears in these tables as soon as a holder of its part has written it to its open file ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one written so far, and two holders can answer a moment apart. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
 
-So a question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
+In the planned network, those freshness rules apply separately at each holder; there is no network-wide snapshot.
+
+A question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
+
+Every second-level heading on one site, in its latest version:
 
 ```sql
--- every second-level heading on one site, in its latest version
 SELECT p.url, p.observed_at, d.text
 FROM dom d
 JOIN pages p USING (capture_id)
 WHERE p.site = 'example.com' AND d.name = 'h2';
 ```
 
+The same headings in every version ever captured:
+
 ```sql
--- the same headings in every version ever captured
 SELECT c.url, c.observed_at, d.text
 FROM dom d
 JOIN captures c USING (capture_id)
 WHERE c.site = 'example.com' AND d.name = 'h2';
+```
+
+## Coverage, freshness and provenance
+
+These examples use illustrative addresses. Run them after crawling data of your own; they do not fetch anything.
+
+Count what has been captured by host. These are counts of the corpus, with no denominator for the real site:
+
+```sql
+SELECT host, pages, captures, first_observed_at, last_observed_at
+FROM hosts
+WHERE site = 'example.com'
+ORDER BY host;
+```
+
+Compare the selected page with its latest fetch attempt. A recent failed or flagged attempt can leave older content selected:
+
+```sql
+SELECT url, observed_at, last_attempt_at, last_attempt_http_status
+FROM pages
+WHERE site = 'example.com'
+ORDER BY observed_at;
+```
+
+Find who observed each version, including failed attempts. The peer id records who signed the observation, not independent proof that it was honest:
+
+```sql
+SELECT url, observed_at, peer, crawl, http_status, flags, content_sha256
+FROM captures
+WHERE url = 'https://example.com/'
+ORDER BY observed_at, capture_id;
+```
+
+Look for identical kept bytes observed by different peers:
+
+```sql
+SELECT content_sha256, count(DISTINCT peer) AS peers, count(*) AS captures
+FROM captures
+WHERE url = 'https://example.com/' AND has_body
+GROUP BY content_sha256
+HAVING count(DISTINCT peer) > 1;
 ```
 
 ## Corpus tables
@@ -57,25 +104,25 @@ One row per host name in the corpus.
 | Column | Type | Meaning |
 |---|---|---|
 | `host` | text | The host name, such as `shop.example.com` |
-| `site` | text | The registered domain it belongs to, such as `example.com` |
-| `suffix` | text | The part anyone can register under, such as `com` or `co.uk`. Empty for a host written as an IP address |
+| `site` | text | The [site](glossary.md#site), normally a registered domain. An IP address or a host consisting entirely of a suffix is its own site |
+| `suffix` | text | The registry [suffix](glossary.md#suffix), ignoring private entries. `NULL` for an IP address |
 | `pages` | integer | Its pages: the rows `pages` has for this host |
 | `captures` | integer | Every fetch of this host, failed ones included |
 | `first_observed_at` | timestamp | The earliest capture |
 | `last_observed_at` | timestamp | The newest capture |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links. `{}`, not empty, when they link to no other site |
 
-`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). A crawl's progress is in `crawl_requests`.
+`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). In the planned network, a crawl's progress is in `crawl_requests`.
 
 ### `pages`
 
-One row per address with at least one unflagged capture, unless its latest unflagged capture is a redirect. An address that now redirects is not a page, and its captures stay in `captures`.
+One row per address with at least one unflagged capture, unless its latest unflagged capture is a redirect. An address that now redirects is not a page, and its captures stay in `captures`. Equal observation times are ordered by `capture_id` ascending when selecting both the page and the latest attempt.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
-| `site` | text | Its registered domain |
+| `site` | text | Its [site](glossary.md#site) |
 | `capture_id` | text | Its latest unflagged capture |
 | `observed_at` | timestamp | When that capture was made |
 | `last_attempt_at` | timestamp | When the address was last fetched, whatever came of it |
@@ -89,10 +136,10 @@ One row per fetch.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `capture_id` | text | The capture's id: the SHA-256 of its signed record, in hex |
+| `capture_id` | text | The capture's id: the SHA-256 of its deterministically encoded record, in hex. The signature is kept separately |
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
-| `site` | text | Its registered domain |
+| `site` | text | Its [site](glossary.md#site) |
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
@@ -105,7 +152,7 @@ One row per fetch.
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |
-| `byte_length` | integer | Size of the text |
+| `byte_length` | integer | Size in bytes of the fully read response body after decompression, before character decoding. Includes bodies rejected as `not_text` even though `has_body` is false. Null if the body was not fully read. |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `crawl` | text | The crawl the fetch was part of |
 | `peer` | text | The id of the peer that made the fetch |
@@ -117,15 +164,16 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
-| `text` | text | The whole document, turned into characters |
+| `text` | text | The whole document, turned into characters; available once its rows have been built |
 | `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. Only `document_malformed` is the same on every holder; the others can depend on the peer that parsed it ([decision 45](decisions/045-the-whole-text-is-always-there.md)) |
 
 The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
 `documents` is always there. What a parser makes of a document is extra, in the four tables below. A capture has no rows there when no parser reads its format, or when `parse_error` says why: the document cannot be read (XML that is not well formed, CSV with broken quoting), or its parse was stopped at the time or the memory limit ([decision 45](decisions/045-the-whole-text-is-always-there.md)).
 
+Which media types no parser reads, and how often:
+
 ```sql
--- which media types no parser reads, and how often
 SELECT media_type, count(*) AS n
 FROM captures
 WHERE format = 'unparsed'
@@ -133,8 +181,9 @@ GROUP BY media_type
 ORDER BY n DESC;
 ```
 
+Documents that have no rows, and why:
+
 ```sql
--- documents that have no rows, and why
 SELECT c.url, c.format, d.parse_error
 FROM documents d
 JOIN captures c USING (capture_id)
@@ -157,12 +206,12 @@ One row per link that a crawl could follow: one that points to an `http` or `htt
 
 ### `dom`
 
-One row per node of an HTML or XML page, as the parser built its tree. HTML is read the way a browser with scripting on builds it, so the tree has the `<html>`, `<head>` and `<body>` a page left out.
+One row per node of an HTML or XML page, as the parser built its tree. HTML is parsed with the scripting flag on; JavaScript is not executed. The tree is built as a browser with that flag builds it, so the tree has the `<html>`, `<head>` and `<body>` a page left out.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the node came from |
-| `node_index` | integer | Its place in document order |
+| `node_index` | integer | Its place in document order, counted from zero |
 | `parent_index` | integer | The `node_index` of the node that encloses it |
 | `subtree_end_index` | integer | The `node_index` of the last node inside it |
 | `sibling_index` | integer | Its place among its siblings |
@@ -181,8 +230,9 @@ The document is node 0, and its `text` is the page's text. Every other node's `t
 
 Everything inside a node is the range from its `node_index` to its `subtree_end_index`, so no recursion is needed:
 
+Every link inside the page's <nav> elements, for one capture:
+
 ```sql
--- every link inside the page's <nav> elements, for one capture
 SELECT l.target_url
 FROM dom nav
 JOIN links l
@@ -207,8 +257,9 @@ One row per value in a JSON response, and in every `<script>` of a page whose wh
 | `raw` | text | The value as written, a string with its quotes. Empty for objects and arrays. |
 | `string_value` | text | For a string: its content, unescaped. Empty when the string holds half of a pair of characters, which cannot be written as text. |
 
+Every price a site's pages state about themselves, in every version:
+
 ```sql
--- every price a site's pages state about themselves, in every version
 SELECT c.url, c.observed_at, j.raw
 FROM json j
 JOIN captures c USING (capture_id)
@@ -222,11 +273,13 @@ One row per record in a CSV or TSV response. No header row is assumed, no types 
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the record came from |
-| `row_index` | integer | Its place in the file |
+| `row_index` | integer | Its place in the file, counted from zero |
 | `cells` | array of text | The record's cells |
 | `raw` | text | The record as written, without its line ending |
 
 ## Network tables
+
+These tables are planned. Their proposed columns below are not registered in the current SQL engine, even where the program already holds the underlying membership or catalogue state.
 
 ### `peers`
 
@@ -324,9 +377,9 @@ One row per removed capture and crawl request that asked for it. Nothing else of
 | `observed_at` | timestamp | When it had been fetched |
 | `requested_by` | text | A member whose crawl request it was fetched for |
 
-## One function
+## Planned member function
 
-`me()` is the asking member's own id, for queries such as `WHERE requested_by = me()`.
+`me()` is planned and is not registered in the current SQL engine. It returns the asking member's own id, for queries such as `WHERE requested_by = me()`.
 
 ## Not in the first version
 

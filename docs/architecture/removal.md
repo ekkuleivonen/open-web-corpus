@@ -6,28 +6,38 @@ decisions: [15, 16, 17, 23]
 
 # Removal
 
-Only a network's admins remove content. This is the only way content leaves a corpus. No list of forbidden content is built in, members do not flag or vote, and the program has no way to ask for a removal. *(Decided: see decision 15.)*
+Admins decide what to remove. The network does not evict content to make space. The following describes the design; `owc remove` is not yet available.
 
-- **A removal.** An admin removes one capture, a page (every capture of that address), or a whole host, with a signed note of their own. It can carry a short text saying why, up to 280 characters.
-- **One admin acts alone, and at once.** No second admin has to agree, and nobody is asked. The admin has to look at the content to judge it. No AI is involved.
-- **How it travels.** The admin's peer sends the removal to the librarians of the site. The active librarian tells the peers holding the content to delete it, and publishes the removal to the reliable peers. It does this only while it has a quorum. *(Proposed)*
-- **What a member can do.** Nothing in the program. A member who finds something that should go reaches an admin outside it. A member who wants a say works toward becoming an admin (see [admin](admin.md)).
+## Raising a concern
 
-When content is removed, every peer that holds it deletes the captures, their text and their rows. A peer that was away checks for removals before it serves anything. *(Decided)*
+Contact a network admin outside OWC. There is no built-in reporting channel or member vote. A site owner’s request does not automatically stop crawling, and taking a page offline does not remove existing captures. A reporting command is a possible future addition.
 
-- **The removal is the trace.** It stays after the content is gone, and records what was removed, which admin removed it, their note, and for each removed capture who requested it, which peer fetched it and when. Removals are a table, so anyone can inspect any of them. *(Decided: see decision 16.)*
-- **Removals are the blacklist.** A removed page or host is never fetched again, and is skipped inside any later crawl of its site. Removing a single capture does not blacklist its page. *(Decided: the blacklist. Proposed: what each kind of removal covers.)*
-- **Lifting a removal.** Another admin can lift one, and the page or host can then be fetched again. Lifting brings nothing back: the content was deleted, and has to be crawled again. *(Decided)*
-- **Admins watch for patterns.** From the removals, admins can see whether one member's crawl requests keep leading to them, and may remove that member. They count removals, not captures: one removal of a whole host deletes thousands of captures, and a broad crawl request such as a whole hosting domain will be behind many removals without any ill intent. It is people acting on a query, with no mechanism built for it. *(Decided)*
+Admins inspect the content and apply their network’s policy. [Decision 15](../decisions/015-policy-not-in-program.md) explains why they decide directly rather than through automated rules or voting.
 
-What a member can do without an admin is decide what their own peers are used for: each peer has a site minimum, which says which sites it fetches and keeps (see [crawling](crawling.md)).
+## Making a removal
 
-## Weaknesses accepted on purpose
+An admin signs a removal of one capture, a page or a whole host. The removal may carry a short explanation, the removal’s note, of up to 280 characters. No second approval or consultation is required: the admin’s decision takes effect at once. Delivery and deletion still depend on reaching the holders. *(Decided)*
 
-Named, and not built against until they are seen. *(Decided)*
+| Target | Content deleted | Effect on later crawls |
+|---|---|---|
+| Capture | The named capture | Its page may be fetched again. |
+| Page | Every capture of that address | The page is skipped. |
+| Host | The host’s captures | The host is skipped. |
 
-| Weakness | What we would do if it is misused |
-|---|---|
-| One admin can remove anything, a whole host included, for good. | None. Removals are public under the admin's member id, an owner can take the admin role away, and members who disagree leave and start another network. |
-| A member who finds something that should go has no way to say so in the program. | Add a way to send an admin a note. |
-| A network that anyone can leave cannot force every copy to be deleted. | None. |
+Deletion and the blacklist are decided. The exact coverage of each target, including removing one capture without blacklisting its page, is proposed.
+
+The admin’s peer sends the removal to the site’s librarians. The active librarian tells the holders to delete the content and publishes the removal to the reliable peers. It acts only while it has a quorum. *(Proposed)*
+
+Every peer holding removed content deletes the captures, their text and their rows. A peer that was away checks for removals before serving anything. This applies to peers participating in the network: OWC cannot force a departed peer to delete its copy. A removal therefore cannot guarantee deletion of every copy outside the network’s control. *(Decided)*
+
+## What remains
+
+The removal stays after the content is deleted. It records what was removed, which admin removed it and the removal’s note, if any. For each removed capture, it records the crawl requests behind it, who requested it, which peer fetched it and when. Members can inspect this in the `removals` and `removed_captures` tables in the [schema](../schema.md). *(Decided: see [decision 16](../decisions/016-removal-is-the-trace.md).)*
+
+Removed pages and hosts form the blacklist and are skipped in later crawls. Another admin can lift a removal so that the page or host may be fetched again. Lifting restores no content: deletion is permanent, and a new crawl is needed. Removing content and [removing a member](admin.md#admins) are separate actions; removing a member leaves their captures in the corpus. *(Decided)*
+
+## Reviewing an admin’s actions
+
+Public records expose mistakes but cannot undo them. An owner can revoke the admin role. Members can leave, but neither action restores deleted content.
+
+Admins investigating repeated removals should count decisions, not captures: one host removal may delete thousands of captures. A broad request covering a hosting domain may lead to many removals without ill intent. Member removal requires human judgement.

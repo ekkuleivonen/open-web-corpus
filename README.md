@@ -1,81 +1,52 @@
 # Open Web Corpus
 
-**A shared, queryable copy of the public web, run on its members' computers.**
+Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer. The aim is a shared database of the public web, kept on its members’ computers and queried with SQL.
 
-Open Web Corpus (OWC) is open-source software for networks that hold the public web as data. Join one, and you can ask questions across millions of pages in SQL, without building a crawler first. People and AI agents go straight to the questions.
+You can crawl sites and query the results on your own computer. You can also create a network and approve members, but peers do not yet share crawling, storage or queries. There is no public network to join yet.
 
-> **Status: design stage.** The network is not built yet. This repository holds the design, which is open for comment, the test tooling, and the first parts of the program, in Rust: a single peer that crawls a site and stores it.
+## Try it
 
-## Why
+Install the command on macOS or Linux into `~/.local/bin`:
 
-The web was built to be read one page at a time. Asking a question across thousands of pages, or watching how they change, still starts with building a crawler, storing what it finds and wrangling it into shape. That work is the same every time, and many people with a good question never get past it.
-
-OWC does that work once, together. Pages become tables, and a network of ordinary computers keeps them, so that what one member asked for is there for everyone.
-
-## How it works
-
-- **Ask for a site, or a part of one.** The network follows its links and captures the pages. Ask again later and history builds up.
-- **Query all of it.** Any member can query everything the network holds, in plain SQL. The computers that hold the data do the work, so a count over a million pages comes back as one row. You can export rows too. Only very large exports are refused, because the network is there to do that computing for you.
-- **Share the work.** Your computer takes a share of the crawling, storing and computing. Many small contributions add up to something no single member could run.
-- **Choose what your computer works on.** Anyone can ask for any site. You set which sites your own computer fetches and keeps, and by default that is all of them.
-- **Start your own.** OWC is a technology for many networks. Anyone can start one with its own rules, and anyone can leave.
-
-## What it would look like
-
-```
-$ owc crawl '*.example.org/*'
-Crawl requested: every page on every host of example.org.
-
-$ owc sql "SELECT site, host, pages, last_observed_at FROM hosts ORDER BY pages DESC LIMIT 3"
-site              host                    pages  last_observed_at
-gov.uk            www.gov.uk            610,033  2026-12-06 03:40
-ycombinator.com   news.ycombinator.com  150,000  2026-12-01 22:31
-python.org        docs.python.org        48,210  2026-12-04 09:12
-```
-
-The [mock session](docs/mock-session.md) walks through joining, querying, requesting and running a network.
-
-## Good to know
-
-- **You join by asking.** A network's admins approve new members, and each member's computers offer some storage, bandwidth and computing.
-- **Your computer does some of the fetching.** Pages are fetched from members' own connections, within rate limits that protect each site, so the sites your computer fetches see its address.
-- **Other members' computers see yours.** They exchange data with it directly, so they see its address too. The crawls you ask for are public under an id of your own, and your computers show that id.
-- **A network's data is shared.** Everything it captures is open to all its members.
-- **It reads the public web.** If a person can see a page without logging in or paying, code may fetch it. The first network will not follow robots.txt.
-- **Text first.** HTML, CSV, JSON and the like. Pages that need a browser come later. Pages behind bot blockers are not got past.
-- **Admins remove content.** Only a network's admins can, and every removal is public under the admin's id.
-
-The [overview](docs/overview.md) is frank about the hard parts, including what we have chosen not to solve yet.
-
-## Install
-
-Nothing is ready to use yet, but the first parts can be installed on macOS and Linux. `owc` alone, into `~/.local/bin`:
-
-```
+```sh
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or the desktop app, from the [latest release](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). It carries `owc` from the same build. The Linux `.deb` puts `owc` on `PATH` at `/usr/bin/owc`. On macOS, choose **Install owc Command…** in the app's menu. The AppImage does not put `owc` on `PATH`; see [installing the desktop app](docs/architecture/gui.md#installing-it).
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). The app can query local data and show peer status. Its [network and crawl screens use sample data](docs/architecture/gui.md#working-features-and-samples), so use the command line to create a network and crawl pages.
 
-## Documents
+Follow [Getting started](docs/getting-started.md) to create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
-| Document | What it covers |
+```sql
+SELECT site, host, pages, captures, last_observed_at
+FROM hosts
+ORDER BY pages DESC;
+```
+
+OWC keeps text such as HTML, JSON and CSV. It follows links but does not run JavaScript, log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`, even when the network setting is enabled.
+
+Crawl the same pages again to build a history. Use the [schema](docs/schema.md) to compare versions or inspect the text, links and flags for each capture. Queries are read-only and subject to [memory, time and answer limits](docs/architecture/queries.md#limits-and-failures).
+
+## Where this is going
+
+In the planned network, members ask for crawls and share what they collect. The peers holding the data do the computing, so counting matches across a million pages can return one number rather than a million pages. Every member can query the whole collection, regardless of who requested it. Anyone can start a network with its own owners, admins and rules.
+
+A peer will fetch pages for other members using your connection. Sites and other peers can see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
+
+See the [mock session](docs/mock-session.md) for an example of the planned experience and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
+
+## Find your way around
+
+| If you want to… | Read… |
 |---|---|
-| [Overview](docs/overview.md) | What OWC is, why, how it works, and the hard parts |
-| [Architecture](docs/architecture/README.md) | The design, one file per area of work, and the parts to build |
-| [Schema](docs/schema.md) | The tables you can query, column by column |
-| [Decisions](docs/decisions/README.md) | The choices that are settled, one file each |
-| [Glossary](docs/glossary.md) | Every term in one place |
-| [Mock session](docs/mock-session.md) | What a member and an admin would type and see |
+| Install OWC and try a query | [Getting started](docs/getting-started.md) |
+| Understand the work and risks of a peer | [Running a peer](docs/running-a-peer.md) |
+| Understand the ambition and tradeoffs | [Overview](docs/overview.md) |
+| Find a table or column | [Schema](docs/schema.md) |
+| Understand how the parts fit together | [Architecture](docs/architecture/README.md) |
+| Look up a settled choice and its reasoning | [Decisions](docs/decisions/README.md) |
+| Look up a term | [Glossary](docs/glossary.md) |
+| Contribute or build from source | [Contributing](CONTRIBUTING.md) |
 
-## Roadmap
+We would like to hear what you want to find out from the web, what collecting your own data has involved, and where this design falls short. Bring ideas and questions to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). Work that can be built or fixed belongs in an issue.
 
-The plan is a series of stages, each ending in a test that has to pass before the next begins: one peer that crawls a site, then tables and SQL, then several peers in one lab, then the first outside members, invited a few at a time, then pages that need a browser. After that, work is chosen by measurement. The stages, their tests and the work in each are tracked as [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues.
-
-## Contributing
-
-The most useful thing right now is to poke holes in the design. Ideas and questions go to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions), and work is tracked in issues. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Licence
-
-[MIT](LICENSE).
+OWC is released under the [MIT licence](LICENSE).
