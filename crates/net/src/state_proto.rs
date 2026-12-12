@@ -84,6 +84,8 @@ pub(crate) struct StateRequest {
     pub(crate) wanted_notes: Vec<ByteArray<32>>,
     #[n(16)]
     pub(crate) list: Option<ListMark>,
+    #[n(17)]
+    pub(crate) offered_notes: Vec<NoteId>,
 }
 
 impl StateRequest {
@@ -106,6 +108,7 @@ impl StateRequest {
             restarts: Vec::new(),
             wanted_notes: Vec::new(),
             list: None,
+            offered_notes: Vec::new(),
         }
     }
 

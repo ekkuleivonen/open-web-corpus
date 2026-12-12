@@ -32,6 +32,7 @@ mod announce;
 mod diary;
 mod neighbours;
 mod reliable;
+mod shelves;
 mod watching;
 mod work;
 
@@ -242,6 +243,8 @@ pub struct NetConfig {
     pub seeds: Vec<Multiaddr>,
     pub enable_igd: bool,
     pub diary: Diary,
+    pub run_shelves: bool,
+    shelf_lists: Option<mpsc::UnboundedSender<owc_catalogue::Lists>>,
     pub work_requests: Option<mpsc::Sender<IncomingWork>>,
     pub offer: AnnouncedOffer,
     pub(crate) igd_search_timeout: Duration,
@@ -313,6 +316,8 @@ impl NetConfig {
             seeds: Vec::new(),
             enable_igd: true,
             diary: Diary::default(),
+            run_shelves: false,
+            shelf_lists: None,
             work_requests: None,
             offer: AnnouncedOffer::default(),
             igd_search_timeout: DEFAULT_IGD_SEARCH_TIMEOUT,
@@ -505,23 +510,31 @@ enum Command {
         reply: oneshot::Sender<Result<ProbeWireResponse, String>>,
     },
     #[cfg(test)]
-    IgdDebugState { reply: oneshot::Sender<(u64, bool)> },
+    IgdDebugState {
+        reply: oneshot::Sender<(u64, bool)>,
+    },
     #[cfg(test)]
-    TotalConnections { reply: oneshot::Sender<usize> },
+    TotalConnections {
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
     RememberedReports {
         peer: PeerId,
         reply: oneshot::Sender<usize>,
     },
     #[cfg(test)]
-    AnnouncementsHeard { reply: oneshot::Sender<usize> },
+    AnnouncementsHeard {
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
     DisconnectPeer {
         peer: PeerId,
         reply: oneshot::Sender<()>,
     },
     #[cfg(test)]
-    CloseAllListeners { reply: oneshot::Sender<()> },
+    CloseAllListeners {
+        reply: oneshot::Sender<()>,
+    },
     #[cfg(test)]
     ReportObserved {
         peer: PeerId,
@@ -534,13 +547,21 @@ enum Command {
         reply: oneshot::Sender<()>,
     },
     #[cfg(test)]
-    ReleaseHeldRegisterResponses { reply: oneshot::Sender<usize> },
+    ReleaseHeldRegisterResponses {
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
-    ReleaseHeldListAnswers { reply: oneshot::Sender<usize> },
+    ReleaseHeldListAnswers {
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
-    HeldListAnswers { reply: oneshot::Sender<usize> },
+    HeldListAnswers {
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
-    HeldDialBackAcks { reply: oneshot::Sender<usize> },
+    HeldDialBackAcks {
+        reply: oneshot::Sender<usize>,
+    },
     #[cfg(test)]
     AskingSomethingOf {
         peer: PeerId,
@@ -624,6 +645,9 @@ enum Command {
     MayCall {
         via: Multiaddr,
         reply: oneshot::Sender<bool>,
+    },
+    CompareNotes {
+        target: [u8; 32],
     },
     WatchPlan {
         reply: oneshot::Sender<Option<reliable::WatchPlan>>,
@@ -1116,6 +1140,7 @@ pub struct NetHandle {
     #[cfg(test)]
     refused_dials: Arc<Mutex<Vec<Multiaddr>>>,
     task: JoinHandle<()>,
+    shelf: Option<shelves::Worker>,
 }
 
 impl NetHandle {
@@ -1427,6 +1452,9 @@ impl NetHandle {
             Ok(())
         };
         let _ = self.task.await;
+        if let Some(shelf) = self.shelf {
+            let _ = shelf.task.await;
+        }
         result
     }
 }
@@ -1436,7 +1464,7 @@ pub async fn start(config: NetConfig) -> Result<NetHandle, String> {
 }
 
 pub(crate) async fn start_with_policy<P: DialPolicy>(
-    config: NetConfig,
+    mut config: NetConfig,
     policy: P,
 ) -> Result<NetHandle, String> {
     let keypair = keypair_from_secret(config.secret).map_err(|error| error.to_string())?;
@@ -1610,6 +1638,12 @@ pub(crate) async fn start_with_policy<P: DialPolicy>(
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let diary = config.diary.clone();
 
+    let client = NetClient {
+        commands: commands_tx,
+        status: status_rx,
+        diary,
+    };
+    let shelf = shelves::start(&mut config, local_owc_id, client.clone());
     let task = tokio::spawn(run_loop(
         swarm,
         local_owc_id,
@@ -1623,13 +1657,9 @@ pub(crate) async fn start_with_policy<P: DialPolicy>(
         opened,
     ));
 
-    let client = NetClient {
-        commands: commands_tx,
-        status: status_rx,
-        diary,
-    };
     tokio::spawn(watching::run(client.clone()));
     Ok(NetHandle {
+        shelf,
         client,
         #[cfg(test)]
         refused_dials,
@@ -3624,6 +3654,11 @@ async fn run_loop<P: DialPolicy>(
                     }
                     Some(Command::MayCall { via, reply }) => {
                         let _ = reply.send(state.may_call(&via, Instant::now()));
+                    }
+                    Some(Command::CompareNotes { target }) => {
+                        if let Ok(peer) = wire_peer_id(target) && state.membership.authenticated_peers.contains_key(&peer) {
+                            reliable::compare_notes(&mut swarm, &mut state, peer);
+                        }
                     }
                     Some(Command::WatchPlan { reply }) => {
                         let _ = reply.send(reliable::plan(&state));
@@ -7178,6 +7213,9 @@ fn handle_inbound_state_request(
         }
         STATE_REQ_NOTE_IDS => {
             answer_state(swarm, channel, counts, reliable::answer_note_ids(state));
+            if !request.offered_notes.is_empty() {
+                reliable::on_note_ids(swarm, state, peer, &request.offered_notes);
+            }
         }
         STATE_REQ_NOTES => {
             if request.wanted_notes.len() > MAX_PUSH_ITEMS {

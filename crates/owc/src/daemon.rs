@@ -382,6 +382,7 @@ async fn start_parts(
                 fetch_full_state,
             };
             let mut config = NetConfig::new(store.peer_secret(), membership_config);
+            config.run_shelves = true;
             config.offer = announced(&Offer::load(data)?);
             if !settings.listen.is_empty() {
                 config.listen = settings.listen;

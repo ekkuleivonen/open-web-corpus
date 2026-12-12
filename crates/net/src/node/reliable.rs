@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use libp2p::swarm::Swarm;
 use libp2p::{Multiaddr, PeerId};
 use minicbor::bytes::ByteArray;
+use owc_catalogue::{FixedList, ListName, Lists as ShelfLists};
 use owc_diary::Line;
 use owc_membership::{
     KEPT_SHIFTS, ListMark, ListSettings, Lists, MemberKey, MemberRole, NoteId, NotePayload, Ranked,
@@ -30,6 +31,8 @@ const MOST_FIXED_LISTS_NAMED: usize = KEPT_SHIFTS as usize + 2;
 #[derive(Default)]
 pub(super) struct Keeper {
     lists: Lists,
+    shelves: Option<mpsc::UnboundedSender<ShelfLists>>,
+    handed: Option<Held>,
     marks: HashMap<PeerId, Named>,
     marks_shift: u64,
     failed: BTreeSet<(PeerId, ListMark)>,
@@ -108,6 +111,7 @@ fn advance(state: &mut LoopState) -> ListSettings {
     let settings = settings(state);
     let now = settings.shift_at(unix_millis());
     state.reliable.lists.advance(now, &settings);
+    state.reliable.hand_over(&settings);
     settings
 }
 
@@ -123,11 +127,76 @@ pub(super) fn open(state: &mut LoopState, config: &NetConfig) {
                 .write(Line::new("list_not_read").text("problem", problem)),
         }
     }
+    state.reliable.shelves = config.shelf_lists.clone();
     state.reliable.marks_shift = now;
     advance(state);
 }
 
+#[derive(PartialEq, Eq)]
+struct Held {
+    fixed: Vec<ListMark>,
+    kept_from: u64,
+    complete_from: Option<u64>,
+    restart: u64,
+}
+
+fn roles(
+    shelf: &str,
+    ranking: &owc_membership::Ranking,
+    settings: &ListSettings,
+) -> (Vec<Ranked>, Vec<[u8; 32]>) {
+    let reliable = ranking.reliable(settings);
+    let chosen = librarians(shelf, &reliable, settings.bandwidth_cap);
+    (reliable.into_iter().cloned().collect(), chosen)
+}
+
+impl Held {
+    fn from(lists: &Lists) -> Self {
+        Self {
+            fixed: lists.fixed_lists(),
+            kept_from: lists.kept_from(),
+            complete_from: lists.complete_from(),
+            restart: lists.restart_number(),
+        }
+    }
+
+    fn for_shelf(&self, lists: &Lists, settings: &ListSettings) -> ShelfLists {
+        let name = |shift| ListName {
+            restarts: self.restart,
+            shift,
+        };
+        let fixed = self
+            .fixed
+            .iter()
+            .map(|mark| {
+                let ranking = lists.fixed_ranking(mark).expect("the fixed list is held");
+                let (reliable, librarians) = roles("", ranking, settings);
+                FixedList {
+                    name: name(mark.shift),
+                    fingerprint: *mark.fingerprint,
+                    librarians,
+                    reliable: reliable.into_iter().map(|ranked| *ranked.peer).collect(),
+                }
+            })
+            .collect();
+        ShelfLists {
+            fixed,
+            kept_from: name(self.kept_from),
+            complete_from: self.complete_from.map(name),
+        }
+    }
+}
+
 impl Keeper {
+    fn hand_over(&mut self, settings: &ListSettings) {
+        let Some(shelves) = &self.shelves else { return };
+        let held = Held::from(&self.lists);
+        if self.handed.as_ref() != Some(&held) {
+            let _ = shelves.send(held.for_shelf(&self.lists, settings));
+            self.handed = Some(held);
+        }
+    }
+
     fn count_for(&mut self, shift: u64) {
         if self.marks_shift != shift {
             self.marks.clear();
@@ -212,12 +281,7 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
 pub(super) fn view(state: &LoopState, shelf: String) -> Option<ListView> {
     let settings = settings(state);
     let in_force = state.reliable.lists.in_force()?;
-    let reliable: Vec<Ranked> = in_force
-        .ranking
-        .reliable(&settings)
-        .into_iter()
-        .cloned()
-        .collect();
+    let (reliable, librarians) = roles(&shelf, in_force.ranking, &settings);
     Some(ListView {
         mark: in_force.mark,
         fixed: in_force.fixed,
@@ -225,11 +289,7 @@ pub(super) fn view(state: &LoopState, shelf: String) -> Option<ListView> {
         watchers: in_force.watchers.to_vec(),
         notes: in_force.notes,
         ranked: in_force.ranking.peers.len(),
-        librarians: librarians(
-            &shelf,
-            &in_force.ranking.reliable(&settings),
-            settings.bandwidth_cap,
-        ),
+        librarians,
         reliable,
         shelf,
     })
@@ -320,7 +380,10 @@ pub(super) fn take_in(
                 .take_restart(restart, &state.membership.state, &settings)
         });
         match taken {
-            Ok(Taken::Kept) => kept_restarts.push(envelope.clone()),
+            Ok(Taken::Kept) => {
+                state.reliable.hand_over(&settings);
+                kept_restarts.push(envelope.clone());
+            }
             Ok(Taken::Held) => {}
             Err(_) => refused += 1,
         }
@@ -334,7 +397,10 @@ pub(super) fn take_in(
                 .take_note(note, &state.membership.state, &settings)
         });
         match taken {
-            Ok(Taken::Kept) => kept_notes.push(envelope.clone()),
+            Ok(Taken::Kept) => {
+                state.reliable.hand_over(&settings);
+                kept_notes.push(envelope.clone());
+            }
             Ok(Taken::Held) => {}
             Err(_) => refused += 1,
         }
@@ -415,6 +481,7 @@ pub(super) fn saved(
         let _ = reply.send(Err(error.to_string()));
         return;
     }
+    state.reliable.hand_over(&settings);
     match own {
         Own::Note(note) => {
             config.diary.write(
@@ -784,6 +851,19 @@ pub(super) fn answer_base(state: &LoopState, wanted: Option<&ListMark>) -> State
     }))
 }
 
+pub(super) fn compare_notes(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
+    let mut request = StateRequest::note_ids();
+    request.offered_notes = state.reliable.lists.note_ids();
+    send_state_request(
+        swarm,
+        state,
+        peer,
+        request,
+        PendingStateOp::NoteIds { peer },
+        0,
+    );
+}
+
 pub(super) fn ask_note_ids(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
     send_state_request(
         swarm,
@@ -880,6 +960,7 @@ fn take_fixed(state: &mut LoopState, mark: ListMark, fixed: Option<HandedBase>) 
     {
         return Some(error.to_string());
     }
+    state.reliable.hand_over(&settings);
     state.reliable.unsaved = true;
     None
 }
@@ -969,6 +1050,7 @@ pub(super) fn on_base(
         list_failed(swarm, state, peer, wanted);
         return Some(error.to_string());
     }
+    state.reliable.hand_over(&settings);
     state.reliable.unsaved = true;
     config.diary.write(
         Line::new("list_handed")

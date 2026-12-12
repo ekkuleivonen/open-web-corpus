@@ -3673,6 +3673,7 @@ dependencies = [
  "libp2p",
  "minicbor",
  "owc-address",
+ "owc-catalogue",
  "owc-diary",
  "owc-membership",
  "rand 0.10.4",
