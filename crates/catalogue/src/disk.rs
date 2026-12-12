@@ -1,12 +1,13 @@
 mod codec;
 mod pretend;
 mod real;
-pub use pretend::{PretendDisk, PretendFiles};
 mod record;
 
+use std::io;
+
+pub use pretend::{PretendDisk, PretendFiles};
 pub use real::RealFiles;
 use record::Record;
-use std::io;
 
 use minicbor::{Decode, Encode};
 use raft::eraftpb::{Entry, HardState, Snapshot, SnapshotMetadata};

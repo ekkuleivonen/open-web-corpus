@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+memchr = "2"
 minicbor = { version = "2", features = ["alloc", "derive"] }
 owc-address = { version = "0.1.0", path = "../address" }
 owc-crawl = { version = "0.1.0", path = "../crawl" }

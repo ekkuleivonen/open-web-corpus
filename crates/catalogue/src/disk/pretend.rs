@@ -167,6 +167,26 @@ mod tests {
     }
 
     #[test]
+    fn bytes_inside_a_torn_snapshot_are_not_a_later_unit() {
+        let mut disk = PretendDisk::new();
+        let snapshot = Snapshot {
+            data: record::encode(3, vote(3)).unwrap(),
+            ..Snapshot::default()
+        };
+        disk.save_whole(vote(1)).unwrap();
+        disk.fail_after(0);
+        assert_eq!(
+            disk.save_whole(vec![Write::Install(snapshot.clone())]),
+            Err(DiskFailed)
+        );
+        let mut whole = disk.clone();
+        whole.crash(true);
+        assert_eq!(whole.load().snapshot, snapshot);
+        disk.crash_after(disk.unsynced() - 1);
+        assert_eq!(disk.load().hard.vote, 1);
+    }
+
+    #[test]
     fn losing_power_as_changes_is_replaced_cannot_lose_the_vote() {
         let mut disk = PretendDisk::new();
         disk.save_whole(vote(4)).unwrap();
