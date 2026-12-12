@@ -609,6 +609,9 @@ impl<D: Disk> Librarian<D> {
                 self.counts.went_on_without += 1;
             }
             self.ask_old_ones(now, outs);
+            if self.pull.is_none() {
+                self.pull_newest(now, outs);
+            }
         }
         self.retry_pull(now, outs);
         if self.ready(now) {
@@ -1066,6 +1069,7 @@ impl<D: Disk> Librarian<D> {
                 }
             }
         }
+        self.pull_newest(now, outs);
     }
 
     fn hold(&mut self, held: HeldCopy, now: Time, outs: &mut Vec<Out>) {

@@ -1481,3 +1481,81 @@ fn a_new_librarian_missing_a_list_in_between_waits_for_it_before_it_is_ready() {
     let active = elected(&mut desk, two.name);
     assert!(desk.holds_request(active, "a") && desk.holds_request(active, "b"));
 }
+
+#[test]
+fn a_librarian_whose_first_changes_copy_comes_too_late_pulls_the_newest_again() {
+    use raft::eraftpb::MessageType;
+    let mut desk = Desk::with(&[0, 1, 2], |settings| settings.piece = 1 << 20);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others(old));
+    let later = desk.list(&[3, 4, 5], &[]);
+    desk.cut_between(&[old], &[3, 5]);
+    let patient = Settings {
+        copy_ask_again: 120_000,
+        election_ticks: 400,
+        ..desk.settings.clone()
+    };
+    desk.own_settings.insert(3, patient);
+    desk.own_settings.insert(
+        5,
+        Settings {
+            election_ticks: 400,
+            ..desk.settings.clone()
+        },
+    );
+    for index in [3, 4, 5] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let heartbeat_to_3 = |mail: &Mail| {
+        mail.from == 4
+            && mail.to == 3
+            && raft_message(&mail.bytes)
+                .is_some_and(|message| message.msg_type() == MessageType::MsgHeartbeat)
+    };
+    let mut late = Vec::new();
+    for _ in 0..3_000 {
+        desk.tick();
+        late.extend(desk.deliver_where(|mail| {
+            (mail.to == 3 && matches!(mark(&mail.bytes), Mark::Piece { .. }))
+                || (mail.from == 4 && mail.to == 5 && carries_first(&mail.bytes))
+                || heartbeat_to_3(mail)
+        }));
+        if desk.librarians[&3].pulling_from() == Some(librarian_id(4)) {
+            break;
+        }
+    }
+    assert_eq!(desk.librarians[&3].pulling_from(), Some(librarian_id(4)));
+    desk.cut_between(&[4], &[5]);
+    for _ in 0..3_000 {
+        desk.tick();
+        late.extend(desk.deliver_where(|mail| {
+            (mail.to == 3 && matches!(mark(&mail.bytes), Mark::Piece { .. }))
+                || heartbeat_to_3(mail)
+                || (mail.from == 3
+                    && mail.to == 4
+                    && raft_message(&mail.bytes).is_some_and(|message| {
+                        message.msg_type() == MessageType::MsgRequestVoteResponse
+                    }))
+        }));
+        if desk.librarians[&3].term() >= 2 {
+            break;
+        }
+    }
+    assert!(desk.librarians[&3].term() >= 2);
+    desk.kill(4);
+    desk.kill(old);
+    desk.cut.clear();
+    for mail in late.into_iter().filter(|mail| mail.from == 4) {
+        desk.hand(mail);
+    }
+    assert!(desk.refused(3, "first change too late") > 0);
+    let active = elected_within(&mut desk, later.name, 200_000);
+    assert!(desk.holds_request(active, "a"));
+}
