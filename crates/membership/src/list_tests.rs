@@ -1284,7 +1284,8 @@ fn when_a_peer_leaves_the_list_only_the_shelves_it_kept_change() {
 }
 
 #[test]
-fn taking_another_list_keeps_the_fixed_lists_a_peer_holds_and_no_other_is_taken_for_their_shifts() {
+fn taking_another_list_keeps_the_fixed_lists_a_peer_holds_from_before_it_and_no_other_is_taken_for_their_shifts()
+ {
     let world = world(3);
     let mut lists = world.lists(10);
     fix_shifts(&world, &mut lists, 10..12);
@@ -1461,5 +1462,38 @@ fn a_member_that_names_nothing_does_not_hold_back_when_a_list_was_worked_out() {
             (d, None),
         ]),
         Some(stayed)
+    );
+}
+
+#[test]
+fn taking_a_list_for_an_earlier_shift_gives_up_the_fixed_lists_from_that_shift_on() {
+    let world = world(3);
+    let mut lists = world.lists(10);
+    fix_shifts(&world, &mut lists, 10..13);
+    let held = lists.fixed_lists();
+    let at = |shift: u64| *held.iter().find(|mark| mark.shift == shift).unwrap();
+    let (ten, twelve) = (at(10), at(12));
+    let mut other = world.ranking();
+    other.peers[0].long -= 1;
+    let eleven = mark_at(&other, 11);
+    let (b, c, d) = (id(0xB0), id(0xC0), id(0xD0));
+    assert_eq!(
+        lists.list_to_take([(b, said(eleven)), (c, said(eleven))]),
+        Some(eleven)
+    );
+    lists.take_base(&eleven, 11, other, &settings()).unwrap();
+    let fixed = lists.fixed_lists();
+    assert!(fixed.contains(&ten));
+    assert!(fixed.contains(&eleven));
+    assert!(!fixed.contains(&at(11)));
+    assert!(!fixed.contains(&twelve));
+    assert!(lists.fixed_ranking(&twelve).is_none());
+    assert_eq!(
+        lists.list_to_take([(b, said(twelve)), (c, None), (d, None)]),
+        None
+    );
+    assert_eq!(
+        lists.list_to_take([(b, said(twelve)), (c, said(twelve))]),
+        Some(twelve)
     );
 }
