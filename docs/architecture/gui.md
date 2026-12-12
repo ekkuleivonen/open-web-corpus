@@ -54,12 +54,6 @@ Install a newer package to update the app and bundled command together. A separa
 
 On macOS, move the app to Applications before choosing **Install owc Command…**. This links `/usr/local/bin/owc` to the bundled command. [Decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md) covers permissions, replacement and refused locations.
 
-## Later
+## Remote control and mobile keys
 
-Connecting the sample screens to the control interface remains work even where a CLI command exists. Further work includes:
-
-- Changing what this computer's peer offers (#138).
-- A view of the network itself (#139).
-- Windows, which needs the local control transport (#84).
-
-Named, not built: controlling a peer on another machine, and a mobile app, which would be a control client too and needs that first. Before a phone holds a member key, it is settled whether it holds the member key or a key that only reaches one peer and can be taken back, since a stolen owner key cannot be undone. *(Open)*
+A mobile app would need a way to control a peer on another machine. Neither is built. Should a phone hold the member key or a revocable key that controls only one peer? The distinction matters because nobody can revoke a stolen owner key. *(Open)*

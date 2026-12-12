@@ -4,7 +4,7 @@ A peer runs on your computer and uses your internet connection. Today you can [c
 
 ## Choose a network and its rules
 
-Ask the owners about the network’s rules, rates and minimum contributions. [Admins](architecture/admin.md) approve members and decide what content to remove. Owners can change the rules after you join.
+Ask the owners about the network’s rules, rates and minimum contributions. [Admins](architecture/admin.md) approve members and decide what content to remove. Owners can change the rules after you join. If the rules no longer suit you, you can leave or start your own network.
 
 The owners choose whether to honour `robots.txt`. **The current crawler records the choice but does not check `robots.txt`.** Check site rules yourself. OWC fetches public text without logging in or paying. A site owner’s request does not itself stop the crawler.
 
@@ -20,7 +20,9 @@ The [site minimum](decisions/041-site-minimums.md) sets how many distinct member
 
 Peers exchange data directly. A peer you connect to sees your peer id, member id and IP address together. Announcements tell peers how to reach each other. Separate member keys keep your ids distinct across networks, but peers on the same connection can still share an IP address.
 
-The program tries to make your peer callable, including asking your router to open a port. Where that fails, it keeps outgoing lines to open peers so they can arrange direct connections. This exposes a network service on your connection where possible; it provides no anonymity. If someone floods an open peer with traffic, everyone sharing its connection can lose internet access. There is no setting to keep your peer closed. See [direct connections](decisions/038-direct-connections.md).
+The program tries to make your peer callable, including asking your router to open a port. Where that fails, it keeps outgoing lines to open peers so they can arrange direct connections. This exposes a network service on your connection where possible; it provides no anonymity. If someone floods an open peer with traffic, everyone sharing its connection can lose internet access.
+
+Start with `owc peer start --no-port-map` to stop OWC asking your router to open a port. This does not keep the peer closed: others may still reach it directly, for example over public IPv6. See [direct connections](decisions/038-direct-connections.md).
 
 Sites your peer fetches see your connection's address. Blocks and human checks can affect ordinary browsing by everyone sharing it. Complaints may reach your connection provider. Consider what running it means for a home, workplace or university connection and the people sharing it.
 
@@ -49,5 +51,3 @@ Only admins remove corpus content, each acting alone. Members cannot flag or vot
 ## What trust still requires
 
 A signature identifies who made a claim. It does not prove a fetch happened or a count is accurate. Approval restricts admission but cannot prevent dishonest answers or excessive requests. Comparing answers from multiple holders and tying budgets to contributions are [possible remedies](architecture/queries.md#deferred-work-and-accepted-weaknesses), not current safeguards.
-
-Owners can change rules and admins can delete content. A public record will show what changed but cannot reverse it. You can leave or start another network.

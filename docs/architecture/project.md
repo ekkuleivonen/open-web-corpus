@@ -21,7 +21,7 @@ The [overview](../overview.md) explains the aims of OWC. These constraints apply
 - [Queries](queries.md) return only requested rows. Ask separately about coverage, provenance or removals. OWC neither judges the purpose of a query nor runs user code on remote peers.
 - There is no global action log. Ordering matters within each shelf’s catalogue, the network record and the sequence of peer rankings. Other signed records can be checked independently. No tokens or blockchain are required.
 - [Crawls](crawling.md) start from a request, not a private page list or a timer. There is no per-member request budget. [Decision 18](../decisions/018-accepted-weaknesses.md) records which problems would warrant additional measures.
-- Query results are not saved to the corpus. The network promises neither identical reruns nor evidence bundles. New members check `owc status` rather than waiting for email.
+- Query results are not saved to the corpus. The network promises neither identical reruns nor evidence bundles.
 
 ## Licence and language
 
