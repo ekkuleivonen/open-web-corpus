@@ -107,6 +107,10 @@ fn test_config(byte: u8, listen: &str, seeds: Vec<Multiaddr>) -> NetConfig {
     config
 }
 
+fn check_no_reach(config: &mut NetConfig) {
+    config.spoof_probe_ok = true;
+}
+
 fn socket_addr_from_multiaddr(addr: &str) -> SocketAddr {
     let parsed: Multiaddr = addr.parse().unwrap();
     let mut ip = None;
@@ -3003,6 +3007,7 @@ async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_a.enable_igd = false;
+    check_no_reach(&mut cfg_a);
     let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
     let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
 
@@ -3020,6 +3025,7 @@ async fn ordinary_peer_with_only_pass_and_admin_id_fetches_state_on_demand() {
     );
     cfg_c.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_c.enable_igd = false;
+    check_no_reach(&mut cfg_c);
     let node_c = start_with_policy(cfg_c, policy).await.unwrap();
     assert!(node_c.client().network_record().await.is_err());
 
@@ -3086,6 +3092,7 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
     );
     cfg_a.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_a.enable_igd = false;
+    check_no_reach(&mut cfg_a);
     let node_a = start_with_policy(cfg_a, policy.clone()).await.unwrap();
     let addr_a: Multiaddr = node_a.status().listen_addresses[0].parse().unwrap();
     let peer_a_id = wire_peer_id(peer_a.public()).unwrap();
@@ -3107,6 +3114,7 @@ async fn ordinary_member_cannot_fetch_or_receive_access_requests() {
     );
     cfg_b.listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
     cfg_b.enable_igd = false;
+    check_no_reach(&mut cfg_b);
     let node_b = start_with_policy(cfg_b, policy).await.unwrap();
 
     node_b.dial(addr_a).await.unwrap();
