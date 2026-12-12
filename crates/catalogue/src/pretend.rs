@@ -9,6 +9,7 @@ use crate::catalogue::{Catalogue, How};
 use crate::dice::Dice;
 use crate::disk::{Disk, PretendDisk};
 use crate::librarian::{Librarian, Lists, Shelf, quorum};
+use crate::message::{self, Answer as MessageAnswer, Body, Held, ShelfLists};
 use crate::rules::{Picker, pick};
 use crate::types::{
     Answer, Ask, Change, CopyKey, CrawlRequest, Entry, FixedList, GiveBack, Input, LeaseGiven,
@@ -290,6 +291,7 @@ struct PretendLibrarian {
     starts: u64,
     down_until: Time,
     held: BTreeSet<ListName>,
+    fingerprints: BTreeMap<ListName, [u8; 32]>,
 }
 
 enum PeerState {
@@ -629,6 +631,7 @@ impl World {
                 starts: 0,
                 down_until: 0,
                 held,
+                fingerprints: BTreeMap::new(),
             });
         }
         let mut peers = Vec::new();
@@ -1117,6 +1120,62 @@ impl World {
         }
     }
 
+    fn shelf_lists(&self, index: usize) -> ShelfLists<'_> {
+        let place = &self.librarians[index];
+        let running = place.running.as_ref().and_then(Librarian::name);
+        let lists = place
+            .held
+            .iter()
+            .copied()
+            .chain(running)
+            .filter_map(|name| self.fixed.get(&name))
+            .map(|list| {
+                (
+                    list.name,
+                    pretend_list(list, place.fingerprints.get(&list.name).copied()),
+                )
+            })
+            .collect();
+        ShelfLists {
+            lists,
+            kept_from: ListName::default(),
+            running,
+            has_librarian: place.running.is_some(),
+        }
+    }
+
+    fn receive_talk(&mut self, to: usize, identity: PeerId, bytes: &[u8]) -> MessageAnswer {
+        let checked = message::check(
+            librarian_id(to),
+            identity,
+            bytes,
+            &self.setup.settings,
+            |shelf| shelf.is_empty().then(|| self.shelf_lists(to)),
+        );
+        let talk = match checked {
+            Ok(talk) => talk,
+            Err(answer) => {
+                let why = match answer {
+                    MessageAnswer::Unreadable => "unreadable",
+                    MessageAnswer::WrongSender | MessageAnswer::WrongPeer => "stranger",
+                    MessageAnswer::ListNotHeld(_) => "unknown list",
+                    MessageAnswer::UnknownShelf => "unknown shelf",
+                    MessageAnswer::NoLibrarian => "no librarian",
+                    MessageAnswer::TooLarge => "too large",
+                    MessageAnswer::Taken => unreachable!(),
+                };
+                *self.gone_counts.refused.entry(why.to_owned()).or_default() += 1;
+                return answer;
+            }
+        };
+        let place = &mut self.librarians[to];
+        let now = place.clock.local(self.now);
+        let librarian = place.running.as_mut().expect("the peer is up");
+        let outs = librarian.talk(now, talk.from, talk.bytes);
+        self.dispatch(to, outs);
+        MessageAnswer::Taken
+    }
+
     fn send_talk(&mut self, from: usize, to: PeerId, bytes: Vec<u8>) {
         let Who::Librarian(to) = self.who_is(&to) else {
             return;
@@ -1127,6 +1186,10 @@ impl World {
         if self.dice.chance(self.setup.drop_per_mille) {
             return;
         }
+        let body = self
+            .shelf_lists(from)
+            .wrap("", &bytes)
+            .expect("the sender holds the list");
         let copies = if self.dice.chance(self.setup.twice_per_mille) {
             2
         } else {
@@ -1140,12 +1203,18 @@ impl World {
                     to,
                     from: Who::Librarian(from),
                     identity: librarian_id(from),
-                    bytes: bytes.clone(),
+                    bytes: body.clone(),
                 },
             );
         }
         if self.dice.chance(self.setup.broken_per_mille) {
             let (identity, from, broken) = self.broken(from, to, &bytes);
+            let original: Body = minicbor::decode(&body).expect("our own body decodes");
+            let broken = minicbor::to_vec(Body {
+                talk: broken.as_slice().into(),
+                ..original
+            })
+            .expect("encodes");
             let at = self.now + self.delay();
             self.schedule(
                 at,
@@ -1459,17 +1528,13 @@ impl World {
                 identity,
                 bytes,
             } => {
-                if !self.cut(from, Who::Librarian(to)) {
+                if !self.cut(from, Who::Librarian(to)) && self.librarians[to].running.is_some() {
+                    let answer = self.receive_talk(to, identity, &bytes);
                     if let Who::Librarian(sender) = from
                         && self.librarians[sender].running.is_some()
-                        && self.librarians[to].running.is_some()
+                        && matches!(answer, MessageAnswer::Taken | MessageAnswer::ListNotHeld(_))
                     {
                         self.swap_lists(sender, to);
-                    }
-                    let now = self.librarians[to].clock.local(self.now);
-                    if let Some(librarian) = self.librarians[to].running.as_mut() {
-                        let outs = librarian.talk(now, identity, &bytes);
-                        self.dispatch(to, outs);
                     }
                 }
             }
@@ -2539,6 +2604,16 @@ pub struct CopyTaken {
     pub took: Time,
 }
 
+fn pretend_list(list: &FixedList, fingerprint: Option<[u8; 32]>) -> Held<'_> {
+    Held {
+        fixed: true,
+        fingerprint: fingerprint.unwrap_or_else(|| {
+            crate::fingerprint_of(&minicbor::to_vec(list.name).expect("encodes"))
+        }),
+        librarians: &list.librarians,
+    }
+}
+
 pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
     let settings = Settings::default();
     let bytes = whole_copy(pages);
@@ -2593,6 +2668,15 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
         .expect("starts")
     };
     let mut librarians = [start(old, disk), start(new, PretendDisk::new())];
+    let shelf = || ShelfLists {
+        lists: lists
+            .iter()
+            .map(|list| (list.name, pretend_list(list, None)))
+            .collect(),
+        kept_from: first_name,
+        running: None,
+        has_librarian: true,
+    };
     let mut now = 0;
     let mut mail: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut pieces = 0;
@@ -2602,20 +2686,24 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
         for (index, librarian) in librarians.iter_mut().enumerate() {
             for out in librarian.tick(now) {
                 if let Out::Talk { bytes, .. } = out {
-                    mail.push((1 - index, bytes));
+                    mail.push((1 - index, shelf().wrap("", &bytes).expect("known list")));
                 }
             }
         }
         for (to, bytes) in std::mem::take(&mut mail) {
-            if let Ok(talk) = minicbor::decode::<Talk>(&bytes)
+            let from = librarians[1 - to].me();
+            let checked = message::check(librarians[to].me(), from, &bytes, &settings, |name| {
+                name.is_empty().then(shelf)
+            })
+            .expect("a message between the two librarians");
+            if let Ok(talk) = minicbor::decode::<Talk>(checked.bytes)
                 && matches!(talk.mark, crate::types::Mark::Piece { .. })
             {
                 pieces += 1;
             }
-            let from = librarians[1 - to].me();
-            for out in librarians[to].talk(now, from, &bytes) {
+            for out in librarians[to].talk(now, checked.from, checked.bytes) {
                 if let Out::Talk { bytes, .. } = out {
-                    mail.push((1 - to, bytes));
+                    mail.push((1 - to, shelf().wrap("", &bytes).expect("known list")));
                 }
             }
         }
@@ -2921,6 +3009,45 @@ mod tests {
         };
         assert_eq!(leased_twice("first", now), 1);
         assert_eq!(leased_twice("first", 0), 0, "a lease whose time had passed");
+    }
+
+    #[test]
+    fn a_different_fingerprint_cannot_stop_the_catalogue() {
+        let mut world = World::new(Setup::new(1, 1, 1));
+        world.run_to_active();
+        let name = world.fix_list(world.now, &[0, 1, 2], &[], 0);
+        while !world.librarians[0].held.contains(&name) || !world.librarians[1].held.contains(&name)
+        {
+            assert!(world.step());
+        }
+        world.librarians[0].fingerprints.insert(name, [4; 32]);
+        world.librarians[1].fingerprints.insert(name, [5; 32]);
+        let ask = minicbor::to_vec(Talk {
+            from: librarian_id(0).into(),
+            to: librarian_id(1).into(),
+            list: name,
+            mark: crate::Mark::AskCopy,
+            message: Vec::new().into(),
+            copy: None,
+            first: false,
+        })
+        .unwrap();
+        let bytes = world.shelf_lists(0).wrap("", &ask).unwrap();
+        let before = world.librarian(1).unwrap().disk().load();
+        let answer = world.receive_talk(1, librarian_id(0), &bytes);
+        let last = message::NamedList {
+            name,
+            fingerprint: [5; 32].into(),
+        };
+        assert_eq!(answer, MessageAnswer::ListNotHeld(Some(last)));
+        assert_eq!(world.librarian(1).unwrap().name(), Some(shift(0)));
+        assert_eq!(world.librarian(1).unwrap().disk().load(), before);
+        world.librarians[1].fingerprints.insert(name, [4; 32]);
+        assert_eq!(
+            world.receive_talk(1, librarian_id(0), &bytes),
+            MessageAnswer::Taken
+        );
+        assert_eq!(world.librarian(1).unwrap().name(), Some(name));
     }
 
     fn shift(shift: u64) -> ListName {
