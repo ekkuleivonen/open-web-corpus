@@ -539,3 +539,29 @@ fn the_new_ones_wait_for_an_old_one_the_list_still_names_and_go_on_without_those
         assert_eq!(went_on > 0, goes_on);
     }
 }
+
+#[test]
+fn after_the_wait_a_librarian_with_a_copy_never_votes_for_one_with_none() {
+    for seed in 0..8 {
+        let mut desk = Desk::new(&[0, 1, 2]);
+        desk.settings.election_ticks = 20 + seed;
+        let old = elected(&mut desk, ListName::default());
+        desk.request(old, "a");
+        desk.pass(1_000);
+        let survivor = old;
+        for index in [0, 1, 2] {
+            if index != survivor {
+                desk.kill(index);
+            }
+        }
+        let later = desk.list(&[3, 4, 5], &[0, 1, 2]);
+        desk.cut_between(&[survivor], &[4]);
+        for index in [3, 4] {
+            desk.start(index, &[ListName::default(), later.name]);
+        }
+        desk.learn(survivor, &later);
+        desk.pass(330_000);
+        let active = desk.active().expect("an active librarian");
+        assert!(desk.holds_request(active, "a"), "seed {seed}");
+    }
+}

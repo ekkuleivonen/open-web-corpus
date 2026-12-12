@@ -47,7 +47,7 @@ fn world_of(setup: &Setup, plan: &Plan) -> World {
     world
 }
 
-fn sweep(setup: Setup, plan: &Plan, from: Time, what: &str) -> u64 {
+fn sweep(setup: Setup, plan: &Plan, from: Time, what: &str) -> (u64, u64) {
     let mut baseline = world_of(&setup, plan);
     let report = baseline.run();
     assert_sound(&baseline, &report, &format!("{what}, with no kill"));
@@ -57,10 +57,19 @@ fn sweep(setup: Setup, plan: &Plan, from: Time, what: &str) -> u64 {
     let last = report.steps;
     let pool = probe.pool();
     let mut swept = 0;
+    let mut mid_copy = 0;
     for step in first..last {
         let mut world = world_of(&setup, plan);
         world.run_until(step);
         let victim = step as usize % pool;
+        let id = owc_catalogue::pretend::librarian_id(victim);
+        if (0..pool).any(|index| {
+            world
+                .librarian(index)
+                .is_some_and(|librarian| librarian.pulling_from() == Some(id))
+        }) {
+            mid_copy += 1;
+        }
         world.crash_librarian(victim);
         world.fault(world.now + 3_000, Fault::ReviveLibrarian(victim));
         let report = world.run();
@@ -71,7 +80,7 @@ fn sweep(setup: Setup, plan: &Plan, from: Time, what: &str) -> u64 {
         );
         swept += 1;
     }
-    swept
+    (swept, mid_copy)
 }
 
 #[test]
@@ -80,8 +89,8 @@ fn one_librarian_becomes_two_and_then_three_with_a_kill_at_every_step() {
         world.fix_list(20_000, &[0, 1], &[], 3_000);
         world.fix_list(40_000, &[0, 1, 2], &[], 3_000);
     };
-    let swept = sweep(setup(1, 1, 3), &plan, 20_000, "one, two, three");
-    assert!(swept > 500, "{swept}");
+    let (swept, mid_copy) = sweep(setup(1, 1, 3), &plan, 20_000, "one, two, three");
+    assert!(swept > 500 && mid_copy > 5, "{swept}, {mid_copy}");
 }
 
 #[test]
@@ -94,8 +103,8 @@ fn a_list_that_changes_one_two_or_all_three_with_a_kill_at_every_step() {
         let plan = move |world: &mut World| {
             world.fix_list(20_000, librarians, &[], 3_000);
         };
-        let swept = sweep(setup(2, 3, 6), &plan, 20_000, what);
-        assert!(swept > 300, "{what}: {swept}");
+        let (swept, mid_copy) = sweep(setup(2, 3, 6), &plan, 20_000, what);
+        assert!(swept > 300 && mid_copy > 5, "{what}: {swept}, {mid_copy}");
     }
 }
 
@@ -118,4 +127,116 @@ fn a_list_that_leaves_out_the_active_librarian() {
         assert_ne!(world.active(), Some(active));
         assert_eq!(kept_list(&world), world.latest().name);
     }
+}
+
+#[test]
+fn the_same_librarians_again_after_a_list_in_between_with_one_that_missed_it() {
+    for seed in 0..10 {
+        let mut world = World::new(setup(seed, 3, 6));
+        world.request_every_site(0);
+        world.fault(15_000, Fault::KillLibrarian(0));
+        let all_but_first: Vec<(usize, Time)> = (1..6).map(|index| (index, 20_000)).collect();
+        let between = world.fix_list_learned(20_000, &[3, 4, 5], &[], &all_but_first);
+        let again = world.fix_list(60_000, &[0, 1, 2], &[], 3_000);
+        world.fault(70_000, Fault::ReviveLibrarian(0));
+        let report = world.run();
+        assert_sound(&world, &report, &format!("seed {seed}"));
+        let first = world.librarian(0).expect("running");
+        assert!(first.lists().all(|list| list.name != between));
+        assert_eq!(first.name(), Some(again));
+        assert!(first.holds_first());
+    }
+}
+
+#[test]
+fn two_lost_and_the_new_ones_go_on_with_the_newest_copy_after_the_wait() {
+    let mut set_back = 0;
+    for seed in 0..10 {
+        for librarians in [&[0, 3, 4][..], &[3, 4, 5][..]] {
+            let mut world = World::new(setup(seed, 3, 6));
+            world.request_every_site(0);
+            world.fault(20_000, Fault::KillLibrarian(1));
+            world.fault(20_000, Fault::KillLibrarian(2));
+            world.fix_list(30_000, librarians, &[1, 2], 3_000);
+            let report = world.run();
+            assert_sound(&world, &report, &format!("seed {seed}, {librarians:?}"));
+            assert!(
+                report.went_on_without > 0,
+                "seed {seed}: {}",
+                summary(&report)
+            );
+            assert!(report.took > 330_000, "seed {seed}: {}", summary(&report));
+            set_back += u64::from(report.lost_acted > 0 || report.fetched_twice > 0);
+        }
+    }
+    eprintln!("runs in which the copy was set back: {set_back} of 20");
+}
+
+#[test]
+fn librarians_that_learn_lists_at_different_moments() {
+    let lists: [&[usize]; 4] = [&[0, 1, 3], &[3, 4], &[3, 4, 5], &[1, 5, 0]];
+    for seed in 0..20 {
+        let mut world = World::new(setup(seed, 3, 6));
+        world.request_every_site(0);
+        for (at, librarians) in lists.iter().enumerate() {
+            world.fix_list(15_000 + at as Time * 20_000, librarians, &[], 30_000);
+        }
+        world.run_to(200_000);
+        let report = world.run();
+        assert_sound(&world, &report, &format!("seed {seed}"));
+        assert_eq!(world.newest_catalogue(), Some(world.latest().name));
+    }
+}
+
+#[test]
+fn a_handover_not_finished_when_the_next_list_comes() {
+    for seed in 0..20 {
+        let mut setup = setup(seed, 3, 6);
+        setup.settings.piece = 64;
+        let mut world = World::new(setup);
+        world.request_every_site(0);
+        world.fix_list(20_000, &[3, 4, 5], &[], 500);
+        world.fix_list(21_000 + seed * 300, &[0, 4, 5], &[], 500);
+        let report = world.run();
+        assert_sound(&world, &report, &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn a_librarian_that_comes_back_with_an_old_copy_on_the_list_and_not() {
+    for seed in 0..10 {
+        for (librarians, on_list) in [(&[0, 2, 3][..], true), (&[0, 1, 3][..], false)] {
+            let mut world = World::new(setup(seed, 3, 4));
+            world.request_every_site(0);
+            world.fault(15_000, Fault::KillLibrarian(2));
+            world.fix_list(20_000, librarians, &[], 3_000);
+            world.fault(90_000, Fault::ReviveLibrarian(2));
+            world.run_to(150_000);
+            let report = world.run();
+            let what = format!("seed {seed}, on the list {on_list}");
+            assert_sound(&world, &report, &what);
+            let back = world.librarian(2).expect("running");
+            assert_eq!(back.name().is_some(), on_list, "{what}");
+            assert_eq!(back.acts_from(), Some(world.latest().name), "{what}");
+        }
+    }
+}
+
+#[test]
+fn every_rule_holds_across_seeds_with_every_fault_and_lists_that_change() {
+    let mut lists = 0;
+    for seed in 0..60 {
+        let mut setup = Setup::sites(seed, &[40, 25, 10], 6).harsh();
+        setup.pool = 6;
+        setup.settings.piece = 256;
+        setup.max_steps = 3_000_000;
+        let mut world = World::new(setup);
+        world.request_every_site(0);
+        world.chaos(150_000, 10);
+        world.change_lists(150_000, 3);
+        let report = world.run();
+        assert_sound(&world, &report, &format!("seed {seed}"));
+        lists += report.lists;
+    }
+    assert!(lists > 100, "{lists}");
 }

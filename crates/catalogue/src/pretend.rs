@@ -711,8 +711,7 @@ impl World {
                 let list = saved.under.as_ref().map(|(name, _)| *name);
                 let replayed: Vec<_> = saved
                     .entries
-                    .iter()
-                    .cloned()
+                    .into_iter()
                     .filter(|entry| entry.index <= applied)
                     .map(|entry| {
                         let decoded = (!entry.data.is_empty())
@@ -2243,7 +2242,119 @@ impl World {
     }
 }
 
+impl World {
+    pub fn change_lists(&mut self, until: Time, count: u64) {
+        let mut moments: Vec<Time> = (0..count).map(|_| self.dice.below(until)).collect();
+        moments.sort_unstable();
+        for at in moments {
+            let size = self.dice.between(1, 3.min(self.pool.len() as u64)) as usize;
+            let mut librarians = Vec::new();
+            while librarians.len() < size {
+                let index = self.dice.below(self.pool.len() as u64) as usize;
+                if !librarians.contains(&index) {
+                    librarians.push(index);
+                }
+            }
+            let spread = self.dice.between(0, 30_000);
+            self.fix_list(at, &librarians, &[], spread);
+        }
+    }
+}
+
 pub fn whole_copy_bytes(pages: u64) -> usize {
+    whole_copy(pages).len()
+}
+
+pub struct CopyTaken {
+    pub bytes: u64,
+    pub pieces: u64,
+    pub took: Time,
+}
+
+pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
+    let settings = Settings::default();
+    let bytes = whole_copy(pages);
+    let old = librarian_id(0);
+    let new = librarian_id(1);
+    let first = FixedList {
+        name: ListName::default(),
+        librarians: vec![old],
+        reliable: BTreeSet::from([old, new]),
+    };
+    let later = FixedList {
+        name: ListName {
+            restarts: 0,
+            shift: 1,
+        },
+        librarians: vec![new],
+        reliable: BTreeSet::from([old, new]),
+    };
+    let order = crate::types::CopyOrder {
+        list: first.name,
+        term: 1,
+        index: 3,
+    };
+    let held = crate::types::HeldCopy {
+        key: crate::types::CopyKey::of(order, &bytes),
+        bytes,
+    };
+    let length = held.key.length;
+    let mut disk = PretendDisk::new();
+    disk.save_whole(vec![
+        crate::disk::Write::ActsFrom(later.name),
+        crate::disk::Write::Copy(Some(held)),
+    ])
+    .expect("saves");
+    let lists = vec![first, later];
+    let start = |id: PeerId, disk: PretendDisk| {
+        Librarian::start(
+            id,
+            Shelf::whole_row(),
+            settings.clone(),
+            disk,
+            1,
+            0,
+            lists.clone(),
+        )
+        .map_err(|(stopped, _)| stopped)
+        .expect("starts")
+    };
+    let mut librarians = [start(old, disk), start(new, PretendDisk::new())];
+    let mut now = 0;
+    let mut mail: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut pieces = 0;
+    while librarians[1].copy_order() != Some(order) {
+        assert!(now < 86_400_000, "the copy was never taken");
+        now += round_trip / 2;
+        for (index, librarian) in librarians.iter_mut().enumerate() {
+            for out in librarian.tick(now) {
+                if let Out::Talk { bytes, .. } = out {
+                    mail.push((1 - index, bytes));
+                }
+            }
+        }
+        for (to, bytes) in std::mem::take(&mut mail) {
+            if let Ok(talk) = minicbor::decode::<Talk>(&bytes)
+                && matches!(talk.mark, crate::types::Mark::Piece { .. })
+            {
+                pieces += 1;
+            }
+            let from = librarians[1 - to].me();
+            for out in librarians[to].talk(now, from, &bytes) {
+                if let Out::Talk { bytes, .. } = out {
+                    mail.push((1 - to, bytes));
+                }
+            }
+        }
+    }
+    CopyTaken {
+        bytes: length,
+        pieces,
+        took: now,
+    }
+}
+
+fn whole_copy(pages: u64) -> Vec<u8> {
     let mut catalogue = Catalogue::new(Pace::per_second(5), owc_crawl::CEILING);
     let site = "site.test".to_owned();
     let crawl = "measured".to_owned();
@@ -2296,7 +2407,7 @@ pub fn whole_copy_bytes(pages: u64) -> usize {
         };
         assert!(catalogue.apply(id, &Entry { at, change }));
     }
-    catalogue.to_bytes().len()
+    catalogue.to_bytes()
 }
 
 fn carries_raft(talk: &Talk) -> bool {
