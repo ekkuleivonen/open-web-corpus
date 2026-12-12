@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+memchr = "2"
 minicbor = { version = "2", features = ["alloc", "derive"] }
 owc-address = { version = "0.1.0", path = "../address" }
 owc-crawl = { version = "0.1.0", path = "../crawl" }
@@ -20,3 +21,6 @@ raft = { git = "https://github.com/tikv/raft-rs", rev = "b7a2521ac2fb5a68fab382e
 sha2 = "0.11"
 slog = "2"
 url = "2.5.9"
+
+[dev-dependencies]
+tempfile = "3.27.0"
