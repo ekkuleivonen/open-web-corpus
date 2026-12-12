@@ -289,6 +289,8 @@ pub struct NetConfig {
     #[cfg(test)]
     pub(crate) answer_numbers_out_of_order: bool,
     #[cfg(test)]
+    pub(crate) hand_no_list: bool,
+    #[cfg(test)]
     pub(crate) delay_dialback_after_ok: bool,
     #[cfg(test)]
     pub(crate) dialback_on_existing: bool,
@@ -351,6 +353,8 @@ impl NetConfig {
             spoof_probe_ok: false,
             #[cfg(test)]
             answer_numbers_out_of_order: false,
+            #[cfg(test)]
+            hand_no_list: false,
             #[cfg(test)]
             delay_dialback_after_ok: false,
             #[cfg(test)]
@@ -7099,6 +7103,9 @@ fn handle_state_event(
                     if let PendingStateOp::There { waiter } = pending.op {
                         reliable::failed_there(state, waiter);
                     }
+                    if let PendingStateOp::Fixed { peer, mark } = pending.op {
+                        reliable::fixed_failed(swarm, state, peer, mark);
+                    }
                     if let Some((part, peer)) = diary::state_part(&pending.op) {
                         config.diary.write(diary::state_answer(
                             &peer,
@@ -7215,6 +7222,7 @@ fn handle_inbound_state_request(
                 StateResponse::summary(state.summary()),
             );
             if let Some(asker) = request.asker {
+                reliable::hear(state, peer, &asker);
                 neighbours::compare_back(swarm, state, peer, &asker);
             }
         }
@@ -7244,6 +7252,12 @@ fn handle_inbound_state_request(
         }
         STATE_REQ_BASE => {
             let answer = reliable::answer_base(state, request.list.as_ref());
+            #[cfg(test)]
+            let answer = if config.hand_no_list {
+                reliable::answer_base(state, None)
+            } else {
+                answer
+            };
             answer_state(swarm, channel, counts, answer);
         }
         STATE_REQ_THERE => {
@@ -7506,6 +7520,9 @@ fn on_the_lists_answer(
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned()),
         ));
+        if let PendingStateOp::Fixed { peer, mark } = op {
+            reliable::fixed_failed(swarm, state, peer, mark);
+        }
         return;
     }
     match op {
@@ -7552,6 +7569,7 @@ fn on_the_lists_answer(
         PendingStateOp::Fixed { peer, mark } => {
             if response.kind != STATE_RESP_BASE {
                 answered(Some("the answer was not the kind asked for".to_owned()));
+                reliable::fixed_failed(swarm, state, peer, mark);
                 return;
             }
             answered(reliable::on_fixed(swarm, state, peer, mark, response.base));

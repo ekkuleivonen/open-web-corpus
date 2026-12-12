@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use libp2p::swarm::Swarm;
@@ -19,7 +19,6 @@ use super::{
     Behaviour, Command, LocalMutationCommit, LoopState, NetClient, NetConfig, push_state_to_peers,
     send_state_request, strip_p2p,
 };
-use crate::identity::owc_peer_id;
 use crate::membership::{MembershipRuntime, PendingStateOp, PersistHandle};
 use crate::state_proto::{
     HandedBase, News, STATE_ITEMS_BUDGET_BYTES, StateRequest, StateResponse, StateSummary,
@@ -33,6 +32,7 @@ pub(super) struct Keeper {
     lists: Lists,
     marks: HashMap<PeerId, Named>,
     marks_shift: Option<u64>,
+    failed: BTreeSet<(PeerId, ListMark)>,
     shown: Option<(ListMark, bool)>,
     unsaved: bool,
     saving: Option<Own>,
@@ -42,7 +42,7 @@ pub(super) struct Keeper {
 
 #[derive(Clone, Debug)]
 struct Named {
-    list: Option<ListMark>,
+    list: Option<(ListMark, u64)>,
     fixed: Vec<ListMark>,
 }
 
@@ -136,6 +136,7 @@ impl Keeper {
             .restart()
             .map(|restart| ByteArray::from(restart.fingerprint()));
         summary.fixed = self.lists.fixed_lists();
+        summary.list_made = self.lists.last_fixed_made().unwrap_or_default();
     }
 }
 
@@ -144,8 +145,8 @@ fn voices(state: &LoopState) -> Vec<(PeerId, [u8; 32])> {
         .voices()
         .into_iter()
         .filter_map(|peer| {
-            let member = member_of(&state.membership, &owc_peer_id(&peer)?)?;
-            Some((peer, member))
+            let member = state.membership.authenticated_peers.get(&peer)?.member_id;
+            (!state.membership.state.is_removed(&member)).then_some((peer, member))
         })
         .collect()
 }
@@ -175,6 +176,7 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
         .map(|in_force| (in_force.mark, in_force.fixed));
     if shown.map(|(mark, _)| mark.shift) != state.reliable.marks_shift {
         state.reliable.marks.clear();
+        state.reliable.failed.clear();
         state.reliable.marks_shift = shown.map(|(mark, _)| mark.shift);
     }
     if shown != state.reliable.shown {
@@ -596,6 +598,23 @@ fn ask_base(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, m
     );
 }
 
+pub(super) fn hear(state: &mut LoopState, peer: PeerId, summary: &StateSummary) {
+    if state.voices().contains(&peer) {
+        state.reliable.marks.insert(
+            peer,
+            Named {
+                list: summary.list.map(|mark| (mark, summary.list_made)),
+                fixed: summary
+                    .fixed
+                    .iter()
+                    .take(MOST_FIXED_LISTS_NAMED)
+                    .copied()
+                    .collect(),
+            },
+        );
+    }
+}
+
 pub(super) fn on_summary(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
@@ -606,20 +625,7 @@ pub(super) fn on_summary(
         return;
     }
     advance(state);
-    if state.voices().contains(&peer) {
-        state.reliable.marks.insert(
-            peer,
-            Named {
-                list: summary.list,
-                fixed: summary
-                    .fixed
-                    .iter()
-                    .take(MOST_FIXED_LISTS_NAMED)
-                    .copied()
-                    .collect(),
-            },
-        );
-    }
+    hear(state, peer, summary);
     let ours = state.reliable.lists.restart();
     let restart_newer = match (ours, &summary.restart_fingerprint) {
         (_, None) => false,
@@ -647,7 +653,7 @@ pub(super) fn on_summary(
         return;
     }
     let to_take = if state.reliable.lists.has_base() {
-        let named: Vec<([u8; 32], Option<ListMark>)> = voices(state)
+        let named: Vec<_> = voices(state)
             .into_iter()
             .map(|(held, member)| {
                 (
@@ -759,11 +765,12 @@ fn ask_next_fixed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {
         return;
     };
     let Some(peer) = voices.iter().map(|(peer, _)| *peer).find(|peer| {
-        state
-            .reliable
-            .marks
-            .get(peer)
-            .is_some_and(|named| named.fixed.contains(&mark))
+        !state.reliable.failed.contains(&(*peer, mark))
+            && state
+                .reliable
+                .marks
+                .get(peer)
+                .is_some_and(|named| named.fixed.contains(&mark))
     }) else {
         return;
     };
@@ -784,7 +791,18 @@ pub(super) fn on_fixed(
     mark: ListMark,
     fixed: Option<HandedBase>,
 ) -> Option<String> {
-    let fixed = fixed?;
+    let problem = take_fixed(state, mark, fixed);
+    if problem.is_some() {
+        state.reliable.failed.insert((peer, mark));
+    }
+    ask_next_fixed(swarm, state);
+    problem
+}
+
+fn take_fixed(state: &mut LoopState, mark: ListMark, fixed: Option<HandedBase>) -> Option<String> {
+    let Some(fixed) = fixed else {
+        return Some("no fixed list was handed".to_owned());
+    };
     let settings = advance(state);
     if fixed.shift != mark.shift {
         return Some("the handed fixed list is not for the shift asked for".to_owned());
@@ -794,12 +812,20 @@ pub(super) fn on_fixed(
         .lists
         .take_fixed(&mark, fixed.ranking, &settings)
     {
-        state.reliable.marks.remove(&peer);
         return Some(error.to_string());
     }
     state.reliable.unsaved = true;
-    ask_next_fixed(swarm, state);
     None
+}
+
+pub(super) fn fixed_failed(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    peer: PeerId,
+    mark: ListMark,
+) {
+    state.reliable.failed.insert((peer, mark));
+    ask_next_fixed(swarm, state);
 }
 
 pub(super) fn on_note_ids(

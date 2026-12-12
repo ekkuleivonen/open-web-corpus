@@ -7062,6 +7062,81 @@ async fn a_peer_that_was_handed_a_list_takes_no_earlier_fixed_list_that_fewer_th
 }
 
 #[tokio::test]
+async fn a_neighbour_whose_announcement_this_peer_does_not_hold_is_still_a_voice() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut config = member_config(0xF0, 0xB0, Vec::new());
+    config.neighbours = 0;
+    config.max_announcements = 1;
+    let own = hold_list(&mut config, folders[0].path(), &[0xF0]);
+    let watched = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = watched.status().listen_addresses[0].parse().unwrap();
+    let mut others = Vec::new();
+    let mut theirs = [0u8; 32];
+    for (index, byte) in [0xF1u8, 0xF2, 0xF3].into_iter().enumerate() {
+        let mut config = member_config(byte, 0xB1 + index as u8, vec![seed.clone()]);
+        theirs = hold_list(&mut config, folders[1 + index].path(), &[0xF1, 0xF2, 0xF3]);
+        others.push(start_with_policy(config, policy.clone()).await.unwrap());
+    }
+    assert_ne!(own, theirs);
+    wait_for_list(
+        &watched,
+        theirs,
+        "the peer takes the list its three neighbours name",
+    )
+    .await;
+    assert!(watched.status().announcements <= 1);
+    for handle in others {
+        handle.shutdown().await.unwrap();
+    }
+    watched.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_voice_that_does_not_hand_over_an_earlier_fixed_list_is_passed_over_for_another() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let shift = now_shift() - 2;
+    let list = ranking_of(&[0xF4, 0xF5, 0xF6]);
+    let earlier = ranking_of(&[0xF4, 0xF5]);
+    let mut config = member_config(0xF4, 0xB0, Vec::new());
+    config.neighbours = 0;
+    hold_handed(&mut config, folders[0].path(), list.clone(), shift, &[]);
+    let handed = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = handed.status().listen_addresses[0].parse().unwrap();
+    let silent = if wire_id_for_byte(0xF5) < wire_id_for_byte(0xF6) {
+        0xF5
+    } else {
+        0xF6
+    };
+    let mut others = Vec::new();
+    for (index, byte) in [0xF5u8, 0xF6].into_iter().enumerate() {
+        let mut config = member_config(byte, 0xB1 + index as u8, vec![seed.clone()]);
+        config.hand_no_list = byte == silent;
+        hold_handed(
+            &mut config,
+            folders[1 + index].path(),
+            list.clone(),
+            shift,
+            &[(shift - 1, earlier.clone())],
+        );
+        others.push(start_with_policy(config, policy.clone()).await.unwrap());
+    }
+    let wanted = mark_of(&earlier, shift - 1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !fixed_lists_held(&handed).await.contains(&wanted)
+        && tokio::time::Instant::now() < deadline
+    {
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(fixed_lists_held(&handed).await.contains(&wanted));
+    for handle in others {
+        handle.shutdown().await.unwrap();
+    }
+    handed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_owners_restart_list_names_the_peers_that_answered_and_reaches_the_others() {
     let policy = AllowIps::of(&["127.0.0.1"]);
     let folder = tempfile::tempdir().unwrap();
