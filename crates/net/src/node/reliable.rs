@@ -1102,21 +1102,31 @@ mod tests {
             ..Keeper::default()
         };
         let said = |keeper: &mut Keeper| {
+            let peer = PeerId::random();
             keeper.marks.insert(
-                PeerId::random(),
+                peer,
                 Named {
                     list: None,
                     fixed: Vec::new(),
                 },
             );
+            keeper.failed.insert((
+                peer,
+                ListMark {
+                    restart: 0,
+                    shift: 7,
+                    fingerprint: ByteArray::from([0; 32]),
+                },
+            ));
         };
         said(&mut keeper);
         keeper.count_for(7);
-        assert_eq!(keeper.marks.len(), 1);
+        assert_eq!((keeper.marks.len(), keeper.failed.len()), (1, 1));
         said(&mut keeper);
         keeper.count_for(7);
-        assert_eq!(keeper.marks.len(), 2);
+        assert_eq!((keeper.marks.len(), keeper.failed.len()), (2, 2));
         keeper.count_for(8);
         assert!(keeper.marks.is_empty());
+        assert!(keeper.failed.is_empty());
     }
 }
