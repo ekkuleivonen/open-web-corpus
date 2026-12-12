@@ -643,6 +643,12 @@ impl<D: Disk> Raft<D> {
                 .match_term(message.index, message.log_term)
     }
 
+    pub fn holds_entry(&self, index: u64, term: u64) -> bool {
+        self.raw
+            .as_ref()
+            .is_some_and(|raw| raw.raft.raft_log.match_term(index, term))
+    }
+
     pub fn first_index(&self) -> u64 {
         self.raw
             .as_ref()

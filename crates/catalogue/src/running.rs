@@ -1002,6 +1002,13 @@ impl<D: Disk> Running<D> {
             && first_of(message).is_none()
     }
 
+    fn carries_first_past_the_opening(&self, message: &Message) -> bool {
+        message.msg_type() == MessageType::MsgAppend
+            && message.index > 0
+            && first_of(message).is_some()
+            && self.raft.holds_entry(message.index, message.log_term)
+    }
+
     fn talked(
         &mut self,
         now: Time,
@@ -1073,6 +1080,10 @@ impl<D: Disk> Running<D> {
         };
         if self.opens_without_first(&message) {
             self.refuse_count("a log opened with no first change");
+            return;
+        }
+        if self.carries_first_past_the_opening(&message) {
+            self.refuse_count("a first change past the opening of the log");
             return;
         }
         if let Some(copy) = with {

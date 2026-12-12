@@ -1635,12 +1635,12 @@ fn forged_first(
     from: usize,
     to: usize,
     list: ListName,
-    (term, index, log_term): (u64, u64, u64),
-    key: CopyKey,
+    (term, index, log_term, commit): (u64, u64, u64, u64),
+    copy: Option<CopyKey>,
 ) -> Mail {
     let first = owc_catalogue::Entry {
         at: 0,
-        change: owc_catalogue::Change::Started { copy: Some(key) },
+        change: owc_catalogue::Change::Started { copy },
     };
     let mut entries = Vec::new();
     if index == 0 {
@@ -1663,6 +1663,7 @@ fn forged_first(
     append.term = term;
     append.index = index;
     append.log_term = log_term;
+    append.commit = commit;
     append.entries = entries;
     Mail {
         from,
@@ -1675,7 +1676,7 @@ fn forged_first(
 fn the_active_librarian_takes_no_first_change_from_an_append_of_its_own_term() {
     let (mut desk, later, key) = four_voted_in(Hand3::Nothing);
     let term = desk.librarians[&4].term();
-    desk.hand(forged_first(5, 4, later, (term, 0, 0), key));
+    desk.hand(forged_first(5, 4, later, (term, 0, 0, 0), Some(key)));
     assert_eq!(desk.librarians[&4].pulling_from(), None);
     saved_copy_matches_its_first_change(&desk, later);
 }
@@ -1683,17 +1684,48 @@ fn the_active_librarian_takes_no_first_change_from_an_append_of_its_own_term() {
 #[test]
 fn a_first_change_is_taken_only_where_it_opens_the_log() {
     let (mut desk, later, key) = four_voted_in(Hand3::Uncommitted);
-    assert!(desk.librarians[&3].catalogue().is_none());
     let term = desk.librarians[&4].term();
-    desk.hand(forged_first(5, 3, later, (term, 2, term), key));
-    assert_eq!(desk.librarians[&3].pulling_from(), None);
+    let held = desk.librarians[&3].copy_order();
+    for (index, copy) in [(1, None), (1, Some(key)), (2, Some(key))] {
+        desk.hand(forged_first(
+            5,
+            3,
+            later,
+            (term + 1, index, term, index + 1),
+            copy,
+        ));
+    }
+    let three = &desk.librarians[&3];
+    assert_eq!(three.pulling_from(), None);
+    assert!(three.catalogue().is_none());
+    assert!(three.stopped().is_none());
+    assert_eq!(three.last_index(), 2);
+    assert_eq!(three.copy_order(), held);
+    assert_eq!(
+        desk.refused(3, "a first change past the opening of the log"),
+        3
+    );
+    saved_copy_matches_its_first_change(&desk, later);
+    desk.mail.clear();
+    desk.hand(forged_first(
+        5,
+        3,
+        later,
+        (term + 1, 1, term + 1, 0),
+        Some(key),
+    ));
+    assert!(desk.mail.iter().any(|mail| mail.from == 3
+        && mail.to == 5
+        && raft_message(&mail.bytes).is_some_and(|message| {
+            message.msg_type() == raft::eraftpb::MessageType::MsgAppendResponse && message.reject
+        })));
 }
 
 #[test]
 fn a_librarian_whose_catalogue_has_started_pulls_no_copy_for_another_first_change() {
     let (mut desk, later, key) = four_voted_in(Hand3::All);
     let term = desk.librarians[&4].term() + 1;
-    desk.hand(forged_first(5, 3, later, (term, 0, 0), key));
+    desk.hand(forged_first(5, 3, later, (term, 0, 0, 0), Some(key)));
     assert_eq!(desk.librarians[&3].pulling_from(), None);
 }
 
