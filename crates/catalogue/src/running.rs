@@ -49,6 +49,13 @@ pub struct Applied {
     pub started_from: Option<Box<Catalogue>>,
 }
 
+pub fn first_copy(data: &[u8]) -> Option<Option<CopyKey>> {
+    match Entry::decode_sound(data)?.change {
+        Change::Started { copy } => Some(copy),
+        _ => None,
+    }
+}
+
 pub fn is_first_change(data: &[u8]) -> bool {
     matches!(
         Entry::decode_sound(data),
@@ -560,12 +567,13 @@ impl<D: Disk> Running<D> {
     }
 
     pub fn holds_first(&self) -> bool {
+        let held = self.held.copy.as_ref().map(|held| held.key);
         self.held.catalogue.started
             || self
                 .raft
                 .unapplied()
                 .iter()
-                .any(|entry| is_first_change(&entry.data))
+                .any(|entry| first_copy(&entry.data) == Some(held))
     }
 
     pub fn copy(&self) -> Option<HeldCopy> {
@@ -2352,6 +2360,62 @@ mod tests {
             Vec::<u64>::new(),
             "entries replayed at start handed out again"
         );
+    }
+
+    #[test]
+    fn a_first_change_counts_only_while_its_copy_is_held() {
+        const OTHER: PeerId = [2; 32];
+        let line = [ME, OTHER];
+        let start = |me: PeerId| {
+            let place = Place { me, ..place(&line) };
+            Running::start(place, PretendDisk::new(), 0, None).expect("starts")
+        };
+        let mut pair = [start(ME), start(OTHER)];
+        let mut now = 0;
+        while !pair.iter().any(|librarian| librarian.is_active()) {
+            now += 100;
+            assert!(now < 60_000, "nobody was voted in");
+            let mut mail = Vec::new();
+            for (index, librarian) in pair.iter_mut().enumerate() {
+                mail.extend(librarian.tick(now).into_iter().map(|out| (index, out)));
+            }
+            while let Some((from, out)) = mail.pop() {
+                let Out::Talk { bytes, .. } = out else {
+                    continue;
+                };
+                let talk: Talk = minicbor::decode(&bytes).expect("a talk");
+                let message = <Message as prost::Message>::decode(talk.message.as_slice())
+                    .expect("a message");
+                if !message.entries.is_empty() {
+                    continue;
+                }
+                let to = 1 - from;
+                let sender = line[from];
+                let outs = pair[to].talk(now, sender, &bytes);
+                mail.extend(outs.into_iter().map(|out| (to, out)));
+            }
+        }
+        let active = pair
+            .iter_mut()
+            .find(|librarian| librarian.is_active())
+            .expect("checked above");
+        assert!(active.holds_first());
+        assert!(!active.held.catalogue.started);
+        let mut other = Catalogue::new(Pace(1), 1_000);
+        other.latest = 42;
+        let bytes = other.to_bytes();
+        let order = CopyOrder {
+            list: ListName::default(),
+            term: 9,
+            index: 9,
+        };
+        let held = HeldCopy {
+            key: CopyKey::of(order, &bytes),
+            bytes,
+        };
+        active.hold_copy(Some(held.clone()));
+        assert!(!active.holds_first());
+        assert_eq!(active.copy(), Some(held));
     }
 
     struct Unreadable;

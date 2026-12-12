@@ -1834,6 +1834,12 @@ impl World {
     }
 
     fn settle_copies(&mut self) {
+        self.events.retain(|Reverse(scheduled)| {
+            !matches!(
+                scheduled.event,
+                Event::Fault(Fault::Fixed(_) | Fault::Learn(..))
+            )
+        });
         let until = self.now + 300_000;
         loop {
             let newest = self

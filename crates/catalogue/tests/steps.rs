@@ -565,3 +565,77 @@ fn after_the_wait_a_librarian_with_a_copy_never_votes_for_one_with_none() {
         assert!(desk.holds_request(active, "a"), "seed {seed}");
     }
 }
+
+#[test]
+fn a_librarian_voted_in_keeps_the_copy_its_first_change_names_when_a_newer_one_arrives() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    let old = elected(&mut desk, ListName::default());
+    desk.request(old, "a");
+    desk.pass(1_000);
+    let others: Vec<usize> = [0, 1, 2]
+        .into_iter()
+        .filter(|index| *index != old)
+        .collect();
+    desk.request(old, "b");
+    desk.deliver_where(|mail| mail.from == old && carries_entries(&mail.bytes));
+    desk.cut_between(&[old], &others);
+    let later = desk.list(&[3, 4], &[]);
+    for index in [3, 4] {
+        desk.start(index, &[ListName::default(), later.name]);
+    }
+    for index in [0, 1, 2] {
+        desk.learn(index, &later);
+    }
+    let mut from_old = Vec::new();
+    let mut pieces = Vec::new();
+    let mut released = false;
+    let mut first = None;
+    for _ in 0..600 {
+        desk.now += 100;
+        let now = desk.now;
+        let indexes: Vec<usize> = desk.librarians.keys().copied().collect();
+        for index in indexes {
+            let outs = desk.librarians.get_mut(&index).expect("running").tick(now);
+            desk.post(index, outs);
+        }
+        let ready = [3, 4]
+            .iter()
+            .any(|index| desk.librarians[index].is_ready(now));
+        if ready && !released {
+            released = true;
+            for mail in std::mem::take(&mut from_old) {
+                desk.hand(mail);
+            }
+        }
+        let held = desk.deliver_where(|mail| {
+            mail.from == old && (!released || matches!(mark(&mail.bytes), Mark::Piece { .. }))
+        });
+        for mail in held {
+            if released {
+                pieces.push(mail);
+            } else {
+                from_old.push(mail);
+            }
+        }
+        if first.is_none()
+            && let Some(active) = desk.active()
+            && desk.librarians[&active].name() == Some(later.name)
+            && desk.librarians[&active].holds_first()
+        {
+            first = Some((active, desk.librarians[&active].copy_order()));
+            break;
+        }
+    }
+    let (active, order) = first.expect("one was voted in");
+    assert!(!pieces.is_empty(), "the newer copy was not being taken");
+    for mail in pieces {
+        desk.hand(mail);
+    }
+    desk.pass(20_000);
+    assert_eq!(desk.librarians[&active].copy_order(), order);
+    let active = desk.active().expect("active");
+    assert!(desk.holds_request(active, "a"));
+    desk.request(active, "c");
+    desk.pass(2_000);
+    assert!(desk.holds_request(active, "c"));
+}

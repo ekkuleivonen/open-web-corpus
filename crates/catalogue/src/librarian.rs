@@ -8,7 +8,7 @@ use raft::eraftpb::{Message, MessageType};
 use crate::catalogue::Catalogue;
 use crate::disk::{Disk, Write};
 use crate::raft::{Stopped, panic_text};
-use crate::running::{Applied, Counts, Place, Running, is_first_change};
+use crate::running::{Applied, Counts, Place, Running, first_copy, is_first_change};
 use crate::types::{
     Answer, CopyKey, CopyOrder, FixedList, HeldCopy, Input, LeaseId, ListName, Mark, Out, Pace,
     PeerId, Posting, Settings, Talk, Time, Why, Work,
@@ -528,6 +528,13 @@ impl<D: Disk> Librarian<D> {
         };
         if running.holds_first() {
             self.taking = None;
+            if self
+                .pull
+                .as_ref()
+                .is_some_and(|pull| matches!(pull.then, Then::Newest))
+            {
+                self.pull = None;
+            }
         } else {
             if let Some(went_on_without) = self.ready_without_first(now)
                 && let Some(taking) = self.taking.as_mut()
@@ -644,10 +651,7 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("unknown list");
             return;
         }
-        if self.acts_from.is_some_and(|from| named < from) {
-            self.refuse_count("older list");
-            return;
-        }
+        let older = self.acts_from.is_some_and(|from| named < from);
         match talk.mark {
             Mark::AskCopy => self.asked(now, from, named, outs),
             Mark::HasCopy { copy } => self.has_copy(now, from, named, copy, outs),
@@ -656,6 +660,16 @@ impl<D: Disk> Librarian<D> {
                 self.piece(now, from, copy, piece, talk.message.to_vec(), outs)
             }
             Mark::NoPiece { copy } => self.no_piece(now, from, copy, outs),
+            Mark::Whole { .. }
+            | Mark::No
+            | Mark::AskStuck { .. }
+            | Mark::AgreeStuck { .. }
+            | Mark::CallStuck { .. }
+            | Mark::StepBack
+                if older =>
+            {
+                self.refuse_count("older list")
+            }
             Mark::Whole { copy } => self.whole(now, from, named, copy, &talk, outs),
             Mark::No
             | Mark::AskStuck { .. }
@@ -923,6 +937,7 @@ impl<D: Disk> Librarian<D> {
             bytes: pull.got,
         };
         match pull.then {
+            Then::Newest if self.holds_first() => {}
             Then::Newest | Then::First => self.hold(Some(held), now, outs),
             Then::Whole(mut message) => {
                 if let Some(snapshot) = message.snapshot.as_mut() {
@@ -1122,13 +1137,6 @@ impl Taking {
             went_on_without: false,
             first_seen: false,
         }
-    }
-}
-
-fn first_copy(data: &[u8]) -> Option<Option<CopyKey>> {
-    match crate::types::Entry::decode_sound(data)?.change {
-        crate::types::Change::Started { copy } => Some(copy),
-        _ => None,
     }
 }
 
