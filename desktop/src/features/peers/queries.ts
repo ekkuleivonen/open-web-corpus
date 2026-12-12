@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { networkKeys } from "@/features/network/queries";
 import { control } from "@/lib/control";
 
 export const peerKeys = {
@@ -24,6 +25,9 @@ export function useStartPeer() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: control.start,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: peerKeys.status }),
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: peerKeys.status }),
+      queryClient.invalidateQueries({ queryKey: networkKeys.networks }),
+    ]),
   });
 }

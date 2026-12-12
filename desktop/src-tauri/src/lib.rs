@@ -1,5 +1,5 @@
-mod owc_command;
 mod network;
+mod owc_command;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -414,30 +414,29 @@ mod tests {
     #[test]
     fn start_runs_the_peer_the_app_looks_at_and_passes_on_what_owc_says() {
         let owc = bundled_owc_of_this_build();
-        let data = std::env::temp_dir().join(format!("owc-desktop-start-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let data = folder.path();
         let network = "not-the-selected-one";
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let (started, reached, again) = runtime.block_on(async {
-            let started = start_peer(&owc, &data, network).await;
-            let reached = match Client::connect(&network_dir(&data, network)).await {
+            let started = start_peer(&owc, data, network).await;
+            let reached = match Client::connect(&network_dir(data, network)).await {
                 Ok(client) => client.status().await.map(|info| info.peer_id),
                 Err(error) => Err(error),
             };
-            let again = start_peer(&owc, &data, network).await;
+            let again = start_peer(&owc, data, network).await;
             (started, reached, again)
         });
         let stopped = std::process::Command::new(&owc)
             .arg("--data")
-            .arg(&data)
+            .arg(data)
             .arg("--network")
             .arg(network)
             .args(["peer", "stop"])
             .status();
-        let _ = std::fs::remove_dir_all(&data);
         let started = started.unwrap();
         let peer_id = reached.unwrap();
         assert!(started.contains(&peer_id), "{started}");
