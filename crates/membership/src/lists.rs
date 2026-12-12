@@ -29,13 +29,7 @@ pub struct ListMark {
     pub fingerprint: ByteArray<32>,
 }
 
-impl ListMark {
-    pub fn is_newer_than(&self, other: &ListMark) -> bool {
-        (self.restart, self.shift) > (other.restart, other.shift)
-    }
-}
-
-fn one_voice_each<T: PartialEq>(voices: impl IntoIterator<Item = ([u8; 32], T)>) -> Vec<T> {
+fn one_voice_each<T: PartialEq>(voices: impl IntoIterator<Item = ([u8; 32], T)>) -> Vec<Option<T>> {
     let mut named: BTreeMap<[u8; 32], Option<T>> = BTreeMap::new();
     for (member, said) in voices {
         match named.entry(member) {
@@ -49,7 +43,7 @@ fn one_voice_each<T: PartialEq>(voices: impl IntoIterator<Item = ([u8; 32], T)>)
             }
         }
     }
-    named.into_values().flatten().collect()
+    named.into_values().collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -382,7 +376,7 @@ impl Lists {
             }));
             let counting = named.len();
             let mut counts: BTreeMap<ListMark, usize> = BTreeMap::new();
-            for mark in named.into_iter().flatten() {
+            for mark in named.into_iter().flatten().flatten() {
                 *counts.entry(mark).or_default() += 1;
             }
             counts
@@ -435,29 +429,44 @@ impl Lists {
             .map(|link| *mark.fingerprint == link.fingerprint)
     }
 
-    fn is_away(&self) -> bool {
+    fn last_made(&self) -> Option<u64> {
+        self.chain.last().map(|link| link.made)
+    }
+
+    pub fn last_fixed_made(&self) -> Option<u64> {
         self.chain
             .iter()
             .rev()
             .find(|link| link.fixed)
-            .is_some_and(|link| link.made < *self.window().start())
+            .map(|link| link.made)
     }
 
     pub fn list_to_take(
         &self,
-        voices: impl IntoIterator<Item = ([u8; 32], Option<ListMark>)>,
+        voices: impl IntoIterator<Item = ([u8; 32], Option<(ListMark, u64)>)>,
     ) -> Option<ListMark> {
-        let own = self.last_fixed()?;
+        let own_made = self.last_made()?;
+        let away = own_made < *self.window().start();
         let held: BTreeSet<[u8; 32]> = self
             .fixed
             .iter()
             .chain(&self.chain)
             .map(|link| link.fingerprint)
             .collect();
-        let named = one_voice_each(voices);
+        let mut made_of: BTreeMap<ListMark, u64> = BTreeMap::new();
+        let named = one_voice_each(voices.into_iter().map(|(member, said)| {
+            if let Some((mark, made)) = said {
+                let made = made.min(mark.shift);
+                made_of
+                    .entry(mark)
+                    .and_modify(|least| *least = (*least).min(made))
+                    .or_insert(made);
+            }
+            (member, said.map(|(mark, _)| mark))
+        }));
         let counting = named.len() + 1;
         let mut counts: BTreeMap<ListMark, usize> = BTreeMap::new();
-        for mark in named.into_iter().flatten() {
+        for mark in named.into_iter().flatten().flatten() {
             if mark.restart == self.restart_number()
                 && self.agrees(&mark) != Some(true)
                 && !held.contains(&*mark.fingerprint)
@@ -468,8 +477,7 @@ impl Lists {
         counts
             .into_iter()
             .find(|(mark, count)| {
-                2 * count > counting
-                    || (2 * count == counting && self.is_away() && mark.is_newer_than(&own))
+                2 * count > counting || (2 * count == counting && away && made_of[mark] > own_made)
             })
             .map(|(mark, _)| mark)
     }
@@ -682,11 +690,17 @@ impl Lists {
                 "a handed list is not the one that was asked for",
             ));
         }
+        self.fixed = self
+            .fixed
+            .iter()
+            .chain(&self.chain)
+            .filter(|link| link.fixed && link.shift < shift)
+            .cloned()
+            .collect();
         self.base_shift = shift;
         self.base = Some(ranking);
         self.base_made = shift;
         self.handed = Some(shift);
-        self.fixed.clear();
         let now = self.now;
         self.advance(now, settings);
         Ok(())
@@ -743,6 +757,15 @@ impl Lists {
             lists.handed = saved.handed;
         }
         for kept in saved.fixed {
+            if lists
+                .fixed
+                .last()
+                .is_some_and(|before| before.shift >= kept.shift)
+            {
+                return Err(MembershipError::new(
+                    "the saved fixed lists are not one for each shift in order",
+                ));
+            }
             if kept.shift >= lists.base_shift {
                 return Err(MembershipError::new(
                     "a kept fixed list is not older than the base",
@@ -763,7 +786,6 @@ impl Lists {
                 made: kept.shift,
             });
         }
-        lists.fixed.sort_by_key(|link| link.shift);
         lists.advance(now, settings);
         let mut notes = Vec::new();
         for envelope in saved.notes {

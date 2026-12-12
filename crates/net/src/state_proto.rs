@@ -274,6 +274,8 @@ pub(crate) struct StateSummary {
     pub(crate) restart_fingerprint: Option<ByteArray<32>>,
     #[n(13)]
     pub(crate) fixed: Vec<ListMark>,
+    #[n(14)]
+    pub(crate) list_made: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

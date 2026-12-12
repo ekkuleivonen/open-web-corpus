@@ -663,6 +663,7 @@ impl MembershipRuntime {
             restart_number: 0,
             restart_fingerprint: None,
             fixed: Vec::new(),
+            list_made: 0,
         }
     }
 
