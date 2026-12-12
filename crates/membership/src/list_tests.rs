@@ -619,8 +619,7 @@ fn a_late_note_changes_the_list_until_the_next_shifts_notes_fix_it_and_then_chan
     }
     assert_eq!(early.last_fixed().unwrap().shift, 11);
     let fixed = mark(&early);
-    let refused = early.take_note(notes[2].clone(), &world.state, &settings());
-    assert!(refused.is_err());
+    world.take(&mut early, notes[2].clone());
     assert_eq!(mark(&early), fixed);
 }
 
@@ -641,6 +640,63 @@ fn a_peer_keeps_the_fixed_lists_of_the_last_few_shifts() {
     for mark in &fixed {
         assert!(lists.fixed_ranking(mark).is_some(), "{mark:?}");
     }
+}
+
+fn hand_fixed_lists(giver: &Lists, taker: &mut Lists) -> Vec<Result<(), String>> {
+    let mut before = taker.last_fixed().unwrap().shift;
+    let mut outcomes = Vec::new();
+    while let Some((shift, ranking)) = giver.fixed_before(before) {
+        outcomes.push(
+            taker
+                .take_fixed(shift, ranking.clone(), &settings())
+                .map_err(|error| error.to_string()),
+        );
+        before = shift;
+    }
+    outcomes
+}
+
+#[test]
+fn a_peer_that_takes_a_list_is_also_handed_the_fixed_lists_of_the_kept_shifts_before_it() {
+    let world = world(3);
+    let mut giver = world.lists(10);
+    fix_shifts(&world, &mut giver, 10..15);
+    let mut taker = Lists::default();
+    taker.advance(15, &settings());
+    let base = giver.last_fixed().unwrap();
+    let ranking = giver.fixed_ranking(&base).unwrap().clone();
+    taker
+        .take_base(&base, base.shift, ranking, &settings())
+        .unwrap();
+    assert!(
+        hand_fixed_lists(&giver, &mut taker)
+            .iter()
+            .all(Result::is_ok)
+    );
+    assert_eq!(taker.fixed_lists(), giver.fixed_lists());
+    let again = Lists::from_bytes(&taker.to_bytes(), 15, &world.state, &settings()).unwrap();
+    assert_eq!(again.fixed_lists(), giver.fixed_lists());
+}
+
+#[test]
+fn a_handed_fixed_list_that_the_notes_held_show_was_not_fixed_is_refused() {
+    let world = world(3);
+    let mut giver = world.lists(10);
+    fix_shifts(&world, &mut giver, 10..15);
+    let mut taker = giver.clone();
+    let base = giver.last_fixed().unwrap();
+    let ranking = giver.fixed_ranking(&base).unwrap().clone();
+    taker
+        .take_base(&base, base.shift, ranking, &settings())
+        .unwrap();
+    let shift = base.shift - 1;
+    let mut false_ranking = giver.fixed_before(base.shift).unwrap().1.clone();
+    for ranked in &mut false_ranking.peers {
+        ranked.long = ranked.long.saturating_sub(1);
+    }
+    assert!(taker.take_fixed(shift, false_ranking, &settings()).is_err());
+    let true_ranking = giver.fixed_before(base.shift).unwrap().1.clone();
+    assert!(taker.take_fixed(shift, true_ranking, &settings()).is_ok());
 }
 
 #[test]

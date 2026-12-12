@@ -108,6 +108,7 @@ pub(super) fn state_part(op: &PendingStateOp) -> Option<(&'static str, PeerId)> 
         PendingStateOp::Notes { peer, .. } => Some(("notes", *peer)),
         PendingStateOp::Restart { peer } => Some(("restart_list", *peer)),
         PendingStateOp::Base { peer, .. } => Some(("list", *peer)),
+        PendingStateOp::Fixed { peer } => Some(("fixed_list", *peer)),
         PendingStateOp::Neighbour { .. }
         | PendingStateOp::LetGo
         | PendingStateOp::Push

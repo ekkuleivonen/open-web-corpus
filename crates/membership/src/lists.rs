@@ -240,10 +240,8 @@ impl Lists {
         self.base_shift = chain[0].shift;
         self.base = Some(chain[0].ranking.clone());
         self.chain = chain;
-        let base_shift = self.base_shift;
-        self.notes.retain(|(held, shift, _), _| {
-            *held == restart && window.contains(shift) && *shift >= base_shift
-        });
+        self.notes
+            .retain(|(held, shift, _), _| *held == restart && window.contains(shift));
     }
 
     fn link(&self, shift: u64) -> Option<&Link> {
@@ -287,6 +285,59 @@ impl Lists {
             .map(|link| &link.ranking)
     }
 
+    pub fn fixed_before(&self, shift: u64) -> Option<(u64, &Ranking)> {
+        self.fixed
+            .iter()
+            .chain(&self.chain)
+            .filter(|link| link.fixed && link.shift < shift)
+            .max_by_key(|link| link.shift)
+            .map(|link| (link.shift, &link.ranking))
+    }
+
+    pub fn take_fixed(
+        &mut self,
+        shift: u64,
+        ranking: Ranking,
+        settings: &ListSettings,
+    ) -> Result<(), MembershipError> {
+        self.check_base(shift, &ranking)?;
+        if shift >= self.base_shift || !self.window().contains(&shift) {
+            return Err(MembershipError::new(
+                "a handed fixed list is not for a kept shift before the list this peer holds",
+            ));
+        }
+        if self.fixed.iter().any(|link| link.shift == shift) {
+            return Err(MembershipError::new(
+                "this peer already holds a fixed list for that shift",
+            ));
+        }
+        let fingerprint = ranking.fingerprint();
+        let watchers = watchers(shift, &ranking.reliable(settings), settings.watchers);
+        let against = watchers
+            .iter()
+            .filter(|watcher| {
+                self.notes
+                    .get(&(self.restart_number(), shift, **watcher))
+                    .is_some_and(|held| held.iter().all(|note| *note.payload().list != fingerprint))
+            })
+            .count();
+        if !two_thirds(watchers.len() - against, watchers.len()) {
+            return Err(MembershipError::new(
+                "the notes this peer holds for that shift show the handed list was not fixed",
+            ));
+        }
+        self.fixed.push(Link {
+            shift,
+            ranking,
+            fingerprint,
+            watchers,
+            counted: 0,
+            fixed: true,
+        });
+        self.fixed.sort_by_key(|link| link.shift);
+        Ok(())
+    }
+
     pub fn fixed_lists(&self) -> Vec<ListMark> {
         self.fixed
             .iter()
@@ -301,7 +352,10 @@ impl Lists {
     }
 
     fn watchers_for(&self, shift: u64, settings: &ListSettings) -> Vec<[u8; 32]> {
-        if let Some(link) = self.link(shift) {
+        if let Some(link) = self
+            .link(shift)
+            .or_else(|| self.fixed.iter().find(|link| link.shift == shift))
+        {
             return link.watchers.clone();
         }
         match self.chain.last() {
@@ -379,7 +433,7 @@ impl Lists {
                 "a note was made under a restart this peer does not hold",
             ));
         }
-        if !self.window().contains(&payload.shift) || payload.shift < self.base_shift {
+        if !self.window().contains(&payload.shift) {
             return Err(MembershipError::new(
                 "a note is for a shift this peer no longer works out",
             ));
@@ -459,7 +513,7 @@ impl Lists {
         let mut fingerprints: BTreeSet<[u8; 32]> = BTreeSet::new();
         let mut wanted = Vec::new();
         for id in ids {
-            if id.restart != restart || !window.contains(&id.shift) || id.shift < self.base_shift {
+            if id.restart != restart || !window.contains(&id.shift) {
                 continue;
             }
             let watchers = watchers_by_shift

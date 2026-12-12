@@ -6622,6 +6622,67 @@ fn hold_list_behind(
     fingerprint
 }
 
+fn hold_fixed_lists(
+    config: &mut NetConfig,
+    folder: &std::path::Path,
+    peers: &[u8],
+    shifts: u64,
+) -> Vec<owc_membership::ListMark> {
+    hold_list_behind(config, folder, peers, shifts);
+    let settings = owc_membership::ListSettings::default();
+    let now = settings.shift_at(owc_membership::unix_millis());
+    let state = &config.membership.state;
+    let mut lists = owc_membership::load_lists(folder, now, state, &settings).unwrap();
+    for shift in now - shifts..now {
+        let list = lists.list_of(shift).unwrap();
+        let watchers = lists.watchers_of(shift).unwrap().to_vec();
+        for watcher in &watchers[..2] {
+            let mut seen: Vec<owc_membership::Seen> = peers
+                .iter()
+                .map(|byte| owc_id_for_byte(*byte))
+                .filter(|peer| peer != watcher)
+                .map(|peer| owc_membership::Seen {
+                    peer: ByteArray::from(peer),
+                    member: ByteArray::from(MemberKey::from_secret([0xA5; 32]).public()),
+                    online: owc_membership::WHOLE,
+                    bandwidth: 0,
+                    open: true,
+                })
+                .collect();
+            seen.sort_by_key(|line| line.peer);
+            let byte = peers
+                .iter()
+                .find(|byte| owc_id_for_byte(**byte) == *watcher)
+                .unwrap();
+            let note = owc_membership::SignedNote::sign(
+                owc_membership::NotePayload {
+                    network_id: ByteArray::from(state.network_id()),
+                    restart: 0,
+                    shift,
+                    watcher: ByteArray::from(*watcher),
+                    list: ByteArray::from(list),
+                    seen,
+                },
+                &PeerKey::from_secret([*byte; 32]),
+            )
+            .unwrap();
+            lists.take_note(note, state, &settings).unwrap();
+        }
+    }
+    owc_membership::save_lists(folder, &lists).unwrap();
+    lists.fixed_lists()
+}
+
+async fn fixed_lists_held(handle: &NetHandle) -> Vec<owc_membership::ListMark> {
+    handle
+        .client()
+        .reliable_list(String::new())
+        .await
+        .unwrap()
+        .map(|view| view.fixed_lists)
+        .unwrap_or_default()
+}
+
 async fn list_held(handle: &NetHandle) -> Option<[u8; 32]> {
     handle
         .client()
@@ -6654,6 +6715,28 @@ async fn a_newcomer_is_handed_the_list_by_the_first_peer_it_reaches() {
         .await
         .unwrap();
     wait_for_list(&newcomer, first, "the newcomer holds the owner's list").await;
+    newcomer.shutdown().await.unwrap();
+    owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_newcomer_is_handed_the_fixed_lists_of_the_kept_shifts() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x40, Vec::new());
+    let fixed = hold_fixed_lists(&mut config, folder.path(), &[0x40, 0x41, 0x42], 3);
+    assert_eq!(fixed.len(), 3);
+    let owner = start_with_policy(config, policy.clone()).await.unwrap();
+    assert_eq!(fixed_lists_held(&owner).await, fixed);
+    let seed: Multiaddr = owner.status().listen_addresses[0].parse().unwrap();
+    let newcomer = start_with_policy(neighbour_config(0x43, vec![seed]), policy)
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while fixed_lists_held(&newcomer).await != fixed && tokio::time::Instant::now() < deadline {
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(fixed_lists_held(&newcomer).await, fixed);
     newcomer.shutdown().await.unwrap();
     owner.shutdown().await.unwrap();
 }

@@ -1096,6 +1096,7 @@ pub(super) fn compare_back(
         && theirs.notes_fingerprint == ours.notes_fingerprint
         && theirs.list == ours.list
         && theirs.restart_fingerprint == ours.restart_fingerprint
+        && theirs.oldest_fixed == ours.oldest_fixed
         && !members_differ
         && !requests_differ;
     if same {

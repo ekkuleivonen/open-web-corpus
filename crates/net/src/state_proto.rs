@@ -33,6 +33,7 @@ pub(crate) const STATE_REQ_NOTES: u32 = 12;
 pub(crate) const STATE_REQ_RESTART: u32 = 13;
 pub(crate) const STATE_REQ_BASE: u32 = 14;
 pub(crate) const STATE_REQ_THERE: u32 = 15;
+pub(crate) const STATE_REQ_FIXED: u32 = 16;
 
 pub(crate) const STATE_RESP_SUMMARY: u32 = 1;
 pub(crate) const STATE_RESP_ITEMS: u32 = 2;
@@ -84,6 +85,8 @@ pub(crate) struct StateRequest {
     pub(crate) wanted_notes: Vec<ByteArray<32>>,
     #[n(16)]
     pub(crate) list: Option<ListMark>,
+    #[n(17)]
+    pub(crate) before: Option<u64>,
 }
 
 impl StateRequest {
@@ -106,6 +109,7 @@ impl StateRequest {
             restarts: Vec::new(),
             wanted_notes: Vec::new(),
             list: None,
+            before: None,
         }
     }
 
@@ -182,6 +186,13 @@ impl StateRequest {
         StateRequest {
             list: Some(list),
             ..StateRequest::of(STATE_REQ_BASE)
+        }
+    }
+
+    pub(crate) fn fixed_before(shift: u64) -> StateRequest {
+        StateRequest {
+            before: Some(shift),
+            ..StateRequest::of(STATE_REQ_FIXED)
         }
     }
 
@@ -272,6 +283,8 @@ pub(crate) struct StateSummary {
     pub(crate) restart_number: u64,
     #[n(12)]
     pub(crate) restart_fingerprint: Option<ByteArray<32>>,
+    #[n(13)]
+    pub(crate) oldest_fixed: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

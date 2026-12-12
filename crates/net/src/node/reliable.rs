@@ -48,6 +48,7 @@ pub(super) enum Own {
 pub struct ListView {
     pub mark: ListMark,
     pub fixed: bool,
+    pub fixed_lists: Vec<ListMark>,
     pub watchers: Vec<[u8; 32]>,
     pub notes: usize,
     pub ranked: usize,
@@ -126,6 +127,11 @@ impl Keeper {
             .lists
             .restart()
             .map(|restart| ByteArray::from(restart.fingerprint()));
+        summary.oldest_fixed = self.oldest_fixed();
+    }
+
+    fn oldest_fixed(&self) -> Option<u64> {
+        self.lists.fixed_lists().first().map(|mark| mark.shift)
     }
 }
 
@@ -193,6 +199,7 @@ pub(super) fn view(state: &LoopState, shelf: String) -> Option<ListView> {
     Some(ListView {
         mark: in_force.mark,
         fixed: in_force.fixed,
+        fixed_lists: state.reliable.lists.fixed_lists(),
         watchers: in_force.watchers.to_vec(),
         notes: in_force.notes,
         ranked: in_force.ranking.peers.len(),
@@ -634,6 +641,17 @@ pub(super) fn on_summary(
         ask_base(swarm, state, peer, mark);
         return;
     }
+    let ours = state.reliable.oldest_fixed();
+    let asking = state.membership.pending_state_ops.values().any(
+        |pending| matches!(pending.op, PendingStateOp::Fixed { peer: asked } if asked == peer),
+    );
+    if let (Some(theirs), Some(ours)) = (summary.oldest_fixed, ours)
+        && state.reliable.lists.last_fixed() == Some(mark)
+        && theirs < ours
+        && !asking
+    {
+        ask_fixed(swarm, state, peer, ours);
+    }
     if summary.notes_fingerprint[..] != state.reliable.lists.notes_fingerprint() {
         send_state_request(
             swarm,
@@ -688,6 +706,66 @@ pub(super) fn answer_base(state: &LoopState, wanted: Option<&ListMark>) -> State
                 ranking: ranking.clone(),
             })
     }))
+}
+
+pub(super) fn answer_fixed(state: &LoopState, before: Option<u64>) -> StateResponse {
+    StateResponse::base(before.and_then(|before| {
+        state
+            .reliable
+            .lists
+            .fixed_before(before)
+            .map(|(shift, ranking)| HandedBase {
+                shift,
+                ranking: ranking.clone(),
+            })
+    }))
+}
+
+pub(super) fn ask_note_ids(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
+    send_state_request(
+        swarm,
+        state,
+        peer,
+        StateRequest::note_ids(),
+        PendingStateOp::NoteIds { peer },
+        0,
+    );
+}
+
+fn ask_fixed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, before: u64) {
+    send_state_request(
+        swarm,
+        state,
+        peer,
+        StateRequest::fixed_before(before),
+        PendingStateOp::Fixed { peer },
+        0,
+    );
+}
+
+pub(super) fn on_fixed(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    peer: PeerId,
+    fixed: Option<HandedBase>,
+) -> Option<String> {
+    let Some(fixed) = fixed else {
+        ask_note_ids(swarm, state, peer);
+        return None;
+    };
+    let settings = advance(state);
+    let shift = fixed.shift;
+    if let Err(error) = state
+        .reliable
+        .lists
+        .take_fixed(shift, fixed.ranking, &settings)
+    {
+        ask_note_ids(swarm, state, peer);
+        return Some(error.to_string());
+    }
+    state.reliable.unsaved = true;
+    ask_fixed(swarm, state, peer, shift);
+    None
 }
 
 pub(super) fn on_note_ids(
@@ -758,14 +836,7 @@ pub(super) fn on_base(
             .number("shift", wanted.shift)
             .text("fingerprint", format_id(&wanted.fingerprint)),
     );
-    send_state_request(
-        swarm,
-        state,
-        peer,
-        StateRequest::note_ids(),
-        PendingStateOp::NoteIds { peer },
-        0,
-    );
+    ask_fixed(swarm, state, peer, wanted.shift);
     None
 }
 

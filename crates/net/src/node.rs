@@ -75,7 +75,7 @@ use crate::reach::{
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_INVALID,
     STATE_ERR_OVERLOADED, STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_ANNOUNCEMENT_NUMBERS,
-    STATE_REQ_ANNOUNCEMENTS, STATE_REQ_BASE, STATE_REQ_LET_GO, STATE_REQ_MEMBERS,
+    STATE_REQ_ANNOUNCEMENTS, STATE_REQ_BASE, STATE_REQ_FIXED, STATE_REQ_LET_GO, STATE_REQ_MEMBERS,
     STATE_REQ_NEIGHBOUR, STATE_REQ_NOTE_IDS, STATE_REQ_NOTES, STATE_REQ_PUSH, STATE_REQ_RECORDS,
     STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_RESTART, STATE_REQ_SUMMARY, STATE_REQ_THERE,
     STATE_RESP_BASE, STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_NOTE_IDS, STATE_RESP_NUMBERS,
@@ -7246,6 +7246,10 @@ fn handle_inbound_state_request(
             let answer = reliable::answer_base(state, request.list.as_ref());
             answer_state(swarm, channel, counts, answer);
         }
+        STATE_REQ_FIXED => {
+            let answer = reliable::answer_fixed(state, request.before);
+            answer_state(swarm, channel, counts, answer);
+        }
         STATE_REQ_THERE => {
             answer_state(swarm, channel, counts, StateResponse::accepted());
         }
@@ -7518,11 +7522,19 @@ fn on_the_lists_answer(
             reliable::on_note_ids(swarm, state, peer, &response.note_ids);
         }
         PendingStateOp::Notes { peer, rest } => {
+            if response.kind != STATE_RESP_ITEMS {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
             let items: Vec<_> = response.items.into_iter().take(MAX_PUSH_ITEMS).collect();
             let refused = reliable::on_notes(swarm, state, peer, &items, rest);
             answered(diary::items_problem(response.kind, refused));
         }
         PendingStateOp::Restart { peer } => {
+            if response.kind != STATE_RESP_ITEMS {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
             let items: Vec<_> = response.items.into_iter().take(1).collect();
             let refused = reliable::take_in(swarm, state, Some(peer), &[], &items);
             answered(diary::items_problem(response.kind, refused));
@@ -7540,6 +7552,14 @@ fn on_the_lists_answer(
                 mark,
                 response.base,
             ));
+        }
+        PendingStateOp::Fixed { peer } => {
+            if response.kind != STATE_RESP_BASE {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                reliable::ask_note_ids(swarm, state, peer);
+                return;
+            }
+            answered(reliable::on_fixed(swarm, state, peer, response.base));
         }
         _ => {}
     }
@@ -7646,6 +7666,7 @@ fn handle_outbound_state_response(
         | PendingStateOp::Notes { .. }
         | PendingStateOp::Restart { .. }
         | PendingStateOp::Base { .. }
+        | PendingStateOp::Fixed { .. }
         | PendingStateOp::There { .. } => {}
         PendingStateOp::Numbers { peer, pages } => {
             if response.kind == STATE_RESP_NUMBERS {
