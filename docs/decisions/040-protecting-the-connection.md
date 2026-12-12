@@ -8,7 +8,7 @@ summary: "The risks are said at joining, a member states hardware and bandwidth,
 
 # 40. Protecting the connection a peer runs on
 
-A peer fetches over its member's own connection. A block or a "prove you are human" check lands on everyone who shares that connection, and a complaint goes to whoever provides it. Home and university connections are the ones a network most wants, so joining from one has to be safe.
+A peer fetches over its member's own connection. A block or a "prove you are human" check lands on everyone who shares that connection, and a complaint goes to whoever provides it. The design supports home and university connections, but rate limits and slowdowns cannot guarantee that a site will not block an address or send a complaint.
 
 **Say it plainly at joining.** Setup states the risks, and what the member's choices will use, before the access request is sent.
 
