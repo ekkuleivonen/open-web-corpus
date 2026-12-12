@@ -4,12 +4,41 @@ use minicbor::bytes::ByteArray;
 
 use crate::keys::{MemberKey, PeerKey};
 use crate::list::{
-    Counted, Ranked, Ranking, Seen, WHOLE, librarians, reliable_count, two_thirds, watchers,
+    Counted, MAX_LIST_PEERS, Members, Ranked, Ranking, Seen, WHOLE, librarians, reliable_count,
+    restart_ranking, two_thirds, watchers,
 };
-use crate::lists::{ListMark, Lists};
+use crate::lists::{KEPT_SHIFTS, ListMark, Lists, NoteId, Taken};
 use crate::note::{NotePayload, RestartPayload, SignedNote, SignedRestart};
-use crate::state::NetworkState;
+use crate::state::{NetworkState, RecordChange};
 use crate::types::{ListSettings, NetworkSettings, SignedMemberApproval, SignedNetworkRecord};
+
+#[derive(Default)]
+struct Known {
+    members: BTreeMap<[u8; 32], [u8; 32]>,
+    removed: BTreeSet<[u8; 32]>,
+}
+
+impl Known {
+    fn each_its_own(peers: impl IntoIterator<Item = [u8; 32]>) -> Known {
+        Known {
+            members: peers.into_iter().map(|peer| (peer, peer)).collect(),
+            removed: BTreeSet::new(),
+        }
+    }
+}
+
+impl Members for Known {
+    fn member_of(&self, peer: &[u8; 32]) -> Option<[u8; 32]> {
+        self.members
+            .get(peer)
+            .copied()
+            .filter(|member| !self.removed.contains(member))
+    }
+
+    fn is_removed(&self, member: &[u8; 32]) -> bool {
+        self.removed.contains(member)
+    }
+}
 
 fn id(byte: u8) -> [u8; 32] {
     [byte; 32]
@@ -29,7 +58,6 @@ fn ranked(peer: [u8; 32], member: [u8; 32], long: u32, open: bool, bandwidth: u6
 fn seen(peer: [u8; 32], online: u32, open: bool) -> Seen {
     Seen {
         peer: ByteArray::from(peer),
-        member: ByteArray::from(peer),
         online,
         bandwidth: 0,
         open,
@@ -125,57 +153,107 @@ fn another_shift_draws_other_watchers() {
     assert_eq!(drawn.len(), 10);
 }
 
-#[test]
-fn one_watcher_that_lies_cannot_move_a_peers_time_online_past_what_the_honest_ones_saw() {
-    let before = Ranking {
+fn note_of(watcher: [u8; 32], seen: &[Seen]) -> Counted<'_> {
+    Counted { watcher, seen }
+}
+
+fn three_at_nothing() -> Ranking {
+    Ranking {
         restart: 0,
         peers: (1..=3)
             .map(|byte| ranked(id(byte), id(byte), 0, true, 0))
             .collect(),
-    };
-    let honest = [seen(id(9), WHOLE / 2, true)];
-    let high = [seen(id(9), WHOLE, true)];
-    let low = [seen(id(9), 1, true)];
-    let notes = |liar: &[Seen]| {
-        before.next(
-            &[
-                Counted {
-                    watcher: id(1),
-                    seen: &honest,
-                },
-                Counted {
-                    watcher: id(2),
-                    seen: &honest,
-                },
-                Counted {
-                    watcher: id(3),
-                    seen: liar,
-                },
-            ],
-            &settings(),
-        )
-    };
-    let all_honest = before.next(
-        &[
-            Counted {
-                watcher: id(1),
-                seen: &honest,
-            },
-            Counted {
-                watcher: id(2),
-                seen: &honest,
-            },
-        ],
-        &settings(),
-    );
-    let target = all_honest.get(&id(9)).cloned();
-    assert!(target.is_some());
-    assert_eq!(notes(&high).get(&id(9)).cloned(), target);
-    assert_eq!(notes(&low).get(&id(9)).cloned(), target);
+    }
 }
 
 #[test]
-fn a_peer_that_answered_no_check_is_not_ranked_and_a_watcher_nobody_could_check_keeps_its_place() {
+fn one_watcher_that_lies_cannot_move_a_peers_time_online_past_what_the_honest_ones_saw() {
+    let before = three_at_nothing();
+    let known = Known::each_its_own((1..=9).map(id));
+    let watchers = [id(1), id(2), id(3)];
+    let honest = [seen(id(9), WHOLE / 2, true)];
+    let high = [seen(id(9), WHOLE, true)];
+    let low = [seen(id(9), 1, true)];
+    let with = |liar: &[Seen]| {
+        before
+            .next(
+                &watchers,
+                &[
+                    note_of(id(1), &honest),
+                    note_of(id(2), &honest),
+                    note_of(id(3), liar),
+                ],
+                &settings(),
+                &known,
+            )
+            .get(&id(9))
+            .cloned()
+    };
+    let target = with(&honest);
+    assert!(target.is_some());
+    assert_eq!(with(&high), target);
+    assert_eq!(with(&low), target);
+}
+
+#[test]
+fn a_peer_that_only_one_of_seven_watchers_speaks_of_is_not_ranked() {
+    let before = Ranking {
+        restart: 0,
+        peers: (1..=7)
+            .map(|byte| ranked(id(byte), id(byte), WHOLE / 2, true, 0))
+            .collect(),
+    };
+    let known = Known::each_its_own((1..=200).map(id));
+    let watchers: Vec<[u8; 32]> = (1..=7).map(id).collect();
+    let honest: Vec<Vec<Seen>> = (1..=7u8)
+        .map(|watcher| {
+            (1..=7u8)
+                .filter(|peer| *peer != watcher)
+                .map(|peer| seen(id(peer), WHOLE, true))
+                .collect()
+        })
+        .collect();
+    let mut liar = honest[6].clone();
+    liar.extend((100..=199).map(|peer| seen(id(peer), WHOLE, true)));
+    let counted: Vec<Counted<'_>> = watchers
+        .iter()
+        .zip(&honest[..6])
+        .map(|(watcher, seen)| note_of(*watcher, seen))
+        .chain([note_of(id(7), &liar)])
+        .collect();
+    let after = before.next(&watchers, &counted, &settings(), &known);
+    let ranked: Vec<[u8; 32]> = after.peers.iter().map(|ranked| *ranked.peer).collect();
+    assert_eq!(ranked, watchers);
+}
+
+#[test]
+fn a_peers_member_comes_from_the_records_and_a_removed_members_peers_are_not_ranked() {
+    let before = three_at_nothing();
+    let mut known = Known::default();
+    for byte in 1..=3 {
+        known.members.insert(id(byte), id(byte));
+    }
+    known.members.insert(id(8), id(0xB8));
+    known.members.insert(id(9), id(0xB9));
+    known.removed.insert(id(0xB9));
+    let watchers = [id(1), id(2), id(3)];
+    let lines = [
+        seen(id(8), WHOLE, true),
+        seen(id(9), WHOLE, true),
+        seen(id(10), WHOLE, true),
+    ];
+    let counted: Vec<Counted<'_>> = watchers
+        .iter()
+        .map(|watcher| note_of(*watcher, &lines))
+        .collect();
+    let after = before.next(&watchers, &counted, &settings(), &known);
+    assert_eq!(*after.get(&id(8)).unwrap().member, id(0xB8));
+    assert!(after.get(&id(9)).is_none());
+    assert!(after.get(&id(10)).is_none());
+}
+
+#[test]
+fn a_lone_watcher_keeps_its_place_and_a_peer_that_answered_no_check_is_not_ranked() {
     let before = Ranking {
         restart: 0,
         peers: vec![
@@ -183,17 +261,28 @@ fn a_peer_that_answered_no_check_is_not_ranked_and_a_watcher_nobody_could_check_
             ranked(id(2), id(2), WHOLE / 2, true, 0),
         ],
     };
+    let known = Known::each_its_own([id(1), id(2)]);
     let silent = [seen(id(2), 0, true)];
-    let after = before.next(
-        &[Counted {
-            watcher: id(1),
-            seen: &silent,
-        }],
-        &settings(),
-    );
+    let after = before.next(&[id(1)], &[note_of(id(1), &silent)], &settings(), &known);
     assert!(after.get(&id(2)).is_none());
-    let lone = after.get(&id(1)).expect("the lone watcher stays");
-    assert!(lone.long > WHOLE / 2);
+    assert!(after.get(&id(1)).expect("the lone watcher stays").long > WHOLE / 2);
+}
+
+#[test]
+fn a_watcher_that_the_other_watchers_notes_do_not_speak_of_is_not_ranked() {
+    let before = three_at_nothing();
+    let known = Known::each_its_own((1..=3).map(id));
+    let watchers = [id(1), id(2)];
+    let first = [seen(id(3), WHOLE, true)];
+    let second = [seen(id(1), WHOLE, true), seen(id(3), WHOLE, true)];
+    let after = before.next(
+        &watchers,
+        &[note_of(id(1), &first), note_of(id(2), &second)],
+        &settings(),
+        &known,
+    );
+    assert!(after.get(&id(1)).is_some());
+    assert!(after.get(&id(2)).is_none());
 }
 
 #[test]
@@ -204,29 +293,54 @@ fn a_peer_counts_as_open_only_when_more_than_half_of_the_notes_say_so() {
             .map(|byte| ranked(id(byte), id(byte), 0, true, 0))
             .collect(),
     };
+    let known = Known::each_its_own([1, 2, 3, 4, 9].map(id));
+    let watchers: Vec<[u8; 32]> = (1..=4).map(id).collect();
     let open = [seen(id(9), WHOLE, true)];
     let closed = [seen(id(9), WHOLE, false)];
     let with = |opens: usize| {
         let counted: Vec<Counted<'_>> = (1..=4)
-            .map(|byte| Counted {
-                watcher: id(byte),
-                seen: if usize::from(byte) <= opens {
-                    &open
-                } else {
-                    &closed
-                },
+            .map(|byte| {
+                note_of(
+                    id(byte),
+                    if usize::from(byte) <= opens {
+                        &open
+                    } else {
+                        &closed
+                    },
+                )
             })
             .collect();
-        before.next(&counted, &settings()).get(&id(9)).unwrap().open
+        before
+            .next(&watchers, &counted, &settings(), &known)
+            .get(&id(9))
+            .unwrap()
+            .open
     };
     assert!(!with(2));
     assert!(with(3));
+}
+
+#[test]
+fn a_restart_list_keeps_the_signers_own_peer_and_names_no_more_than_a_list_may() {
+    let own = ranked([0xFF; 32], [0xFF; 32], 0, true, 0);
+    let others: Vec<Ranked> = (0..=MAX_LIST_PEERS as u32)
+        .map(|number| {
+            let mut peer = [0u8; 32];
+            peer[..4].copy_from_slice(&number.to_be_bytes());
+            ranked(peer, peer, WHOLE, true, 0)
+        })
+        .collect();
+    let ranking = restart_ranking(1, own, others);
+    assert_eq!(ranking.peers.len(), MAX_LIST_PEERS);
+    assert!(ranking.get(&[0xFF; 32]).is_some());
+    ranking.check().unwrap();
 }
 
 struct World {
     state: NetworkState,
     owner: MemberKey,
     keys: Vec<PeerKey>,
+    known: Known,
 }
 
 fn world(peers: u8) -> World {
@@ -235,10 +349,16 @@ fn world(peers: u8) -> World {
         SignedNetworkRecord::sign_genesis(NetworkSettings::default_for("list"), &owner).unwrap();
     let approval = SignedMemberApproval::sign(genesis.network_id(), owner.public(), 1, &owner);
     let state = NetworkState::from_genesis(genesis, approval).unwrap();
-    let keys = (1..=peers)
+    let keys: Vec<PeerKey> = (1..=peers)
         .map(|byte| PeerKey::from_secret([byte; 32]))
         .collect();
-    World { state, owner, keys }
+    let known = Known::each_its_own(keys.iter().map(PeerKey::public));
+    World {
+        state,
+        owner,
+        keys,
+        known,
+    }
 }
 
 impl World {
@@ -256,7 +376,7 @@ impl World {
         self.keys.iter().find(|key| key.public() == *peer).unwrap()
     }
 
-    fn note(&self, lists: &Lists, shift: u64, watcher: [u8; 32], online: u32) -> SignedNote {
+    fn payload(&self, lists: &Lists, shift: u64, watcher: [u8; 32], online: u32) -> NotePayload {
         let mut seen_peers: Vec<Seen> = self
             .keys
             .iter()
@@ -264,21 +384,62 @@ impl World {
             .map(|key| seen(key.public(), online, true))
             .collect();
         seen_peers.sort_by_key(|ranked| ranked.peer);
-        let payload = NotePayload {
+        NotePayload {
             network_id: ByteArray::from(self.state.network_id()),
+            restart: lists.restart_number(),
             shift,
             watcher: ByteArray::from(watcher),
             list: ByteArray::from(lists.list_of(shift).unwrap()),
             seen: seen_peers,
-        };
-        SignedNote::sign(payload, self.key_of(&watcher)).unwrap()
+        }
+    }
+
+    fn note(&self, lists: &Lists, shift: u64, watcher: [u8; 32], online: u32) -> SignedNote {
+        SignedNote::sign(
+            self.payload(lists, shift, watcher, online),
+            self.key_of(&watcher),
+        )
+        .unwrap()
     }
 
     fn lists(&self, shift: u64) -> Lists {
         let mut lists = Lists::default();
-        lists.advance(shift, &settings());
-        lists.take_base(shift, self.ranking(), &settings()).unwrap();
+        lists.advance(shift, &settings(), &self.known);
+        let ranking = self.ranking();
+        let mark = ListMark {
+            restart: 0,
+            shift,
+            fingerprint: ByteArray::from(ranking.fingerprint()),
+        };
         lists
+            .take_base(&mark, shift, ranking, &settings(), &self.known)
+            .unwrap();
+        lists
+    }
+
+    fn take(&self, lists: &mut Lists, note: SignedNote) -> Taken {
+        lists
+            .take_note(note, &self.state, &settings(), &self.known)
+            .unwrap()
+    }
+
+    fn advance(&self, lists: &mut Lists, now: u64) {
+        lists.advance(now, &settings(), &self.known);
+    }
+
+    fn restart(&self, number: u64, shift: u64) -> SignedRestart {
+        let mut ranking = self.ranking();
+        ranking.restart = number;
+        SignedRestart::sign(
+            RestartPayload {
+                network_id: ByteArray::from(self.state.network_id()),
+                shift,
+                signed_by: ByteArray::from(self.owner.public()),
+                ranking,
+            },
+            &self.owner,
+        )
+        .unwrap()
     }
 }
 
@@ -292,13 +453,13 @@ fn the_list_changes_only_with_notes_from_two_thirds_of_the_shifts_watchers() {
     let mut lists = world.lists(10);
     let watchers = lists.watchers_of(10).unwrap().to_vec();
     assert_eq!(watchers.len(), 3);
-    lists.advance(11, &settings());
+    world.advance(&mut lists, 11);
     let before = mark(&lists);
     let first = world.note(&lists, 10, watchers[0], WHOLE);
-    lists.take_note(first, &world.state, &settings()).unwrap();
+    world.take(&mut lists, first);
     assert_eq!(*mark(&lists).fingerprint, *before.fingerprint);
     let second = world.note(&lists, 10, watchers[1], WHOLE);
-    lists.take_note(second, &world.state, &settings()).unwrap();
+    world.take(&mut lists, second);
     assert_ne!(*mark(&lists).fingerprint, *before.fingerprint);
 }
 
@@ -307,15 +468,15 @@ fn two_different_notes_from_one_watcher_for_one_shift_both_do_not_count() {
     let world = world(3);
     let mut lists = world.lists(10);
     let watchers = lists.watchers_of(10).unwrap().to_vec();
-    lists.advance(11, &settings());
+    world.advance(&mut lists, 11);
     let before = mark(&lists);
     let honest = world.note(&lists, 10, watchers[0], WHOLE);
     let one = world.note(&lists, 10, watchers[1], WHOLE);
     let other = world.note(&lists, 10, watchers[1], WHOLE / 3);
-    lists.take_note(honest, &world.state, &settings()).unwrap();
-    lists.take_note(one, &world.state, &settings()).unwrap();
+    world.take(&mut lists, honest);
+    world.take(&mut lists, one);
     assert_ne!(*mark(&lists).fingerprint, *before.fingerprint);
-    lists.take_note(other, &world.state, &settings()).unwrap();
+    world.take(&mut lists, other);
     assert_eq!(*mark(&lists).fingerprint, *before.fingerprint);
 }
 
@@ -324,17 +485,68 @@ fn a_note_that_names_another_list_does_not_count() {
     let world = world(3);
     let mut lists = world.lists(10);
     let watchers = lists.watchers_of(10).unwrap().to_vec();
-    lists.advance(11, &settings());
+    world.advance(&mut lists, 11);
     let before = mark(&lists);
     let named = world.note(&lists, 10, watchers[0], WHOLE);
-    let mut elsewhere = world.note(&lists, 10, watchers[1], WHOLE).payload().clone();
+    let mut elsewhere = world.payload(&lists, 10, watchers[1], WHOLE);
     elsewhere.list = ByteArray::from([0x55; 32]);
     let elsewhere = SignedNote::sign(elsewhere, world.key_of(&watchers[1])).unwrap();
-    lists.take_note(named, &world.state, &settings()).unwrap();
-    lists
-        .take_note(elsewhere, &world.state, &settings())
-        .unwrap();
+    world.take(&mut lists, named);
+    world.take(&mut lists, elsewhere);
     assert_eq!(*mark(&lists).fingerprint, *before.fingerprint);
+}
+
+#[test]
+fn a_note_of_another_network_or_from_a_peer_that_is_not_a_watcher_is_refused() {
+    let world = world(9);
+    let mut lists = world.lists(10);
+    let watchers = lists.watchers_of(10).unwrap().to_vec();
+    world.advance(&mut lists, 11);
+    let mut elsewhere = world.payload(&lists, 10, watchers[0], WHOLE);
+    elsewhere.network_id = ByteArray::from([0x66; 32]);
+    let elsewhere = SignedNote::sign(elsewhere, world.key_of(&watchers[0])).unwrap();
+    let outsider = world
+        .keys
+        .iter()
+        .map(PeerKey::public)
+        .find(|peer| !watchers.contains(peer))
+        .unwrap();
+    let outsiders = world.note(&lists, 10, outsider, WHOLE);
+    for note in [elsewhere, outsiders] {
+        let refused = lists.take_note(note, &world.state, &settings(), &world.known);
+        assert!(refused.is_err());
+    }
+    assert!(lists.note_ids().is_empty());
+}
+
+#[test]
+fn a_note_or_a_restart_list_whose_signature_does_not_hold_is_refused() {
+    let world = world(3);
+    let lists = world.lists(10);
+    let watcher = lists.watchers_of(10).unwrap()[0];
+    let mut note = world.note(&lists, 10, watcher, WHOLE).envelope().clone();
+    note.signature = ByteArray::from([0u8; 64]);
+    assert!(SignedNote::from_envelope(note).is_err());
+    let mut restart = world.restart(1, 10).envelope().clone();
+    restart.signature = ByteArray::from([0u8; 64]);
+    assert!(SignedRestart::from_envelope(restart).is_err());
+}
+
+#[test]
+fn how_long_a_shift_lasts_cannot_be_changed() {
+    let world = world(1);
+    let mut settings = world
+        .state
+        .latest_record()
+        .unwrap()
+        .payload()
+        .settings
+        .clone();
+    settings.list.shift_secs += 60;
+    let change = world
+        .state
+        .build_next_record(RecordChange::Settings(settings), &world.owner);
+    assert!(change.is_err());
 }
 
 #[test]
@@ -342,41 +554,56 @@ fn a_late_note_changes_the_list_until_the_next_shifts_notes_fix_it_and_then_chan
     let world = world(3);
     let mut early = world.lists(10);
     let watchers = early.watchers_of(10).unwrap().to_vec();
-    early.advance(11, &settings());
+    world.advance(&mut early, 11);
     let notes: Vec<SignedNote> = watchers
         .iter()
         .zip([WHOLE, WHOLE, WHOLE / 4])
         .map(|(watcher, online)| world.note(&early, 10, *watcher, online))
         .collect();
     for note in &notes[..2] {
-        early
-            .take_note(note.clone(), &world.state, &settings())
-            .unwrap();
+        world.take(&mut early, note.clone());
     }
     let mut late = world.lists(10);
-    late.advance(11, &settings());
+    world.advance(&mut late, 11);
     for note in &notes[..2] {
-        late.take_note(note.clone(), &world.state, &settings())
-            .unwrap();
+        world.take(&mut late, note.clone());
     }
     let unfixed = mark(&late);
     assert!(!late.in_force().unwrap().fixed);
-    late.take_note(notes[2].clone(), &world.state, &settings())
-        .unwrap();
+    world.take(&mut late, notes[2].clone());
     assert_eq!(mark(&late).shift, unfixed.shift);
     assert_ne!(*mark(&late).fingerprint, *unfixed.fingerprint);
 
-    early.advance(12, &settings());
+    world.advance(&mut early, 12);
     let next_watchers = early.watchers_of(11).unwrap().to_vec();
     for watcher in &next_watchers[..2] {
         let note = world.note(&early, 11, *watcher, WHOLE);
-        early.take_note(note, &world.state, &settings()).unwrap();
+        world.take(&mut early, note);
     }
-    assert_eq!(early.base_mark().unwrap().shift, 11);
+    assert_eq!(early.last_fixed().unwrap().shift, 11);
     let fixed = mark(&early);
-    let refused = early.take_note(notes[2].clone(), &world.state, &settings());
+    let refused = early.take_note(notes[2].clone(), &world.state, &settings(), &world.known);
     assert!(refused.is_err());
     assert_eq!(mark(&early), fixed);
+}
+
+#[test]
+fn a_peer_keeps_the_fixed_lists_of_the_last_few_shifts() {
+    let world = world(3);
+    let mut lists = world.lists(10);
+    let mut fixed = Vec::new();
+    for shift in 10..13 {
+        world.advance(&mut lists, shift + 1);
+        let watchers = lists.watchers_of(shift).unwrap().to_vec();
+        for watcher in &watchers[..2] {
+            let note = world.note(&lists, shift, *watcher, WHOLE);
+            world.take(&mut lists, note);
+        }
+        fixed.push(lists.last_fixed().unwrap());
+    }
+    for mark in &fixed {
+        assert!(lists.fixed_ranking(mark).is_some(), "{mark:?}");
+    }
 }
 
 #[test]
@@ -390,7 +617,7 @@ fn a_restart_list_is_newer_than_every_list_before_it_even_from_an_earlier_shift(
     let restart = SignedRestart::sign(
         RestartPayload {
             network_id: ByteArray::from(world.state.network_id()),
-            shift: 90,
+            shift: 99,
             signed_by: ByteArray::from(world.owner.public()),
             ranking,
         },
@@ -398,7 +625,7 @@ fn a_restart_list_is_newer_than_every_list_before_it_even_from_an_earlier_shift(
     )
     .unwrap();
     lists
-        .take_restart(restart, &world.state, &settings())
+        .take_restart(restart, &world.state, &settings(), &world.known)
         .unwrap();
     let after = mark(&lists);
     assert!(after.is_newer_than(&before));
@@ -425,23 +652,197 @@ fn a_restart_list_signed_by_someone_who_is_not_an_owner_is_refused() {
     .unwrap();
     assert!(
         lists
-            .take_restart(restart, &world.state, &settings())
+            .take_restart(restart, &world.state, &settings(), &world.known)
             .is_err()
     );
 }
 
 #[test]
-fn a_peer_started_again_holds_the_notes_it_held() {
+fn a_note_made_before_a_restart_does_not_cancel_the_same_watchers_note_after_it() {
+    let world = world(3);
+    let mut lists = world.lists(10);
+    let old_note = world.note(&lists, 10, lists.watchers_of(10).unwrap()[0], WHOLE);
+    lists
+        .take_restart(
+            world.restart(1, 10),
+            &world.state,
+            &settings(),
+            &world.known,
+        )
+        .unwrap();
+    world.advance(&mut lists, 11);
+    let before = mark(&lists);
+    let watchers = lists.watchers_of(10).unwrap().to_vec();
+    assert!(
+        lists
+            .take_note(old_note, &world.state, &settings(), &world.known)
+            .is_err()
+    );
+    for watcher in &watchers[..2] {
+        let note = world.note(&lists, 10, *watcher, WHOLE);
+        world.take(&mut lists, note);
+    }
+    assert_ne!(*mark(&lists).fingerprint, *before.fingerprint);
+}
+
+#[test]
+fn a_peer_started_again_holds_the_notes_it_held_and_checks_them() {
     let world = world(3);
     let mut lists = world.lists(10);
     let watchers = lists.watchers_of(10).unwrap().to_vec();
-    lists.advance(11, &settings());
+    world.advance(&mut lists, 11);
     let note = world.note(&lists, 10, watchers[0], WHOLE);
-    lists.take_note(note, &world.state, &settings()).unwrap();
-    let mut again = Lists::from_bytes(&lists.to_bytes()).unwrap();
-    again.advance(11, &settings());
+    world.take(&mut lists, note);
+    let bytes = lists.to_bytes();
+    let again = Lists::from_bytes(&bytes, 11, &world.state, &settings(), &world.known).unwrap();
     assert!(again.holds_note_from(10, &watchers[0]));
     assert_eq!(mark(&again), mark(&lists));
+    let elsewhere = self::world(3);
+    let mut other = elsewhere.state.clone();
+    let genesis = SignedNetworkRecord::sign_genesis(
+        NetworkSettings::default_for("another"),
+        &elsewhere.owner,
+    )
+    .unwrap();
+    let approval = SignedMemberApproval::sign(
+        genesis.network_id(),
+        elsewhere.owner.public(),
+        1,
+        &elsewhere.owner,
+    );
+    other = NetworkState::from_genesis(genesis, approval).unwrap_or(other);
+    let checked = Lists::from_bytes(&bytes, 11, &other, &settings(), &world.known).unwrap();
+    assert!(!checked.holds_note_from(10, &watchers[0]));
+}
+
+#[test]
+fn a_saved_list_for_a_shift_the_clock_has_not_reached_is_not_read() {
+    let world = world(3);
+    let lists = world.lists(10);
+    let bytes = lists.to_bytes();
+    assert!(Lists::from_bytes(&bytes, 8, &world.state, &settings(), &world.known).is_err());
+    assert!(Lists::from_bytes(&bytes, 9, &world.state, &settings(), &world.known).is_ok());
+}
+
+#[test]
+fn a_peer_away_for_a_long_time_holds_no_more_than_the_shifts_it_keeps() {
+    let world = world(3);
+    let mut lists = world.lists(10);
+    let watcher = lists.watchers_of(10).unwrap()[0];
+    world.advance(&mut lists, 11);
+    let note = world.note(&lists, 10, watcher, WHOLE);
+    world.take(&mut lists, note);
+    let bytes = lists.to_bytes();
+    let now = 10 + 100_000_000;
+    let away = Lists::from_bytes(&bytes, now, &world.state, &settings(), &world.known).unwrap();
+    assert_eq!(away.watchers_of(now - KEPT_SHIFTS - 1), None);
+    assert!(away.watchers_of(now - KEPT_SHIFTS).is_some());
+    assert_eq!(away.in_force().unwrap().mark.shift, now);
+}
+
+#[test]
+fn a_handed_list_is_taken_only_when_it_is_the_one_asked_for_and_the_clock_has_reached_it() {
+    let world = world(3);
+    let mut lists = world.lists(10);
+    let ranking = three_at_nothing();
+    let mark_at = |shift| ListMark {
+        restart: 0,
+        shift,
+        fingerprint: ByteArray::from(ranking.fingerprint()),
+    };
+    let other = ListMark {
+        fingerprint: ByteArray::from([0x55; 32]),
+        ..mark_at(10)
+    };
+    let take = |lists: &mut Lists, mark: &ListMark, shift| {
+        lists.take_base(mark, shift, ranking.clone(), &settings(), &world.known)
+    };
+    assert!(take(&mut lists, &other, 10).is_err());
+    assert!(take(&mut lists, &mark_at(12), 12).is_err());
+    assert!(take(&mut lists, &mark_at(u64::MAX), u64::MAX).is_err());
+    assert!(take(&mut lists, &mark_at(11), 11).is_ok());
+    assert_eq!(lists.last_fixed(), Some(mark_at(11)));
+}
+
+#[test]
+fn a_peer_asks_only_for_notes_of_its_shifts_watchers_once_each_and_no_more_than_can_count() {
+    let world = world(9);
+    let mut lists = world.lists(10);
+    world.advance(&mut lists, 11);
+    let watchers = lists.watchers_of(10).unwrap().to_vec();
+    let outsider = world
+        .keys
+        .iter()
+        .map(PeerKey::public)
+        .find(|peer| !watchers.contains(peer))
+        .unwrap();
+    let id_of = |restart, shift, watcher: [u8; 32], number: u8| NoteId {
+        restart,
+        shift,
+        watcher: ByteArray::from(watcher),
+        fingerprint: ByteArray::from([number; 32]),
+    };
+    let ids = vec![
+        id_of(0, 10, watchers[0], 1),
+        id_of(0, 10, watchers[0], 1),
+        id_of(0, 10, watchers[0], 2),
+        id_of(0, 10, watchers[0], 3),
+        id_of(0, 10, outsider, 4),
+        id_of(1, 10, watchers[1], 5),
+        id_of(0, 3, watchers[1], 6),
+        id_of(0, 10, watchers[1], 7),
+    ];
+    let wanted = lists.wanted(&ids, &settings());
+    assert_eq!(wanted, vec![[1; 32], [2; 32], [7; 32]]);
+}
+
+fn neighbours_world() -> (World, Lists, ListMark, ListMark) {
+    let world = world(3);
+    let mut lists = world.lists(10);
+    world.advance(&mut lists, 11);
+    let ours = lists.last_fixed().unwrap();
+    let other = ListMark {
+        fingerprint: ByteArray::from([0x55; 32]),
+        ..ours
+    };
+    (world, lists, ours, other)
+}
+
+#[test]
+fn a_peer_takes_another_list_only_when_more_than_half_of_all_its_neighbours_name_that_list() {
+    let (_, lists, ours, other) = neighbours_world();
+    let third = ListMark {
+        fingerprint: ByteArray::from([0x66; 32]),
+        ..ours
+    };
+    let elsewhere = ListMark {
+        restart: 1,
+        ..other
+    };
+    assert_eq!(lists.list_to_take(3, [&other]), None);
+    assert_eq!(lists.list_to_take(2, [&other]), None);
+    assert_eq!(lists.list_to_take(3, [&other, &third]), None);
+    assert_eq!(lists.list_to_take(3, [&ours, &ours, &other]), None);
+    assert_eq!(lists.list_to_take(4, [&other, &other]), None);
+    assert_eq!(lists.list_to_take(3, [&elsewhere, &elsewhere]), None);
+    assert_eq!(lists.list_to_take(3, [&other, &other]), Some(other));
+    assert_eq!(lists.list_to_take(1, [&other]), Some(other));
+}
+
+#[test]
+fn a_peer_whose_list_is_far_from_its_neighbours_still_takes_theirs() {
+    let (_, lists, ours, other) = neighbours_world();
+    let behind = ListMark { shift: 2, ..other };
+    let ahead = ListMark {
+        shift: 1_000,
+        ..other
+    };
+    assert_eq!(lists.agrees(&behind), None);
+    assert_eq!(
+        lists.list_to_take(3, [&behind, &behind, &ours]),
+        Some(behind)
+    );
+    assert_eq!(lists.list_to_take(3, [&ahead, &ahead, &ours]), Some(ahead));
 }
 
 fn shelf_peers() -> Vec<Ranked> {
@@ -543,24 +944,4 @@ fn when_a_peer_leaves_the_list_only_the_shelves_it_kept_change() {
             assert_eq!(before, after, "shelf {number}");
         }
     }
-}
-
-#[test]
-fn a_peer_takes_another_list_only_when_more_of_the_lists_it_can_compare_differ_than_agree() {
-    let world = world(3);
-    let lists = world.lists(10);
-    let ours = lists.base_mark().unwrap();
-    let other = ListMark {
-        fingerprint: ByteArray::from([0x55; 32]),
-        ..ours
-    };
-    let elsewhere = ListMark {
-        restart: 1,
-        ..other
-    };
-    let older = ListMark { shift: 3, ..other };
-    assert!(!lists.most_disagree([&ours, &ours, &other]));
-    assert!(!lists.most_disagree([&ours, &other]));
-    assert!(lists.most_disagree([&ours, &other, &other]));
-    assert!(!lists.most_disagree([&ours, &elsewhere, &elsewhere, &older, &older]));
 }

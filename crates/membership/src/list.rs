@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
@@ -48,13 +48,16 @@ pub struct Seen {
     #[n(0)]
     pub peer: ByteArray<32>,
     #[n(1)]
-    pub member: ByteArray<32>,
-    #[n(2)]
     pub online: u32,
-    #[n(3)]
+    #[n(2)]
     pub bandwidth: u64,
-    #[n(4)]
+    #[n(3)]
     pub open: bool,
+}
+
+pub trait Members {
+    fn member_of(&self, peer: &[u8; 32]) -> Option<[u8; 32]>;
+    fn is_removed(&self, member: &[u8; 32]) -> bool;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -69,6 +72,15 @@ pub struct Ranking {
 pub struct Counted<'a> {
     pub watcher: [u8; 32],
     pub seen: &'a [Seen],
+}
+
+impl Counted<'_> {
+    fn line(&self, peer: &[u8; 32]) -> Option<&Seen> {
+        self.seen
+            .binary_search_by(|seen| seen.peer[..].cmp(&peer[..]))
+            .ok()
+            .map(|at| &self.seen[at])
+    }
 }
 
 impl Ranking {
@@ -136,42 +148,71 @@ impl Ranking {
         ordered
     }
 
-    pub fn next(&self, counted: &[Counted<'_>], settings: &ListSettings) -> Ranking {
-        let mut spoken: BTreeMap<[u8; 32], Vec<&Seen>> = BTreeMap::new();
-        for note in counted {
-            for seen in note.seen {
-                if *seen.peer != note.watcher {
-                    spoken.entry(*seen.peer).or_default().push(seen);
-                }
+    pub fn next(
+        &self,
+        watchers: &[[u8; 32]],
+        counted: &[Counted<'_>],
+        settings: &ListSettings,
+        members: &dyn Members,
+    ) -> Ranking {
+        let mut peers = Vec::new();
+        if let ([alone], [note]) = (watchers, counted)
+            && note.watcher == *alone
+        {
+            let held = self.get(alone);
+            let member = members.member_of(alone).or_else(|| {
+                held.map(|held| *held.member)
+                    .filter(|member| !members.is_removed(member))
+            });
+            if let Some(member) = member {
+                peers.push(Ranked {
+                    peer: ByteArray::from(*alone),
+                    member: ByteArray::from(member),
+                    long: moved(held.map_or(0, |held| held.long), WHOLE, settings, true),
+                    short: moved(held.map_or(0, |held| held.short), WHOLE, settings, false),
+                    bandwidth: held.map_or(0, |held| held.bandwidth),
+                    open: held.is_some_and(|held| held.open),
+                });
             }
         }
-        let mut peers = Vec::new();
-        for (peer, seen) in &spoken {
-            let online = middle(seen.iter().map(|seen| seen.online.min(WHOLE)));
+        let spoken: BTreeSet<[u8; 32]> = counted
+            .iter()
+            .flat_map(|note| note.seen.iter().map(|seen| *seen.peer))
+            .collect();
+        for peer in spoken {
+            let Some(member) = members.member_of(&peer) else {
+                continue;
+            };
+            let lines: Vec<Option<&Seen>> = counted
+                .iter()
+                .filter(|note| note.watcher != peer)
+                .map(|note| note.line(&peer))
+                .collect();
+            let online = middle(
+                lines
+                    .iter()
+                    .map(|line| line.map_or(0, |seen| seen.online.min(WHOLE))),
+            );
             if online == 0 {
                 continue;
             }
-            let held = self.get(peer);
+            let held = self.get(&peer);
             peers.push(Ranked {
-                peer: ByteArray::from(*peer),
-                member: ByteArray::from(most_named(seen.iter().map(|seen| *seen.member))),
+                peer: ByteArray::from(peer),
+                member: ByteArray::from(member),
                 long: moved(held.map_or(0, |held| held.long), online, settings, true),
                 short: moved(held.map_or(0, |held| held.short), online, settings, false),
-                bandwidth: middle(seen.iter().map(|seen| seen.bandwidth)),
-                open: 2 * seen.iter().filter(|seen| seen.open).count() > seen.len(),
+                bandwidth: middle(
+                    lines
+                        .iter()
+                        .map(|line| line.map_or(0, |seen| seen.bandwidth)),
+                ),
+                open: 2 * lines
+                    .iter()
+                    .filter(|line| line.is_some_and(|seen| seen.open))
+                    .count()
+                    > lines.len(),
             });
-        }
-        for note in counted {
-            if spoken.contains_key(&note.watcher) {
-                continue;
-            }
-            if let Some(held) = self.get(&note.watcher) {
-                peers.push(Ranked {
-                    long: moved(held.long, WHOLE, settings, true),
-                    short: moved(held.short, WHOLE, settings, false),
-                    ..held.clone()
-                });
-            }
         }
         if peers.len() > MAX_LIST_PEERS {
             peers.sort_by(|a, b| b.sum().cmp(&a.sum()).then_with(|| a.peer.cmp(&b.peer)));
@@ -183,6 +224,19 @@ impl Ranking {
             restart: self.restart,
             peers,
         }
+    }
+}
+
+pub fn restart_ranking(restart: u64, own: Ranked, mut others: Vec<Ranked>) -> Ranking {
+    others.retain(|ranked| ranked.peer != own.peer);
+    others.sort_by(|a, b| b.sum().cmp(&a.sum()).then_with(|| a.peer.cmp(&b.peer)));
+    others.dedup_by(|a, b| a.peer == b.peer);
+    others.truncate(MAX_LIST_PEERS - 1);
+    others.push(own);
+    others.sort_by_key(|ranked| ranked.peer);
+    Ranking {
+        restart,
+        peers: others,
     }
 }
 
@@ -214,20 +268,6 @@ pub fn middle<T: Ord + Copy + Default>(values: impl Iterator<Item = T>) -> T {
     }
     values.sort_unstable();
     values[(values.len() - 1) / 2]
-}
-
-fn most_named(members: impl Iterator<Item = [u8; 32]>) -> [u8; 32] {
-    let mut counts: BTreeMap<[u8; 32], usize> = BTreeMap::new();
-    for member in members {
-        *counts.entry(member).or_default() += 1;
-    }
-    let mut best = ([0u8; 32], 0);
-    for (member, count) in counts {
-        if count > best.1 {
-            best = (member, count);
-        }
-    }
-    best.0
 }
 
 pub fn two_thirds(notes: usize, watchers: usize) -> bool {

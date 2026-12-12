@@ -78,8 +78,8 @@ use crate::state_proto::{
     STATE_REQ_ANNOUNCEMENTS, STATE_REQ_BASE, STATE_REQ_LET_GO, STATE_REQ_MEMBERS,
     STATE_REQ_NEIGHBOUR, STATE_REQ_NOTE_IDS, STATE_REQ_NOTES, STATE_REQ_PUSH, STATE_REQ_RECORDS,
     STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_RESTART, STATE_REQ_SUMMARY, STATE_REQ_THERE,
-    STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_NUMBERS, STATE_VERSION, StateCodec,
-    StateRequest, StateResponse, StateSummary,
+    STATE_RESP_BASE, STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_NOTE_IDS, STATE_RESP_NUMBERS,
+    STATE_VERSION, StateCodec, StateRequest, StateResponse, StateSummary,
 };
 #[cfg(test)]
 use crate::work::WorkRequestFrame;
@@ -614,6 +614,9 @@ enum Command {
     ListView {
         shelf: String,
         reply: oneshot::Sender<Option<reliable::ListView>>,
+    },
+    RestartPeers {
+        reply: oneshot::Sender<Result<Vec<[u8; 32]>, String>>,
     },
     SignRestart {
         answered: Vec<[u8; 32]>,
@@ -2775,7 +2778,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
             Arc::new(move |ip| policy.allows(ip))
         }),
         herald: announce::Herald::new(config.secret, config.offer.clone()),
-        reliable: reliable::Keeper::open(config.membership.dir.as_ref(), &config),
+        reliable: reliable::Keeper::default(),
         peer_dials: HashMap::new(),
         family_reach: FamilyReachStatus {
             v4: Reach::Unknown,
@@ -2783,6 +2786,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         },
         reach: Reach::Unknown,
     };
+    reliable::open(&mut state, &config);
     state.note_all_announcements(Instant::now());
 
     if !state.membership.self_removed {
@@ -3578,18 +3582,28 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         }
                     }
                     Some(Command::PublishNote { shift, list, seen, reply }) => {
-                        let _ = reply.send(reliable::publish_note(
-                            &mut swarm, &mut state, &config, shift, list, seen,
-                        ));
+                        reliable::publish_note(
+                            &mut state,
+                            &persist,
+                            &persist_commit_tx,
+                            reliable::NoteToPublish { shift, list, seen },
+                            reply,
+                        );
                     }
                     Some(Command::ListView { shelf, reply }) => {
                         let _ = reply.send(reliable::view(&state, shelf));
                     }
+                    Some(Command::RestartPeers { reply }) => {
+                        let _ = reply.send(reliable::restart_peers(&state));
+                    }
                     Some(Command::SignRestart { answered, reply }) => {
-                        let key = state.membership.member_key.clone();
-                        let _ = reply.send(reliable::sign_restart(
-                            &mut swarm, &mut state, &config, &key, &answered,
-                        ));
+                        reliable::sign_restart(
+                            &mut state,
+                            &persist,
+                            &persist_commit_tx,
+                            &answered,
+                            reply,
+                        );
                     }
                     Some(Command::SyncState { reply }) => {
                         if state.peer_addrs.is_empty() {
@@ -5848,6 +5862,11 @@ enum LocalMutationCommit {
         record: SignedNetworkRecord,
         reply: oneshot::Sender<Result<SignedNetworkRecord, String>>,
     },
+    List {
+        outcome: Result<(), String>,
+        own: reliable::Own,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 fn apply_local_mutation_commit(
@@ -5860,6 +5879,11 @@ fn apply_local_mutation_commit(
     commit: LocalMutationCommit,
 ) {
     match commit {
+        LocalMutationCommit::List {
+            outcome,
+            own,
+            reply,
+        } => reliable::saved(swarm, state, config, outcome, own, reply),
         LocalMutationCommit::Approve {
             outcome,
             approval,
@@ -7072,6 +7096,9 @@ fn handle_state_event(
             }
             if let Some(pending) = state.membership.pending_state_ops.remove(&request_id) {
                 if pending.op.is_the_lists() {
+                    if let PendingStateOp::There { waiter } = pending.op {
+                        reliable::failed_there(state, waiter);
+                    }
                     if let Some((part, peer)) = diary::state_part(&pending.op) {
                         config.diary.write(diary::state_answer(
                             &peer,
@@ -7216,7 +7243,8 @@ fn handle_inbound_state_request(
             answer_state(swarm, channel, counts, reliable::answer_restart(state));
         }
         STATE_REQ_BASE => {
-            answer_state(swarm, channel, counts, reliable::answer_base(state));
+            let answer = reliable::answer_base(state, request.list.as_ref());
+            answer_state(swarm, channel, counts, answer);
         }
         STATE_REQ_THERE => {
             answer_state(swarm, channel, counts, StateResponse::accepted());
@@ -7482,6 +7510,10 @@ fn on_the_lists_answer(
     }
     match op {
         PendingStateOp::NoteIds { peer } => {
+            if response.kind != STATE_RESP_NOTE_IDS {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
             answered(None);
             reliable::on_note_ids(swarm, state, peer, &response.note_ids);
         }
@@ -7495,9 +7527,19 @@ fn on_the_lists_answer(
             let refused = reliable::take_in(swarm, state, Some(peer), &[], &items);
             answered(diary::items_problem(response.kind, refused));
         }
-        PendingStateOp::Base { peer } => {
-            answered(None);
-            reliable::on_base(swarm, state, config, peer, response.base);
+        PendingStateOp::Base { peer, mark } => {
+            if response.kind != STATE_RESP_BASE {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
+            answered(reliable::on_base(
+                swarm,
+                state,
+                config,
+                peer,
+                mark,
+                response.base,
+            ));
         }
         _ => {}
     }

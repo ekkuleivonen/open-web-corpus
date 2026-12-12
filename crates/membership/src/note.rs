@@ -16,12 +16,14 @@ pub struct NotePayload {
     #[n(0)]
     pub network_id: ByteArray<32>,
     #[n(1)]
-    pub shift: u64,
+    pub restart: u64,
     #[n(2)]
-    pub watcher: ByteArray<32>,
+    pub shift: u64,
     #[n(3)]
-    pub list: ByteArray<32>,
+    pub watcher: ByteArray<32>,
     #[n(4)]
+    pub list: ByteArray<32>,
+    #[n(5)]
     pub seen: Vec<Seen>,
 }
 

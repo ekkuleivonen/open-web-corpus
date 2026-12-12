@@ -1,19 +1,43 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
+use crate::announcement::Announcements;
 use crate::keys::sha256;
-use crate::list::{Counted, Ranking, two_thirds, watchers};
-use crate::note::{SignedNote, SignedRestart};
+use crate::list::{Counted, Members, Ranking, two_thirds, watchers};
+use crate::note::{MAX_NOTE_BYTES, SignedNote, SignedRestart};
 use crate::state::NetworkState;
-use crate::types::{ListSettings, MembershipError, SignedEnvelope, decode_strict, encode_cbor};
+use crate::types::{
+    ListSettings, MAX_WATCHERS, MembershipError, SignedEnvelope, decode_strict, encode_cbor,
+};
 
 pub const KEPT_SHIFTS: u64 = 4;
 const MOST_NOTES_FROM_ONE_WATCHER: usize = 2;
-const MAX_SAVED_BYTES: usize = 64 * 1024 * 1024;
+const SHIFTS_OF_NOTES: usize = KEPT_SHIFTS as usize + 2;
+const MAX_SAVED_BYTES: usize =
+    (SHIFTS_OF_NOTES * MAX_WATCHERS as usize * MOST_NOTES_FROM_ONE_WATCHER + SHIFTS_OF_NOTES + 2)
+        * (MAX_NOTE_BYTES + 1024);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Records<'a> {
+    pub state: &'a NetworkState,
+    pub announcements: &'a Announcements,
+}
+
+impl Members for Records<'_> {
+    fn member_of(&self, peer: &[u8; 32]) -> Option<[u8; 32]> {
+        self.announcements
+            .get(peer)
+            .map(|announcement| announcement.member_id())
+            .filter(|member| !self.state.is_removed(member))
+    }
+
+    fn is_removed(&self, member: &[u8; 32]) -> bool {
+        self.state.is_removed(member)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 #[cbor(map)]
 pub struct ListMark {
     #[n(0)]
@@ -34,10 +58,12 @@ impl ListMark {
 #[cbor(array)]
 pub struct NoteId {
     #[n(0)]
-    pub shift: u64,
+    pub restart: u64,
     #[n(1)]
-    pub watcher: ByteArray<32>,
+    pub shift: u64,
     #[n(2)]
+    pub watcher: ByteArray<32>,
+    #[n(3)]
     pub fingerprint: ByteArray<32>,
 }
 
@@ -70,6 +96,17 @@ struct Saved {
     restart: Option<SignedEnvelope>,
     #[n(3)]
     notes: Vec<SignedEnvelope>,
+    #[n(4)]
+    fixed: Vec<Kept>,
+}
+
+#[derive(Encode, Decode)]
+#[cbor(map)]
+struct Kept {
+    #[n(0)]
+    shift: u64,
+    #[n(1)]
+    ranking: Ranking,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,13 +115,16 @@ pub enum Taken {
     Held,
 }
 
-#[derive(Default)]
+type NoteKey = (u64, u64, [u8; 32]);
+
+#[derive(Default, Clone)]
 pub struct Lists {
     base_shift: u64,
     base: Option<Ranking>,
     restart: Option<SignedRestart>,
-    notes: BTreeMap<(u64, [u8; 32]), Vec<SignedNote>>,
+    notes: BTreeMap<NoteKey, Vec<SignedNote>>,
     chain: Vec<Link>,
+    fixed: Vec<Link>,
     now: u64,
 }
 
@@ -111,61 +151,87 @@ impl Lists {
     }
 
     fn window(&self) -> std::ops::RangeInclusive<u64> {
-        self.now.saturating_sub(KEPT_SHIFTS)..=self.now + 1
+        self.now.saturating_sub(KEPT_SHIFTS)..=self.now.saturating_add(1)
     }
 
-    pub fn advance(&mut self, now: u64, settings: &ListSettings) {
+    fn notes_of(
+        &self,
+        restart: u64,
+        shift: u64,
+    ) -> impl Iterator<Item = (&NoteKey, &Vec<SignedNote>)> {
+        self.notes
+            .range((restart, shift, [0; 32])..=(restart, shift, [0xFF; 32]))
+    }
+
+    fn next_note_shift(&self, restart: u64, after: u64) -> Option<u64> {
+        self.notes
+            .range((restart, after.checked_add(1)?, [0; 32])..)
+            .next()
+            .filter(|((held, _, _), _)| *held == restart)
+            .map(|((_, shift, _), _)| *shift)
+    }
+
+    pub fn advance(&mut self, now: u64, settings: &ListSettings, members: &dyn Members) {
         self.now = now;
         let window = self.window();
+        let restart = self.restart_number();
         let Some(mut ranking) = self.base.clone() else {
-            self.notes.retain(|(shift, _), _| window.contains(shift));
+            self.notes
+                .retain(|(held, shift, _), _| *held == restart && window.contains(shift));
             self.chain.clear();
             return;
         };
-        let first_note = self
-            .notes
-            .keys()
-            .next()
-            .map_or(u64::MAX, |(shift, _)| *shift);
-        self.base_shift = self.base_shift.max(first_note.min(*window.start()));
-        let mut chain = Vec::new();
         let last = self.base_shift.max(now);
-        for shift in self.base_shift..=last {
+        let mut chain = Vec::new();
+        let mut shift = self.base_shift;
+        loop {
+            let keep = shift >= *window.start() || shift == last;
+            if !keep && self.notes_of(restart, shift).next().is_none() {
+                shift = self
+                    .next_note_shift(restart, shift)
+                    .unwrap_or(u64::MAX)
+                    .min(*window.start())
+                    .min(last);
+                continue;
+            }
             let fingerprint = ranking.fingerprint();
             let watchers = watchers(shift, &ranking.reliable(settings), settings.watchers);
             let counted: Vec<Counted<'_>> = watchers
                 .iter()
-                .filter_map(|watcher| match self.notes.get(&(shift, *watcher)) {
-                    Some(held) if held.len() == 1 && *held[0].payload().list == fingerprint => {
-                        Some(Counted {
-                            watcher: *watcher,
-                            seen: &held[0].payload().seen,
-                        })
-                    }
-                    _ => None,
-                })
+                .filter_map(
+                    |watcher| match self.notes.get(&(restart, shift, *watcher)) {
+                        Some(held) if held.len() == 1 && *held[0].payload().list == fingerprint => {
+                            Some(Counted {
+                                watcher: *watcher,
+                                seen: &held[0].payload().seen,
+                            })
+                        }
+                        _ => None,
+                    },
+                )
                 .collect();
             let steps = two_thirds(counted.len(), watchers.len());
-            let next = (shift < last).then(|| {
-                if steps {
-                    ranking.next(&counted, settings)
-                } else {
-                    ranking.clone()
-                }
-            });
+            let stepped = (steps && shift < last)
+                .then(|| ranking.next(&watchers, &counted, settings, members));
             let count = counted.len();
-            chain.push(Link {
-                shift,
-                ranking,
-                fingerprint,
-                watchers,
-                counted: count,
-                fixed: shift == self.base_shift || steps,
-            });
-            match next {
-                Some(next) => ranking = next,
-                None => break,
+            if keep {
+                let carried = (shift < last).then(|| stepped.unwrap_or_else(|| ranking.clone()));
+                chain.push(Link {
+                    shift,
+                    ranking,
+                    fingerprint,
+                    watchers,
+                    counted: count,
+                    fixed: shift == self.base_shift || steps,
+                });
+                match carried {
+                    Some(carried) => ranking = carried,
+                    None => break,
+                }
+            } else if let Some(stepped) = stepped {
+                ranking = stepped;
             }
+            shift += 1;
         }
         let newest_fixed = chain.iter().rposition(|link| link.fixed).unwrap_or(0);
         let kept_from = chain
@@ -173,12 +239,17 @@ impl Lists {
             .position(|link| link.shift >= *window.start())
             .unwrap_or(chain.len() - 1);
         let base = newest_fixed.max(kept_from);
-        chain.drain(..base);
+        self.fixed
+            .extend(chain.drain(..base).filter(|link| link.fixed));
+        self.fixed.retain(|link| link.shift >= *window.start());
         chain[0].fixed = true;
         self.base_shift = chain[0].shift;
         self.base = Some(chain[0].ranking.clone());
         self.chain = chain;
-        self.notes.retain(|(shift, _), _| window.contains(shift));
+        let base_shift = self.base_shift;
+        self.notes.retain(|(held, shift, _), _| {
+            *held == restart && window.contains(shift) && *shift >= base_shift
+        });
     }
 
     fn link(&self, shift: u64) -> Option<&Link> {
@@ -206,16 +277,45 @@ impl Lists {
         })
     }
 
-    pub fn base_mark(&self) -> Option<ListMark> {
-        self.chain.first().map(Lists::mark_of)
+    pub fn last_fixed(&self) -> Option<ListMark> {
+        self.chain
+            .iter()
+            .rev()
+            .find(|link| link.fixed)
+            .map(Lists::mark_of)
     }
 
-    pub fn base(&self) -> Option<(u64, &Ranking)> {
-        self.chain.first().map(|link| (link.shift, &link.ranking))
+    pub fn fixed_ranking(&self, mark: &ListMark) -> Option<&Ranking> {
+        self.fixed
+            .iter()
+            .chain(self.link(mark.shift))
+            .find(|link| link.fixed && Lists::mark_of(link) == *mark)
+            .map(|link| &link.ranking)
+    }
+
+    pub fn fixed_lists(&self) -> Vec<ListMark> {
+        self.fixed
+            .iter()
+            .chain(&self.chain)
+            .filter(|link| link.fixed)
+            .map(Lists::mark_of)
+            .collect()
     }
 
     pub fn watchers_of(&self, shift: u64) -> Option<&[[u8; 32]]> {
         self.link(shift).map(|link| link.watchers.as_slice())
+    }
+
+    fn watchers_for(&self, shift: u64, settings: &ListSettings) -> Vec<[u8; 32]> {
+        if let Some(link) = self.link(shift) {
+            return link.watchers.clone();
+        }
+        match self.chain.last() {
+            Some(last) if last.shift.checked_add(1) == Some(shift) => {
+                watchers(shift, &last.ranking.reliable(settings), settings.watchers)
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub fn list_of(&self, shift: u64) -> Option<[u8; 32]> {
@@ -223,31 +323,39 @@ impl Lists {
     }
 
     pub fn agrees(&self, mark: &ListMark) -> Option<bool> {
-        if mark.restart != self.chain.first()?.ranking.restart {
+        if mark.restart != self.restart_number() {
             return None;
+        }
+        if self.fixed.iter().any(|link| Lists::mark_of(link) == *mark) {
+            return Some(true);
         }
         self.link(mark.shift)
             .map(|link| *mark.fingerprint == link.fingerprint)
     }
 
-    pub fn most_disagree<'a>(&self, marks: impl IntoIterator<Item = &'a ListMark>) -> bool {
-        let mut agree = 0;
-        let mut disagree = 0;
+    pub fn list_to_take<'a>(
+        &self,
+        neighbours: usize,
+        marks: impl IntoIterator<Item = &'a ListMark>,
+    ) -> Option<ListMark> {
+        let mut named: BTreeMap<ListMark, usize> = BTreeMap::new();
         for mark in marks {
-            match self.agrees(mark) {
-                Some(true) => agree += 1,
-                Some(false) => disagree += 1,
-                None => {}
+            if mark.restart == self.restart_number() && self.agrees(mark) != Some(true) {
+                *named.entry(*mark).or_default() += 1;
             }
         }
-        disagree > agree
+        named
+            .into_iter()
+            .find(|(_, count)| 2 * count > neighbours)
+            .map(|(mark, _)| mark)
     }
 
     pub fn holds_note_from(&self, shift: u64, watcher: &[u8; 32]) -> bool {
-        self.notes.contains_key(&(shift, *watcher))
+        self.notes
+            .contains_key(&(self.restart_number(), shift, *watcher))
     }
 
-    pub fn take_note(
+    fn keep_note(
         &mut self,
         note: SignedNote,
         state: &NetworkState,
@@ -259,49 +367,61 @@ impl Lists {
                 "a note belongs to a different network",
             ));
         }
+        if payload.restart != self.restart_number() {
+            return Err(MembershipError::new(
+                "a note was made under a restart this peer does not hold",
+            ));
+        }
         if !self.window().contains(&payload.shift) || payload.shift < self.base_shift {
             return Err(MembershipError::new(
                 "a note is for a shift this peer no longer works out",
             ));
         }
         let watcher = *payload.watcher;
-        let is_watcher = match self.link(payload.shift) {
-            Some(link) => link.watchers.contains(&watcher),
-            None => self.chain.last().is_some_and(|link| {
-                watchers(
-                    payload.shift,
-                    &link.ranking.reliable(settings),
-                    settings.watchers,
-                )
-                .contains(&watcher)
-            }),
-        };
-        if !is_watcher {
+        if !self
+            .watchers_for(payload.shift, settings)
+            .contains(&watcher)
+        {
             return Err(MembershipError::new(
                 "a note comes from a peer that is not a watcher of its shift",
             ));
         }
-        let held = self.notes.entry((payload.shift, watcher)).or_default();
-        if held
-            .iter()
-            .any(|kept| kept.fingerprint() == note.fingerprint())
+        let held = self
+            .notes
+            .entry((payload.restart, payload.shift, watcher))
+            .or_default();
+        if held.len() >= MOST_NOTES_FROM_ONE_WATCHER
+            || held
+                .iter()
+                .any(|kept| kept.fingerprint() == note.fingerprint())
         {
             return Ok(Taken::Held);
         }
-        if held.len() >= MOST_NOTES_FROM_ONE_WATCHER {
-            return Ok(Taken::Held);
-        }
         held.push(note);
-        let now = self.now;
-        self.advance(now, settings);
         Ok(Taken::Kept)
+    }
+
+    pub fn take_note(
+        &mut self,
+        note: SignedNote,
+        state: &NetworkState,
+        settings: &ListSettings,
+        members: &dyn Members,
+    ) -> Result<Taken, MembershipError> {
+        let taken = self.keep_note(note, state, settings)?;
+        if taken == Taken::Kept {
+            let now = self.now;
+            self.advance(now, settings, members);
+        }
+        Ok(taken)
     }
 
     pub fn note_ids(&self) -> Vec<NoteId> {
         self.notes
             .iter()
-            .flat_map(|((shift, watcher), held)| {
+            .flat_map(|((restart, shift, watcher), held)| {
                 held.iter().map(move |note| NoteId {
+                    restart: *restart,
                     shift: *shift,
                     watcher: ByteArray::from(*watcher),
                     fingerprint: ByteArray::from(note.fingerprint()),
@@ -325,19 +445,43 @@ impl Lists {
             .find(|note| note.fingerprint() == *fingerprint)
     }
 
-    pub fn wanted(&self, ids: &[NoteId]) -> Vec<[u8; 32]> {
-        ids.iter()
-            .filter(|id| self.window().contains(&id.shift) && id.shift >= self.base_shift)
-            .filter(|id| {
-                self.notes.get(&(id.shift, *id.watcher)).is_none_or(|held| {
-                    held.len() < MOST_NOTES_FROM_ONE_WATCHER
-                        && held
-                            .iter()
-                            .all(|note| note.fingerprint() != *id.fingerprint)
-                })
-            })
-            .map(|id| *id.fingerprint)
-            .collect()
+    pub fn wanted(&self, ids: &[NoteId], settings: &ListSettings) -> Vec<[u8; 32]> {
+        let restart = self.restart_number();
+        let window = self.window();
+        let mut watchers_by_shift: BTreeMap<u64, Vec<[u8; 32]>> = BTreeMap::new();
+        let mut asked: BTreeMap<(u64, [u8; 32]), usize> = BTreeMap::new();
+        let mut fingerprints: BTreeSet<[u8; 32]> = BTreeSet::new();
+        let mut wanted = Vec::new();
+        for id in ids {
+            if id.restart != restart || !window.contains(&id.shift) || id.shift < self.base_shift {
+                continue;
+            }
+            let watchers = watchers_by_shift
+                .entry(id.shift)
+                .or_insert_with(|| self.watchers_for(id.shift, settings));
+            if !watchers.contains(&id.watcher) {
+                continue;
+            }
+            let held = self
+                .notes
+                .get(&(restart, id.shift, *id.watcher))
+                .map_or(&[][..], Vec::as_slice);
+            if held
+                .iter()
+                .any(|note| note.fingerprint() == *id.fingerprint)
+            {
+                continue;
+            }
+            let count = asked.entry((id.shift, *id.watcher)).or_default();
+            if held.len() + *count >= MOST_NOTES_FROM_ONE_WATCHER
+                || !fingerprints.insert(*id.fingerprint)
+            {
+                continue;
+            }
+            *count += 1;
+            wanted.push(*id.fingerprint);
+        }
+        wanted
     }
 
     pub fn take_restart(
@@ -345,8 +489,14 @@ impl Lists {
         restart: SignedRestart,
         state: &NetworkState,
         settings: &ListSettings,
+        members: &dyn Members,
     ) -> Result<Taken, MembershipError> {
         restart.check(state)?;
+        if restart.payload().shift > self.now.saturating_add(1) {
+            return Err(MembershipError::new(
+                "a restart list is for a shift this peer's clock has not reached",
+            ));
+        }
         let newer = match &self.restart {
             Some(held) => {
                 (restart.number(), std::cmp::Reverse(restart.fingerprint()))
@@ -361,26 +511,49 @@ impl Lists {
         self.base = Some(restart.payload().ranking.clone());
         self.restart = Some(restart);
         let now = self.now;
-        self.advance(now, settings);
+        self.advance(now, settings, members);
         Ok(Taken::Kept)
     }
 
-    pub fn take_base(
-        &mut self,
-        shift: u64,
-        ranking: Ranking,
-        settings: &ListSettings,
-    ) -> Result<(), MembershipError> {
+    fn check_base(&self, shift: u64, ranking: &Ranking) -> Result<(), MembershipError> {
         ranking.check()?;
         if ranking.restart != self.restart_number() {
             return Err(MembershipError::new(
                 "a handed list comes after a restart this peer does not hold",
             ));
         }
+        if shift > self.now.saturating_add(1) {
+            return Err(MembershipError::new(
+                "a handed list is for a shift this peer's clock has not reached",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn take_base(
+        &mut self,
+        wanted: &ListMark,
+        shift: u64,
+        ranking: Ranking,
+        settings: &ListSettings,
+        members: &dyn Members,
+    ) -> Result<(), MembershipError> {
+        self.check_base(shift, &ranking)?;
+        let handed = ListMark {
+            restart: ranking.restart,
+            shift,
+            fingerprint: ByteArray::from(ranking.fingerprint()),
+        };
+        if handed != *wanted {
+            return Err(MembershipError::new(
+                "a handed list is not the one that was asked for",
+            ));
+        }
         self.base_shift = shift;
         self.base = Some(ranking);
+        self.fixed.clear();
         let now = self.now;
-        self.advance(now, settings);
+        self.advance(now, settings, members);
         Ok(())
     }
 
@@ -395,25 +568,77 @@ impl Lists {
                 .flatten()
                 .map(|note| note.envelope().clone())
                 .collect(),
+            fixed: self
+                .fixed
+                .iter()
+                .map(|link| Kept {
+                    shift: link.shift,
+                    ranking: link.ranking.clone(),
+                })
+                .collect(),
         })
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Lists, MembershipError> {
+    pub fn from_bytes(
+        bytes: &[u8],
+        now: u64,
+        state: &NetworkState,
+        settings: &ListSettings,
+        members: &dyn Members,
+    ) -> Result<Lists, MembershipError> {
         let saved: Saved = decode_strict(bytes, MAX_SAVED_BYTES)?;
         let mut lists = Lists {
-            base_shift: saved.shift,
-            base: saved.ranking,
-            restart: saved
-                .restart
-                .map(SignedRestart::from_envelope)
-                .transpose()?,
+            now,
             ..Lists::default()
         };
-        for envelope in saved.notes {
-            let note = SignedNote::from_envelope(envelope)?;
-            let key = (note.payload().shift, *note.payload().watcher);
-            lists.notes.entry(key).or_default().push(note);
+        if let Some(envelope) = saved.restart {
+            lists.take_restart(
+                SignedRestart::from_envelope(envelope)?,
+                state,
+                settings,
+                members,
+            )?;
         }
+        if let Some(ranking) = saved.ranking {
+            lists.check_base(saved.shift, &ranking)?;
+            lists.base_shift = saved.shift;
+            lists.base = Some(ranking);
+        }
+        for kept in saved.fixed {
+            if kept.shift >= lists.base_shift {
+                return Err(MembershipError::new(
+                    "a kept fixed list is not older than the base",
+                ));
+            }
+            kept.ranking.check()?;
+            lists.fixed.push(Link {
+                shift: kept.shift,
+                fingerprint: kept.ranking.fingerprint(),
+                watchers: watchers(
+                    kept.shift,
+                    &kept.ranking.reliable(settings),
+                    settings.watchers,
+                ),
+                ranking: kept.ranking,
+                counted: 0,
+                fixed: true,
+            });
+        }
+        lists.advance(now, settings, members);
+        let mut notes = Vec::new();
+        for envelope in saved.notes {
+            notes.push(SignedNote::from_envelope(envelope)?);
+        }
+        notes.sort_by_key(|note| note.payload().shift);
+        let mut shift = None;
+        for note in notes {
+            if shift != Some(note.payload().shift) {
+                shift = Some(note.payload().shift);
+                lists.advance(now, settings, members);
+            }
+            let _ = lists.keep_note(note, state, settings);
+        }
+        lists.advance(now, settings, members);
         Ok(lists)
     }
 }

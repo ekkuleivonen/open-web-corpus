@@ -6,33 +6,42 @@ use libp2p::{Multiaddr, PeerId};
 use minicbor::bytes::ByteArray;
 use owc_diary::Line;
 use owc_membership::{
-    ListMark, ListSettings, Lists, MemberKey, NoteId, NotePayload, Ranked, Ranking, RestartPayload,
-    Seen, SignedEnvelope, SignedNote, SignedRestart, Taken, encode_cbor, format_id, librarians,
-    load_lists, save_lists, unix_millis,
+    ListMark, ListSettings, Lists, MemberKey, MemberRole, NoteId, NotePayload, Ranked, Records,
+    RestartPayload, Seen, SignedEnvelope, SignedNote, SignedRestart, Taken, encode_cbor, format_id,
+    librarians, load_lists, restart_ranking, unix_millis,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use futures::{StreamExt, stream};
 
 use super::watching::check;
 use super::{
-    Behaviour, Command, LoopState, NetClient, NetConfig, push_state_to_peers, send_state_request,
-    strip_p2p,
+    Behaviour, Command, LocalMutationCommit, LoopState, NetClient, NetConfig, push_state_to_peers,
+    send_state_request, strip_p2p,
 };
-use crate::membership::{PendingStateOp, PersistHandle};
+use crate::membership::{MembershipRuntime, PendingStateOp, PersistHandle};
 use crate::state_proto::{
     HandedBase, News, STATE_ITEMS_BUDGET_BYTES, StateRequest, StateResponse, StateSummary,
 };
 
 const MOST_NOTES_ASKED_AT_ONCE: usize = 1;
 
+#[derive(Default)]
 pub(super) struct Keeper {
     lists: Lists,
     marks: HashMap<PeerId, ListMark>,
+    marks_shift: Option<u64>,
     shown: Option<(ListMark, bool)>,
     unsaved: bool,
+    saving: Option<Own>,
     next_waiter: u64,
     there: HashMap<u64, (PeerId, [u8; 32], oneshot::Sender<There>)>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Own {
+    Note(SignedNote),
+    Restart(SignedRestart),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +59,6 @@ pub struct ListView {
 #[derive(Clone, Debug)]
 pub(crate) struct PlanPeer {
     pub(crate) peer: [u8; 32],
-    pub(crate) member: [u8; 32],
     pub(crate) bandwidth: u64,
 }
 
@@ -69,36 +77,10 @@ pub(crate) struct WatchPlan {
     pub(crate) peers: Vec<PlanPeer>,
 }
 
-impl Keeper {
-    pub(super) fn open(dir: Option<&PathBuf>, config: &NetConfig) -> Keeper {
-        let lists = match dir.map(|dir| load_lists(dir)) {
-            Some(Ok(lists)) => lists,
-            Some(Err(problem)) => {
-                config
-                    .diary
-                    .write(Line::new("list_not_read").text("problem", problem));
-                Lists::default()
-            }
-            None => Lists::default(),
-        };
-        Keeper {
-            lists,
-            marks: HashMap::new(),
-            shown: None,
-            unsaved: false,
-            next_waiter: 0,
-            there: HashMap::new(),
-        }
-    }
-
-    pub(super) fn fill(&self, summary: &mut StateSummary) {
-        summary.notes_fingerprint = ByteArray::from(self.lists.notes_fingerprint());
-        summary.list = self.lists.base_mark();
-        summary.restart_number = self.lists.restart_number();
-        summary.restart_fingerprint = self
-            .lists
-            .restart()
-            .map(|restart| ByteArray::from(restart.fingerprint()));
+fn records(membership: &MembershipRuntime) -> Records<'_> {
+    Records {
+        state: &membership.state,
+        announcements: &membership.announcements,
     }
 }
 
@@ -111,10 +93,66 @@ fn settings(state: &LoopState) -> ListSettings {
         .unwrap_or_default()
 }
 
-pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistHandle) {
+fn advance(state: &mut LoopState) -> ListSettings {
     let settings = settings(state);
     let now = settings.shift_at(unix_millis());
-    state.reliable.lists.advance(now, &settings);
+    state
+        .reliable
+        .lists
+        .advance(now, &settings, &records(&state.membership));
+    settings
+}
+
+pub(super) fn open(state: &mut LoopState, config: &NetConfig) {
+    let settings = settings(state);
+    let now = settings.shift_at(unix_millis());
+    let dir: Option<&PathBuf> = config.membership.dir.as_ref();
+    if let Some(dir) = dir {
+        match load_lists(
+            dir,
+            now,
+            &state.membership.state,
+            &settings,
+            &records(&state.membership),
+        ) {
+            Ok(lists) => state.reliable.lists = lists,
+            Err(problem) => config
+                .diary
+                .write(Line::new("list_not_read").text("problem", problem)),
+        }
+    }
+    advance(state);
+}
+
+impl Keeper {
+    pub(super) fn fill(&self, summary: &mut StateSummary) {
+        summary.notes_fingerprint = ByteArray::from(self.lists.notes_fingerprint());
+        summary.list = self.lists.last_fixed();
+        summary.restart_number = self.lists.restart_number();
+        summary.restart_fingerprint = self
+            .lists
+            .restart()
+            .map(|restart| ByteArray::from(restart.fingerprint()));
+    }
+}
+
+fn bytes(state: &LoopState, settings: &ListSettings) -> Vec<u8> {
+    let Some(own) = state.reliable.saving.clone() else {
+        return state.reliable.lists.to_bytes();
+    };
+    let mut lists = state.reliable.lists.clone();
+    let members = records(&state.membership);
+    let _ = match own {
+        Own::Note(note) => lists.take_note(note, &state.membership.state, settings, &members),
+        Own::Restart(restart) => {
+            lists.take_restart(restart, &state.membership.state, settings, &members)
+        }
+    };
+    lists.to_bytes()
+}
+
+pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistHandle) {
+    let settings = advance(state);
     state
         .reliable
         .there
@@ -124,6 +162,10 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
         .lists
         .in_force()
         .map(|in_force| (in_force.mark, in_force.fixed));
+    if shown.map(|(mark, _)| mark.shift) != state.reliable.marks_shift {
+        state.reliable.marks.clear();
+        state.reliable.marks_shift = shown.map(|(mark, _)| mark.shift);
+    }
     if shown != state.reliable.shown {
         if let Some(in_force) = state.reliable.lists.in_force() {
             config.diary.write(
@@ -145,7 +187,7 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
     }
     if state.reliable.unsaved {
         state.reliable.unsaved = false;
-        persist.persist_lists(state.reliable.lists.to_bytes());
+        persist.persist_lists(bytes(state, &settings));
     }
 }
 
@@ -185,7 +227,6 @@ pub(super) fn plan(state: &LoopState) -> Option<WatchPlan> {
         .filter(|announcement| announcement.peer_id() != me)
         .map(|announcement| PlanPeer {
             peer: announcement.peer_id(),
-            member: announcement.member_id(),
             bandwidth: announcement
                 .payload()
                 .offer
@@ -193,10 +234,12 @@ pub(super) fn plan(state: &LoopState) -> Option<WatchPlan> {
                 .unwrap_or(0),
         })
         .collect();
+    let saving = matches!(&state.reliable.saving, Some(Own::Note(note)) if note.payload().shift == in_force.mark.shift);
     Some(WatchPlan {
         shift: in_force.mark.shift,
         shift_secs: settings.shift_secs,
         watcher: in_force.watchers.contains(&me)
+            && !saving
             && !state
                 .reliable
                 .lists
@@ -244,17 +287,17 @@ pub(super) fn take_in(
     notes: &[SignedEnvelope],
     restarts: &[SignedEnvelope],
 ) -> usize {
-    let settings = settings(state);
-    let now = settings.shift_at(unix_millis());
-    state.reliable.lists.advance(now, &settings);
+    let settings = advance(state);
     let mut refused = 0;
     let mut kept_restarts = Vec::new();
     for envelope in restarts {
         let taken = SignedRestart::from_envelope(envelope.clone()).and_then(|restart| {
-            state
-                .reliable
-                .lists
-                .take_restart(restart, &state.membership.state, &settings)
+            state.reliable.lists.take_restart(
+                restart,
+                &state.membership.state,
+                &settings,
+                &records(&state.membership),
+            )
         });
         match taken {
             Ok(Taken::Kept) => kept_restarts.push(envelope.clone()),
@@ -265,10 +308,12 @@ pub(super) fn take_in(
     let mut kept_notes = Vec::new();
     for envelope in notes {
         let taken = SignedNote::from_envelope(envelope.clone()).and_then(|note| {
-            state
-                .reliable
-                .lists
-                .take_note(note, &state.membership.state, &settings)
+            state.reliable.lists.take_note(
+                note,
+                &state.membership.state,
+                &settings,
+                &records(&state.membership),
+            )
         });
         match taken {
             Ok(Taken::Kept) => kept_notes.push(envelope.clone()),
@@ -283,55 +328,200 @@ pub(super) fn take_in(
     refused
 }
 
-pub(super) fn publish_note(
+fn save_own(
+    state: &mut LoopState,
+    persist: &PersistHandle,
+    commit: &mpsc::UnboundedSender<LocalMutationCommit>,
+    own: Own,
+    reply: oneshot::Sender<Result<(), String>>,
+) {
+    let settings = advance(state);
+    let mut trial = state.reliable.lists.clone();
+    let members = records(&state.membership);
+    let tried = match &own {
+        Own::Note(note) => {
+            trial.take_note(note.clone(), &state.membership.state, &settings, &members)
+        }
+        Own::Restart(restart) => trial.take_restart(
+            restart.clone(),
+            &state.membership.state,
+            &settings,
+            &members,
+        ),
+    };
+    if let Err(error) = tried {
+        let _ = reply.send(Err(error.to_string()));
+        return;
+    }
+    state.reliable.saving = Some(own.clone());
+    state.reliable.unsaved = false;
+    let saved = persist.persist_lists_checked(bytes(state, &settings));
+    let commit = commit.clone();
+    tokio::spawn(async move {
+        let outcome = saved
+            .await
+            .unwrap_or_else(|_| Err("persist worker stopped".to_owned()));
+        let _ = commit.send(LocalMutationCommit::List {
+            outcome,
+            own,
+            reply,
+        });
+    });
+}
+
+pub(super) fn saved(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     config: &NetConfig,
-    shift: u64,
-    list: [u8; 32],
-    mut seen: Vec<Seen>,
-) -> Result<(), String> {
-    let me = state.local_owc_id;
-    if state.reliable.lists.holds_note_from(shift, &me) {
-        return Err("this peer already published its note for that shift".to_owned());
+    outcome: Result<(), String>,
+    own: Own,
+    reply: oneshot::Sender<Result<(), String>>,
+) {
+    state.reliable.saving = None;
+    if let Err(error) = outcome {
+        state.reliable.unsaved = true;
+        let _ = reply.send(Err(format!("saving the list failed: {error}")));
+        return;
     }
-    seen.sort_by_key(|ranked| ranked.peer);
+    let settings = advance(state);
+    let members = records(&state.membership);
+    let taken = match &own {
+        Own::Note(note) => state.reliable.lists.take_note(
+            note.clone(),
+            &state.membership.state,
+            &settings,
+            &members,
+        ),
+        Own::Restart(restart) => state.reliable.lists.take_restart(
+            restart.clone(),
+            &state.membership.state,
+            &settings,
+            &members,
+        ),
+    };
+    if let Err(error) = taken {
+        state.reliable.unsaved = true;
+        let _ = reply.send(Err(error.to_string()));
+        return;
+    }
+    match own {
+        Own::Note(note) => {
+            config.diary.write(
+                Line::new("note_published")
+                    .number("shift", note.payload().shift)
+                    .number("peers", note.payload().seen.len() as u64),
+            );
+            push_each(
+                swarm,
+                state,
+                None,
+                vec![note.envelope().clone()],
+                Vec::new(),
+            );
+        }
+        Own::Restart(restart) => {
+            config.diary.write(
+                Line::new("restart_signed")
+                    .number("restart", restart.number())
+                    .number("shift", restart.payload().shift)
+                    .number("peers", restart.payload().ranking.peers.len() as u64),
+            );
+            push_each(
+                swarm,
+                state,
+                None,
+                Vec::new(),
+                vec![restart.envelope().clone()],
+            );
+        }
+    }
+    let _ = reply.send(Ok(()));
+}
+
+pub(super) struct NoteToPublish {
+    pub(super) shift: u64,
+    pub(super) list: [u8; 32],
+    pub(super) seen: Vec<Seen>,
+}
+
+pub(super) fn publish_note(
+    state: &mut LoopState,
+    persist: &PersistHandle,
+    commit: &mpsc::UnboundedSender<LocalMutationCommit>,
+    note: NoteToPublish,
+    reply: oneshot::Sender<Result<(), String>>,
+) {
+    let me = state.local_owc_id;
+    let NoteToPublish {
+        shift,
+        list,
+        mut seen,
+    } = note;
+    if state.reliable.saving.is_some() || state.reliable.lists.holds_note_from(shift, &me) {
+        let _ = reply.send(Err(
+            "this peer already published its note for that shift".to_owned()
+        ));
+        return;
+    }
+    seen.sort_by_key(|line| line.peer);
     seen.dedup_by(|a, b| a.peer == b.peer);
-    let count = seen.len();
     let payload = NotePayload {
         network_id: ByteArray::from(state.membership.state.network_id()),
+        restart: state.reliable.lists.restart_number(),
         shift,
         watcher: ByteArray::from(me),
         list: ByteArray::from(list),
         seen,
     };
-    let note = SignedNote::sign(payload, state.herald.key()).map_err(|error| error.to_string())?;
-    let envelope = note.envelope().clone();
-    let settings = settings(state);
-    state
-        .reliable
-        .lists
-        .take_note(note, &state.membership.state, &settings)
-        .map_err(|error| error.to_string())?;
-    if let Some(dir) = config.membership.dir.as_ref() {
-        save_lists(dir, &state.reliable.lists)?;
+    match SignedNote::sign(payload, state.herald.key()) {
+        Ok(note) => save_own(state, persist, commit, Own::Note(note), reply),
+        Err(error) => {
+            let _ = reply.send(Err(error.to_string()));
+        }
     }
-    config.diary.write(
-        Line::new("note_published")
-            .number("shift", shift)
-            .number("peers", count as u64),
-    );
-    push_each(swarm, state, None, vec![envelope], Vec::new());
-    Ok(())
+}
+
+fn is_owner(state: &LoopState) -> Result<(), String> {
+    if state
+        .membership
+        .state
+        .role_of(&state.membership.local_member_id())
+        == MemberRole::Owner
+    {
+        Ok(())
+    } else {
+        Err("only an owner can restart the list".to_owned())
+    }
+}
+
+pub(super) fn restart_peers(state: &LoopState) -> Result<Vec<[u8; 32]>, String> {
+    is_owner(state)?;
+    let me = state.local_owc_id;
+    Ok(state
+        .membership
+        .announcements
+        .iter()
+        .map(|announcement| announcement.peer_id())
+        .filter(|peer| *peer != me)
+        .collect())
 }
 
 pub(super) fn sign_restart(
-    swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
-    config: &NetConfig,
-    key: &MemberKey,
+    persist: &PersistHandle,
+    commit: &mpsc::UnboundedSender<LocalMutationCommit>,
     answered: &[[u8; 32]],
-) -> Result<(), String> {
+    reply: oneshot::Sender<Result<(), String>>,
+) {
+    if let Err(error) = is_owner(state) {
+        let _ = reply.send(Err(error));
+        return;
+    }
+    if state.reliable.saving.is_some() {
+        let _ = reply.send(Err("this peer is still saving what it signed".to_owned()));
+        return;
+    }
+    let key: MemberKey = state.membership.member_key.clone();
     let settings = settings(state);
     let shift = settings.shift_at(unix_millis());
     let me = state.local_owc_id;
@@ -340,23 +530,24 @@ pub(super) fn sign_restart(
         .lists
         .in_force()
         .map(|in_force| in_force.ranking.clone());
+    let members = records(&state.membership);
     let mut peers: Vec<Ranked> = Vec::new();
-    for peer in answered.iter().chain(std::iter::once(&me)) {
+    for peer in std::iter::once(&me).chain(answered) {
         if peers.iter().any(|ranked| *ranked.peer == *peer) {
-            continue;
-        }
-        if let Some(ranked) = held.as_ref().and_then(|held| held.get(peer)) {
-            peers.push(ranked.clone());
             continue;
         }
         let Some(announcement) = state.membership.announcements.get(peer) else {
             continue;
         };
+        let Some(member) = owc_membership::Members::member_of(&members, peer) else {
+            continue;
+        };
+        let place = held.as_ref().and_then(|held| held.get(peer));
         peers.push(Ranked {
             peer: ByteArray::from(*peer),
-            member: ByteArray::from(announcement.member_id()),
-            long: 0,
-            short: 0,
+            member: ByteArray::from(member),
+            long: place.map_or(0, |place| place.long),
+            short: place.map_or(0, |place| place.short),
             bandwidth: announcement
                 .payload()
                 .offer
@@ -365,52 +556,40 @@ pub(super) fn sign_restart(
             open: announcement.payload().reach == "open",
         });
     }
-    peers.sort_by_key(|ranked| ranked.peer);
-    let ranking = Ranking {
-        restart: state.reliable.lists.restart_number() + 1,
-        peers,
-    };
-    let restart = SignedRestart::sign(
+    if peers.first().is_none_or(|first| *first.peer != me) {
+        let _ = reply.send(Err(
+            "this peer has not announced itself yet, so it cannot sign a restart list".to_owned(),
+        ));
+        return;
+    }
+    let own = peers.remove(0);
+    let ranking = restart_ranking(state.reliable.lists.restart_number() + 1, own, peers);
+    let signed = SignedRestart::sign(
         RestartPayload {
             network_id: ByteArray::from(state.membership.state.network_id()),
             shift,
             signed_by: ByteArray::from(key.public()),
             ranking,
         },
-        key,
-    )
-    .map_err(|error| error.to_string())?;
-    let envelope = restart.envelope().clone();
-    let number = restart.number();
-    let count = restart.payload().ranking.peers.len();
-    state
-        .reliable
-        .lists
-        .take_restart(restart, &state.membership.state, &settings)
-        .map_err(|error| error.to_string())?;
-    if let Some(dir) = config.membership.dir.as_ref() {
-        save_lists(dir, &state.reliable.lists)?;
-    }
-    config.diary.write(
-        Line::new("restart_signed")
-            .number("restart", number)
-            .number("shift", shift)
-            .number("peers", count as u64),
+        &key,
     );
-    push_each(swarm, state, None, Vec::new(), vec![envelope]);
-    Ok(())
+    match signed {
+        Ok(restart) => save_own(state, persist, commit, Own::Restart(restart), reply),
+        Err(error) => {
+            let _ = reply.send(Err(error.to_string()));
+        }
+    }
 }
 
-fn majority_disagrees(state: &LoopState) -> bool {
-    let neighbours = state.neighbours();
-    state.reliable.lists.most_disagree(
-        state
-            .reliable
-            .marks
-            .iter()
-            .filter(|(peer, _)| neighbours.contains(peer))
-            .map(|(_, mark)| mark),
-    )
+fn ask_base(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, mark: ListMark) {
+    send_state_request(
+        swarm,
+        state,
+        peer,
+        StateRequest::base(mark),
+        PendingStateOp::Base { peer, mark },
+        0,
+    );
 }
 
 pub(super) fn on_summary(
@@ -422,13 +601,13 @@ pub(super) fn on_summary(
     if state.membership.pass.is_none() {
         return;
     }
-    let settings = settings(state);
-    state
-        .reliable
-        .lists
-        .advance(settings.shift_at(unix_millis()), &settings);
-    if let Some(mark) = summary.list {
-        state.reliable.marks.insert(peer, mark);
+    advance(state);
+    let neighbours = state.neighbours();
+    if neighbours.contains(&peer) {
+        match summary.list {
+            Some(mark) => state.reliable.marks.insert(peer, mark),
+            None => state.reliable.marks.remove(&peer),
+        };
     }
     let ours = state.reliable.lists.restart();
     let restart_newer = match (ours, &summary.restart_fingerprint) {
@@ -456,17 +635,21 @@ pub(super) fn on_summary(
     if mark.restart != state.reliable.lists.restart_number() {
         return;
     }
-    let takes_base = !state.reliable.lists.has_base()
-        || (state.reliable.lists.agrees(&mark) == Some(false) && majority_disagrees(state));
-    if takes_base {
-        send_state_request(
-            swarm,
-            state,
-            peer,
-            StateRequest::base(),
-            PendingStateOp::Base { peer },
-            0,
-        );
+    let to_take = if state.reliable.lists.has_base() {
+        state.reliable.lists.list_to_take(
+            neighbours.len(),
+            state
+                .reliable
+                .marks
+                .iter()
+                .filter(|(held, _)| neighbours.contains(held))
+                .map(|(_, mark)| mark),
+        )
+    } else {
+        Some(mark)
+    };
+    if to_take == Some(mark) {
+        ask_base(swarm, state, peer, mark);
         return;
     }
     if summary.notes_fingerprint[..] != state.reliable.lists.notes_fingerprint() {
@@ -512,17 +695,17 @@ pub(super) fn answer_restart(state: &LoopState) -> StateResponse {
     StateResponse::items(items, false)
 }
 
-pub(super) fn answer_base(state: &LoopState) -> StateResponse {
-    StateResponse::base(
+pub(super) fn answer_base(state: &LoopState, wanted: Option<&ListMark>) -> StateResponse {
+    StateResponse::base(wanted.and_then(|mark| {
         state
             .reliable
             .lists
-            .base()
-            .map(|(shift, ranking)| HandedBase {
-                shift,
+            .fixed_ranking(mark)
+            .map(|ranking| HandedBase {
+                shift: mark.shift,
                 ranking: ranking.clone(),
-            }),
-    )
+            })
+    }))
 }
 
 pub(super) fn on_note_ids(
@@ -531,7 +714,8 @@ pub(super) fn on_note_ids(
     peer: PeerId,
     ids: &[NoteId],
 ) {
-    let wanted = state.reliable.lists.wanted(ids);
+    let settings = advance(state);
+    let wanted = state.reliable.lists.wanted(ids, &settings);
     ask_notes(swarm, state, peer, wanted);
 }
 
@@ -572,29 +756,28 @@ pub(super) fn on_base(
     state: &mut LoopState,
     config: &NetConfig,
     peer: PeerId,
+    wanted: ListMark,
     base: Option<HandedBase>,
-) {
-    let Some(base) = base else {
-        return;
-    };
-    let settings = settings(state);
-    if state
-        .reliable
-        .lists
-        .take_base(base.shift, base.ranking, &settings)
-        .is_err()
+) -> Option<String> {
+    let base = base?;
+    let settings = advance(state);
+    let members = records(&state.membership);
+    if let Err(error) =
+        state
+            .reliable
+            .lists
+            .take_base(&wanted, base.shift, base.ranking, &settings, &members)
     {
-        return;
+        return Some(error.to_string());
     }
     state.reliable.unsaved = true;
-    if let Some(mark) = state.reliable.lists.base_mark() {
-        config.diary.write(
-            Line::new("list_handed")
-                .text("peer", super::diary::peer_text(&peer))
-                .number("shift", mark.shift)
-                .text("fingerprint", format_id(&mark.fingerprint)),
-        );
-    }
+    config.diary.write(
+        Line::new("list_handed")
+            .text("peer", super::diary::peer_text(&peer))
+            .number("restart", wanted.restart)
+            .number("shift", wanted.shift)
+            .text("fingerprint", format_id(&wanted.fingerprint)),
+    );
     send_state_request(
         swarm,
         state,
@@ -603,6 +786,7 @@ pub(super) fn on_base(
         PendingStateOp::NoteIds { peer },
         0,
     );
+    None
 }
 
 pub(super) fn ask_there(
@@ -641,6 +825,12 @@ pub(super) fn answered_there(state: &mut LoopState, waiter: u64) {
             answered: true,
             open,
         });
+    }
+}
+
+pub(super) fn failed_there(state: &mut LoopState, waiter: u64) {
+    if let Some((_, _, reply)) = state.reliable.there.remove(&waiter) {
+        let _ = reply.send(There::default());
     }
 }
 
@@ -694,12 +884,11 @@ impl NetClient {
     }
 
     pub async fn restart_list(&self) -> Result<(), String> {
-        let plan = self
-            .watch_plan()
-            .await?
-            .ok_or_else(|| "this peer holds no list of reliable peers yet".to_owned())?;
-        let answered: Vec<[u8; 32]> = stream::iter(plan.peers)
-            .map(|peer| async move { (peer.peer, check(self, peer.peer).await) })
+        let peers = self
+            .ask_loop(|reply| Command::RestartPeers { reply })
+            .await??;
+        let answered: Vec<[u8; 32]> = stream::iter(peers)
+            .map(|peer| async move { (peer, check(self, peer).await) })
             .buffer_unordered(MOST_RESTART_CHECKS_AT_ONCE)
             .filter_map(|(peer, there)| async move { there.answered.then_some(peer) })
             .collect()

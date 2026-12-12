@@ -6578,6 +6578,18 @@ async fn a_neighbour_that_picked_this_peer_only_adds_an_address_to_check_once_a_
     assert_eq!(before, after);
 }
 
+struct NoMembers;
+
+impl owc_membership::Members for NoMembers {
+    fn member_of(&self, _: &[u8; 32]) -> Option<[u8; 32]> {
+        None
+    }
+
+    fn is_removed(&self, _: &[u8; 32]) -> bool {
+        false
+    }
+}
+
 fn hold_list(config: &mut NetConfig, folder: &std::path::Path, peers: &[u8]) -> [u8; 32] {
     let member = MemberKey::from_secret([0xA5; 32]).public();
     let settings = owc_membership::ListSettings::default();
@@ -6600,8 +6612,15 @@ fn hold_list(config: &mut NetConfig, folder: &std::path::Path, peers: &[u8]) -> 
     let fingerprint = ranking.fingerprint();
     let shift = settings.shift_at(owc_membership::unix_millis());
     let mut lists = owc_membership::Lists::default();
-    lists.advance(shift, &settings);
-    lists.take_base(shift, ranking, &settings).unwrap();
+    lists.advance(shift, &settings, &NoMembers);
+    let mark = owc_membership::ListMark {
+        restart: 0,
+        shift,
+        fingerprint: ByteArray::from(fingerprint),
+    };
+    lists
+        .take_base(&mark, shift, ranking, &settings, &NoMembers)
+        .unwrap();
     owc_membership::save_lists(folder, &lists).unwrap();
     config.membership.dir = Some(folder.to_path_buf());
     fingerprint
@@ -6679,6 +6698,9 @@ async fn a_peer_whose_neighbours_hold_another_list_takes_theirs() {
         "the peer with another list takes its neighbours'",
     )
     .await;
+    for handle in &most {
+        assert_eq!(list_held(handle).await, Some(held));
+    }
     alone.shutdown().await.unwrap();
     for handle in most {
         handle.shutdown().await.unwrap();
@@ -6726,4 +6748,45 @@ async fn an_owners_restart_list_names_the_peers_that_answered_and_reaches_the_ot
     .await;
     other.shutdown().await.unwrap();
     owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_note_that_could_not_be_saved_is_not_sent() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x38, Vec::new());
+    let first = hold_list(&mut config, folder.path(), &[0x38]);
+    let watcher = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = watcher.status().listen_addresses[0].parse().unwrap();
+    let other = start_with_policy(neighbour_config(0x39, vec![seed]), policy)
+        .await
+        .unwrap();
+    wait_for_list(&other, first, "the other peer holds the list").await;
+    let file = folder
+        .path()
+        .join(owc_membership::SHARED_DIR)
+        .join(owc_membership::LIST_FILE);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let view = watcher
+        .client()
+        .reliable_list(String::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let published = watcher
+        .client()
+        .publish_note(view.mark.shift, *view.mark.fingerprint, Vec::new())
+        .await;
+    assert!(published.is_err());
+    sleep(Duration::from_secs(1)).await;
+    let seen = other
+        .client()
+        .reliable_list(String::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen.notes, 0);
+    other.shutdown().await.unwrap();
+    watcher.shutdown().await.unwrap();
 }

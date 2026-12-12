@@ -21,7 +21,6 @@ struct Tally {
     asked: u32,
     answered: u32,
     open: u32,
-    member: [u8; 32],
     bandwidth: u64,
 }
 
@@ -48,7 +47,6 @@ fn note_of(tallies: &HashMap<[u8; 32], Tally>) -> Vec<Seen> {
         .filter(|(_, tally)| tally.asked > 0)
         .map(|(peer, tally)| Seen {
             peer: ByteArray::from(*peer),
-            member: ByteArray::from(tally.member),
             online: (u64::from(tally.answered) * u64::from(WHOLE) / u64::from(tally.asked)) as u32,
             bandwidth: tally.bandwidth,
             open: 2 * tally.open > tally.answered,
@@ -98,9 +96,14 @@ pub(super) async fn run(client: NetClient) {
         }
         if plan.watcher {
             let chance = CHECKS_PER_SHIFT * LOOK_EVERY.as_secs_f64() / plan.shift_secs as f64;
-            for peer in &plan.peers {
+            let start = if plan.peers.is_empty() {
+                0
+            } else {
+                rng.random_range(0..plan.peers.len())
+            };
+            for at in 0..plan.peers.len() {
+                let peer = &plan.peers[(start + at) % plan.peers.len()];
                 let tally = tallies.entry(peer.peer).or_default();
-                tally.member = peer.member;
                 tally.bandwidth = peer.bandwidth;
                 if in_flight >= MOST_CHECKS_AT_ONCE || rng.random::<f64>() >= chance {
                     continue;

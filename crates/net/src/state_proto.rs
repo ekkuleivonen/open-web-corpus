@@ -82,6 +82,8 @@ pub(crate) struct StateRequest {
     pub(crate) restarts: Vec<SignedEnvelope>,
     #[n(15)]
     pub(crate) wanted_notes: Vec<ByteArray<32>>,
+    #[n(16)]
+    pub(crate) list: Option<ListMark>,
 }
 
 impl StateRequest {
@@ -103,6 +105,7 @@ impl StateRequest {
             notes: Vec::new(),
             restarts: Vec::new(),
             wanted_notes: Vec::new(),
+            list: None,
         }
     }
 
@@ -175,8 +178,11 @@ impl StateRequest {
         StateRequest::of(STATE_REQ_RESTART)
     }
 
-    pub(crate) fn base() -> StateRequest {
-        StateRequest::of(STATE_REQ_BASE)
+    pub(crate) fn base(list: ListMark) -> StateRequest {
+        StateRequest {
+            list: Some(list),
+            ..StateRequest::of(STATE_REQ_BASE)
+        }
     }
 
     pub(crate) fn there() -> StateRequest {

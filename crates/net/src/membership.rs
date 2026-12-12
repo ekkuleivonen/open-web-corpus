@@ -10,8 +10,8 @@ use libp2p::{PeerId, identify};
 use minicbor::bytes::ByteArray;
 use owc_diary::{Diary, Line};
 use owc_membership::{
-    AnnouncementLog, Announcements, Change, Kept, LIST_FILE, MemberKey, MemberRole, NetworkState,
-    PeerPass, SHARED_DIR, SignedAccessRequest, SignedAnnouncement, SignedEnvelope,
+    AnnouncementLog, Announcements, Change, Kept, LIST_FILE, ListMark, MemberKey, MemberRole,
+    NetworkState, PeerPass, SHARED_DIR, SignedAccessRequest, SignedAnnouncement, SignedEnvelope,
     SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, TrustAnchor, atomic_write,
     encode_cbor, save_pass, save_shared_state, save_trust,
 };
@@ -146,6 +146,7 @@ pub(crate) enum PendingStateOp {
     },
     Base {
         peer: PeerId,
+        mark: ListMark,
     },
     There {
         waiter: u64,
@@ -177,7 +178,7 @@ impl PendingStateOp {
             | PendingStateOp::NoteIds { peer }
             | PendingStateOp::Notes { peer, .. }
             | PendingStateOp::Restart { peer }
-            | PendingStateOp::Base { peer } => Some(*peer),
+            | PendingStateOp::Base { peer, .. } => Some(*peer),
             PendingStateOp::LetGo | PendingStateOp::Push | PendingStateOp::There { .. } => None,
         }
     }
@@ -409,6 +410,25 @@ impl PersistHandle {
             guard.lists = Some(bytes);
             shared.1.notify_one();
         }
+    }
+
+    pub(crate) fn persist_lists_checked(
+        &self,
+        bytes: Vec<u8>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let (tx, rx) = oneshot::channel();
+        match &self.shared {
+            Some(shared) => {
+                let mut guard = shared.0.lock().unwrap();
+                guard.lists = Some(bytes);
+                guard.waiters.push(tx);
+                shared.1.notify_one();
+            }
+            None => {
+                let _ = tx.send(Ok(()));
+            }
+        }
+        rx
     }
 
     pub(crate) fn persist_announcements(&self, changes: Vec<Change>) {

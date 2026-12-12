@@ -6,12 +6,13 @@ use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
 use crate::keys::{MemberKey, PeerKey, atomic_write};
+use crate::list::Members;
 use crate::lists::Lists;
 use crate::state::NetworkState;
 use crate::types::{
-    MAX_SMALL_ENVELOPE_BYTES, MembershipError, NetworkSettings, PeerPass, SignedAccessRequest,
-    SignedEnvelope, SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, decode_strict,
-    encode_cbor,
+    ListSettings, MAX_SMALL_ENVELOPE_BYTES, MembershipError, NetworkSettings, PeerPass,
+    SignedAccessRequest, SignedEnvelope, SignedMemberApproval, SignedNetworkRecord,
+    SignedRemovedMember, decode_strict, encode_cbor,
 };
 
 pub const TRUST_FILE: &str = "trust.cbor";
@@ -368,12 +369,17 @@ pub fn save_lists(dir: &Path, lists: &Lists) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub fn load_lists(dir: &Path) -> Result<Lists, String> {
+pub fn load_lists(
+    dir: &Path,
+    now: u64,
+    state: &NetworkState,
+    settings: &ListSettings,
+    members: &dyn Members,
+) -> Result<Lists, String> {
     let path = dir.join(SHARED_DIR).join(LIST_FILE);
     match fs::read(&path) {
-        Ok(bytes) => {
-            Lists::from_bytes(&bytes).map_err(|error| format!("{}: {error}", path.display()))
-        }
+        Ok(bytes) => Lists::from_bytes(&bytes, now, state, settings, members)
+            .map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Lists::default()),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
