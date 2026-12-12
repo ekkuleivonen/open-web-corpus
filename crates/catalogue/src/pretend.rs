@@ -610,6 +610,7 @@ impl World {
         let pool_size = setup.pool.max(setup.librarians);
         let pool: Vec<PeerId> = (0..pool_size).map(librarian_id).collect();
         let first = FixedList {
+            fingerprint: [0; 32],
             name: ListName::default(),
             librarians: pool[..setup.librarians].to_vec(),
             reliable: pool.iter().copied().collect(),
@@ -748,7 +749,7 @@ impl World {
             Ok(librarian) => {
                 let applied = librarian.applied();
                 let saved = librarian.disk().load();
-                let list = saved.under.as_ref().map(|(name, _)| *name);
+                let list = saved.under.as_ref().map(|list| list.name);
                 let held = saved.copy.clone();
                 let started_from = |copy: Option<CopyKey>| match copy {
                     None => Some(Catalogue::new(pace, ceiling)),
@@ -839,6 +840,7 @@ impl World {
         };
         self.next_shift += 1;
         let list = FixedList {
+            fingerprint: [0; 32],
             name,
             librarians: librarians.iter().map(|index| self.pool[*index]).collect(),
             reliable: (0..self.pool.len())
@@ -1608,7 +1610,11 @@ impl World {
         self.gone_counts.add(&librarian.counts());
         let mut disk = librarian.into_disk();
         let keep = self.setup.crash_keeps_some && self.dice.chance(500);
-        disk.crash(keep);
+        if keep && disk.unsynced() > 0 && self.dice.chance(500) {
+            disk.crash_after(self.dice.below(disk.unsynced() as u64) as usize);
+        } else {
+            disk.crash(keep);
+        }
         self.librarians[index].disk = Some(disk);
     }
 
@@ -2545,11 +2551,13 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
     let old = librarian_id(0);
     let new = librarian_id(1);
     let first = FixedList {
+        fingerprint: [0; 32],
         name: ListName::default(),
         librarians: vec![old],
         reliable: BTreeSet::from([old, new]),
     };
     let later = FixedList {
+        fingerprint: [0; 32],
         name: ListName {
             restarts: 0,
             shift: 1,
@@ -2998,6 +3006,7 @@ mod tests {
     fn a_list_is_left_out_only_by_lists_that_keep_the_librarians_of_the_new_one() {
         let peers: Vec<PeerId> = (0..6).map(librarian_id).collect();
         let list = |name: u64, librarians: &[usize], left_out: &[usize]| FixedList {
+            fingerprint: [0; 32],
             name: shift(name),
             librarians: librarians.iter().map(|index| peers[*index]).collect(),
             reliable: (0..6)

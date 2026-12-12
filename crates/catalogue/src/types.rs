@@ -39,10 +39,16 @@ pub struct LeaseId {
     pub number: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct FixedList {
+    #[n(0)]
+    #[cbor(with = "minicbor::bytes")]
+    pub fingerprint: [u8; 32],
+    #[n(1)]
     pub name: ListName,
+    #[n(2)]
     pub librarians: Vec<PeerId>,
+    #[n(3)]
     pub reliable: BTreeSet<PeerId>,
 }
 
@@ -92,9 +98,12 @@ impl CopyKey {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct HeldCopy {
+    #[n(0)]
     pub key: CopyKey,
+    #[n(1)]
+    #[cbor(with = "minicbor::bytes")]
     pub bytes: Vec<u8>,
 }
 
