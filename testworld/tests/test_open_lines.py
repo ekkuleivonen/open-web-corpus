@@ -131,8 +131,8 @@ class SmallMessageAndDirectCallbackSurviveHolderStop(WorldTest):
         status = wait_for_status(
             world,
             "laptop-1",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
-            "laptop-1 registered with open-1",
+            lambda s: s.get("reach") == "easy" and set(s.get("open_lines", [])) == set(ids.values()),
+            "laptop-1 easy with open lines on open-1 and open-2",
         )
         laptop_id = status["peer"]
 
@@ -155,10 +155,10 @@ class SmallMessageAndDirectCallbackSurviveHolderStop(WorldTest):
         self.assertEqual(direct_inbox, [{"from": ids["open-2"], "payload": "direct after holder stop"}])
 
 
-class ClosedPeerRecoversAfterRouterAddressChange(WorldTest):
+class EasyPeerRecoversAfterRouterAddressChange(WorldTest):
     world = World(peers=1, open_peers=2, router="closed", auto_start=False)
 
-    def test_closed_peer_reestablishes_open_line_after_router_ip_change(self):
+    def test_easy_peer_reestablishes_open_line_after_router_ip_change(self):
         world = self.world
         addrs, ids = start_open_cluster(world, ["open-1", "open-2"])
 
@@ -166,8 +166,8 @@ class ClosedPeerRecoversAfterRouterAddressChange(WorldTest):
         before = wait_for_status(
             world,
             "laptop-1",
-            lambda s: s.get("reach") == "closed" and ids["open-1"] in s.get("open_lines", []),
-            "laptop-1 registered with open-1",
+            lambda s: s.get("reach") == "easy" and set(s.get("open_lines", [])) == set(ids.values()),
+            "laptop-1 easy with open lines on open-1 and open-2",
         )
         laptop_id = before["peer"]
 
@@ -193,9 +193,12 @@ class ClosedPeerRecoversAfterRouterAddressChange(WorldTest):
             time.sleep(1.0)
         self.assertTrue(delivered, "laptop-1 never recovered its open line after router IP change")
 
-        after = parse_status(world.owc("laptop-1", "status"))
-        self.assertEqual(after.get("reach"), "closed", after)
-        self.assertIn(ids["open-1"], after.get("open_lines", []), after)
+        wait_for_status(
+            world,
+            "laptop-1",
+            lambda s: s.get("reach") == "easy" and set(s.get("open_lines", [])) == set(ids.values()),
+            "laptop-1 easy again with open lines on open-1 and open-2",
+        )
         world.callback("open-2", addrs["open-1"], laptop_id)
         world.send_direct("open-2", laptop_id, "direct after ip change")
         self.assertEqual(
