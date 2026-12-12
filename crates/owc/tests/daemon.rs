@@ -719,7 +719,7 @@ async fn links_counted(data: &Path) -> i64 {
 }
 
 fn hanging_parse_program(dir: &Path, started: &Path) -> ParseProgram {
-    let hang = wait::LONGEST_WAIT.saturating_mul(2);
+    let hang = wait::LONGEST_WAIT.saturating_mul(4);
     let path = dir.join("hanging-parser");
     fs::write(
         &path,

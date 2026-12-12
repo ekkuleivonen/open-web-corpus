@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 use tokio::time::sleep;
 
 const PAUSE_MARKER: &str = "pause-carry-on:";
-const LONGEST_PAUSE: Duration = wait::LONGEST_WAIT.saturating_mul(2);
+const LONGEST_PAUSE: Duration = wait::LONGEST_WAIT.saturating_mul(4);
 
 fn parse_child() {
     let mut input = Vec::new();
