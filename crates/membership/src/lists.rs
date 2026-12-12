@@ -230,6 +230,19 @@ impl Lists {
             .map(|link| *mark.fingerprint == link.fingerprint)
     }
 
+    pub fn most_disagree<'a>(&self, marks: impl IntoIterator<Item = &'a ListMark>) -> bool {
+        let mut agree = 0;
+        let mut disagree = 0;
+        for mark in marks {
+            match self.agrees(mark) {
+                Some(true) => agree += 1,
+                Some(false) => disagree += 1,
+                None => {}
+            }
+        }
+        disagree > agree
+    }
+
     pub fn holds_note_from(&self, shift: u64, watcher: &[u8; 32]) -> bool {
         self.notes.contains_key(&(shift, *watcher))
     }

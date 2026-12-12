@@ -6577,3 +6577,110 @@ async fn a_neighbour_that_picked_this_peer_only_adds_an_address_to_check_once_a_
     assert_eq!(first, second);
     assert_eq!(before, after);
 }
+
+fn hold_list(config: &mut NetConfig, folder: &std::path::Path, peers: &[u8]) -> [u8; 32] {
+    let member = MemberKey::from_secret([0xA5; 32]).public();
+    let settings = owc_membership::ListSettings::default();
+    let mut ranked: Vec<owc_membership::Ranked> = peers
+        .iter()
+        .map(|byte| owc_membership::Ranked {
+            peer: ByteArray::from(owc_id_for_byte(*byte)),
+            member: ByteArray::from(member),
+            long: 1000,
+            short: 1000,
+            bandwidth: 0,
+            open: true,
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.peer.cmp(&b.peer));
+    let ranking = owc_membership::Ranking {
+        restart: 0,
+        peers: ranked,
+    };
+    let fingerprint = ranking.fingerprint();
+    let shift = settings.shift_at(owc_membership::unix_millis());
+    let mut lists = owc_membership::Lists::default();
+    lists.advance(shift, &settings);
+    lists.take_base(shift, ranking, &settings).unwrap();
+    owc_membership::save_lists(folder, &lists).unwrap();
+    config.membership.dir = Some(folder.to_path_buf());
+    fingerprint
+}
+
+async fn list_held(handle: &NetHandle) -> Option<[u8; 32]> {
+    handle
+        .client()
+        .reliable_list(String::new())
+        .await
+        .unwrap()
+        .map(|view| *view.mark.fingerprint)
+}
+
+async fn wait_for_list(handle: &NetHandle, expected: [u8; 32], label: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        if list_held(handle).await == Some(expected) {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{label}: holds {:?}", list_held(handle).await);
+}
+
+#[tokio::test]
+async fn a_newcomer_is_handed_the_list_by_the_first_peer_it_reaches() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0x30, Vec::new());
+    let first = hold_list(&mut config, folder.path(), &[0x30]);
+    let founder = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = founder.status().listen_addresses[0].parse().unwrap();
+    let newcomer = start_with_policy(neighbour_config(0x31, vec![seed]), policy)
+        .await
+        .unwrap();
+    wait_for_list(&newcomer, first, "the newcomer holds the founder's list").await;
+    newcomer.shutdown().await.unwrap();
+    founder.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_whose_neighbours_hold_another_list_takes_theirs() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut seed = Vec::new();
+    let mut most = Vec::new();
+    let mut held = [0u8; 32];
+    for (index, byte) in [0x32u8, 0x33, 0x34].into_iter().enumerate() {
+        let mut config = neighbour_config(byte, seed.clone());
+        held = hold_list(&mut config, folders[index].path(), &[0x32, 0x33, 0x34]);
+        let handle = start_with_policy(config, policy.clone()).await.unwrap();
+        if seed.is_empty() {
+            seed = vec![handle.status().listen_addresses[0].parse().unwrap()];
+        }
+        most.push(handle);
+    }
+    for handle in &most {
+        wait_status(
+            handle,
+            |status| status.neighbours.len() == 2,
+            "the three are neighbours",
+            Duration::from_secs(15),
+        )
+        .await;
+    }
+    sleep(Duration::from_millis(600)).await;
+    let mut config = neighbour_config(0x35, seed);
+    let other = hold_list(&mut config, folders[3].path(), &[0x35]);
+    assert_ne!(other, held);
+    let alone = start_with_policy(config, policy).await.unwrap();
+    wait_for_list(
+        &alone,
+        held,
+        "the peer with another list takes its neighbours'",
+    )
+    .await;
+    alone.shutdown().await.unwrap();
+    for handle in most {
+        handle.shutdown().await.unwrap();
+    }
+}

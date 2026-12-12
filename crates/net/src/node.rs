@@ -7468,15 +7468,16 @@ fn on_the_lists_answer(
     response: StateResponse,
     answered: impl Fn(Option<String>),
 ) {
+    if let PendingStateOp::There { waiter } = op {
+        reliable::answered_there(state, waiter, true);
+        return;
+    }
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         answered(Some(
             response
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned()),
         ));
-        if let PendingStateOp::There { waiter } = op {
-            reliable::answered_there(state, waiter, false);
-        }
         return;
     }
     match op {
@@ -7497,9 +7498,6 @@ fn on_the_lists_answer(
         PendingStateOp::Base { peer } => {
             answered(None);
             reliable::on_base(swarm, state, config, peer, response.base);
-        }
-        PendingStateOp::There { waiter } => {
-            reliable::answered_there(state, waiter, true);
         }
         _ => {}
     }

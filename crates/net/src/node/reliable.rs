@@ -395,19 +395,14 @@ pub(super) fn sign_restart(
 
 fn majority_disagrees(state: &LoopState) -> bool {
     let neighbours = state.neighbours();
-    let mut agree = 0;
-    let mut disagree = 0;
-    for (peer, mark) in &state.reliable.marks {
-        if !neighbours.contains(peer) {
-            continue;
-        }
-        match state.reliable.lists.agrees(mark) {
-            Some(true) => agree += 1,
-            Some(false) => disagree += 1,
-            None => {}
-        }
-    }
-    disagree > agree
+    state.reliable.lists.most_disagree(
+        state
+            .reliable
+            .marks
+            .iter()
+            .filter(|(peer, _)| neighbours.contains(peer))
+            .map(|(_, mark)| mark),
+    )
 }
 
 pub(super) fn on_summary(
@@ -454,9 +449,7 @@ pub(super) fn on_summary(
         return;
     }
     let takes_base = !state.reliable.lists.has_base()
-        || (state.reliable.lists.agrees(&mark) == Some(false)
-            && summary.notes_fingerprint[..] == state.reliable.lists.notes_fingerprint()
-            && majority_disagrees(state));
+        || (state.reliable.lists.agrees(&mark) == Some(false) && majority_disagrees(state));
     if takes_base {
         send_state_request(
             swarm,

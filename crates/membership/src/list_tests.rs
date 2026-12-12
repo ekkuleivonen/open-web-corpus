@@ -544,3 +544,23 @@ fn when_a_peer_leaves_the_list_only_the_shelves_it_kept_change() {
         }
     }
 }
+
+#[test]
+fn a_peer_takes_another_list_only_when_more_of_the_lists_it_can_compare_differ_than_agree() {
+    let world = world(3);
+    let lists = world.lists(10);
+    let ours = lists.base_mark().unwrap();
+    let other = ListMark {
+        fingerprint: ByteArray::from([0x55; 32]),
+        ..ours
+    };
+    let elsewhere = ListMark {
+        restart: 1,
+        ..other
+    };
+    let older = ListMark { shift: 3, ..other };
+    assert!(!lists.most_disagree([&ours, &ours, &other]));
+    assert!(!lists.most_disagree([&ours, &other]));
+    assert!(lists.most_disagree([&ours, &other, &other]));
+    assert!(!lists.most_disagree([&ours, &elsewhere, &elsewhere, &older, &older]));
+}

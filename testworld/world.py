@@ -531,8 +531,9 @@ class World:
         output = run("docker", "exec", self.container(ROUTER), "nft", "list", "chain", "inet", "filter", "prerouting_miniupnpd")
         return [line.strip() for line in output.splitlines() if "dnat" in line]
 
-    def create_network(self, peer, network="owc-main"):
-        output = self.owc(peer, "network", "create", network, "--no-start")
+    def create_network(self, peer, network="owc-main", shift_secs=None):
+        extra = [] if shift_secs is None else ["--shift-secs", str(shift_secs)]
+        output = self.owc(peer, "network", "create", network, "--no-start", *extra)
         for line in output.splitlines():
             if line.startswith("network id "):
                 return line[len("network id "):].strip()
