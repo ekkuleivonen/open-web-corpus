@@ -3,7 +3,7 @@ id: 51
 title: "The peer runs on its own, and commands talk to it"
 status: decided
 topics: [cli]
-summary: "One owc binary plays two roles: owc peer run keeps one peer running per network under <data>/networks/<name>/, and short-lived commands (status, sql, crawl, stats, remove, peer, network, member) talk to the selected network's peer over a versioned control socket."
+summary: "One owc binary plays two roles: owc peer run keeps one peer running per network under <data>/networks/<name>/, and short-lived commands (status, sql, crawl, peer, network) talk to the selected network's peer over a versioned control socket."
 ---
 
 # 51. The peer runs on its own, and commands talk to it
@@ -13,13 +13,14 @@ summary: "One owc binary plays two roles: owc peer run keeps one peer running pe
 - **`owc peer run`** keeps one peer running for the selected network. It holds the lock on `<data>/networks/<name>/`, opens the store, keeps the shared fetcher and its per-site rate limits, and listens on that peer's [control socket](../glossary.md#control-socket).
 - **Short-lived commands** connect to the selected network's control socket, send one command, and print what comes back. The [desktop app](054-the-desktop-app-is-a-control-client.md) uses the same control protocol.
 
-**Networks on one machine.** A peer still belongs to one network (decision 3), and each network you join has its own member key (decision 37). One machine can run separate peers for different networks at the same time: each lives in its own folder under `<data>/networks/<name>/` and runs as its own OS process, so a storage failure or stop in one network never disturbs another. Every command acts on the network chosen with `owc network use <name>` (which requires an existing network folder, falling back to `owc-main` when none is selected, decision 20), and `-n` / `--network <name>` overrides it for one command.
+**Networks on one machine.** A peer still belongs to one network (decision 3). One machine can run separate peers for different networks at the same time: each lives in its own folder under `<data>/networks/<name>/` and runs as its own OS process, so a storage failure or stop in one network never disturbs another. Every command acts on the network chosen with `owc network use <name>` (which requires an existing network folder, falling back to `owc-main` when none is selected, decision 20), and `-n` / `--network <name>` overrides it for one command.
 
-**The command surface.** Daily corpus commands stay short at the top level (`owc status`, `owc sql`, `owc crawl`, `owc stats`, and `owc remove` for admins). Lifecycle and management commands live under three singular noun groups:
+**The command surface.** Daily corpus commands stay short at the top level (`owc status`, `owc sql`, `owc crawl`). Lifecycle and management commands live under singular noun groups:
 
-- **`owc peer`** (`start`, `stop`, `run`, `join`, `add`, `list`, `offer`, `leave`): `owc peer start` starts the peer in the background and waits until its control socket is ready (`owc peer join` and `owc network create` start it automatically unless `--no-start` is passed), while `owc peer run` stays in the foreground for service managers, containers and debugging. Commands that act on one peer default to this machine's peer, with `--peer <id>` targeting another of your peers in the same network once remote control exists.
-- **`owc network`**: `list`, `use`, `create`, `show`, `edit`.
-- **`owc member`**: `requests`, `approve`, `remove`, `make-admin`, `remove-admin`, `make-owner`, `step-down`.
+- **`owc peer`** (`start`, `stop`, `run`): `owc peer start` starts the peer in the background and waits until its control socket is ready (`owc network create` starts it automatically unless `--no-start` is passed), while `owc peer run` stays in the foreground for service managers, containers and debugging.
+- **`owc network`**: `list`, `use`, `create`. A network's name names a local data folder until the network is designed again ([decision 78](078-the-network-starts-again.md)).
+
+Commands for members and admins come with the network.
 
 **The control socket.** On Unix, each network's socket sits at `<data>/networks/<name>/run/owc.sock`, inside a private `0700` directory, with `0600` permissions on the socket itself. Windows local transport is deferred. The peer acquires the store's lock before checking or removing a leftover socket from a crashed run, refuses any non-socket at that path, and removes the socket before releasing the store's lock on exit. If the socket path is longer than the operating system allows, the program fails with an error asking for a shorter `--data` path.
 
@@ -27,8 +28,7 @@ summary: "One owc binary plays two roles: owc peer run keeps one peer running pe
 
 **Parallel crawls.** The running peer handles crawls of different sites in parallel over one shared fetcher and one store. One crawl request on the control socket carries one or more patterns, so a whole `owc crawl --file` is one request: the peer checks every pattern before it starts any, starts them all at once, and reports each when it ends. A crawl's progress lines stream over the control socket without blocking the crawl; if a reader falls behind or disconnects, the peer drops that subscriber and keeps crawling.
 
-**Stopping, leaving and storage failures.**
+**Stopping and storage failures.**
 
-- **`owc peer stop`** stops the peer cleanly: it cancels any running crawls without marking them finished, waits for them to stop, removes the control socket, releases the store lock, and only then confirms the stop so a fresh `owc peer run` can start right away. Interrupted crawls carry on when requested again ([decision 36](036-how-a-crawl-runs.md)). There is no separate paused state: stopping a peer is like closing a laptop lid, keeping its keys, membership and data intact.
-- **`owc peer leave`** leaves a network gracefully, handing off parts and closing router ports.
+- **`owc peer stop`** stops the peer cleanly: it cancels any running crawls without marking them finished, waits for them to stop, removes the control socket, releases the store lock, and only then confirms the stop so a fresh `owc peer run` can start right away. Interrupted crawls carry on when requested again ([decision 36](036-how-a-crawl-runs.md)). There is no separate paused state: stopping a peer is like closing a laptop lid, keeping its key and data intact.
 - **If a store write fails**, the store marks itself broken until opened again. The peer reports a storage failure to the caller, cleans up its socket, and exits with an error rather than staying up unable to write. Invalid commands fail without stopping the peer.

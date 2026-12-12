@@ -62,7 +62,7 @@ Give each explanation one home. Summarise it elsewhere when the reader needs the
 | What is OWC trying to achieve, and what tradeoffs does that involve? | Overview |
 | How do I install it and run my first query? | Getting started |
 | What does running a peer involve? | Running a peer |
-| What would using the planned network look like? | Mock session |
+| What must the network do? | [Network requirements](docs/network/requirements.md) |
 | What does a term mean? | Glossary |
 | What does a table or column contain? | Schema |
 | How do the parts work together? | Architecture |
@@ -82,7 +82,7 @@ Rust code lives in one Cargo workspace, with one crate per part in `crates/`. Ke
 
 ### Build tools
 
-Install Rust through `rustup` using `rust-toolchain.toml`, [cargo-nextest](https://nexte.st), `make`, Python 3 and `tar`. Python runs the test server; `PYTHON=…` selects another interpreter for both `make` and the Rust tests. On Linux and macOS, building raft-rs also needs a C++ compiler to build its `protoc`. The test world needs Docker. Desktop development needs Node.js; see the [desktop architecture](docs/architecture/gui.md).
+Install Rust through `rustup` using `rust-toolchain.toml`, [cargo-nextest](https://nexte.st), `make`, Python 3 and `tar`. Python runs the test server; `PYTHON=…` selects another interpreter for both `make` and the Rust tests. The test world needs Docker. Desktop development needs Node.js; see the [desktop architecture](docs/architecture/gui.md).
 
 ### Choose checks
 
@@ -95,8 +95,7 @@ Run checks that exercise the behaviour you changed. Explain any check you could 
 | Parser or parser dependencies | `make fingerprint-test`; review changed rows, raise `PARSER_VERSION`, then `make fingerprints` for intentional changes ([decision 46](docs/decisions/046-one-parser-version.md)) |
 | Flagger | Review saved-response flag changes, raise `FLAGGER_VERSION`, then `make flags`; every rule must flag a saved response |
 | Query columns or answers | `make query-answers` after intentional changes; review the saved answers |
-| Catalogue | `make pretend-network` for measured behaviour; `make slow-test` searches more seeds |
-| Behaviour of the shipped program or networking | `make world-test`; [testworld/README.md](testworld/README.md) also explains `make world-up` for manual work |
+| Behaviour of the shipped program behind a router | `make world-test`; [testworld/README.md](testworld/README.md) also explains `make world-up` for manual work |
 | Desktop or its control integration | `make desktop-lint`; `make desktop-dev` for interactive work and `make desktop-build` for an installer |
 | Homepage download links or installer | `python3 -m unittest scripts.tests.test_install` |
 | Slow or large-scale behaviour | `make slow-test` |

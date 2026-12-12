@@ -2,7 +2,7 @@
 
 Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer. The aim is a shared database of the public web, kept on its members’ computers and queried with SQL.
 
-You can crawl sites and query the results on your own computer. You can also create a network and approve members, but peers do not yet share crawling, storage or queries. There is no public network to join yet.
+You can crawl sites and query the results on your own computer. Peers do not yet work together: the network that will share crawling, storage and queries is being designed again from [what it must do](docs/network/requirements.md). There is no network to join yet.
 
 ## Try it
 
@@ -12,7 +12,7 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). The app can query local data and show peer status. Its [network and crawl screens use sample data](docs/architecture/gui.md#working-features-and-samples), so use the command line to create a network and crawl pages.
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). The app can query local data and show peer status. Use the command line to crawl pages.
 
 Follow [Getting started](docs/getting-started.md) to create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
@@ -30,9 +30,9 @@ Crawl the same pages again to build a history. Use the [schema](docs/schema.md) 
 
 In the planned network, members ask for crawls and share what they collect. The peers holding the data do the computing, so counting matches across a million pages can return one number rather than a million pages. Every member can query the whole collection, regardless of who requested it. Anyone can start a network with its own owners, admins and rules.
 
-A peer will fetch pages for other members using your connection. Sites and other peers can see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
+A peer will fetch pages for other members using your connection, and sites will see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
 
-See the [mock session](docs/mock-session.md) for an example of the planned experience and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
+See the [network requirements](docs/network/requirements.md) for what the network must do and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
 
 ## Find your way around
 

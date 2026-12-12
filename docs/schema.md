@@ -4,10 +4,7 @@
 
 Everything a member can ask is asked in SQL against these tables. They are read-only. A query returns the rows it asked for and nothing else.
 
-The tables come in two sets:
-
-- **Corpus tables work today on one peer.** They hold what was captured from the web. The eight tables and their columns are decided.
-- **Network tables are planned and cannot be queried yet.** They describe the state of the network itself. Their columns are proposed, and the names are working names.
+The eight corpus tables hold what was captured from the web. They work on one peer, and their columns are decided.
 
 Query limits and failure behaviour are described in [queries](architecture/queries.md#limits-and-failures).
 
@@ -30,9 +27,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
-- **Each query reads a snapshot of what its peer has written.** A capture appears in these tables as soon as a holder of its part has written it to its open file ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one written so far, and two holders can answer a moment apart. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
-
-In the planned network, those freshness rules apply separately at each holder; there is no network-wide snapshot.
+- **Each query reads a snapshot of what its peer has written.** A capture appears in these tables as soon as the peer has written it to its open file ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one written so far. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
 
 A question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -112,7 +107,7 @@ One row per host name in the corpus.
 | `last_observed_at` | timestamp | The newest capture |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links. `{}`, not empty, when they link to no other site |
 
-`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)). In the planned network, a crawl's progress is in `crawl_requests`.
+`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)).
 
 ### `pages`
 
@@ -165,7 +160,7 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
 | `text` | text | The whole document, turned into characters; available once its rows have been built |
-| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. Only `document_malformed` is the same on every holder; the others can depend on the peer that parsed it ([decision 45](decisions/045-the-whole-text-is-always-there.md)) |
+| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. Only `document_malformed` is the same on every machine; the others can depend on the machine that parsed it ([decision 45](decisions/045-the-whole-text-is-always-there.md)) |
 
 The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
@@ -276,110 +271,6 @@ One row per record in a CSV or TSV response. No header row is assumed, no types 
 | `row_index` | integer | Its place in the file, counted from zero |
 | `cells` | array of text | The record's cells |
 | `raw` | text | The record as written, without its line ending |
-
-## Network tables
-
-These tables are planned. Their proposed columns below are not registered in the current SQL engine, even where the program already holds the underlying membership or catalogue state.
-
-### `peers`
-
-One row per peer: what its newest announcement says, with what the watchers measured beside it.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `peer` | text | The peer's id |
-| `member` | text | The member id of the member it belongs to |
-| `reach` | text | How other peers can connect to it: `open`, `easy`, `hard`, or `closed` (when not open and not yet classified as `easy` or `hard`) |
-| `storage_offered` | integer | Storage it offers |
-| `storage_used` | integer | Storage it is using, as its announcement last said |
-| `bandwidth_offered` | integer | Bandwidth it offers per day |
-| `cores` | integer | Processor cores it offers |
-| `memory` | integer | Memory it offers |
-| `online_30d` | number | The share of the last 30 days it was online |
-| `online_7d` | number | The share of the last 7 days it was online |
-| `reliable` | boolean | Whether it is on the current list of reliable peers |
-| `last_seen` | timestamp | When it was last online |
-| `has_browser` | boolean | Whether it has a browser it can use |
-| `min_asking_members` | integer | Its site minimum: how many members must have asked for a site before it works on it |
-
-### `members`
-
-One row per member.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `member` | text | The member id |
-| `approved_at` | timestamp | When an admin approved them |
-| `role` | text | `member`, `admin` or `owner` |
-
-### `crawl_requests`
-
-One row per crawl request. This is where the progress of a crawl is seen.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `crawl_request_id` | text | The crawl request's id |
-| `pattern` | text | The address pattern asked for |
-| `site` | text | The site the pattern belongs to |
-| `limit` | integer | The most pages to capture, if one was set |
-| `from_url` | text | The starting page, if one was named |
-| `requested_by` | text | The id of the member who asked |
-| `requested_at` | timestamp | When |
-| `crawl` | text | The crawl that serves it |
-| `state` | text | `waiting`, `crawling`, `paused` or `done` |
-| `captured` | integer | Pages captured so far |
-| `pending` | integer | Pages found and not yet fetched |
-| `finished_at` | timestamp | When its crawl ended, empty until then |
-
-### `leases`
-
-One row per lease: a short-lived permission to fetch a few pages of one site. It shows how a crawl's work was handed out and how it went. A site's librarians answer it from the catalogue, and a row is kept for 30 days after its crawl ends.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `lease_id` | text | The lease's id |
-| `crawl` | text | The crawl it belongs to |
-| `site` | text | The site |
-| `peer` | text | The id of the peer that took it |
-| `pages` | integer | How many addresses it was given |
-| `pace` | number | The rate it was allowed, in requests a second |
-| `handed_at` | timestamp | When the librarian handed it out |
-| `due_at` | timestamp | When it would run out |
-| `ended_at` | timestamp | When it ended, empty while it runs |
-| `ended` | text | How it ended: `returned`, `ran_out`, or `refused_late` for one returned after it ran out. Empty while it runs |
-| `captured` | integer | How many of its pages came back captured |
-| `new_links` | integer | How many addresses it added to the to-do list |
-
-### `removals`
-
-One row per removal. A removal stays after the content is gone.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `removal_id` | text | The removal's id |
-| `target` | text | What was removed: a capture id, an address or a host |
-| `target_kind` | text | `capture`, `page` or `host` |
-| `note` | text | The admin's note, up to 280 characters, if they wrote one |
-| `removed_by` | text | The member id of the admin who removed it |
-| `removed_at` | timestamp | When |
-| `lifted_by` | text | The member id of the admin who lifted it, if one did |
-| `lifted_at` | timestamp | When it was lifted |
-
-### `removed_captures`
-
-One row per removed capture and crawl request that asked for it. Nothing else of a removed capture is kept.
-
-| Column | Type | Meaning |
-|---|---|---|
-| `removal_id` | text | The removal that deleted it |
-| `url` | text | Its address |
-| `peer` | text | The peer that had fetched it |
-| `observed_at` | timestamp | When it had been fetched |
-| `requested_by` | text | A member whose crawl request it was fetched for |
-
-## Planned member function
-
-`me()` is planned and is not registered in the current SQL engine. It returns the asking member's own id, for queries such as `WHERE requested_by = me()`.
 
 ## Not in the first version
 

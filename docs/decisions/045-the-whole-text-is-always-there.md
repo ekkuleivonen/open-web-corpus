@@ -14,7 +14,7 @@ The rows a parser makes are extra: `dom` and `links` for HTML and XML, `json` fo
 
 **Three limits.** A peer puts three limits on one document, so that no document can fill it or stall it:
 
-| Limit | Until a network record sets another |
+| Limit | Until the network's settings set another |
 |---|---|
 | How big a document it fetches | 24 MiB |
 | How much memory one parse may use | 1 GiB |

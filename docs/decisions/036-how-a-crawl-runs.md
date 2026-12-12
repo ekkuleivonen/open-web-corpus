@@ -14,6 +14,6 @@ summary: "Links are whatever a browser navigates to, error pages included, and f
 
 **Carrying on after a stop.** A crawl's progress is not stored apart from its captures. A small file per crawl records its pattern, start, limit and whether it finished, and is written before the first fetch. When the program starts and finds an unfinished crawl with the same pattern, start and limit, it reads that crawl's captures back from the store, finds their links again, and carries on. A capture already recorded is never fetched again; a page fetched but not yet recorded when the program stopped may be fetched once more, and the starting page is fetched again if it was not kept.
 
-**The ceiling.** Until a network record sets one, a crawl captures at most 1,000,000 pages, beside the program's other ceilings in [crawling](../architecture/crawling.md). `--limit` sets a lower cap.
+**The ceiling.** Until the network's settings set one, a crawl captures at most 1,000,000 pages, beside the program's other ceilings in [crawling](../architecture/crawling.md). `--limit` sets a lower cap.
 
 **The command.** `owc peer run` runs the peer for the selected network (`--data` and `--network`), and `owc crawl <pattern> [--from <address>] [--limit <n>]` talks to it over its control socket ([decision 51](051-peer-process-and-control.md)), writing one line per HTTP request, with the time it was sent, so the rate limit can be checked against a log. An unfinished crawl carries on when the same crawl is requested again.
