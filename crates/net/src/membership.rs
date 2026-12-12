@@ -8,10 +8,12 @@ use libp2p::request_response::OutboundRequestId;
 use libp2p::swarm::ConnectionId;
 use libp2p::{PeerId, identify};
 use minicbor::bytes::ByteArray;
+use owc_diary::{Diary, Line};
 use owc_membership::{
-    MemberKey, MemberRole, NetworkState, PeerPass, SignedAccessRequest, SignedEnvelope,
-    SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, TrustAnchor, encode_cbor,
-    save_pass, save_shared_state, save_trust,
+    AnnouncementLog, Announcements, Change, Kept, MemberKey, MemberRole, NetworkState, PeerPass,
+    SignedAccessRequest, SignedAnnouncement, SignedEnvelope, SignedMemberApproval,
+    SignedNetworkRecord, SignedRemovedMember, TrustAnchor, encode_cbor, save_pass,
+    save_shared_state, save_trust,
 };
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -26,7 +28,7 @@ pub(crate) const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const PASS_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const STATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const JOIN_POLL_INTERVAL: Duration = Duration::from_secs(2);
-pub(crate) const STATE_SYNC_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const COMPARE_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_CONCURRENT_PASS_STREAMS: usize = 32;
 pub(crate) const MAX_CONCURRENT_STATE_STREAMS: usize = 16;
 pub(crate) const JOIN_RATE_WINDOW: Duration = Duration::from_secs(10);
@@ -117,7 +119,37 @@ pub(crate) enum PendingStateOp {
     Requests {
         peer: PeerId,
     },
+    Numbers {
+        peer: PeerId,
+        pages: u32,
+    },
+    Fetch {
+        peer: PeerId,
+        rest: Vec<[u8; 32]>,
+        next: Option<[u8; 32]>,
+        pages: u32,
+    },
+    Neighbour {
+        peer: PeerId,
+    },
+    LetGo,
     Push,
+}
+
+impl PendingStateOp {
+    pub(crate) fn peer(&self) -> Option<PeerId> {
+        match self {
+            PendingStateOp::Summary { peer }
+            | PendingStateOp::Records { peer, .. }
+            | PendingStateOp::Removals { peer }
+            | PendingStateOp::Members { peer }
+            | PendingStateOp::Requests { peer }
+            | PendingStateOp::Numbers { peer, .. }
+            | PendingStateOp::Fetch { peer, .. }
+            | PendingStateOp::Neighbour { peer } => Some(*peer),
+            PendingStateOp::LetGo | PendingStateOp::Push => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -132,16 +164,143 @@ struct PersistSlots {
 pub(crate) struct PersistHandle {
     shared: Option<Arc<(Mutex<PersistSlots>, Notify)>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    announcements: Option<AnnouncementSaver>,
+}
+
+const SAVE_PAUSE: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Waiting {
+    forgot: bool,
+    kept: Option<(u64, SignedEnvelope)>,
+}
+
+#[derive(Default)]
+pub(crate) struct SaveQueue {
+    waiting: HashMap<[u8; 32], Waiting>,
+}
+
+impl SaveQueue {
+    pub(crate) fn add(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            match change {
+                Change::Kept {
+                    peer,
+                    number,
+                    envelope,
+                } => {
+                    self.waiting.entry(peer).or_default().kept = Some((number, envelope));
+                }
+                Change::Forgot(peer) => {
+                    self.waiting.insert(
+                        peer,
+                        Waiting {
+                            forgot: true,
+                            kept: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (peer, waiting) in std::mem::take(&mut self.waiting) {
+            if waiting.forgot {
+                changes.push(Change::Forgot(peer));
+            }
+            if let Some((number, envelope)) = waiting.kept {
+                changes.push(Change::Kept {
+                    peer,
+                    number,
+                    envelope,
+                });
+            }
+        }
+        changes
+    }
+}
+
+#[derive(Default)]
+struct SaverSlots {
+    queue: SaveQueue,
+    closed: bool,
+}
+
+struct AnnouncementSaver {
+    shared: Arc<(Mutex<SaverSlots>, Notify)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl AnnouncementSaver {
+    fn start(dir: PathBuf, mut log: Option<AnnouncementLog>, diary: Diary) -> AnnouncementSaver {
+        let shared = Arc::new((Mutex::new(SaverSlots::default()), Notify::new()));
+        let worker = Arc::clone(&shared);
+        let task = tokio::spawn(async move {
+            loop {
+                let (changes, closed) = {
+                    let mut guard = worker.0.lock().unwrap();
+                    (guard.queue.take(), guard.closed)
+                };
+                if changes.is_empty() {
+                    if closed {
+                        break;
+                    }
+                    worker.1.notified().await;
+                    continue;
+                }
+                let dir = dir.clone();
+                let taken = log.take();
+                let (kept_log, outcome) = tokio::task::spawn_blocking(move || {
+                    let mut open = match taken {
+                        Some(open) => open,
+                        None => match AnnouncementLog::open(&dir) {
+                            Ok((open, _)) => open,
+                            Err(error) => return (None, Err(error)),
+                        },
+                    };
+                    let outcome = open.write(&changes);
+                    (Some(open), outcome)
+                })
+                .await
+                .unwrap_or_else(|error| (None, Err(format!("persist task failed: {error}"))));
+                log = kept_log;
+                if let Err(problem) = outcome {
+                    diary.write(Line::new("announcements_not_saved").text("problem", problem));
+                }
+                let resume = Instant::now() + SAVE_PAUSE;
+                while !worker.0.lock().unwrap().closed {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(resume) => break,
+                        () = worker.1.notified() => {}
+                    }
+                }
+            }
+        });
+        AnnouncementSaver { shared, task }
+    }
 }
 
 impl PersistHandle {
-    pub(crate) fn start(dir: Option<PathBuf>) -> PersistHandle {
+    pub(crate) fn start(
+        dir: Option<PathBuf>,
+        diary: Diary,
+        log: Option<AnnouncementLog>,
+    ) -> PersistHandle {
         let Some(dir) = dir else {
             return PersistHandle {
                 shared: None,
                 task: None,
+                announcements: None,
             };
         };
+        let announcements = Some(AnnouncementSaver::start(dir.clone(), log, diary));
         let shared = Arc::new((Mutex::new(PersistSlots::default()), Notify::new()));
         let worker_shared = Arc::clone(&shared);
         let task = tokio::spawn(async move {
@@ -185,6 +344,7 @@ impl PersistHandle {
         PersistHandle {
             shared: Some(shared),
             task: Some(task),
+            announcements,
         }
     }
 
@@ -197,6 +357,16 @@ impl PersistHandle {
             let mut guard = shared.0.lock().unwrap();
             guard.shared = Some(state.clone());
             shared.1.notify_one();
+        }
+    }
+
+    pub(crate) fn persist_announcements(&self, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        if let Some(saver) = &self.announcements {
+            saver.shared.0.lock().unwrap().queue.add(changes);
+            saver.shared.1.notify_one();
         }
     }
 
@@ -247,6 +417,11 @@ impl PersistHandle {
     }
 
     pub(crate) async fn shutdown(mut self) {
+        if let Some(saver) = self.announcements.take() {
+            saver.shared.0.lock().unwrap().closed = true;
+            saver.shared.1.notify_one();
+            let _ = saver.task.await;
+        }
         if let Some(shared) = self.shared.take() {
             {
                 let mut guard = shared.0.lock().unwrap();
@@ -266,6 +441,7 @@ pub(crate) struct MembershipRuntime {
     pub(crate) pending_request: Option<SignedAccessRequest>,
     pub(crate) seeds: Vec<String>,
     pub(crate) state: NetworkState,
+    pub(crate) announcements: Announcements,
     pub(crate) fetch_full_state: bool,
     pub(crate) self_removed: bool,
     pub(crate) authenticated_peers: HashMap<PeerId, AuthenticatedPeer>,
@@ -286,7 +462,23 @@ pub(crate) struct MembershipRuntime {
 }
 
 impl MembershipRuntime {
-    pub(crate) fn new(config: NetMembershipConfig) -> MembershipRuntime {
+    pub(crate) fn new(
+        config: NetMembershipConfig,
+        limit: usize,
+        saved: Vec<SignedAnnouncement>,
+    ) -> MembershipRuntime {
+        let mut announcements = Announcements::new(limit);
+        let mut refused = Vec::new();
+        for announcement in saved {
+            let peer = announcement.peer_id();
+            if announcements.keep(announcement, &config.state).is_err() {
+                refused.push(peer);
+            }
+        }
+        announcements.take_changes();
+        for peer in refused {
+            announcements.forget(&peer);
+        }
         let local_member_id = config.member_key.public();
         let self_removed = config.state.is_removed(&local_member_id);
         let is_admin = config
@@ -299,6 +491,7 @@ impl MembershipRuntime {
             pending_request: config.pending_request,
             seeds: config.seeds,
             state: config.state,
+            announcements,
             fetch_full_state: config.fetch_full_state || is_admin,
             self_removed,
             authenticated_peers: HashMap::new(),
@@ -384,8 +577,10 @@ impl MembershipRuntime {
             removed_list_digest: ByteArray::from(self.state.removed_list_digest()),
             member_count: self.state.approvals().len() as u64,
             removed_count: self.state.removals().len() as u64,
-            request_count: self.state.access_requests().len() as u64,
+            request_digest: ByteArray::from(self.state.access_request_digest()),
             latest_record_fingerprint: self.latest_record_fingerprint().map(ByteArray::from),
+            announcement_fingerprint: ByteArray::from(self.announcements.fingerprint()),
+            announcement_count: self.announcements.len() as u64,
         }
     }
 
@@ -572,7 +767,10 @@ impl MembershipRuntime {
                 continue;
             };
             match self.state.add_removal(removal.clone()) {
-                Ok(true) => added.push(removal),
+                Ok(true) => {
+                    self.announcements.forget_member(&removal.member_id());
+                    added.push(removal);
+                }
                 Ok(false) => {}
                 Err(_) => rejected += 1,
             }
@@ -598,6 +796,36 @@ impl MembershipRuntime {
             }
         }
         (added, rejected)
+    }
+
+    pub(crate) fn is_admins_peer(&self, peer: &PeerId) -> bool {
+        self.authenticated_peers
+            .get(peer)
+            .is_some_and(|auth| self.is_member_admin(&auth.member_id))
+    }
+
+    pub(crate) fn requests_differ(&self, theirs: &StateSummary, peer: &PeerId) -> bool {
+        self.is_local_admin()
+            && self.is_admins_peer(peer)
+            && theirs.request_digest[..] != self.state.access_request_digest()
+    }
+
+    pub(crate) fn keep_announcements(
+        &mut self,
+        envelopes: &[SignedEnvelope],
+    ) -> (Vec<SignedEnvelope>, usize) {
+        let mut newer = Vec::new();
+        let mut refused = 0;
+        for envelope in envelopes {
+            let kept = SignedAnnouncement::from_envelope(envelope.clone())
+                .and_then(|announcement| self.announcements.keep(announcement, &self.state));
+            match kept {
+                Ok(Kept::Newer) => newer.push(envelope.clone()),
+                Ok(Kept::NotNewer) => {}
+                Err(_) => refused += 1,
+            }
+        }
+        (newer, refused)
     }
 
     pub(crate) fn resolve_sync_waiters(&mut self) {

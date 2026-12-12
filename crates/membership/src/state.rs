@@ -263,6 +263,16 @@ impl NetworkState {
         self.approvals.get(member_id)
     }
 
+    pub fn approval_answering(
+        &self,
+        request: &SignedAccessRequest,
+    ) -> Option<&SignedMemberApproval> {
+        if request.network_id() != self.network_id || self.is_removed(&request.member_id()) {
+            return None;
+        }
+        self.approval(&request.member_id())
+    }
+
     pub fn removals(&self) -> &BTreeMap<[u8; 32], SignedRemovedMember> {
         &self.removals
     }
@@ -310,6 +320,15 @@ impl NetworkState {
         for (member_id, removal) in &self.removals {
             bytes.extend_from_slice(member_id);
             bytes.extend_from_slice(&removal.fingerprint());
+        }
+        sha256(&bytes)
+    }
+
+    pub fn access_request_digest(&self) -> [u8; 32] {
+        let mut bytes = Vec::with_capacity(self.access_requests.len() * 64);
+        for (member_id, request) in &self.access_requests {
+            bytes.extend_from_slice(member_id);
+            bytes.extend_from_slice(&request.fingerprint());
         }
         sha256(&bytes)
     }
