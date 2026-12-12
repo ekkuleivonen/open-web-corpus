@@ -429,7 +429,9 @@ impl World {
             shift,
             fingerprint: ByteArray::from(ranking.fingerprint()),
         };
-        lists.take_base(&mark, shift, ranking, &settings()).unwrap();
+        lists
+            .take_base(&mark, shift, shift, ranking, &settings())
+            .unwrap();
         lists
     }
 
@@ -715,7 +717,7 @@ fn a_peer_that_takes_a_list_is_also_handed_the_fixed_lists_of_the_kept_shifts_be
     let base = giver.last_fixed().unwrap();
     let ranking = giver.fixed_ranking(&base).unwrap().clone();
     taker
-        .take_base(&base, base.shift, ranking, &settings())
+        .take_base(&base, base.shift, base.shift, ranking, &settings())
         .unwrap();
     let mut taker = Lists::from_bytes(&taker.to_bytes(), 15, &world.state, &settings()).unwrap();
     let earlier = giver.fixed_lists()[0];
@@ -748,6 +750,7 @@ fn a_handed_fixed_list_that_the_notes_held_show_was_not_fixed_is_refused() {
         .take_base(
             &mark_at(&own, base.shift - 2),
             base.shift - 2,
+            base.shift - 2,
             own,
             &settings(),
         )
@@ -760,7 +763,7 @@ fn a_handed_fixed_list_that_the_notes_held_show_was_not_fixed_is_refused() {
     }
     let ranking = giver.fixed_ranking(&base).unwrap().clone();
     taker
-        .take_base(&base, base.shift, ranking, &settings())
+        .take_base(&base, base.shift, base.shift, ranking, &settings())
         .unwrap();
     let true_mark = giver
         .fixed_lists()
@@ -809,11 +812,11 @@ fn a_handed_list_or_fixed_list_from_before_the_restart_list_held_is_refused() {
     };
     assert!(
         lists
-            .take_base(&at(10), 10, ranking.clone(), &settings())
+            .take_base(&at(10), 10, 10, ranking.clone(), &settings())
             .is_err()
     );
     lists
-        .take_base(&at(12), 12, ranking.clone(), &settings())
+        .take_base(&at(12), 12, 12, ranking.clone(), &settings())
         .unwrap();
     assert!(lists.take_fixed(&at(10), ranking, &settings()).is_err());
     assert!(Lists::from_bytes(&lists.to_bytes(), 13, &world.state, &settings()).is_ok());
@@ -1046,7 +1049,7 @@ fn a_handed_list_is_taken_only_when_it_is_the_one_asked_for_and_the_clock_has_re
         ..mark_at(10)
     };
     let take = |lists: &mut Lists, mark: &ListMark, shift| {
-        lists.take_base(mark, shift, ranking.clone(), &settings())
+        lists.take_base(mark, shift, shift, ranking.clone(), &settings())
     };
     assert!(take(&mut lists, &other, 10).is_err());
     assert!(take(&mut lists, &mark_at(12), 12).is_err());
@@ -1166,16 +1169,26 @@ fn a_peer_whose_list_is_far_from_its_neighbours_still_takes_theirs() {
 
 fn swap_once(one: &mut Lists, other: &mut Lists) {
     let (one_mark, other_mark) = (one.last_fixed().unwrap(), other.last_fixed().unwrap());
+    let handed = |giver: &Lists, mark: ListMark| {
+        (
+            mark,
+            giver.fixed_made(&mark).unwrap(),
+            giver.fixed_ranking(&mark).unwrap().clone(),
+        )
+    };
     let one_takes = one
-        .list_to_take([(id(0xB0), said(other_mark))])
-        .map(|mark| (mark, other.fixed_ranking(&mark).unwrap().clone()));
+        .list_to_take([(
+            id(0xB0),
+            Some((other_mark, other.last_fixed_made().unwrap())),
+        )])
+        .map(|mark| handed(other, mark));
     let other_takes = other
-        .list_to_take([(id(0xC0), said(one_mark))])
-        .map(|mark| (mark, one.fixed_ranking(&mark).unwrap().clone()));
+        .list_to_take([(id(0xC0), Some((one_mark, one.last_fixed_made().unwrap())))])
+        .map(|mark| handed(one, mark));
     for (lists, taken) in [(one, one_takes), (other, other_takes)] {
-        if let Some((mark, ranking)) = taken {
+        if let Some((mark, made, ranking)) = taken {
             lists
-                .take_base(&mark, mark.shift, ranking, &settings())
+                .take_base(&mark, mark.shift, made, ranking, &settings())
                 .unwrap();
         }
     }
@@ -1310,7 +1323,7 @@ fn taking_another_list_keeps_the_fixed_lists_a_peer_holds_from_before_it_and_no_
     let mut other = world.ranking();
     other.peers[0].long -= 1;
     lists
-        .take_base(&mark_at(&other, 13), 13, other.clone(), &settings())
+        .take_base(&mark_at(&other, 13), 13, 13, other.clone(), &settings())
         .unwrap();
     let kept: Vec<ListMark> = lists
         .fixed_lists()
@@ -1344,6 +1357,7 @@ fn a_peer_handed_a_list_takes_an_earlier_fixed_list_that_more_than_half_of_its_o
     taker
         .take_base(
             &base,
+            base.shift,
             base.shift,
             giver.fixed_ranking(&base).unwrap().clone(),
             &settings(),
@@ -1508,7 +1522,9 @@ fn taking_a_list_for_an_earlier_shift_gives_up_the_fixed_lists_from_that_shift_o
         lists.list_to_take([(b, said(eleven)), (c, said(eleven))]),
         Some(eleven)
     );
-    lists.take_base(&eleven, 11, other, &settings()).unwrap();
+    lists
+        .take_base(&eleven, 11, 11, other, &settings())
+        .unwrap();
     let fixed = lists.fixed_lists();
     assert!(fixed.contains(&ten));
     assert!(fixed.contains(&eleven));
@@ -1522,5 +1538,42 @@ fn taking_a_list_for_an_earlier_shift_gives_up_the_fixed_lists_from_that_shift_o
     assert_eq!(
         lists.list_to_take([(b, said(twelve)), (c, said(twelve))]),
         Some(twelve)
+    );
+}
+
+#[test]
+fn a_peer_handed_a_list_keeps_when_it_was_worked_out_and_so_still_counts_as_away() {
+    let world = world(3);
+    let mut giver = world.lists(10);
+    world.advance(&mut giver, 20);
+    let base = giver.last_fixed().unwrap();
+    let made = giver.fixed_made(&base).unwrap();
+    assert_eq!(made, 10);
+    let mut taker = Lists::default();
+    taker.advance(20, &settings());
+    let ranking = giver.fixed_ranking(&base).unwrap().clone();
+    assert!(
+        taker
+            .take_base(
+                &base,
+                base.shift,
+                base.shift + 1,
+                ranking.clone(),
+                &settings()
+            )
+            .is_err()
+    );
+    taker
+        .take_base(&base, base.shift, made, ranking, &settings())
+        .unwrap();
+    let taker = Lists::from_bytes(&taker.to_bytes(), 20, &world.state, &settings()).unwrap();
+    assert_eq!(taker.last_fixed_made(), Some(10));
+    let stayed = ListMark {
+        fingerprint: ByteArray::from([0x55; 32]),
+        ..base
+    };
+    assert_eq!(
+        taker.list_to_take([(id(0xB0), Some((stayed, 15)))]),
+        Some(stayed)
     );
 }

@@ -285,6 +285,8 @@ pub(crate) struct HandedBase {
     pub(crate) shift: u64,
     #[n(1)]
     pub(crate) ranking: Ranking,
+    #[n(2)]
+    pub(crate) made: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

@@ -716,14 +716,12 @@ pub(super) fn answer_restart(state: &LoopState) -> StateResponse {
 
 pub(super) fn answer_base(state: &LoopState, wanted: Option<&ListMark>) -> StateResponse {
     StateResponse::base(wanted.and_then(|mark| {
-        state
-            .reliable
-            .lists
-            .fixed_ranking(mark)
-            .map(|ranking| HandedBase {
-                shift: mark.shift,
-                ranking: ranking.clone(),
-            })
+        let lists = &state.reliable.lists;
+        Some(HandedBase {
+            shift: mark.shift,
+            ranking: lists.fixed_ranking(mark)?.clone(),
+            made: lists.fixed_made(mark)?,
+        })
     }))
 }
 
@@ -892,10 +890,11 @@ pub(super) fn on_base(
         return Some("no list was handed".to_owned());
     };
     let settings = advance(state);
-    if let Err(error) = state
-        .reliable
-        .lists
-        .take_base(&wanted, base.shift, base.ranking, &settings)
+    if let Err(error) =
+        state
+            .reliable
+            .lists
+            .take_base(&wanted, base.shift, base.made, base.ranking, &settings)
     {
         return Some(error.to_string());
     }

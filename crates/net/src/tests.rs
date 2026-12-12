@@ -6652,7 +6652,7 @@ fn hold_handed(
     let mut lists = owc_membership::Lists::default();
     lists.advance(now_shift(), &settings);
     lists
-        .take_base(&mark_of(&ranking, shift), shift, ranking, &settings)
+        .take_base(&mark_of(&ranking, shift), shift, shift, ranking, &settings)
         .unwrap();
     for (shift, ranking) in earlier {
         lists
@@ -6783,6 +6783,36 @@ async fn a_newcomer_is_handed_the_list_by_the_first_peer_it_reaches() {
     wait_for_list(&newcomer, first, "the newcomer holds the owner's list").await;
     newcomer.shutdown().await.unwrap();
     owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_newcomer_is_told_when_the_list_it_is_handed_was_worked_out() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut config = neighbour_config(0xEF, Vec::new());
+    let made = now_shift() - owc_membership::KEPT_SHIFTS - 4;
+    let first = hold_list_at(&mut config, folders[0].path(), &[0xEF], made);
+    let holder = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
+    let mut config = neighbour_config(0xE0, vec![seed]);
+    config.membership.dir = Some(folders[1].path().to_path_buf());
+    let state = config.membership.state.clone();
+    let newcomer = start_with_policy(config, policy).await.unwrap();
+    wait_for_list(&newcomer, first, "the newcomer holds the holder's list").await;
+    let settings = owc_membership::ListSettings::default();
+    let saved = || {
+        owc_membership::load_lists(folders[1].path(), now_shift(), &state, &settings)
+            .unwrap()
+            .last_fixed_made()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while saved().is_none() && tokio::time::Instant::now() < deadline {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let lists = saved();
+    newcomer.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
+    assert_eq!(lists, Some(made));
 }
 
 #[tokio::test]
@@ -7089,6 +7119,69 @@ async fn a_neighbour_whose_announcement_this_peer_does_not_hold_is_still_a_voice
     for handle in others {
         handle.shutdown().await.unwrap();
     }
+    watched.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_counts_what_a_voice_said_when_it_asked_and_moves_back_once_another_voice_says_the_same()
+ {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..6).map(|_| tempfile::tempdir().unwrap()).collect();
+    let shift = now_shift();
+    let mut config = member_config(0x8A, 0xB0, Vec::new());
+    config.neighbours = 0;
+    config.compare_interval = Duration::from_secs(3600);
+    let first = hold_list_at(&mut config, folders[0].path(), &[0x8A, 0x8B], shift);
+    let watched = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = watched.status().listen_addresses[0].parse().unwrap();
+    let mut config = member_config(0x8B, 0xB1, vec![seed.clone()]);
+    config.neighbours = 1;
+    config.compare_interval = Duration::from_secs(3600);
+    hold_list_at(&mut config, folders[1].path(), &[0x8A, 0x8B], shift);
+    let quiet = start_with_policy(config, policy.clone()).await.unwrap();
+    wait_status(
+        &watched,
+        |status| status.neighbours.len() == 1,
+        "the quiet peer is a neighbour",
+        Duration::from_secs(15),
+    )
+    .await;
+    sleep(Duration::from_millis(500)).await;
+    let mut others = Vec::new();
+    let mut second = [0u8; 32];
+    for (index, byte) in [0x8Cu8, 0x8D, 0x8E].into_iter().enumerate() {
+        let mut config = member_config(byte, 0xB2 + index as u8, vec![seed.clone()]);
+        second = hold_list_at(
+            &mut config,
+            folders[2 + index].path(),
+            &[0x8C, 0x8D, 0x8E],
+            shift,
+        );
+        others.push(start_with_policy(config, policy.clone()).await.unwrap());
+    }
+    assert_ne!(first, second);
+    wait_for_list(&watched, second, "the peer takes the list of the three").await;
+    for handle in others {
+        handle.shutdown().await.unwrap();
+    }
+    wait_status(
+        &watched,
+        |status| status.neighbours.len() == 1,
+        "only the quiet peer is left",
+        Duration::from_secs(15),
+    )
+    .await;
+    let mut config = member_config(0x8F, 0xB5, vec![seed]);
+    hold_list_at(&mut config, folders[5].path(), &[0x8A, 0x8B], shift);
+    let again = start_with_policy(config, policy).await.unwrap();
+    wait_for_list(
+        &watched,
+        first,
+        "the peer moves back once a second voice names the quiet peer's list",
+    )
+    .await;
+    again.shutdown().await.unwrap();
+    quiet.shutdown().await.unwrap();
     watched.shutdown().await.unwrap();
 }
 

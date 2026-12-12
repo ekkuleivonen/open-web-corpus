@@ -291,12 +291,19 @@ impl Lists {
             .map(Lists::mark_of)
     }
 
-    pub fn fixed_ranking(&self, mark: &ListMark) -> Option<&Ranking> {
+    fn fixed_link(&self, mark: &ListMark) -> Option<&Link> {
         self.fixed
             .iter()
             .chain(self.link(mark.shift))
             .find(|link| link.fixed && Lists::mark_of(link) == *mark)
-            .map(|link| &link.ranking)
+    }
+
+    pub fn fixed_ranking(&self, mark: &ListMark) -> Option<&Ranking> {
+        self.fixed_link(mark).map(|link| &link.ranking)
+    }
+
+    pub fn fixed_made(&self, mark: &ListMark) -> Option<u64> {
+        self.fixed_link(mark).map(|link| link.made)
     }
 
     pub fn take_fixed(
@@ -697,10 +704,16 @@ impl Lists {
         &mut self,
         wanted: &ListMark,
         shift: u64,
+        made: u64,
         ranking: Ranking,
         settings: &ListSettings,
     ) -> Result<(), MembershipError> {
         self.check_base(shift, &ranking)?;
+        if made > shift {
+            return Err(MembershipError::new(
+                "a handed list says it was worked out after its own shift",
+            ));
+        }
         let handed = ListMark {
             restart: ranking.restart,
             shift,
@@ -720,7 +733,7 @@ impl Lists {
             .collect();
         self.base_shift = shift;
         self.base = Some(ranking);
-        self.base_made = shift;
+        self.base_made = made;
         self.handed = Some(shift);
         let now = self.now;
         self.advance(now, settings);
