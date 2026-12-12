@@ -382,17 +382,13 @@ mod tests {
     use super::*;
 
     fn bundled_owc_of_this_build() -> PathBuf {
-        let binaries = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
-        std::fs::read_dir(&binaries)
-            .expect("make desktop-sidecar-dev puts owc in binaries/")
-            .map(|entry| entry.unwrap().path())
-            .find(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("owc-")
-            })
-            .expect("no owc in binaries/")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(format!(
+                "owc-{}{}",
+                env!("TAURI_ENV_TARGET_TRIPLE"),
+                std::env::consts::EXE_SUFFIX
+            ))
     }
 
     #[test]
