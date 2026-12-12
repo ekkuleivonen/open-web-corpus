@@ -5,10 +5,10 @@ title: ""
 ---
 
 **What needs doing**
-In a sentence or two. For a problem in the design, say which document and section, and what is wrong.
+Describe a concrete change that can be built or checked. For a problem in the design, link the document and section and explain what is wrong. Link any settled discussion or decision. Bring unresolved ideas to Discussions first.
 
 **Where it belongs**
-The stage it belongs to (its milestone, such as S1 or N1a), and the part number from the parts list in docs/architecture/README.md, if it has one. Add the label of its topic, such as `crawling` or `storage`.
+Link the relevant milestone or scope and exit-test issue, if known, and name the topic, such as `crawling` or `storage`. A component number from [the architecture parts list](https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/architecture/README.md#parts-list) is an optional design reference, not a roadmap position.
 
 **Done when**
 What can be checked to say this is finished. If it helps pass a stage's exit test, say which line.

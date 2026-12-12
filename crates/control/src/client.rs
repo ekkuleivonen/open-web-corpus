@@ -6,11 +6,11 @@ use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
-    AccessRequestInfo, CaptureEvent, ControlError, CrawlArgs, CrawlReport, NetworkRecordView,
-    NetworkSettingsInput, PROTOCOL_VERSION, QueryAnswer, RESPONSE_ACCESS_REQUESTS, RESPONSE_ANSWER,
-    RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR,
-    RESPONSE_NETWORK_RECORD, RESPONSE_OK, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response,
-    StatusInfo,
+    AccessRequestInfo, CaptureEvent, ControlError, CrawlArgs, CrawlReport, ListInfo,
+    NetworkRecordView, NetworkSettingsInput, PROTOCOL_VERSION, QueryAnswer,
+    RESPONSE_ACCESS_REQUESTS, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
+    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_LIST, RESPONSE_NETWORK_RECORD, RESPONSE_OK,
+    RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, StatusInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -140,6 +140,25 @@ impl Client {
                 "unexpected response kind {other} for {label}"
             ))),
         }
+    }
+
+    pub async fn list(mut self, shelf: String) -> Result<ListInfo, ClientError> {
+        write_frame(&mut self.stream, &Request::list(shelf)).await?;
+        let response = self.read_response().await?;
+        match response.kind {
+            RESPONSE_LIST => response
+                .list
+                .ok_or_else(|| ClientError::Protocol("missing list payload".to_owned())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for network reliable"
+            ))),
+        }
+    }
+
+    pub async fn restart_list(self) -> Result<(), ClientError> {
+        self.call_ok(&Request::restart_list(), "network restart")
+            .await
     }
 
     pub async fn network_show(self) -> Result<NetworkRecordView, ClientError> {

@@ -51,7 +51,6 @@ fn keep_crawling(data: &Path, port: u16) {
         )
         .await
         .unwrap();
-        println!("finished");
     });
 }
 
@@ -96,7 +95,11 @@ fn kill_at_random_moments(data: &Path, server: &TestServer, runtime: &tokio::run
         child.wait().unwrap();
         let lines = reader.join().unwrap();
         carried_on += lines.iter().filter(|line| *line == "carrying on").count();
-        if lines.iter().any(|line| line == "finished") {
+        if CrawlFile::all(data)
+            .unwrap()
+            .iter()
+            .any(|file| file.state == State::Finished)
+        {
             break;
         }
         assert!(!last_run, "the crawl never finished");

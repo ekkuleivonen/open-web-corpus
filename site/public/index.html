@@ -3,9 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Open Web Corpus</title>
-  <meta name="description" content="The public web as a shared database. Together we turn it into tables anyone can query, so your next research starts with a question instead of a crawler.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000000' stroke='%23262626'/%3E%3Ctext x='16' y='20' text-anchor='middle' font-family='system-ui,sans-serif' font-size='10' font-weight='700' fill='%23f5f5f5'%3EOWC%3C/text%3E%3C/svg%3E">
+  <title>Open Web Corpus — The public web as a shared database</title>
+  <meta name="description" content="Collect public web pages, compare versions over time and query them with SQL. Open Web Corpus is open-source software for sharing that work.">
+  <link rel="canonical" href="https://openwebcorpus.org/">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Open Web Corpus">
+  <meta property="og:url" content="https://openwebcorpus.org/">
+  <meta property="og:title" content="Open Web Corpus — The public web as a shared database">
+  <meta property="og:description" content="Collect public web pages, compare versions over time and query them with SQL. Open Web Corpus is open-source software for sharing that work.">
+  <meta property="og:image" content="https://openwebcorpus.org/social.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Open Web Corpus — The public web as a shared database, surrounded by a network of connected peers">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": "Open Web Corpus",
+      "alternateName": "OWC",
+      "url": "https://openwebcorpus.org/"
+    }
+  </script>
   <style>
     :root {
       color-scheme: dark;
@@ -99,7 +121,7 @@
       }
     }
 
-    main {
+    .hero-content {
       position: relative;
       z-index: 1;
       max-width: 1120px;
@@ -140,10 +162,88 @@
 
     .sub {
       margin: 0 auto 28px;
-      max-width: 54ch;
+      max-width: 52ch;
       font-size: 16px;
-      line-height: 1.55;
+      line-height: 1.6;
+      color: #ababaf;
+      text-wrap: balance;
+    }
+
+    .reading, footer {
+      max-width: 1020px;
+      width: calc(100% - 48px);
+      margin: 0 auto;
+    }
+
+    .reading section, footer {
+      display: grid;
+      grid-template-columns: 1fr 1.85fr;
+      gap: 24px 7%;
+      padding: clamp(44px, 6vw, 76px) 0;
+    }
+
+    .reading section + section, footer {
+      border-top: 1px solid var(--border);
+    }
+
+    .reading h2, .reading h3, .reading p {
+      margin: 0;
+      text-wrap: pretty;
+    }
+
+    .reading h2 {
+      font-size: clamp(26px, 2.7vw, 34px);
+      line-height: 1.15;
+      letter-spacing: -0.035em;
+      font-weight: 600;
+      text-wrap: balance;
+    }
+
+    .reading h3 {
+      font-size: 19px;
+      font-weight: 550;
+      letter-spacing: -0.015em;
+      margin-bottom: 6px;
+    }
+
+    .reading p {
+      font-size: clamp(16px, 1.5vw, 18px);
+      line-height: 1.65;
+      color: #b6b6bb;
+    }
+
+    .reading p + p {
+      margin-top: 16px;
+    }
+
+    .reading p + h3 {
+      margin-top: 32px;
+    }
+
+    .reading a {
+      color: var(--fg);
+      text-underline-offset: 5px;
+    }
+
+    footer {
+      padding: 32px 0 48px;
+      font-size: 14px;
       color: var(--muted);
+    }
+
+    footer nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px 24px;
+    }
+
+    footer a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    footer a:hover {
+      color: var(--fg);
     }
 
     .cta-stack {
@@ -357,12 +457,10 @@
     }
 
     .meta-line {
-      margin-top: 18px;
-      font-size: 12px;
-      color: var(--dim);
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
+      margin-top: 24px;
+      font-size: 13px;
+      display: flex;
+      gap: 10px 20px;
       flex-wrap: wrap;
       justify-content: center;
     }
@@ -779,7 +877,10 @@
     }
 
     @media (max-width: 720px) {
-      main {
+      .reading section, footer {
+        grid-template-columns: 1fr;
+      }
+      .hero-content {
         padding: 0 16px 48px;
       }
       .hero {
@@ -815,11 +916,12 @@
   </style>
 </head>
 <body>
+  <main>
   <div class="hero-stage" id="heroStage">
     <canvas class="mesh-canvas" id="meshCanvas" aria-hidden="true"></canvas>
     <div class="hero-vignette" aria-hidden="true"></div>
 
-    <main>
+    <div class="hero-content">
       <section class="hero">
         <div class="logo-wrap">
           <svg class="logo-svg" viewBox="82 -1510 4951 1530" fill="currentColor" role="img" aria-label="Open Web Corpus">
@@ -827,8 +929,8 @@
           </svg>
         </div>
 
-        <h1>The public web as a shared database.</h1>
-        <p class="sub">The web was built to be read a page at a time. Together we turn it into tables anyone can query, so your next research starts with a question instead of a crawler.</p>
+        <h1>The public web as a shared database</h1>
+        <p class="sub">Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer.</p>
 
         <div class="cta-stack">
           <div class="cta-download" id="downloadWrap">
@@ -888,15 +990,11 @@
             <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
             <span>View source on GitHub ↗</span>
           </a>
-          <div class="meta-line">
-            <span>Design stage · network not live yet</span>
-            <span>·</span>
-            <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/overview.md">Overview</a>
-            <span>·</span>
-            <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">Schema</a>
-            <span>·</span>
-            <a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Discussions</a>
-          </div>
+          <nav class="meta-line" aria-label="On this page">
+            <a href="#example">Why share web data?</a>
+            <a href="#how-it-works">How it works</a>
+            <a href="#get-involved">Get involved</a>
+          </nav>
         </div>
       </section>
 
@@ -985,8 +1083,55 @@
           </span>
         </div>
       </div>
-    </main>
+    </div>
   </div>
+
+  <div class="reading">
+    <section id="example">
+      <h2>Why share web data?</h2>
+      <div>
+        <h3>Sharing the workload</h3>
+        <p>Collecting and querying millions of pages takes more storage and computing power than most of us have to spare. By pooling those resources, we can work with much larger collections.</p>
+        <h3>Keeping the collection independent</h3>
+        <p>With copies spread across members’ computers, we don’t have to rely on any one organisation to keep the collection available.</p>
+        <h3>Studying how the web changes</h3>
+        <p>Pages change or disappear. Keeping earlier versions lets others compare what a page says today with what it said years ago, even if nobody thought to ask the question at the time.</p>
+      </div>
+    </section>
+
+    <section id="how-it-works">
+      <h2>How it works</h2>
+      <div>
+        <h3>Collecting pages</h3>
+        <p>Ask for a website, part of a site or a single page. Open Web Corpus keeps what the site sent back and when, and turns it into tables. Ask again later and you can compare the two versions.</p>
+        <h3>Querying the collection</h3>
+        <p>Use SQL, or have your AI agent write a query for you. The aim is for every member to be able to query everything the network holds, regardless of who asked for it.</p>
+        <h3>Running a peer</h3>
+        <p>A peer is a computer running Open Web Corpus. You choose how much storage, bandwidth and computing power to offer.</p>
+        <p>The network is designed to make even small contributions useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
+      </div>
+    </section>
+
+    <section id="get-involved">
+      <h2>Getting involved</h2>
+      <div>
+        <p id="status">You can already collect web pages and query them on your own computer. We’re still building the shared network. The software needs more testing before it’s ready for production use.</p>
+        <p>What would you like to find out from the web? If you’ve built a collection of your own, we’d love to hear what it took. If you’re interested in running a peer, tell us where you’d like to try it.</p>
+        <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion on GitHub ↗</a></p>
+      </div>
+    </section>
+  </div>
+  </main>
+
+  <footer>
+    <span>Open Web Corpus</span>
+    <nav aria-label="Project resources">
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/overview.md">Overview</a>
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/tree/main/docs/architecture">Architecture</a>
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">Database schema</a>
+      <a href="https://github.com/ekkuleivonen/open-web-corpus">GitHub ↗</a>
+    </nav>
+  </footer>
 
   <script>
     (function () {

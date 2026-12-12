@@ -8,10 +8,10 @@ summary: "The program holds no list of forbidden content. Only a network's admin
 
 # 15. Policy is not in the program
 
-Nothing about law or morals is built into the program, and it holds no list of forbidden content. One layer decides what leaves a corpus: the network's admins.
+The program includes no project-wide list of forbidden content. Each network's admins decide what to remove from its corpus.
 
-An admin removes a capture, a page or a whole host with one signed removal. One admin acts alone, and the removal takes effect at once. Members do not flag and do not vote, and the program has no way to ask for a removal. A member who wants a say works toward becoming an admin: what each member has done is public, and admins make the reliable ones admins (decision 17).
+An admin removes a capture, a page or a whole host with one signed removal. One admin acts alone, and the removal takes effect at once. Members do not flag and do not vote, and the program has no way to ask for a removal. Members can contact an admin outside the program. Admins review members’ public activity when deciding whom to make an admin (decision 17).
 
-This replaces flags, claims, principles and computed votes. Admins already chose the claims, the defaults and the members, and so could tip any vote. The power was theirs, and now the design says so.
+This replaces flags, claims, principles and computed votes. Admins already chose the claims, the defaults and the members, and so could tip any vote. Direct removal makes that authority explicit.
 
-Accepted: an admin has to look at content to judge it, and a network is as fair as its admins. The check is leaving and starting another.
+An admin has to inspect content to decide whether to remove it, and can make a wrong or unfair decision. An owner can take the admin role away (decision 17). Members can leave or start another network, but leaving does not undo removals or withdraw copies already shared (decision 3).

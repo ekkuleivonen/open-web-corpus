@@ -36,6 +36,12 @@ pub const MIN_PARSE_TIME_SECS: u64 = 1;
 pub const MAX_PARSE_TIME_SECS: u64 = 600;
 pub const MIN_COPIES: u32 = 1;
 pub const MAX_COPIES: u32 = 16;
+pub const MIN_SHIFT_SECS: u64 = 60;
+pub const MAX_SHIFT_SECS: u64 = 7 * 24 * 60 * 60;
+pub const MAX_WATCHERS: u32 = 15;
+pub const MAX_RELIABLE_ONE_IN: u32 = 100;
+pub const MAX_PERIOD_SECS: u64 = 365 * 24 * 60 * 60;
+pub const MAX_BANDWIDTH_CAP: u32 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembershipError(String);
@@ -400,6 +406,77 @@ impl NetworkLimits {
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
+pub struct ListSettings {
+    #[n(0)]
+    pub shift_secs: u64,
+    #[n(1)]
+    pub watchers: u32,
+    #[n(2)]
+    pub reliable_one_in: u32,
+    #[n(3)]
+    pub long_period_secs: u64,
+    #[n(4)]
+    pub short_period_secs: u64,
+    #[n(5)]
+    pub bandwidth_cap: u32,
+}
+
+impl Default for ListSettings {
+    fn default() -> ListSettings {
+        ListSettings {
+            shift_secs: 6 * 60 * 60,
+            watchers: 7,
+            reliable_one_in: 3,
+            long_period_secs: 30 * 24 * 60 * 60,
+            short_period_secs: 7 * 24 * 60 * 60,
+            bandwidth_cap: 10,
+        }
+    }
+}
+
+impl ListSettings {
+    pub fn validate(&self) -> Result<(), MembershipError> {
+        if !(MIN_SHIFT_SECS..=MAX_SHIFT_SECS).contains(&self.shift_secs) {
+            return Err(MembershipError::new("shift_secs is outside allowed limits"));
+        }
+        if !(1..=MAX_WATCHERS).contains(&self.watchers) {
+            return Err(MembershipError::new("watchers is outside allowed limits"));
+        }
+        if !(1..=MAX_RELIABLE_ONE_IN).contains(&self.reliable_one_in) {
+            return Err(MembershipError::new(
+                "reliable_one_in is outside allowed limits",
+            ));
+        }
+        let periods = self.shift_secs..=MAX_PERIOD_SECS;
+        if !periods.contains(&self.long_period_secs) || !periods.contains(&self.short_period_secs) {
+            return Err(MembershipError::new(
+                "a period is shorter than a shift or longer than a year",
+            ));
+        }
+        if self.short_period_secs > self.long_period_secs {
+            return Err(MembershipError::new(
+                "short_period_secs cannot be longer than long_period_secs",
+            ));
+        }
+        if !(1..=MAX_BANDWIDTH_CAP).contains(&self.bandwidth_cap) {
+            return Err(MembershipError::new(
+                "bandwidth_cap is outside allowed limits",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn shift_millis(&self) -> u64 {
+        self.shift_secs * 1000
+    }
+
+    pub fn shift_at(&self, unix_millis: u64) -> u64 {
+        unix_millis / self.shift_millis()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 pub struct NetworkSettings {
     #[n(0)]
     pub name: String,
@@ -411,6 +488,8 @@ pub struct NetworkSettings {
     pub limits: NetworkLimits,
     #[n(4)]
     pub copies: u32,
+    #[n(5)]
+    pub list: ListSettings,
 }
 
 impl NetworkSettings {
@@ -421,6 +500,7 @@ impl NetworkSettings {
             capabilities: NetworkCapabilities::default(),
             limits: NetworkLimits::default(),
             copies: 3,
+            list: ListSettings::default(),
         }
     }
 
@@ -439,6 +519,7 @@ impl NetworkSettings {
         if !(MIN_COPIES..=MAX_COPIES).contains(&self.copies) {
             return Err(MembershipError::new("copies is outside allowed limits"));
         }
+        self.list.validate()?;
         self.limits.validate()
     }
 }

@@ -1,16 +1,20 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::future::{BoxFuture, Ready, ready};
 use futures::stream::FuturesUnordered;
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt};
-use libp2p::PeerId;
+use libp2p::core::Transport;
+use libp2p::core::muxing::StreamMuxerBox;
 use libp2p::core::transport::PortUse;
 use libp2p::core::upgrade::{InboundUpgrade, ReadyUpgrade, UpgradeInfo};
 use libp2p::core::{Endpoint, Multiaddr};
+use libp2p::identity::Keypair;
+use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::handler::{
     ConnectionEvent, DialUpgradeError, FullyNegotiatedInbound, FullyNegotiatedOutbound,
     ListenUpgradeError,
@@ -19,9 +23,12 @@ use libp2p::swarm::{
     CloseConnection, ConnectionDenied, ConnectionHandler, ConnectionHandlerEvent, ConnectionId,
     FromSwarm, NetworkBehaviour, NotifyHandler, Stream, StreamProtocol, SubstreamProtocol, ToSwarm,
 };
+use libp2p::{PeerId, Swarm, quic};
 use minicbor::{Decode, Decoder, Encode};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+
+use crate::policy::{DialPolicy, GatedTransport};
 
 pub(crate) const PROBE_REQUEST_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/probe/1.0.0");
 pub(crate) const PROBE_DIALBACK_PROTOCOL: StreamProtocol =
@@ -212,6 +219,7 @@ pub(crate) struct ProbeHandler {
     in_flight_outbound: FuturesUnordered<BoxFuture<'static, HandlerOut>>,
     in_flight_closers: FuturesUnordered<BoxFuture<'static, HandlerOut>>,
     queued_events: VecDeque<HandlerOut>,
+    dial_back_heard: bool,
 }
 
 impl ProbeHandler {
@@ -227,6 +235,7 @@ impl ProbeHandler {
             in_flight_outbound: FuturesUnordered::new(),
             in_flight_closers: FuturesUnordered::new(),
             queued_events: VecDeque::new(),
+            dial_back_heard: false,
         }
     }
 
@@ -242,6 +251,7 @@ impl ProbeHandler {
             in_flight_outbound: FuturesUnordered::new(),
             in_flight_closers: FuturesUnordered::new(),
             queued_events: VecDeque::new(),
+            dial_back_heard: false,
         }
     }
 
@@ -257,6 +267,7 @@ impl ProbeHandler {
             in_flight_outbound: FuturesUnordered::new(),
             in_flight_closers: FuturesUnordered::new(),
             queued_events: VecDeque::new(),
+            dial_back_heard: false,
         }
     }
 
@@ -348,6 +359,10 @@ impl ConnectionHandler for ProbeHandler {
                             .push(handle_inbound_probe_stream(stream).boxed());
                     }
                     NegotiatedInbound::DialBack(stream) => {
+                        if self.dial_back_heard {
+                            return;
+                        }
+                        self.dial_back_heard = true;
                         let (done_tx, done_rx) = oneshot::channel();
                         self.in_flight_inbound
                             .push(handle_inbound_dialback_stream(stream, done_tx).boxed());
@@ -462,8 +477,6 @@ impl ConnectionHandler for ProbeHandler {
 pub(crate) struct ProbeBehaviour {
     next_op_id: u64,
     pending_dialbacks: HashMap<ConnectionId, PendingDialBack>,
-    active_dialback_outbound: HashSet<ConnectionId>,
-    active_dialback_inbound: HashSet<ConnectionId>,
     inbound_connections: HashMap<ConnectionId, PeerId>,
     inbound_per_peer: HashMap<PeerId, usize>,
     queued: VecDeque<ToSwarm<ProbeEvent, HandlerIn>>,
@@ -474,8 +487,6 @@ impl ProbeBehaviour {
         ProbeBehaviour {
             next_op_id: 1,
             pending_dialbacks: HashMap::new(),
-            active_dialback_outbound: HashSet::new(),
-            active_dialback_inbound: HashSet::new(),
             inbound_connections: HashMap::new(),
             inbound_per_peer: HashMap::new(),
             queued: VecDeque::new(),
@@ -520,42 +531,45 @@ impl ProbeBehaviour {
             event: HandlerIn::SendDialBackOnExisting { nonce, reply },
         });
     }
+}
 
-    pub(crate) fn register_dialback(
-        &mut self,
-        connection_id: ConnectionId,
-        nonce: [u8; 8],
-        reply: oneshot::Sender<Result<(), String>>,
-    ) {
-        self.active_dialback_outbound.insert(connection_id);
-        self.pending_dialbacks
-            .insert(connection_id, PendingDialBack { nonce, reply });
-    }
-
-    pub(crate) fn clear_failed_dial(&mut self, connection_id: ConnectionId) {
-        self.active_dialback_outbound.remove(&connection_id);
-        self.pending_dialbacks.remove(&connection_id);
-    }
-
-    pub(crate) fn cancel_dialback(&mut self, connection_id: ConnectionId, peer_id: PeerId) {
-        if let Some(task) = self.pending_dialbacks.remove(&connection_id) {
-            let _ = task.reply.send(Err("dialback cancelled".to_owned()));
+pub(crate) async fn dial_back<P: DialPolicy>(
+    policy: P,
+    handshake_timeout: Duration,
+    asker: PeerId,
+    addr: Multiaddr,
+    nonce: [u8; 8],
+) -> Result<(), String> {
+    let keypair = Keypair::generate_ed25519();
+    let mut quic_config = quic::Config::new(&keypair);
+    quic_config.handshake_timeout = handshake_timeout;
+    let transport = GatedTransport::new(
+        quic::tokio::Transport::new(quic_config),
+        policy,
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .map(|(peer_id, muxer), _| (peer_id, StreamMuxerBox::new(muxer)))
+    .boxed();
+    let mut swarm = Swarm::new(
+        transport,
+        ProbeBehaviour::new(),
+        keypair.public().to_peer_id(),
+        libp2p::swarm::Config::with_tokio_executor(),
+    );
+    let opts = DialOpts::peer_id(asker).addresses(vec![addr]).build();
+    let (reply, mut answer) = oneshot::channel();
+    swarm
+        .behaviour_mut()
+        .pending_dialbacks
+        .insert(opts.connection_id(), PendingDialBack { nonce, reply });
+    swarm.dial(opts).map_err(|error| error.to_string())?;
+    loop {
+        tokio::select! {
+            outcome = &mut answer => {
+                return outcome.unwrap_or_else(|_| Err("dial-back ended without an answer".to_owned()));
+            }
+            _ = swarm.select_next_some() => {}
         }
-        if self.active_dialback_outbound.contains(&connection_id) {
-            self.queued.push_back(ToSwarm::CloseConnection {
-                peer_id,
-                connection: CloseConnection::One(connection_id),
-            });
-        }
-    }
-
-    pub(crate) fn is_probe_connection(&self, connection_id: &ConnectionId) -> bool {
-        self.is_dialback_outbound(connection_id)
-            || self.active_dialback_inbound.contains(connection_id)
-    }
-
-    pub(crate) fn is_dialback_outbound(&self, connection_id: &ConnectionId) -> bool {
-        self.active_dialback_outbound.contains(connection_id)
     }
 }
 
@@ -592,11 +606,6 @@ impl NetworkBehaviour for ProbeBehaviour {
         if let Some(task) = self.pending_dialbacks.remove(&connection_id) {
             return Ok(ProbeHandler::dialback_outbound(task));
         }
-        if self.active_dialback_outbound.remove(&connection_id) {
-            return Err(ConnectionDenied::new(io::Error::other(
-                "dialback cancelled",
-            )));
-        }
         Ok(ProbeHandler::normal_outbound())
     }
 
@@ -616,14 +625,11 @@ impl NetworkBehaviour for ProbeBehaviour {
                 }
             }
             FromSwarm::DialFailure(failure) => {
-                self.active_dialback_outbound.remove(&failure.connection_id);
                 if let Some(task) = self.pending_dialbacks.remove(&failure.connection_id) {
                     let _ = task.reply.send(Err(failure.error.to_string()));
                 }
             }
             FromSwarm::ConnectionClosed(closed) => {
-                self.active_dialback_outbound.remove(&closed.connection_id);
-                self.active_dialback_inbound.remove(&closed.connection_id);
                 if let Some(task) = self.pending_dialbacks.remove(&closed.connection_id) {
                     let _ = task
                         .reply
@@ -668,7 +674,6 @@ impl NetworkBehaviour for ProbeBehaviour {
                     }));
             }
             HandlerOut::IncomingDialBack { nonce, responder } => {
-                self.active_dialback_inbound.insert(connection_id);
                 self.queued
                     .push_back(ToSwarm::GenerateEvent(ProbeEvent::IncomingDialBack {
                         peer_id,
@@ -868,8 +873,10 @@ async fn handle_inbound_dialback_stream(
         let _ = timeout(DIALBACK_IO_TIMEOUT, stream.write_all(&[byte])).await;
         let _ = timeout(DIALBACK_IO_TIMEOUT, stream.flush()).await;
         let _ = stream.close().await;
-        let mut eof = [0u8; 1];
-        let _ = timeout(DIALBACK_EOF_WAIT, stream.read(&mut eof)).await;
+        if accepted {
+            let mut eof = [0u8; 1];
+            let _ = timeout(DIALBACK_EOF_WAIT, stream.read(&mut eof)).await;
+        }
         let _ = done.send(());
     });
     Some(HandlerOut::IncomingDialBack {

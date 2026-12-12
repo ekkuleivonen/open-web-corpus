@@ -23,6 +23,6 @@ Where a network has fewer than three reliable peers, a shelf has the librarians 
 
 The wait before a stuck active librarian is replaced, ten minutes to start with, is a setting in the network record.
 
-What needs no quorum is reading. Any one of the three says which peers hold a site of its shelf, because an old answer does no harm: a holder that is gone does not answer, and the asking peer tries another.
+Reads need no quorum. Any librarian can name the holders of a site on its shelf. If a holder is gone, the asking peer tries another. A standby that has fallen behind may omit a newly crawled site until it catches up ([decision 71](071-finding-every-part.md)).
 
 When two are lost before a fixed list has left the first out, the crawls of the shelf's sites pause. The one that is left keeps the catalogue, and once a list of reliable peers that leaves the lost ones out is fixed (decision 43), the librarians it gives go on with the newest copy they got ([decision 73](073-only-the-list-changes-a-shelfs-librarians.md)). When all three are lost before a fixed list has left any out, the catalogue is lost with them, and the running crawls of the shelf's sites have to be asked for again. The peers that hold the sites' parts tell the new librarians what they hold.

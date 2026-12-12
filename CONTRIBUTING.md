@@ -1,6 +1,6 @@
 # Contributing to Open Web Corpus
 
-Thank you for looking. OWC is at the design stage: the first parts of the program are built, and the network is not. There is the [README](README.md), the documents in [`docs/`](docs/), and a [test server](testserver/README.md) and a [test world](testworld/README.md) to build against.
+Welcome. You can help by trying OWC, improving its explanations, testing the design or writing code. Start with the [README](README.md) for what works today, [getting started](docs/getting-started.md) to try it, or [running a peer](docs/running-a-peer.md) for operating it. The [overview](docs/overview.md) introduces the planned network.
 
 ## What helps most right now
 
@@ -29,25 +29,91 @@ Today the maintainer has the final say. That is meant to fade as contributors jo
 
 ## How the documents are written
 
-In plain words, for a reader meeting the project for the first time. Short sentences, defined terms, no jargon where an ordinary word will do. Each thing has one word, the heading it has in the [glossary](docs/glossary.md). New terms go there first.
+Start with what the reader wants to understand or do. Someone trying their first query should not have to learn how peers divide the work. Someone implementing that division needs to know exactly what happens when a peer stops answering.
 
-One habit worth knowing: a mechanism that guards against a misuse nobody has seen yet is named in the documents and not built. Proposals that remove or simplify something are valued over ones that add.
+Write for people. Use a conversational, inclusive voice on the website and in introductions. In the overview, say what we believe is worth building and why. In technical references, describe behaviour precisely. A networking document can assume familiarity with networking, but not with OWC’s design.
+
+Use natural British English in prose. Keep the spelling of names, commands, code and quoted output. Name who does what. Prefer a familiar technical term to a roundabout explanation, and explain it the first time a newcomer needs it. Use the [glossary](docs/glossary.md) heading for each concept. Add new terms there first.
+
+Use short, descriptive headings without trailing full stops. Break up long passages where the subject changes. Use numbered steps when order matters and tables when readers need to compare cases. Cut slogans and introductions or conclusions that repeat the text. If a sentence relies on a clever contrast, heavy emphasis or words like “powerful” or “seamless”, say what happens instead.
+
+### What works and what is planned
+
+The README says what people can use today. Getting started covers only working features. Check its instructions against the version people install. If something works only on `main`, say so. Label sample data and illustrative commands before readers encounter them.
+
+The overview and architecture describe the design. They can use the present tense once that scope is clear. Track implementation progress in GitHub issues and milestones rather than throughout the design. **Decided**, **Proposed** and **Open** describe whether a choice is settled, not whether it works yet. Where a reference mixes available and planned features, mark the difference where readers make a choice.
+
+### Limits and tradeoffs
+
+State what happens, who it affects and what they can do about it. Put consequences people need to know before acting beside the action. Say what protections exist and what they do not cover. A remedy we might build later is not a protection today.
+
+When a problem has not occurred, we name a possible remedy rather than build it. We welcome proposals that simplify the design or remove work.
+
+Distinguish what the software requires from what a network’s owners choose. Explain the choice and its consequences so readers can decide whether a network suits them. Do not present a personal view or a particular network’s policy as a rule of the project.
+
+### Where information belongs
+
+Give each explanation one home. Summarise it elsewhere when the reader needs the context, and link to the details. If a rule changes, update its explanation and check the summaries.
+
+| Reader’s question | Where to answer it |
+|---|---|
+| Why share web data? | Project website |
+| What can I use today, and where do I start? | Root README |
+| What is OWC trying to achieve, and what tradeoffs does that involve? | Overview |
+| How do I install it and run my first query? | Getting started |
+| What does running a peer involve? | Running a peer |
+| What would using the planned network look like? | Mock session |
+| What does a term mean? | Glossary |
+| What does a table or column contain? | Schema |
+| How do the parts work together? | Architecture |
+| What was decided and why? | Decisions |
+| How do I contribute and choose the right checks? | This guide |
+| How do I use a particular test tool? | Its own README |
+| Where should a coding agent look, and what rules apply? | `AGENTS.md` |
+| What work is planned or complete? | GitHub milestones and issues |
+
+Edit decisions for clarity as the design evolves. Preserve their substance and reasoning, including failed approaches that explain the choice. Keep reversed decisions and identify what replaced them. Keep measurements with the conditions under which they were made. Remove obsolete progress notes and inventories that repeat the code. If the implementation and a settled decision disagree, report the difference rather than silently changing the design.
 
 ## Code
 
-Code follows the [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones), starting with a single peer that crawls one site. It is written in Rust, as one Cargo workspace: one crate per part in `crates/`, and the program itself in `crates/owc`, kept thin. `make test` runs the Rust tests and the test server's tests, and `make lint` checks formatting and runs clippy. Both run on every push. `make slow-test` runs the tests too slow for every push, such as a crawl of the 100,000-page test host, and CI runs it nightly when `main` has changed.
+Choose an issue with a checkable outcome. If you are unsure where to begin, describe your interest in a discussion. Read the relevant architecture topic and settled decisions before implementing it. In your pull request, explain the resulting behaviour, the checks you ran and any limits you could not verify.
 
-**What you need.** Rust, which `rustup` installs at the version `rust-toolchain.toml` names; [cargo-nextest](https://nexte.st), which runs the Rust tests side by side; `make`; Python 3, for the test server that the Rust tests start (`PYTHON=…` names another one, for `make` and for those tests alike); and `tar`, which unpacks the saved responses. On Linux and macOS, building also needs a C++ compiler, with which raft-rs, the library `crates/catalogue` uses, builds its own `protoc`. `make world-test` also needs Docker. The [desktop app](docs/architecture/gui.md) in `desktop/` also needs Node.js, and is checked with `make desktop-lint`.
+Rust code lives in one Cargo workspace, with one crate per part in `crates/`. Keep the program entry point in `crates/owc` thin. [AGENTS.md](AGENTS.md) maps the crates and records constraints that are easy to miss. The desktop app in `desktop/` has a separate Rust workspace.
 
-Every saved response must give the same rows on every system and with every build, so a fingerprint of its rows, or of the reason it has none, is kept in `crates/parse/fingerprints.txt`, beside the parser version and what the parsers are built with. When a change makes any of it differ, the tests fail until the parser version is raised and `make fingerprints` writes the file again ([decision 46](docs/decisions/046-one-parser-version.md)). CI checks the fingerprints, and that the memory and time limits stop a parse, on Linux with every pull request, and on macOS and Windows nightly.
+### Build tools
 
-The first thing built is the [test server](testserver/README.md), which the fetcher and the crawl are tested against. It is test tooling, written in Python with the standard library only. Its tests should pass before and after any change to it.
+Install Rust through `rustup` using `rust-toolchain.toml`, [cargo-nextest](https://nexte.st), `make`, Python 3 and `tar`. Python runs the test server; `PYTHON=…` selects another interpreter for both `make` and the Rust tests. On Linux and macOS, building raft-rs also needs a C++ compiler to build its `protoc`. The test world needs Docker. Desktop development needs Node.js; see the [desktop architecture](docs/architecture/gui.md).
 
-The [test world](testworld/README.md) runs the real `owc` behind a home router on a fake internet, in Docker. `make world-up` starts one to act on by hand, and `make world-test` runs the tests of the program as shipped. They run on every push too. It is test tooling too, in Python with the standard library only.
+### Choose checks
 
-Code has no comments and no docstrings. A comment often puts off work that should be done now, and it goes stale when the code changes. Code that needs one to be understood should be made easier to read, or the missing explanation belongs in the documents. The exception is a docstring the program uses, such as the one the test server's `--help` prints.
+Run checks that exercise the behaviour you changed. Explain any check you could not run. A documentation change needs a review of its claims, links and examples; it does not need a Rust build unless it changes instructions that need exercising.
 
-Tests follow the same thinking. Each one must be able to catch a mistake that no other test catches: name the mistake before writing the test. A test that only repeats a setting, tests a library rather than our code, or checks again what a faster test already checks is removed.
+| Change | Relevant checks |
+|---|---|
+| Rust behaviour | `make test` and `make lint`; while iterating, run the affected crate with `cargo nextest run -p owc-CRATE` |
+| Test server | `python3 -m unittest discover -s testserver/tests -t .`, before and after the change |
+| Parser or parser dependencies | `make fingerprint-test`; review changed rows, raise `PARSER_VERSION`, then `make fingerprints` for intentional changes ([decision 46](docs/decisions/046-one-parser-version.md)) |
+| Flagger | Review saved-response flag changes, raise `FLAGGER_VERSION`, then `make flags`; every rule must flag a saved response |
+| Query columns or answers | `make query-answers` after intentional changes; review the saved answers |
+| Catalogue | `make pretend-network` for measured behaviour; `make slow-test` searches more seeds |
+| Behaviour of the shipped program or networking | `make world-test`; [testworld/README.md](testworld/README.md) also explains `make world-up` for manual work |
+| Desktop or its control integration | `make desktop-lint`; `make desktop-dev` for interactive work and `make desktop-build` for an installer |
+| Homepage download links or installer | `python3 -m unittest scripts.tests.test_install` |
+| Slow or large-scale behaviour | `make slow-test` |
+
+`make test` runs workspace tests with nextest, the test server tests and the Python script tests. It does not run the Docker test world. `make lint` checks version consistency, Rust formatting and clippy. Parser fingerprints record rows or the reason there are none, the parser version and its build dependencies; review the differences before regenerating them.
+
+CI runs Rust lint, tests and the test world on pull requests and pushes to `main`, except changes confined to Markdown, `docs/`, `desktop/` or `site/`. Linux parser fingerprint and process-limit tests run with the Rust tests. Nightly checks run slow tests on Linux and fingerprint and process-limit tests on macOS and Windows when `main` has changed since the last successful nightly run; they can also be started manually. Desktop checks run on macOS for changes to the app, `crates/control`, and selected build files. Homepage and installer changes trigger the download tests. See [the workflows](.github/workflows/) for exact path filters.
+
+### Engineering rules
+
+Code has no comments or docstrings, including tests, Makefiles and configuration. Make code easier to read through names, structure and simplification; put missing explanations in the documents. The exception is a docstring the program uses, such as help or generated API documentation.
+
+Every test must catch a mistake no other test catches. Name that mistake before writing it. Remove tests that repeat a setting, test a library rather than our code, or duplicate a faster test. When changing a file's tests, remove any that no longer meet this rule. For an important safety check or limit, deliberately break the code and watch the test fail.
+
+Nobody runs OWC in production yet. Change layouts, schemas and wire formats directly rather than adding compatibility layers or migrations, and update the documents. Prefer simpler designs; name remedies for problems nobody has seen rather than building them.
+
+When work is complete, close its issue and tick the stage exit-test line it passes. Record settled questions in their discussions and update the decision, index and related documents. After a pull request is merged, switch to `main`, pull, and remove its local branch and any worktree you made; GitHub deletes the remote branch.
 
 ## Licence
 

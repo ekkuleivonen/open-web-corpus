@@ -2,7 +2,7 @@
 
 A web server that behaves like the sites a crawler meets: large, slow, broken, hostile, and sometimes simply wrong. The fetcher and the crawl are tested against it, and the [test world](../testworld/README.md) puts it on a fake internet for the real `owc` to crawl. It also replays the real responses saved under [`testdata/`](../testdata/README.md).
 
-It is written in Python with the standard library only, so there is nothing to install. It was written for Python 3.9 or newer.
+It is written in Python with the standard library only, so there is nothing to install. Use Python 3.9 or newer. Run these commands from the repository root.
 
 ```sh
 make run-test-server   # start it, and leave it running
@@ -17,7 +17,7 @@ python3 -m unittest discover -s testserver/tests -t .   # run its tests; they st
 | 8081 | Control: the request log, and the lists of what a crawl must capture. No link ever points here |
 | 8082 | The canary. A crawler must never reach it. See [Private addresses](#private-addresses) |
 
-`python3 -m testserver --help` lists the options: other ports, another address to listen on, another seed, another log file.
+`python3 -m testserver --help` lists the options: other ports, another address to listen on, another seed, another log file, and batch selection (`--batch`, repeatable, or `--no-replay`). By default it loads every `testdata/batch-*.tar.gz`.
 
 ## Reaching it
 
@@ -33,7 +33,7 @@ Links inside pages carry the same port the request came in on, and none when the
 
 Only `GET` and `HEAD` are answered, and a `HEAD` never gets a body, even from the broken answers below. Everything is plain HTTP for now.
 
-In this file a megabyte is 1,048,576 bytes.
+Sizes below use binary units: 1 KiB is 1,024 bytes and 1 MiB is 1,048,576 bytes.
 
 ## Hosts
 
@@ -52,14 +52,14 @@ In this file a megabyte is 1,048,576 bytes.
 | `other.test` | Another site. A crawl of a generated site should never ask it for anything |
 | `replay.test` and every name ending in `.replay.test` | Real responses from `testdata/` |
 
-The front page of each host links to everything on it.
+The front pages link to the scenarios below. Generated sites also have deliberately unlinked pages.
 
 ### The generated sites
 
 Every page is worked out from the seed and its own address, so nothing is stored and every run serves the same bytes.
 
 - **Four hosts of 25,000 pages each** make up `big.test`. Addresses come in four shapes: `/about/7`, `/guide/9/`, `/news/2003/3.html` and `/item?id=4`.
-- **Every page can be reached from its host's front page**, and the front page of `big.test` links to the other three hosts.
+- **Every page except the deliberately unlinked ones can be reached from its host's front page**, and the front page of `big.test` links to the other three hosts.
 - **Links are written four ways:** in full, from the root, relative to the page, and without a scheme. Some are repeated with a `#fragment`.
 - **Some links must not be followed:** to `other.test`, and `mailto:`, `javascript:` and `tel:` links.
 - **Some pages have no link to them:** 25 on each host of `big.test`, and 5 on each host of `small.co.uk`. They are served when asked for, and a crawl must not find them.
@@ -164,14 +164,14 @@ The endless bodies stop after ten minutes, as a safety, also for a client that h
 
 | Path | What comes back |
 |---|---|
-| `/over-limit/stated` | 50 MB with a `Content-Length`. `?bytes=` changes the size |
-| `/over-limit/unstated` | 50 MB in chunks, with no stated length |
+| `/over-limit/stated` | 50 MiB with a `Content-Length`. `?bytes=` changes the size |
+| `/over-limit/unstated` | 50 MiB in chunks, with no stated length |
 | `/gzip` | A page compressed with gzip, labelled correctly |
 | `/gzip-lie` | A page labelled gzip that is not compressed |
 | `/gzip-empty` | A redirect labelled gzip, with no body at all |
 | `/wrong-length/more` | A `Content-Length` 500 bytes longer than the body |
 | `/wrong-length/less` | A `Content-Length` 500 bytes shorter than the body |
-| `/bomb` | About 100 KB of gzip that unpacks to 100 MB. `?bytes=` changes the size |
+| `/bomb` | About 100 KiB of gzip that unpacks to 100 MiB. `?bytes=` changes the size |
 
 ### The two rate hosts
 
@@ -234,19 +234,8 @@ Requests to the control port are not logged.
 | `GET /expected?pattern=…` | What a crawl of that pattern must capture |
 | `GET /replay` | Every saved response and the address it is replayed at |
 
-## Files
+## Limits
 
-| File | What is in it |
-|---|---|
-| `core.py` | Reading requests and writing responses by hand, and the request log. There is no web framework on purpose: a framework repairs wrong lengths, cut-off bodies and bad compression, and those are what this server has to send |
-| `app.py` | The listeners, which host gets which scenario, and the control port |
-| `gen.py` | The generated sites, the pattern rules, the expected list, and the calendar |
-| `scenarios.py` | Formats, sitemaps and feeds, status codes, slow and failing, size, rates, private addresses |
-| `replay.py` | Loading a batch and replaying it |
-| `fixtures/` | The small format files |
-| `tests/` | One test for each thing the server is meant to do |
+[`core.py`](core.py) reads requests and writes responses without a web framework, so wrong lengths, cut-off bodies and bad compression reach the client unchanged.
 
-## Not here yet
-
-- With the parser: more character sets, `<base href>`.
-- Later: TLS and broken certificates, pages that change between crawls, JavaScript and CSS files, and routes that need a browser.
+The server speaks plain HTTP. It does not simulate TLS or broken certificates, changing pages between crawls, or browser rendering. Use the saved responses for real-world character sets and markup.

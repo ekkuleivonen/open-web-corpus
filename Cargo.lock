@@ -3577,13 +3577,16 @@ dependencies = [
 name = "owc-catalogue"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "minicbor",
  "owc-address",
  "owc-crawl",
  "owc-parse",
  "prost",
  "raft",
+ "sha2",
  "slog",
+ "tempfile",
  "url",
 ]
 
