@@ -7410,7 +7410,6 @@ struct ThreeNameAnother {
 
 async fn three_name_another_list(
     bytes: [u8; 4],
-    holds: impl Fn(u8) -> bool,
     compare_interval: Option<Duration>,
 ) -> ThreeNameAnother {
     let policy = AllowIps::of(&["127.0.0.1"]);
@@ -7429,7 +7428,7 @@ async fn three_name_another_list(
     let mut theirs = [0u8; 32];
     for (index, byte) in bytes[1..].iter().copied().enumerate() {
         let mut config = member_config(byte, 0xB1 + index as u8, vec![seed.clone()]);
-        config.hold_list_answers = holds(byte);
+        config.hold_list_answers = true;
         if let Some(interval) = compare_interval {
             config.compare_interval = interval;
         }
@@ -7447,7 +7446,6 @@ async fn three_name_another_list(
         Duration::from_secs(15),
     )
     .await;
-    others.sort_by_key(|(byte, _)| wire_id_for_byte(*byte));
     ThreeNameAnother {
         watched,
         own,
@@ -7467,9 +7465,35 @@ fn diary_lines_kept(folder: &std::path::Path, keep: impl Fn(&serde_json::Value) 
         .count()
 }
 
+async fn held_by_each(others: &[(u8, NetHandle)]) -> Vec<usize> {
+    let mut held = Vec::new();
+    for (_, handle) in others {
+        held.push(handle.held_list_answers().await);
+    }
+    held
+}
+
+async fn first_to_hold_a_list_answer(handles: &[&NetHandle]) -> usize {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        for (index, handle) in handles.iter().enumerate() {
+            if handle.held_list_answers().await > 0 {
+                return index;
+            }
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no peer was asked for the list");
+}
+
 #[tokio::test]
 async fn several_voices_naming_one_list_lead_to_one_ask_and_one_list_handed() {
-    let world = three_name_another_list([0xC4, 0xC5, 0xC6, 0xC7], |_| false, None).await;
+    let world = three_name_another_list([0xC4, 0xC5, 0xC6, 0xC7], None).await;
+    sleep(Duration::from_secs(1)).await;
+    let mut released = 0;
+    for (_, handle) in &world.others {
+        released += handle.release_held_list_answers().await;
+    }
     wait_for_list(
         &world.watched,
         world.theirs,
@@ -7483,14 +7507,19 @@ async fn several_voices_naming_one_list_lead_to_one_ask_and_one_list_handed() {
         handle.shutdown().await.unwrap();
     }
     world.watched.shutdown().await.unwrap();
-    assert_eq!((asks, handed), (1, 1));
+    assert_eq!((released, asks, handed), (1, 1, 1));
 }
 
 #[tokio::test]
 async fn a_late_answer_for_a_list_no_longer_wanted_changes_nothing() {
-    let mut world = three_name_another_list([0xC8, 0xC9, 0xCA, 0xCB], |_| true, None).await;
+    let mut world = three_name_another_list([0xC8, 0xC9, 0xCA, 0xCB], None).await;
     sleep(Duration::from_secs(1)).await;
-    let asked = world.others.remove(0).1;
+    let held = held_by_each(&world.others).await;
+    assert_eq!(held.iter().sum::<usize>(), 1, "{held:?}");
+    let asked = world
+        .others
+        .remove(held.iter().position(|count| *count == 1).unwrap())
+        .1;
     for (_, handle) in world.others {
         handle.shutdown().await.unwrap();
     }
@@ -7510,31 +7539,97 @@ async fn a_late_answer_for_a_list_no_longer_wanted_changes_nothing() {
     assert_eq!(held, Some(world.own));
 }
 
-#[tokio::test]
-async fn a_voice_that_does_not_answer_an_ask_for_the_list_is_passed_over_for_another() {
-    let bytes = [0xCC, 0xCD, 0xCE, 0xCF];
-    let silent = *bytes[1..]
-        .iter()
-        .min_by_key(|byte| wire_id_for_byte(**byte))
-        .unwrap();
-    let world = three_name_another_list(
-        bytes,
-        |byte| byte == silent,
-        Some(Duration::from_secs(3600)),
-    )
-    .await;
+async fn take_the_list_from_all_but(
+    taker: &NetHandle,
+    expected: [u8; 32],
+    others: &[&NetHandle],
+    silent: usize,
+) -> Option<[u8; 32]> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while list_held(&world.watched).await != Some(world.theirs)
-        && tokio::time::Instant::now() < deadline
-    {
+    while list_held(taker).await != Some(expected) && tokio::time::Instant::now() < deadline {
+        for (index, handle) in others.iter().enumerate() {
+            if index != silent {
+                handle.release_held_list_answers().await;
+            }
+        }
         sleep(Duration::from_millis(100)).await;
     }
-    let held = list_held(&world.watched).await;
+    list_held(taker).await
+}
+
+#[tokio::test]
+async fn a_voice_that_does_not_answer_an_ask_for_the_list_is_passed_over_for_another() {
+    let world =
+        three_name_another_list([0xCC, 0xCD, 0xCE, 0xCF], Some(Duration::from_secs(3600))).await;
+    let others: Vec<&NetHandle> = world.others.iter().map(|(_, handle)| handle).collect();
+    let silent = first_to_hold_a_list_answer(&others).await;
+    let held = take_the_list_from_all_but(&world.watched, world.theirs, &others, silent).await;
+    let silent_held = others[silent].held_list_answers().await;
     for (_, handle) in world.others {
         handle.shutdown().await.unwrap();
     }
     world.watched.shutdown().await.unwrap();
     assert_eq!(held, Some(world.theirs));
+    assert_eq!(silent_held, 1);
+}
+
+#[tokio::test]
+async fn a_peer_with_no_list_whose_first_ask_is_not_answered_takes_the_list_from_another_offer() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut holders = Vec::new();
+    let mut list = [0u8; 32];
+    for (index, byte) in [0xD8u8, 0xD9].into_iter().enumerate() {
+        let mut config = neighbour_config(byte, Vec::new());
+        config.compare_interval = Duration::from_secs(3600);
+        config.hold_list_answers = true;
+        list = hold_list(&mut config, folders[index].path(), &[0xD8, 0xD9]);
+        holders.push(start_with_policy(config, policy.clone()).await.unwrap());
+    }
+    let seeds = holders
+        .iter()
+        .map(|holder| holder.status().listen_addresses[0].parse().unwrap())
+        .collect();
+    let mut config = neighbour_config(0xDA, seeds);
+    config.compare_interval = Duration::from_secs(3600);
+    let newcomer = start_with_policy(config, policy).await.unwrap();
+    let others: Vec<&NetHandle> = holders.iter().collect();
+    let silent = first_to_hold_a_list_answer(&others).await;
+    let held = take_the_list_from_all_but(&newcomer, list, &others, silent).await;
+    newcomer.shutdown().await.unwrap();
+    for holder in holders {
+        holder.shutdown().await.unwrap();
+    }
+    assert_eq!(held, Some(list));
+}
+
+#[tokio::test]
+async fn a_peer_with_no_list_and_one_seed_whose_ask_failed_asks_it_again() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = neighbour_config(0xDB, Vec::new());
+    config.hold_list_answers = true;
+    let list = hold_list(&mut config, folder.path(), &[0xDB]);
+    let seed = start_with_policy(config, policy.clone()).await.unwrap();
+    let address: Multiaddr = seed.status().listen_addresses[0].parse().unwrap();
+    let mut config = neighbour_config(0xDC, vec![address]);
+    config.swap_interval = Duration::from_secs(1);
+    let newcomer = start_with_policy(config, policy).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while seed.held_list_answers().await < 2 && tokio::time::Instant::now() < deadline {
+        sleep(Duration::from_millis(100)).await;
+    }
+    let asked = seed.held_list_answers().await;
+    seed.release_held_list_answers().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while list_held(&newcomer).await != Some(list) && tokio::time::Instant::now() < deadline {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let held = list_held(&newcomer).await;
+    newcomer.shutdown().await.unwrap();
+    seed.shutdown().await.unwrap();
+    assert_eq!(asked, 2);
+    assert_eq!(held, Some(list));
 }
 
 #[tokio::test]

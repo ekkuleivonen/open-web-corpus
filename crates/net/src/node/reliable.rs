@@ -31,7 +31,7 @@ const MOST_FIXED_LISTS_NAMED: usize = KEPT_SHIFTS as usize + 2;
 pub(super) struct Keeper {
     lists: Lists,
     marks: HashMap<PeerId, Named>,
-    marks_shift: Option<u64>,
+    marks_shift: u64,
     failed: BTreeSet<(PeerId, ListMark)>,
     shown: Option<(ListMark, bool)>,
     unsaved: bool,
@@ -123,15 +123,13 @@ pub(super) fn open(state: &mut LoopState, config: &NetConfig) {
                 .write(Line::new("list_not_read").text("problem", problem)),
         }
     }
+    state.reliable.marks_shift = now;
     advance(state);
 }
 
 impl Keeper {
-    fn count_for(&mut self, shift: Option<u64>) {
-        if self
-            .marks_shift
-            .is_some_and(|counted| Some(counted) != shift)
-        {
+    fn count_for(&mut self, shift: u64) {
+        if self.marks_shift != shift {
             self.marks.clear();
             self.failed.clear();
         }
@@ -185,7 +183,7 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
         .lists
         .in_force()
         .map(|in_force| (in_force.mark, in_force.fixed));
-    state.reliable.count_for(shown.map(|(mark, _)| mark.shift));
+    state.reliable.count_for(settings.shift_at(unix_millis()));
     if shown != state.reliable.shown {
         if let Some(in_force) = state.reliable.lists.in_force() {
             config.diary.write(
@@ -637,7 +635,7 @@ fn ask_list(
                 .map(|peer| (peer, mark))
         })
     } else {
-        offered
+        first_list_offered(state, offered)
     };
     let Some((peer, mark)) = asked else {
         return;
@@ -650,6 +648,22 @@ fn ask_list(
         PendingStateOp::Base { peer, mark },
         0,
     );
+}
+
+fn first_list_offered(
+    state: &LoopState,
+    offered: Option<(PeerId, ListMark)>,
+) -> Option<(PeerId, ListMark)> {
+    let restart = state.reliable.lists.restart_number();
+    offered
+        .into_iter()
+        .chain(voices(state).into_iter().filter_map(|(peer, _)| {
+            let (mark, _) = state.reliable.marks.get(&peer)?.list?;
+            Some((peer, mark))
+        }))
+        .filter(|(_, mark)| mark.restart == restart)
+        .find(|offer| !state.reliable.failed.contains(offer))
+        .or(offered)
 }
 
 pub(super) fn hear(state: &mut LoopState, peer: PeerId, summary: &StateSummary) {
@@ -882,9 +896,7 @@ pub(super) fn ask_failed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, op
 }
 
 fn list_failed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, mark: ListMark) {
-    if state.reliable.lists.has_base() {
-        state.reliable.failed.insert((peer, mark));
-    }
+    state.reliable.failed.insert((peer, mark));
     ask_list(swarm, state, None);
 }
 
@@ -1084,8 +1096,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_voices_said_is_kept_until_the_list_in_force_moves_from_one_shift_to_another() {
-        let mut keeper = Keeper::default();
+    fn what_voices_said_is_kept_until_the_clock_moves_to_another_shift() {
+        let mut keeper = Keeper {
+            marks_shift: 7,
+            ..Keeper::default()
+        };
         let said = |keeper: &mut Keeper| {
             keeper.marks.insert(
                 PeerId::random(),
@@ -1096,12 +1111,12 @@ mod tests {
             );
         };
         said(&mut keeper);
-        keeper.count_for(Some(7));
+        keeper.count_for(7);
         assert_eq!(keeper.marks.len(), 1);
         said(&mut keeper);
-        keeper.count_for(Some(7));
+        keeper.count_for(7);
         assert_eq!(keeper.marks.len(), 2);
-        keeper.count_for(Some(8));
+        keeper.count_for(8);
         assert!(keeper.marks.is_empty());
     }
 }

@@ -533,6 +533,8 @@ enum Command {
     ReleaseHeldRegisterResponses { reply: oneshot::Sender<usize> },
     #[cfg(test)]
     ReleaseHeldListAnswers { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    HeldListAnswers { reply: oneshot::Sender<usize> },
     FindLines {
         via: Multiaddr,
         target: [u8; 32],
@@ -1303,6 +1305,16 @@ impl NetHandle {
             .client
             .commands
             .send(Command::ReleaseHeldListAnswers { reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn held_list_answers(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::HeldListAnswers { reply: tx });
         rx.await.unwrap_or(0)
     }
 
@@ -3207,6 +3219,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             let _ = swarm.behaviour_mut().state.send_response(channel, response);
                         }
                         let _ = reply.send(count);
+                    }
+                    #[cfg(test)]
+                    Some(Command::HeldListAnswers { reply }) => {
+                        let _ = reply.send(state.held_list_answers.len());
                     }
                     Some(Command::FindLines { via, target, reply }) => {
                         send_via_addr(
