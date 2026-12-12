@@ -41,6 +41,7 @@ pub struct LeaseId {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FixedList {
+    pub fingerprint: [u8; 32],
     pub name: ListName,
     pub librarians: Vec<PeerId>,
     pub reliable: BTreeSet<PeerId>,

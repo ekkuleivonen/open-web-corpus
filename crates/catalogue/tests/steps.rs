@@ -68,6 +68,7 @@ impl Desk {
 
     fn list(&mut self, librarians: &[usize], left_out: &[usize]) -> FixedList {
         let list = FixedList {
+            fingerprint: [0; 32],
             name: ListName {
                 restarts: 0,
                 shift: self.lists.len() as u64,
@@ -1896,4 +1897,24 @@ fn an_append_after_the_opening_never_replaces_the_first_change() {
     assert_eq!(three.applied(), 0);
     assert!(three.holds_first());
     assert_eq!(desk.refused(3, "a first change replaced"), 1);
+}
+
+#[test]
+fn the_start_list_survives_a_restart_and_a_conflicting_list_for_the_same_shift() {
+    let mut desk = Desk::new(&[0]);
+    let mut original = desk.lists[0].clone();
+    original.fingerprint = [7; 32];
+    original.reliable.insert(librarian_id(2));
+    desk.learn(0, &original);
+    desk.kill(0);
+    let other = first_list(&[librarian_id(1)]);
+    desk.lists[0] = other.clone();
+    desk.start(0, &[original.name]);
+    assert_eq!(desk.librarians[&0].lists().next(), Some(&original));
+    desk.learn(0, &other);
+    assert_eq!(desk.librarians[&0].lists().next(), Some(&original));
+    let later = desk.list(&[1], &[]);
+    desk.learn(0, &later);
+    assert_eq!(desk.librarians[&0].last_list(), Some(later.name));
+    assert_eq!(desk.librarians[&0].name(), None);
 }

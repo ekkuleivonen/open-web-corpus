@@ -1,6 +1,6 @@
 use raft::eraftpb::{Entry, HardState, Snapshot, SnapshotMetadata};
 
-use crate::types::{HeldCopy, ListName, PeerId};
+use crate::types::{FixedList, HeldCopy, ListName};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Saved {
@@ -8,7 +8,7 @@ pub struct Saved {
     pub snapshot: Snapshot,
     pub entries: Vec<Entry>,
     pub acts_from: Option<ListName>,
-    pub under: Option<(ListName, Vec<PeerId>)>,
+    pub under: Option<FixedList>,
     pub copy: Option<HeldCopy>,
 }
 
@@ -19,7 +19,7 @@ pub enum Write {
     Append(Vec<Entry>),
     Hard(HardState),
     ActsFrom(ListName),
-    Begin(ListName, Vec<PeerId>),
+    Begin(FixedList),
     End,
     Copy(Option<HeldCopy>),
 }
@@ -73,10 +73,10 @@ impl Saved {
             }
             Write::Hard(hard) => self.hard = hard,
             Write::ActsFrom(name) => self.acts_from = self.acts_from.max(Some(name)),
-            Write::Begin(name, line) => {
+            Write::Begin(list) => {
                 self.forget_raft();
-                self.acts_from = self.acts_from.max(Some(name));
-                self.under = Some((name, line));
+                self.acts_from = self.acts_from.max(Some(list.name));
+                self.under = Some(list);
             }
             Write::End => {
                 self.forget_raft();

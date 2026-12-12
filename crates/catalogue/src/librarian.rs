@@ -111,8 +111,9 @@ impl<D: Disk> Librarian<D> {
             dropped: Vec::new(),
         };
         match saved.under {
-            Some((name, line)) => {
-                let place = librarian.place(name, line);
+            Some(list) => {
+                let place = librarian.place(list.name, list.librarians.clone());
+                librarian.lists.insert(list.name, list);
                 let running = Running::start(place, disk, now, saved.copy)?;
                 librarian.running = Some(running);
                 librarian.taking = Some(Taking::new(now));
@@ -328,7 +329,9 @@ impl<D: Disk> Librarian<D> {
         list: FixedList,
         complete_from: Option<ListName>,
     ) -> Vec<Out> {
-        self.lists.insert(list.name, list);
+        if self.name() != Some(list.name) {
+            self.lists.insert(list.name, list);
+        }
         self.complete_from = complete_from;
         self.guard(now, |_, _| {})
     }
@@ -433,7 +436,7 @@ impl<D: Disk> Librarian<D> {
     }
 
     fn begin(&mut self, list: &FixedList, now: Time) {
-        if !self.save(vec![Write::Begin(list.name, list.librarians.clone())]) {
+        if !self.save(vec![Write::Begin(list.clone())]) {
             return;
         }
         self.acts_from = self.acts_from.max(Some(list.name));
@@ -1283,6 +1286,7 @@ fn work_of(input: &Input) -> Work {
 
 pub fn first_list(line: &[PeerId]) -> FixedList {
     FixedList {
+        fingerprint: [0; 32],
         name: ListName::default(),
         librarians: line.to_vec(),
         reliable: line.iter().copied().collect(),
