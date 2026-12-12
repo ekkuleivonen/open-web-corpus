@@ -7132,8 +7132,18 @@ async fn a_peer_counts_what_a_voice_said_when_it_asked_and_moves_back_once_anoth
     config.neighbours = 0;
     config.compare_interval = Duration::from_secs(3600);
     let first = hold_list_at(&mut config, folders[0].path(), &[0x8A, 0x8B], shift);
+    let diary = tempfile::tempdir().unwrap();
+    config.diary = owc_diary::Diary::open(diary.path());
     let watched = start_with_policy(config, policy.clone()).await.unwrap();
     let seed: Multiaddr = watched.status().listen_addresses[0].parse().unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !std::fs::read_to_string(diary.path().join(owc_diary::NEWEST))
+        .unwrap_or_default()
+        .contains("\"list_in_force\"")
+        && tokio::time::Instant::now() < deadline
+    {
+        sleep(Duration::from_millis(50)).await;
+    }
     let mut config = member_config(0x8B, 0xB1, vec![seed.clone()]);
     config.neighbours = 1;
     config.compare_interval = Duration::from_secs(3600);
@@ -7174,6 +7184,13 @@ async fn a_peer_counts_what_a_voice_said_when_it_asked_and_moves_back_once_anoth
     let mut config = member_config(0x8F, 0xB5, vec![seed]);
     hold_list_at(&mut config, folders[5].path(), &[0x8A, 0x8B], shift);
     let again = start_with_policy(config, policy).await.unwrap();
+    wait_status(
+        &watched,
+        |status| status.neighbours.len() == 2,
+        "the second voice is a neighbour",
+        Duration::from_secs(15),
+    )
+    .await;
     wait_for_list(
         &watched,
         first,
