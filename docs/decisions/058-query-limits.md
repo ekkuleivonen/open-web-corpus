@@ -20,8 +20,8 @@ A query that reaches a limit stops, sends no more rows, and says which limit it 
 
 **No spilling to disk.** A sort, grouping or join that needs more memory than the limit stops. It does not write what it holds to disk and carry on. Spilling would keep a peer's disk busy and its free space shrinking under a query nobody is watching.
 
-**What the memory limit counts.** The memory of the query's own steps: sorts, groupings and joins. Reading the tables is not counted. It reads a few segments at a time, so it stays small whatever the query.
+**What the memory limit counts.** The memory of the query's own steps: sorts, groupings and joins. Reading the tables is not counted. Readers stream a few segments at a time, but their allocations are outside this limit.
 
 **Why 80 MiB.** It is the most one frame on the control socket may carry, so one row as big as a frame can still be sent. That is the whole text of the largest kept document: 24 MiB fetched (decision 45), up to three times that once it is turned into characters.
 
-**The numbers are guesses.** They are there so that no query can take a peer down, not because they were measured. They change once real queries show where they should be, and in a network they can come from the network record, as the limits on a parse do.
+**The numbers are guesses.** They bound query work but were not chosen from measurements. The memory limit does not cover the peer's total memory use. They change once real queries show where they should be, and in a network they can come from the network record, as the limits on a parse do.

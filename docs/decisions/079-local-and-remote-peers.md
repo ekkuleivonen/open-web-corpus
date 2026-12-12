@@ -1,12 +1,12 @@
 ---
-id: 77
+id: 79
 title: "The desktop app reaches a peer locally or through SSH"
 status: decided
 topics: [gui]
 summary: "A member can use a remote peer through SSH without running a peer or keeping a member key on this computer."
 ---
 
-# 77. The desktop app reaches a peer locally or through SSH
+# 79. The desktop app reaches a peer locally or through SSH
 
 **One active connection, many saved connections.** The [start page](../glossary.md#start-page) lets a member choose a computer and network even if the last peer does not answer. Two computers can each have a peer in the same network. One computer can have peers in several networks. Switching closes the old [workspace](../glossary.md#workspace), not the peer. A remote connection needs neither a local peer nor a local member key. The app never falls back to a local peer.
 

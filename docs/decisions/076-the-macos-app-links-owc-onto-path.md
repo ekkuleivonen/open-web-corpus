@@ -8,7 +8,7 @@ summary: "On macOS, the desktop app's menu has Install owc Command…, which, af
 
 # 76. The macOS app links its owc onto PATH when asked
 
-Every desktop installer carries the `owc` of the same build beside the [desktop app](../glossary.md#desktop-app) (issue #137). The Linux `.deb` installs it at `/usr/bin/owc`, which is on `PATH`. A macOS app is dragged into Applications and runs no install step, so its `owc` stays at `Open Web Corpus.app/Contents/MacOS/owc`.
+Every desktop installer carries the `owc` of the same build beside the [desktop app](../glossary.md#desktop-app) ([decision 75](075-the-app-and-owc-come-from-one-build.md)). The Linux `.deb` installs it at `/usr/bin/owc`, which is on `PATH`. A macOS app is dragged into Applications and runs no install step, so its `owc` stays at `Open Web Corpus.app/Contents/MacOS/owc`.
 
 **The command.** The app's own menu on macOS has **Install owc Command…**. It links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt, since `/usr/local/bin` belongs to the system. `/usr/local/bin` is on the default macOS `PATH`. The member chooses to run it; the app never asks on its own.
 

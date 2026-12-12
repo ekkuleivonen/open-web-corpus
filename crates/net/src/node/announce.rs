@@ -67,6 +67,10 @@ impl Herald {
         }
     }
 
+    pub(super) fn key(&self) -> &PeerKey {
+        &self.key
+    }
+
     pub(super) fn set(&mut self, offer: AnnouncedOffer, storage_used: u64) {
         self.offer = offer;
         self.storage_used = Some(storage_used);
@@ -116,6 +120,22 @@ fn one_of_each_family_first(addrs: Vec<String>) -> Vec<String> {
     chosen
 }
 
+fn shift_of(state: &LoopState, config: &NetConfig) -> Duration {
+    #[cfg(test)]
+    if let Some(shift) = config.shift_override {
+        return shift;
+    }
+    #[cfg(not(test))]
+    let _ = config;
+    state
+        .membership
+        .state
+        .latest_record()
+        .map_or(Duration::from_secs(6 * 60 * 60), |record| {
+            Duration::from_secs(record.payload().settings.list.shift_secs)
+        })
+}
+
 pub(super) fn refresh(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
@@ -161,7 +181,7 @@ pub(super) fn refresh(
             || state
                 .herald
                 .signed_at
-                .is_none_or(|at| now >= at + config.shift));
+                .is_none_or(|at| now >= at + shift_of(state, config)));
     if !changed && !storage_due {
         return false;
     }

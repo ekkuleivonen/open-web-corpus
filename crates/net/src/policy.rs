@@ -11,7 +11,7 @@ use libp2p::core::Transport;
 use libp2p::core::transport::{DialOpts, ListenerId, TransportError, TransportEvent};
 use libp2p::multiaddr::Protocol;
 
-pub(crate) trait DialPolicy: Send + Sync + Clone + 'static {
+pub(crate) trait DialPolicy: Send + Sync + Clone + Unpin + 'static {
     fn allows(&self, ip: IpAddr) -> bool;
 }
 
@@ -85,7 +85,7 @@ where
     T::Error: Send + Sync + 'static,
     T::Dial: Send + 'static,
     T::ListenerUpgrade: Send + 'static,
-    P: DialPolicy + Unpin,
+    P: DialPolicy,
 {
     type Output = T::Output;
     type Error = GatedError<T::Error>;

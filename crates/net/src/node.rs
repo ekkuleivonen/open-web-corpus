@@ -18,7 +18,7 @@ use libp2p::{PeerId, identify, ping, quic};
 use rand::RngExt;
 use rand::rngs::StdRng;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, interval_at, timeout};
 
 use owc_diary::{Diary, Line};
@@ -31,7 +31,11 @@ use owc_membership::{
 mod announce;
 mod diary;
 mod neighbours;
+mod reliable;
+mod watching;
 mod work;
+
+pub use reliable::ListView;
 
 use crate::auth::{
     MAX_HANDSHAKE_RECORDS, PASS_ERR_INVALID, PASS_ERR_NETWORK, PASS_ERR_OVERLOADED,
@@ -62,7 +66,7 @@ use crate::membership::{
 use crate::policy::{DialPolicy, GatedTransport, PublicOnly, multiaddr_ip};
 use crate::probe::{
     PROBE_INVALID, PROBE_OK, PROBE_OVERLOADED, PROBE_PATH_MISMATCH, PROBE_REQUEST_PROTOCOL,
-    PROBE_UNREACHABLE, PROBE_VERSION, ProbeBehaviour, ProbeEvent, ProbeWireResponse,
+    PROBE_UNREACHABLE, PROBE_VERSION, ProbeBehaviour, ProbeEvent, ProbeWireResponse, dial_back,
 };
 use crate::reach::{
     CandidateSource, CandidateStatus, CandidateTable, FamilyReachStatus, IpFamily, ObserverReport,
@@ -71,10 +75,11 @@ use crate::reach::{
 use crate::state_proto::{
     MAX_ITEMS_PAGE, MAX_PUSH_ITEMS, MAX_RECORDS_PAGE, News, STATE_ERR_INVALID,
     STATE_ERR_OVERLOADED, STATE_ERR_UNAUTHORIZED, STATE_PROTOCOL, STATE_REQ_ANNOUNCEMENT_NUMBERS,
-    STATE_REQ_ANNOUNCEMENTS, STATE_REQ_LET_GO, STATE_REQ_MEMBERS, STATE_REQ_NEIGHBOUR,
-    STATE_REQ_PUSH, STATE_REQ_RECORDS, STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_SUMMARY,
-    STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_NUMBERS, STATE_VERSION, StateCodec,
-    StateRequest, StateResponse,
+    STATE_REQ_ANNOUNCEMENTS, STATE_REQ_BASE, STATE_REQ_LET_GO, STATE_REQ_MEMBERS,
+    STATE_REQ_NEIGHBOUR, STATE_REQ_NOTE_IDS, STATE_REQ_NOTES, STATE_REQ_PUSH, STATE_REQ_RECORDS,
+    STATE_REQ_REMOVALS, STATE_REQ_REQUESTS, STATE_REQ_RESTART, STATE_REQ_SUMMARY, STATE_REQ_THERE,
+    STATE_RESP_BASE, STATE_RESP_ERROR, STATE_RESP_ITEMS, STATE_RESP_NOTE_IDS, STATE_RESP_NUMBERS,
+    STATE_VERSION, StateCodec, StateRequest, StateResponse, StateSummary,
 };
 #[cfg(test)]
 use crate::work::WorkRequestFrame;
@@ -101,7 +106,6 @@ const DEFAULT_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_WORK_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const DEFAULT_SHIFT: Duration = Duration::from_secs(6 * 60 * 60);
 const DEFAULT_NEIGHBOURS: usize = 8;
 const DEFAULT_ACCEPTED_NEIGHBOURS: usize = 32;
 const DEFAULT_SWAP_INTERVAL: Duration = Duration::from_secs(3 * 60);
@@ -274,7 +278,8 @@ pub struct NetConfig {
     pub(crate) auth_timeout: Duration,
     pub(crate) join_poll_interval: Duration,
     pub(crate) compare_interval: Duration,
-    pub(crate) shift: Duration,
+    #[cfg(test)]
+    pub(crate) shift_override: Option<Duration>,
     pub(crate) neighbours: usize,
     pub(crate) accepted_neighbours: usize,
     pub(crate) swap_interval: Duration,
@@ -284,9 +289,17 @@ pub struct NetConfig {
     #[cfg(test)]
     pub(crate) answer_numbers_out_of_order: bool,
     #[cfg(test)]
+    pub(crate) hand_no_list: bool,
+    #[cfg(test)]
+    pub(crate) hand_no_list_for: Option<u64>,
+    #[cfg(test)]
+    pub(crate) hold_list_answers: bool,
+    #[cfg(test)]
     pub(crate) delay_dialback_after_ok: bool,
     #[cfg(test)]
     pub(crate) dialback_on_existing: bool,
+    #[cfg(test)]
+    pub(crate) hold_dial_back_acks: bool,
     #[cfg(test)]
     pub(crate) skip_auto_handshake: bool,
 }
@@ -336,7 +349,8 @@ impl NetConfig {
             auth_timeout: AUTH_TIMEOUT,
             join_poll_interval: JOIN_POLL_INTERVAL,
             compare_interval: COMPARE_INTERVAL,
-            shift: DEFAULT_SHIFT,
+            #[cfg(test)]
+            shift_override: None,
             neighbours: DEFAULT_NEIGHBOURS,
             accepted_neighbours: DEFAULT_ACCEPTED_NEIGHBOURS,
             swap_interval: DEFAULT_SWAP_INTERVAL,
@@ -346,9 +360,17 @@ impl NetConfig {
             #[cfg(test)]
             answer_numbers_out_of_order: false,
             #[cfg(test)]
+            hand_no_list: false,
+            #[cfg(test)]
+            hand_no_list_for: None,
+            #[cfg(test)]
+            hold_list_answers: false,
+            #[cfg(test)]
             delay_dialback_after_ok: false,
             #[cfg(test)]
             dialback_on_existing: false,
+            #[cfg(test)]
+            hold_dial_back_acks: false,
             #[cfg(test)]
             skip_auto_handshake: false,
         }
@@ -513,6 +535,17 @@ enum Command {
     },
     #[cfg(test)]
     ReleaseHeldRegisterResponses { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    ReleaseHeldListAnswers { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    HeldListAnswers { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    HeldDialBackAcks { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    AskingSomethingOf {
+        peer: PeerId,
+        reply: oneshot::Sender<bool>,
+    },
     FindLines {
         via: Multiaddr,
         target: [u8; 32],
@@ -591,6 +624,30 @@ enum Command {
     MayCall {
         via: Multiaddr,
         reply: oneshot::Sender<bool>,
+    },
+    WatchPlan {
+        reply: oneshot::Sender<Option<reliable::WatchPlan>>,
+    },
+    AskThere {
+        target: [u8; 32],
+        reply: oneshot::Sender<reliable::There>,
+    },
+    PublishNote {
+        shift: u64,
+        list: [u8; 32],
+        seen: Vec<owc_membership::Seen>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    ListView {
+        shelf: String,
+        reply: oneshot::Sender<Option<reliable::ListView>>,
+    },
+    RestartPeers {
+        reply: oneshot::Sender<Result<Vec<[u8; 32]>, String>>,
+    },
+    SignRestart {
+        answered: Vec<[u8; 32]>,
+        reply: oneshot::Sender<Result<(), String>>,
     },
     #[cfg(test)]
     SendRawLineUnauth {
@@ -1253,12 +1310,52 @@ impl NetHandle {
     }
 
     #[cfg(test)]
+    pub(crate) async fn release_held_list_answers(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::ReleaseHeldListAnswers { reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn held_list_answers(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::HeldListAnswers { reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn asking_something_of(&self, peer: PeerId) -> bool {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::AskingSomethingOf { peer, reply: tx });
+        rx.await.unwrap_or(true)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn release_held_register_responses(&self) -> usize {
         let (tx, rx) = oneshot::channel();
         let _ = self
             .client
             .commands
             .send(Command::ReleaseHeldRegisterResponses { reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn held_dial_back_acks(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::HeldDialBackAcks { reply: tx });
         rx.await.unwrap_or(0)
     }
 
@@ -1338,7 +1435,7 @@ pub async fn start(config: NetConfig) -> Result<NetHandle, String> {
     start_with_policy(config, PublicOnly).await
 }
 
-pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
+pub(crate) async fn start_with_policy<P: DialPolicy>(
     config: NetConfig,
     policy: P,
 ) -> Result<NetHandle, String> {
@@ -1526,12 +1623,14 @@ pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
         opened,
     ));
 
+    let client = NetClient {
+        commands: commands_tx,
+        status: status_rx,
+        diary,
+    };
+    tokio::spawn(watching::run(client.clone()));
     Ok(NetHandle {
-        client: NetClient {
-            commands: commands_tx,
-            status: status_rx,
-            diary,
-        },
+        client,
         #[cfg(test)]
         refused_dials,
         task,
@@ -1651,11 +1750,6 @@ struct PendingProbe {
     request_ok: bool,
 }
 
-struct ActiveVerifierProbe {
-    peer_id: PeerId,
-    responder: Option<oneshot::Sender<ProbeWireResponse>>,
-}
-
 struct LoopState {
     local_owc_id: [u8; 32],
     rng: StdRng,
@@ -1673,7 +1767,6 @@ struct LoopState {
     observer_reports: BTreeMap<ConnectionId, ObserverReport>,
     probe_capable_conns: BTreeMap<ConnectionId, ProbeConnInfo>,
     pending_probes: HashMap<Multiaddr, PendingProbe>,
-    active_verifier_probes: HashMap<ConnectionId, ActiveVerifierProbe>,
     caller_probe_rates: HashMap<PeerId, RateWindow>,
     global_probe_rate: RateWindow,
     port_map: PortMapState,
@@ -1720,10 +1813,15 @@ struct LoopState {
     announcements_heard: usize,
     #[cfg(test)]
     held_register_responses: Vec<(ResponseChannel<WireResponse>, WireResponse)>,
+    #[cfg(test)]
+    held_list_answers: Vec<(ResponseChannel<StateResponse>, StateResponse)>,
+    #[cfg(test)]
+    held_dial_back_acks: Vec<oneshot::Sender<bool>>,
     membership: MembershipRuntime,
     work: work::WorkDesk,
     neighbours: neighbours::Neighbours,
     herald: announce::Herald,
+    reliable: reliable::Keeper,
     peer_dials: HashMap<PeerId, Vec<oneshot::Sender<Result<(), String>>>>,
     family_reach: FamilyReachStatus,
     reach: Reach,
@@ -1748,12 +1846,6 @@ impl LoopState {
 
     fn has_normal_connection(&self, peer: &PeerId) -> bool {
         self.peer_addrs.contains_key(peer)
-    }
-
-    fn has_pending_probe_with(&self, verifier: PeerId) -> bool {
-        self.pending_probes
-            .values()
-            .any(|probe| probe.verifier == verifier)
     }
 
     fn cancel_pending_probes_for_family(&mut self, family: IpFamily) {
@@ -1824,6 +1916,12 @@ impl LoopState {
             announcements: self.membership.announcements.len() as u32,
             announcements_fingerprint: format_id(&self.membership.announcements.fingerprint()),
         }
+    }
+
+    fn summary(&self) -> StateSummary {
+        let mut summary = self.membership.summary();
+        self.reliable.fill(&mut summary);
+        summary
     }
 
     fn emit_status(&self, status_tx: &watch::Sender<NetStatus>) {
@@ -2036,7 +2134,6 @@ fn dial_addrs_list(swarm: &mut Swarm<Behaviour>, addrs: &[Multiaddr]) {
 }
 
 fn pick_observer_conn(
-    swarm: &Swarm<Behaviour>,
     state: &LoopState,
     family: IpFamily,
     last_verifier: Option<PeerId>,
@@ -2046,9 +2143,7 @@ fn pick_observer_conn(
     let mut matching: Vec<(ConnectionId, &ProbeConnInfo)> = state
         .probe_capable_conns
         .iter()
-        .filter(|(cid, info)| {
-            info.family == family && !swarm.behaviour().probe.is_probe_connection(cid)
-        })
+        .filter(|(_, info)| info.family == family)
         .map(|(&cid, info)| (cid, info))
         .collect();
     if kept_only {
@@ -2078,7 +2173,7 @@ fn start_due_probes(
         }
         let kept_only = entry.status != CandidateStatus::Untested;
         let Some((verifier, conn_id)) =
-            pick_observer_conn(swarm, state, entry.family, entry.last_verifier, kept_only)
+            pick_observer_conn(state, entry.family, entry.last_verifier, kept_only)
         else {
             continue;
         };
@@ -2622,7 +2717,7 @@ async fn open_announcement_log(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_loop<P: DialPolicy + Unpin>(
+async fn run_loop<P: DialPolicy>(
     mut swarm: Swarm<Behaviour>,
     local_owc_id: [u8; 32],
     config: NetConfig,
@@ -2686,7 +2781,6 @@ async fn run_loop<P: DialPolicy + Unpin>(
         observer_reports: BTreeMap::new(),
         probe_capable_conns: BTreeMap::new(),
         pending_probes: HashMap::new(),
-        active_verifier_probes: HashMap::new(),
         caller_probe_rates: HashMap::new(),
         global_probe_rate: RateWindow::new(PROBE_RATE_WINDOW, MAX_GLOBAL_PROBES),
         port_map: PortMapState::NotAttempted,
@@ -2732,6 +2826,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
         announcements_heard: 0,
         #[cfg(test)]
         held_register_responses: Vec::new(),
+        #[cfg(test)]
+        held_list_answers: Vec::new(),
+        #[cfg(test)]
+        held_dial_back_acks: Vec::new(),
         membership,
         work: work_desk,
         neighbours: neighbours::Neighbours::new({
@@ -2739,6 +2837,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
             Arc::new(move |ip| policy.allows(ip))
         }),
         herald: announce::Herald::new(config.secret, config.offer.clone()),
+        reliable: reliable::Keeper::default(),
         peer_dials: HashMap::new(),
         family_reach: FamilyReachStatus {
             v4: Reach::Unknown,
@@ -2746,6 +2845,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         },
         reach: Reach::Unknown,
     };
+    reliable::open(&mut state, &config);
     state.note_all_announcements(Instant::now());
 
     if !state.membership.self_removed {
@@ -2761,8 +2861,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         }
     }
 
-    let (verifier_done_tx, mut verifier_done_rx) =
-        mpsc::unbounded_channel::<(ConnectionId, Result<(), String>)>();
+    let mut dial_backs = JoinSet::new();
 
     let renew_period = Duration::from_secs(u64::from(config.igd_lease_seconds.max(60)) / 2);
     let mut renew_tick = interval_at(Instant::now() + renew_period, renew_period);
@@ -2886,29 +2985,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                 }
                 start_due_probes(&mut swarm, &mut state, &config, now);
             }
-            Some((dialback_conn_id, outcome)) = verifier_done_rx.recv() => {
-                if let Some(mut active) = state.active_verifier_probes.remove(&dialback_conn_id) {
-                    match outcome {
-                        Ok(()) => {
-                            if let Some(responder) = active.responder.take() {
-                                let _ = responder.send(ProbeWireResponse::ok());
-                            }
-                        }
-                        Err(message) => {
-                            swarm
-                                .behaviour_mut()
-                                .probe
-                                .cancel_dialback(dialback_conn_id, active.peer_id);
-                            if let Some(responder) = active.responder.take() {
-                                let _ = responder.send(ProbeWireResponse::error(
-                                    PROBE_UNREACHABLE,
-                                    message,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
+            Some(_) = dial_backs.join_next() => {}
             _ = join_poll_tick.tick(), if state.membership.pass.is_none() && !state.membership.self_removed && !state.open_peer_candidates.is_empty() => {
                 dial_addrs_list(&mut swarm, &state.open_peer_candidates);
             }
@@ -2952,6 +3029,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                 if announce::refresh(&mut swarm, &mut state, &config, now) {
                     state.emit_status(&status_tx);
                 }
+                reliable::tick(&mut state, &config, &persist);
                 announce::resume_pulls(&mut swarm, &mut state, now);
                 state.peer_dials.retain(|_, replies| {
                     replies.retain(|reply| !reply.is_closed());
@@ -3128,6 +3206,27 @@ async fn run_loop<P: DialPolicy + Unpin>(
                             let _ = swarm.behaviour_mut().line.send_response(channel, response);
                         }
                         let _ = reply.send(count);
+                    }
+                    #[cfg(test)]
+                    Some(Command::ReleaseHeldListAnswers { reply }) => {
+                        let drained = std::mem::take(&mut state.held_list_answers);
+                        let count = drained.len();
+                        for (channel, response) in drained {
+                            let _ = swarm.behaviour_mut().state.send_response(channel, response);
+                        }
+                        let _ = reply.send(count);
+                    }
+                    #[cfg(test)]
+                    Some(Command::HeldListAnswers { reply }) => {
+                        let _ = reply.send(state.held_list_answers.len());
+                    }
+                    #[cfg(test)]
+                    Some(Command::HeldDialBackAcks { reply }) => {
+                        let _ = reply.send(state.held_dial_back_acks.len());
+                    }
+                    #[cfg(test)]
+                    Some(Command::AskingSomethingOf { peer, reply }) => {
+                        let _ = reply.send(state.is_asking_something_of(&peer));
                     }
                     Some(Command::FindLines { via, target, reply }) => {
                         send_via_addr(
@@ -3526,6 +3625,43 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     Some(Command::MayCall { via, reply }) => {
                         let _ = reply.send(state.may_call(&via, Instant::now()));
                     }
+                    Some(Command::WatchPlan { reply }) => {
+                        let _ = reply.send(reliable::plan(&state));
+                    }
+                    Some(Command::AskThere { target, reply }) => {
+                        match wire_peer_id(target) {
+                            Ok(peer) if state.membership.authenticated_peers.contains_key(&peer) => {
+                                reliable::ask_there(&mut swarm, &mut state, peer, target, reply);
+                            }
+                            _ => {
+                                let _ = reply.send(reliable::There::default());
+                            }
+                        }
+                    }
+                    Some(Command::PublishNote { shift, list, seen, reply }) => {
+                        reliable::publish_note(
+                            &mut state,
+                            &persist,
+                            &persist_commit_tx,
+                            reliable::NoteToPublish { shift, list, seen },
+                            reply,
+                        );
+                    }
+                    Some(Command::ListView { shelf, reply }) => {
+                        let _ = reply.send(reliable::view(&state, shelf));
+                    }
+                    Some(Command::RestartPeers { reply }) => {
+                        let _ = reply.send(reliable::restart_peers(&state));
+                    }
+                    Some(Command::SignRestart { answered, reply }) => {
+                        reliable::sign_restart(
+                            &mut state,
+                            &persist,
+                            &persist_commit_tx,
+                            &answered,
+                            reply,
+                        );
+                    }
                     Some(Command::SyncState { reply }) => {
                         if state.peer_addrs.is_empty() {
                             let _ = reply.send(Err("no authenticated peers connected".to_owned()));
@@ -3578,7 +3714,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     &policy,
                     &mut igd,
                     &persist,
-                    &verifier_done_tx,
+                    &mut dial_backs,
                     &status_tx,
                     event,
                 );
@@ -3632,7 +3768,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
     }
     state.pending_forwards.clear();
     state.work.stop();
-    state.active_verifier_probes.clear();
+    dial_backs.shutdown().await;
     drop(swarm);
 
     let unmap_result = igd.shutdown(config.unmap_timeout).await;
@@ -3673,7 +3809,7 @@ fn handle_swarm_event<P: DialPolicy>(
     policy: &P,
     igd: &mut IgdSlot,
     persist: &PersistHandle,
-    verifier_done_tx: &mpsc::UnboundedSender<(ConnectionId, Result<(), String>)>,
+    dial_backs: &mut JoinSet<()>,
     status_tx: &watch::Sender<NetStatus>,
     event: SwarmEvent<BehaviourEvent>,
 ) {
@@ -3753,9 +3889,6 @@ fn handle_swarm_event<P: DialPolicy>(
             established_in,
             ..
         } => {
-            if swarm.behaviour().probe.is_probe_connection(&connection_id) {
-                return;
-            }
             if state.membership.self_removed {
                 let _ = swarm.close_connection(connection_id);
                 return;
@@ -3823,7 +3956,6 @@ fn handle_swarm_event<P: DialPolicy>(
                     status_tx,
                     peer_id,
                     connection_id,
-                    endpoint.is_listener(),
                     now,
                 );
                 return;
@@ -3981,6 +4113,7 @@ fn handle_swarm_event<P: DialPolicy>(
                 remove_active_line(swarm, state, config, peer_id, now);
                 neighbours::on_disconnected(swarm, state, config, peer_id, now);
                 announce::on_disconnected(swarm, state, peer_id);
+                reliable::forget(state, &peer_id);
             }
             if !state.has_normal_connection(&peer_id)
                 && !state.membership.unauth_peer_conns.contains_key(&peer_id)
@@ -4008,9 +4141,7 @@ fn handle_swarm_event<P: DialPolicy>(
             peer_id,
             info,
         })) => {
-            if swarm.behaviour().probe.is_probe_connection(&connection_id)
-                || !state.connection_remote_ips.contains_key(&connection_id)
-            {
+            if !state.connection_remote_ips.contains_key(&connection_id) {
                 return;
             }
             if !state.membership.authenticated_peers.contains_key(&peer_id) {
@@ -4036,14 +4167,7 @@ fn handle_swarm_event<P: DialPolicy>(
         }
         SwarmEvent::Behaviour(BehaviourEvent::Probe(event)) => {
             handle_probe_event(
-                swarm,
-                state,
-                config,
-                policy,
-                igd,
-                verifier_done_tx,
-                status_tx,
-                event,
+                swarm, state, config, policy, igd, dial_backs, status_tx, event,
             );
         }
         SwarmEvent::Behaviour(BehaviourEvent::Line(event)) => {
@@ -4069,7 +4193,7 @@ fn handle_probe_event<P: DialPolicy>(
     config: &NetConfig,
     policy: &P,
     igd: &mut IgdSlot,
-    verifier_done_tx: &mpsc::UnboundedSender<(ConnectionId, Result<(), String>)>,
+    dial_backs: &mut JoinSet<()>,
     status_tx: &watch::Sender<NetStatus>,
     event: ProbeEvent,
 ) {
@@ -4117,7 +4241,7 @@ fn handle_probe_event<P: DialPolicy>(
                 ));
                 return;
             }
-            if state.active_verifier_probes.len() >= MAX_PENDING_PROBES {
+            if dial_backs.len() >= MAX_PENDING_PROBES {
                 let _ = responder.send(ProbeWireResponse::error(
                     PROBE_OVERLOADED,
                     "too many pending probes",
@@ -4170,85 +4294,32 @@ fn handle_probe_event<P: DialPolicy>(
             }
 
             #[cfg(test)]
-            if config.delay_dialback_after_ok {
+            let responder = if config.delay_dialback_after_ok {
                 let _ = responder.send(ProbeWireResponse::ok());
-                let opts = DialOpts::peer_id(peer_id)
-                    .addresses(vec![addr])
-                    .condition(PeerCondition::Always)
-                    .allocate_new_port()
-                    .build();
-                let dialback_conn_id = opts.connection_id();
-                let (db_tx, db_rx) = oneshot::channel();
-                swarm.behaviour_mut().probe.register_dialback(
-                    dialback_conn_id,
-                    request.nonce,
-                    db_tx,
-                );
-                if swarm.dial(opts).is_err() {
-                    swarm
-                        .behaviour_mut()
-                        .probe
-                        .clear_failed_dial(dialback_conn_id);
-                    return;
-                }
-                state.active_verifier_probes.insert(
-                    dialback_conn_id,
-                    ActiveVerifierProbe {
-                        peer_id,
-                        responder: None,
-                    },
-                );
-                let done_tx = verifier_done_tx.clone();
-                let limit = config.verifier_probe_timeout;
-                tokio::spawn(async move {
-                    let outcome = match timeout(limit, db_rx).await {
-                        Ok(Ok(result)) => result,
-                        Ok(Err(_)) => Err("dialback channel closed".to_owned()),
-                        Err(_) => Err("verifier dialback timed out".to_owned()),
-                    };
-                    let _ = done_tx.send((dialback_conn_id, outcome));
-                });
-                return;
-            }
-
-            let opts = DialOpts::peer_id(peer_id)
-                .addresses(vec![addr])
-                .condition(PeerCondition::Always)
-                .allocate_new_port()
-                .build();
-            let dialback_conn_id = opts.connection_id();
-            let (db_tx, db_rx) = oneshot::channel();
-            swarm
-                .behaviour_mut()
-                .probe
-                .register_dialback(dialback_conn_id, request.nonce, db_tx);
-            if let Err(error) = swarm.dial(opts) {
-                swarm
-                    .behaviour_mut()
-                    .probe
-                    .clear_failed_dial(dialback_conn_id);
-                let _ = responder.send(ProbeWireResponse::error(
-                    PROBE_UNREACHABLE,
-                    error.to_string(),
-                ));
-                return;
-            }
-            state.active_verifier_probes.insert(
-                dialback_conn_id,
-                ActiveVerifierProbe {
-                    peer_id,
-                    responder: Some(responder),
-                },
-            );
-            let done_tx = verifier_done_tx.clone();
+                None
+            } else {
+                Some(responder)
+            };
+            #[cfg(not(test))]
+            let responder = Some(responder);
             let limit = config.verifier_probe_timeout;
-            tokio::spawn(async move {
-                let outcome = match timeout(limit, db_rx).await {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(_)) => Err("dialback channel closed".to_owned()),
-                    Err(_) => Err("verifier dialback timed out".to_owned()),
-                };
-                let _ = done_tx.send((dialback_conn_id, outcome));
+            let checking = dial_back(
+                policy.clone(),
+                config.handshake_timeout,
+                peer_id,
+                addr,
+                request.nonce,
+            );
+            dial_backs.spawn(async move {
+                let outcome = timeout(limit, checking)
+                    .await
+                    .unwrap_or_else(|_| Err("verifier dialback timed out".to_owned()));
+                if let Some(responder) = responder {
+                    let _ = responder.send(match outcome {
+                        Ok(()) => ProbeWireResponse::ok(),
+                        Err(message) => ProbeWireResponse::error(PROBE_UNREACHABLE, message),
+                    });
+                }
             });
         }
         ProbeEvent::IncomingDialBack {
@@ -4257,16 +4328,10 @@ fn handle_probe_event<P: DialPolicy>(
             nonce,
             responder,
         } => {
-            state.connection_remote_ips.remove(&connection_id);
-            state.connection_remote_addrs.remove(&connection_id);
-            state.probe_capable_conns.remove(&connection_id);
-            let mut peers_changed = false;
-            if let Some(addrs) = state.peer_addrs.get_mut(&peer_id)
-                && addrs.remove(&connection_id).is_some()
-                && addrs.is_empty()
-            {
-                state.peer_addrs.remove(&peer_id);
-                peers_changed = true;
+            #[cfg(test)]
+            if config.hold_dial_back_acks {
+                state.held_dial_back_acks.push(responder);
+                return;
             }
             let established_at = state.inbound_established_at.get(&connection_id).copied();
             let matched_candidate = state.pending_probes.iter().find_map(|(addr, probe)| {
@@ -4275,8 +4340,7 @@ fn handle_probe_event<P: DialPolicy>(
                     .get(addr)
                     .is_some_and(|entry| entry.generation == probe.generation);
                 let is_fresh = established_at.is_some_and(|t| t >= probe.started_at);
-                if probe.verifier == peer_id
-                    && probe.nonce == nonce
+                if probe.nonce == nonce
                     && !probe.dialback_received
                     && generation_matches
                     && is_fresh
@@ -4286,14 +4350,16 @@ fn handle_probe_event<P: DialPolicy>(
                     None
                 }
             });
+            let line = Line::new("dial_back").text("peer", diary::peer_text(&peer_id));
             let Some(candidate) = matched_candidate else {
                 let _ = responder.send(false);
-                if peers_changed {
-                    state.emit_status(status_tx);
-                }
+                config
+                    .diary
+                    .write(line.text("problem", "no check of this peer's reach waits for it"));
                 return;
             };
             let _ = responder.send(true);
+            config.diary.write(line);
             let both_done = if let Some(probe) = state.pending_probes.get_mut(&candidate) {
                 probe.dialback_received = true;
                 probe.request_ok
@@ -4303,8 +4369,6 @@ fn handle_probe_event<P: DialPolicy>(
             if both_done {
                 state.pending_probes.remove(&candidate);
                 complete_probe_success(swarm, state, config, status_tx, candidate, now);
-            } else if peers_changed {
-                state.emit_status(status_tx);
             }
         }
         ProbeEvent::OutboundResult {
@@ -4427,9 +4491,7 @@ fn handle_inbound_line_request<P: DialPolicy>(
     request: WireRequest,
     channel: ResponseChannel<WireResponse>,
 ) {
-    if swarm.behaviour().probe.is_probe_connection(&connection_id)
-        || !state.membership.authenticated_peers.contains_key(&peer)
-    {
+    if !state.membership.authenticated_peers.contains_key(&peer) {
         let _ = swarm.behaviour_mut().line.send_response(
             channel,
             WireResponse::error(ERR_UNAUTHORIZED, "peer is not authenticated"),
@@ -5464,9 +5526,7 @@ fn apply_identify_info<P: DialPolicy>(
     peer_id: PeerId,
     info: identify::Info,
 ) {
-    if swarm.behaviour().probe.is_probe_connection(&connection_id)
-        || !state.connection_remote_ips.contains_key(&connection_id)
-    {
+    if !state.connection_remote_ips.contains_key(&connection_id) {
         return;
     }
     let now = Instant::now();
@@ -5607,23 +5667,20 @@ fn on_authenticated_connection_ready(
     status_tx: &watch::Sender<NetStatus>,
     peer_id: PeerId,
     connection_id: ConnectionId,
-    is_listener: bool,
     now: Instant,
 ) {
     if let Some(reply) = state.pending_dials.remove(&connection_id) {
         let _ = reply.send(Ok(peer_id));
     }
-    if !(is_listener && state.has_pending_probe_with(peer_id)) {
-        state
-            .in_flight_listener_punches
-            .retain(|_, (peer, _)| *peer != peer_id);
-        if let Some(waiters) = state.pending_callbacks.remove(&peer_id) {
-            for waiter in waiters {
-                let _ = waiter.reply.send(Ok(()));
-            }
+    state
+        .in_flight_listener_punches
+        .retain(|_, (peer, _)| *peer != peer_id);
+    if let Some(waiters) = state.pending_callbacks.remove(&peer_id) {
+        for waiter in waiters {
+            let _ = waiter.reply.send(Ok(()));
         }
-        resolve_pending_punch(&mut state.pending_punches, &peer_id, Ok(()));
     }
+    resolve_pending_punch(&mut state.pending_punches, &peer_id, Ok(()));
     if let Some(via_op) = state.pending_via_ops.remove(&connection_id) {
         let id = swarm
             .behaviour_mut()
@@ -5682,17 +5739,7 @@ fn on_peer_authenticated<P: DialPolicy>(
     }
 
     for (conn_id, _) in &moved {
-        let is_listener = state.inbound_established_at.contains_key(conn_id);
-        on_authenticated_connection_ready(
-            swarm,
-            state,
-            config,
-            status_tx,
-            peer_id,
-            *conn_id,
-            is_listener,
-            now,
-        );
+        on_authenticated_connection_ready(swarm, state, config, status_tx, peer_id, *conn_id, now);
     }
 
     let buffered_identify: Vec<(ConnectionId, identify::Info)> = state
@@ -5782,6 +5829,11 @@ enum LocalMutationCommit {
         record: SignedNetworkRecord,
         reply: oneshot::Sender<Result<SignedNetworkRecord, String>>,
     },
+    List {
+        outcome: Result<(), String>,
+        own: reliable::Own,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 fn apply_local_mutation_commit(
@@ -5794,6 +5846,11 @@ fn apply_local_mutation_commit(
     commit: LocalMutationCommit,
 ) {
     match commit {
+        LocalMutationCommit::List {
+            outcome,
+            own,
+            reply,
+        } => reliable::saved(swarm, state, config, outcome, own, reply),
         LocalMutationCommit::Approve {
             outcome,
             approval,
@@ -6970,24 +7027,11 @@ fn handle_state_event(
     event: request_response::Event<StateRequest, StateResponse>,
 ) {
     match event {
-        request_response::Event::Message {
-            peer,
-            connection_id,
-            message,
-        } => match message {
+        request_response::Event::Message { peer, message, .. } => match message {
             Message::Request {
                 request, channel, ..
             } => handle_inbound_state_request(
-                swarm,
-                state,
-                config,
-                igd,
-                persist,
-                status_tx,
-                peer,
-                connection_id,
-                request,
-                channel,
+                swarm, state, config, igd, persist, status_tx, peer, request, channel,
             ),
             Message::Response {
                 request_id,
@@ -7005,6 +7049,21 @@ fn handle_state_event(
                 return;
             }
             if let Some(pending) = state.membership.pending_state_ops.remove(&request_id) {
+                if pending.op.is_the_lists() {
+                    if let PendingStateOp::There { waiter } = pending.op {
+                        reliable::failed_there(state, waiter);
+                    }
+                    reliable::ask_failed(swarm, state, &pending.op);
+                    if let Some((part, peer)) = diary::state_part(&pending.op) {
+                        config.diary.write(diary::state_answer(
+                            &peer,
+                            part,
+                            pending.sent.elapsed(),
+                            Some(error.to_string()),
+                        ));
+                    }
+                    return;
+                }
                 if let PendingStateOp::Neighbour { peer } = pending.op {
                     neighbours::answered(swarm, state, config, peer, neighbours::Answer::Failed);
                     return;
@@ -7058,13 +7117,10 @@ fn handle_inbound_state_request(
     persist: &PersistHandle,
     status_tx: &watch::Sender<NetStatus>,
     peer: PeerId,
-    connection_id: ConnectionId,
     request: StateRequest,
     channel: ResponseChannel<StateResponse>,
 ) {
-    if swarm.behaviour().probe.is_probe_connection(&connection_id)
-        || !state.membership.authenticated_peers.contains_key(&peer)
-    {
+    if !state.membership.authenticated_peers.contains_key(&peer) {
         let _ = swarm.behaviour_mut().state.send_response(
             channel,
             StateResponse::error(STATE_ERR_UNAUTHORIZED, "peer is not authenticated"),
@@ -7108,9 +7164,10 @@ fn handle_inbound_state_request(
                 swarm,
                 channel,
                 counts,
-                StateResponse::summary(state.membership.summary()),
+                StateResponse::summary(state.summary()),
             );
             if let Some(asker) = request.asker {
+                reliable::hear(state, peer, &asker);
                 neighbours::compare_back(swarm, state, peer, &asker);
             }
         }
@@ -7118,6 +7175,53 @@ fn handle_inbound_state_request(
             let answer = neighbours::asked_by(state, config, peer);
             let _ = swarm.behaviour_mut().state.send_response(channel, answer);
             state.emit_status(status_tx);
+        }
+        STATE_REQ_NOTE_IDS => {
+            answer_state(swarm, channel, counts, reliable::answer_note_ids(state));
+        }
+        STATE_REQ_NOTES => {
+            if request.wanted_notes.len() > MAX_PUSH_ITEMS {
+                answer_state(
+                    swarm,
+                    channel,
+                    counts,
+                    StateResponse::error(STATE_ERR_INVALID, "asked for too many notes"),
+                );
+                return;
+            }
+            let answer = reliable::answer_notes(state, &request.wanted_notes);
+            answer_state(swarm, channel, counts, answer);
+        }
+        STATE_REQ_RESTART => {
+            answer_state(swarm, channel, counts, reliable::answer_restart(state));
+        }
+        STATE_REQ_BASE => {
+            let answer = reliable::answer_base(state, request.list.as_ref());
+            #[cfg(test)]
+            let answer = if config.hand_no_list
+                || request
+                    .list
+                    .is_some_and(|mark| config.hand_no_list_for == Some(mark.shift))
+            {
+                reliable::answer_base(state, None)
+            } else {
+                answer
+            };
+            #[cfg(test)]
+            if config.hold_list_answers {
+                state.held_list_answers.push((
+                    channel,
+                    StateResponse {
+                        neighbour: counts,
+                        ..answer
+                    },
+                ));
+                return;
+            }
+            answer_state(swarm, channel, counts, answer);
+        }
+        STATE_REQ_THERE => {
+            answer_state(swarm, channel, counts, StateResponse::accepted());
         }
         STATE_REQ_ANNOUNCEMENT_NUMBERS => {
             let after = request.after_member.map(|id| *id);
@@ -7219,6 +7323,8 @@ fn handle_inbound_state_request(
                 || request.approvals.len() > MAX_PUSH_ITEMS
                 || request.access_requests.len() > MAX_PUSH_ITEMS
                 || request.announcements.len() > MAX_PUSH_ITEMS
+                || request.notes.len() > MAX_PUSH_ITEMS
+                || request.restarts.len() > MAX_PUSH_ITEMS
             {
                 answer_state(
                     swarm,
@@ -7328,8 +7434,13 @@ fn handle_inbound_state_request(
                             .map(|r| r.envelope().clone())
                             .collect(),
                         announcements: Vec::new(),
+                        notes: Vec::new(),
+                        restarts: Vec::new(),
                     },
                 );
+            }
+            if !request.notes.is_empty() || !request.restarts.is_empty() {
+                reliable::take_in(swarm, state, Some(peer), &request.notes, &request.restarts);
             }
             #[cfg(test)]
             {
@@ -7348,6 +7459,81 @@ fn handle_inbound_state_request(
                 StateResponse::error(STATE_ERR_INVALID, "unknown state request kind"),
             );
         }
+    }
+}
+
+fn on_the_lists_answer(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    config: &NetConfig,
+    op: PendingStateOp,
+    response: StateResponse,
+    answered: impl Fn(Option<String>),
+) {
+    if let PendingStateOp::There { waiter } = op {
+        reliable::answered_there(state, waiter);
+        return;
+    }
+    if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
+        answered(Some(
+            response
+                .error_message
+                .unwrap_or_else(|| "state request rejected".to_owned()),
+        ));
+        reliable::ask_failed(swarm, state, &op);
+        return;
+    }
+    match op {
+        PendingStateOp::NoteIds { peer } => {
+            if response.kind != STATE_RESP_NOTE_IDS {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
+            answered(None);
+            reliable::on_note_ids(swarm, state, peer, &response.note_ids);
+        }
+        PendingStateOp::Notes { peer, rest } => {
+            if response.kind != STATE_RESP_ITEMS {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
+            let items: Vec<_> = response.items.into_iter().take(MAX_PUSH_ITEMS).collect();
+            let refused = reliable::on_notes(swarm, state, peer, &items, rest);
+            answered(diary::items_problem(response.kind, refused));
+        }
+        PendingStateOp::Restart { peer } => {
+            if response.kind != STATE_RESP_ITEMS {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                return;
+            }
+            let items: Vec<_> = response.items.into_iter().take(1).collect();
+            let refused = reliable::take_in(swarm, state, Some(peer), &[], &items);
+            answered(diary::items_problem(response.kind, refused));
+        }
+        PendingStateOp::Base { peer, mark } => {
+            if response.kind != STATE_RESP_BASE {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                reliable::ask_failed(swarm, state, &op);
+                return;
+            }
+            answered(reliable::on_base(
+                swarm,
+                state,
+                config,
+                peer,
+                mark,
+                response.base,
+            ));
+        }
+        PendingStateOp::Fixed { peer, mark } => {
+            if response.kind != STATE_RESP_BASE {
+                answered(Some("the answer was not the kind asked for".to_owned()));
+                reliable::ask_failed(swarm, state, &op);
+                return;
+            }
+            answered(reliable::on_fixed(swarm, state, peer, mark, response.base));
+        }
+        _ => {}
     }
 }
 
@@ -7410,6 +7596,10 @@ fn handle_outbound_state_response(
     {
         state.emit_status(status_tx);
     }
+    if op.is_the_lists() {
+        on_the_lists_answer(swarm, state, config, op, response, answered);
+        return;
+    }
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {
         if let PendingStateOp::Numbers { peer, .. } | PendingStateOp::Fetch { peer, .. } = op {
             if response.version == STATE_VERSION
@@ -7441,7 +7631,15 @@ fn handle_outbound_state_response(
     }
 
     match op {
-        PendingStateOp::Push | PendingStateOp::LetGo | PendingStateOp::Neighbour { .. } => {}
+        PendingStateOp::Push
+        | PendingStateOp::LetGo
+        | PendingStateOp::Neighbour { .. }
+        | PendingStateOp::NoteIds { .. }
+        | PendingStateOp::Notes { .. }
+        | PendingStateOp::Restart { .. }
+        | PendingStateOp::Base { .. }
+        | PendingStateOp::Fixed { .. }
+        | PendingStateOp::There { .. } => {}
         PendingStateOp::Numbers { peer, pages } => {
             if response.kind == STATE_RESP_NUMBERS {
                 answered(None);
@@ -7481,6 +7679,7 @@ fn handle_outbound_state_response(
             {
                 announce::start_pull(swarm, state, peer);
             }
+            reliable::on_summary(swarm, state, peer, &summary);
             let local_version = state.membership.state.latest_version();
             let local_fp = state.membership.latest_record_fingerprint();
             let remote_fp = summary.latest_record_fingerprint.map(|fp| *fp);

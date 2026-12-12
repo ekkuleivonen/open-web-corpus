@@ -1,14 +1,14 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55, 65, 74, 75, 76, 77, 78]
+decisions: [51, 54, 55, 65, 74, 75, 76, 78, 79]
 ---
 
 # Desktop app
 
 The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer inside its own process. It may start one, by running the `owc` it carries with `owc peer start`. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)* For a local peer it uses the same data folder as a terminal, so the app and `owc` commands always see the same peers. *(Decided: see [decision 74](../decisions/074-one-data-folder.md).)*
 
-## What it does now
+## Working features and samples
 
 On the start page choose **This computer** or **Remote computer via SSH**, then choose a network. Check the computer, network id and peer id before choosing **Save and connect**. A local store that has not joined a network has only a peer id. The list of saved connections stays available even when the chosen peer cannot answer. Editing or forgetting a connection changes only the app’s settings, not the peer’s files or the terminal’s selected network.
 
@@ -39,7 +39,7 @@ Four screens are for every member:
 - **Peers**: the chosen peer with its real status: its peer id, whether it is an open peer, how many peers it is connected to, its running crawls and the addresses it listens on. Below it, the member's other peers.
 - **Diary** (⌘8): what the chosen peer saw, newest first. The app checks the running peer’s identity, then reads up to 250 entries from its two [diary](peers.md) files through the [JSON command](cli.md#reads-for-the-desktop-app). Both ids in the reply must match the saved connection. Switching computers or disconnecting clears the entries and stops the old checks. The screen refreshes every three seconds. **Pause** stops automatic checks; **Refresh** reads once even while paused. Filter by any field, select an entry for details or right-click to copy it. No query is written in the diary and no other peer's diary is fetched ([decision 65](../decisions/065-what-is-written-down.md)).
 
-Admins and owners also see an **Admin** group of four screens:
+Four more screens are for admins and owners:
 
 - **Access requests**: the access requests waiting for approval, each with the request's note ([decision 55](../decisions/055-an-access-request-carries-a-note.md)).
 - **Content removals**: every removal, and a way to remove a page, a host or a capture with an optional public note, the removal's note. The screen is called "Content removals" on purpose, to tell removals apart from removing a member. Elsewhere the documents say "removal".
@@ -76,11 +76,11 @@ Every installer carries the `owc` built in the same run as the app, with the sam
 |---|---|---|
 | Linux `.deb` | `/usr/bin/owc`, beside `/usr/bin/owc-desktop` | Yes |
 | Linux AppImage | Inside the one AppImage file | No. The AppImage is run, not installed. Use the `.deb` or `install.sh` for `owc` on `PATH`. |
-| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | When the member chooses **Install owc Command…** in the app's menu |
+| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | No in v0.1.0. Optional in builds from `main`. |
 
 There is no updater for the desktop app itself. Updating means installing a newer installer, which replaces the app and its `owc` together: a newer `.deb` replaces both files, and a newer app on macOS or a newer AppImage carries its own `owc`. Nothing updates one without the other. *(Proposed)*
 
-Two copies can still drift apart when a member also runs `install.sh`, which puts its own `owc` in `~/.local/bin`, usually ahead of `/usr/bin` on `PATH`. `owc --version` shows which one runs. This is named, not solved.
+On macOS with v0.1.0, use [the command-line installer](../getting-started.md#install-owc). With a build from `main`, move the app to Applications before choosing **Install owc Command…**. This links `/usr/local/bin/owc` to the bundled command. [Decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md) covers permissions, replacement and refused locations.
 
 On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from its disk image. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md).)*
 
@@ -88,11 +88,11 @@ On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin
 
 The chooser calls `discover` with an SSH alias and optional absolute data folder, or neither for this computer. Discovery needs no active connection and never opens the workspace. A remote read runs `"$HOME/.local/bin/owc"` through a separate SSH command. A failed read is not an empty list. The app saves confirmed connections in `connections.json` in its private configuration folder, separate from the peer’s data. The system SSH client uses the member’s configuration and agent. Set up the alias, verify the computer’s key and make sure `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes ALIAS true` works first. The app never asks for or saves a password.
 
-Each selection has a number. The window sends it with workspace commands so even a delayed command cannot run on the next selection. Control protocol 7 allows one status check followed by one command on the same stream. A switch closes outstanding streams. A lost reply to a change means the outcome is unknown: check before repeating it. If the peer speaks an older protocol, update `owc` on that computer and restart the peer. If it speaks a newer one, update the app.
+Each selection has a number. The window sends it with workspace commands so even a delayed command cannot run on the next selection. Control protocol 8 allows one status check followed by one command on the same stream. A switch closes outstanding streams. A lost reply to a change means the outcome is unknown: check before repeating it. If the peer speaks an older protocol, update `owc` on that computer and restart the peer. If it speaks a newer one, update the app.
 
 ### macOS menu bar
 
-On macOS, closing the window hides it. Choose **Open Window** under the OWC menu bar icon or click the Dock icon to bring back the same window. With no saved connections the app opens on the start page. Under **Connect to**, choose a saved computer and network. Only a connection whose peer has answered with both saved ids gets a check mark. The window and menu share one selection. If SSH fails, the menu says **Disconnected**, not that the peer stopped. The app keeps checking only the selected connection while hidden and checks its ids again after reconnecting. **Disconnect** clears that selection. **Quit Open Web Corpus** releases the connection but remembers the selection for next time. Neither stops a peer. Only the window can start, stop, restart, install or update a peer. See [decision 77](../decisions/077-local-and-remote-peers.md) and [issue #187](https://github.com/ekkuleivonen/open-web-corpus/issues/187).
+On macOS, closing the window hides it. Choose **Open Window** under the OWC menu bar icon or click the Dock icon to bring back the same window. With no saved connections the app opens on the start page. Under **Connect to**, choose a saved computer and network. Only a connection whose peer has answered with both saved ids gets a check mark. The window and menu share one selection. If SSH fails, the menu says **Disconnected**, not that the peer stopped. The app keeps checking only the selected connection while hidden and checks its ids again after reconnecting. **Disconnect** clears that selection. **Quit Open Web Corpus** releases the connection but remembers the selection for next time. Neither stops a peer. Only the window can start, stop, restart, install or update a peer. See [decision 79](../decisions/079-local-and-remote-peers.md) and [issue #187](https://github.com/ekkuleivonen/open-web-corpus/issues/187).
 
 ### Checking the SSH transport
 

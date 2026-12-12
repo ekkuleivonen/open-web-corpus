@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -27,7 +27,9 @@ pub const COMMAND_MEMBER_MAKE_OWNER: u32 = 18;
 pub const COMMAND_MEMBER_STEP_DOWN: u32 = 19;
 pub const COMMAND_SYNC_STATE: u32 = 20;
 pub const COMMAND_REACH_PEER: u32 = 21;
-pub const COMMAND_CHECK_TARGET: u32 = 22;
+pub const COMMAND_LIST: u32 = 22;
+pub const COMMAND_RESTART_LIST: u32 = 23;
+pub const COMMAND_CHECK_TARGET: u32 = 24;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -41,6 +43,7 @@ pub const RESPONSE_ANSWER: u32 = 9;
 pub const RESPONSE_ANSWER_DONE: u32 = 10;
 pub const RESPONSE_NETWORK_RECORD: u32 = 11;
 pub const RESPONSE_ACCESS_REQUESTS: u32 = 12;
+pub const RESPONSE_LIST: u32 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -385,6 +388,18 @@ pub struct NetworkRecordView {
     pub owners: Vec<String>,
     #[n(16)]
     pub signed_by: String,
+    #[n(17)]
+    pub shift_secs: u64,
+    #[n(18)]
+    pub watchers: u32,
+    #[n(19)]
+    pub reliable_one_in: u32,
+    #[n(20)]
+    pub long_period_secs: u64,
+    #[n(21)]
+    pub short_period_secs: u64,
+    #[n(22)]
+    pub bandwidth_cap: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -412,6 +427,18 @@ pub struct NetworkSettingsInput {
     pub max_parse_time_secs: u64,
     #[n(10)]
     pub copies: u32,
+    #[n(11)]
+    pub shift_secs: u64,
+    #[n(12)]
+    pub watchers: u32,
+    #[n(13)]
+    pub reliable_one_in: u32,
+    #[n(14)]
+    pub long_period_secs: u64,
+    #[n(15)]
+    pub short_period_secs: u64,
+    #[n(16)]
+    pub bandwidth_cap: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -446,6 +473,48 @@ pub struct Request {
     pub settings: Option<NetworkSettingsInput>,
     #[n(8)]
     pub peer: Option<String>,
+    #[n(9)]
+    pub shelf: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct ReliablePeerInfo {
+    #[n(0)]
+    pub peer: String,
+    #[n(1)]
+    pub member: String,
+    #[n(2)]
+    pub score: u32,
+    #[n(3)]
+    pub open: bool,
+    #[n(4)]
+    pub bandwidth: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct ListInfo {
+    #[n(0)]
+    pub shift: u64,
+    #[n(1)]
+    pub restart: u64,
+    #[n(2)]
+    pub fingerprint: String,
+    #[n(3)]
+    pub fixed: bool,
+    #[n(4)]
+    pub notes: u64,
+    #[n(5)]
+    pub watchers: Vec<String>,
+    #[n(6)]
+    pub ranked: u64,
+    #[n(7)]
+    pub reliable: Vec<ReliablePeerInfo>,
+    #[n(8)]
+    pub shelf: String,
+    #[n(9)]
+    pub librarians: Vec<String>,
 }
 
 impl Request {
@@ -459,6 +528,7 @@ impl Request {
             sql: None,
             member: None,
             settings: None,
+            shelf: None,
             peer: None,
         }
     }
@@ -582,6 +652,16 @@ impl Request {
     pub fn sync_state() -> Request {
         Request::base(COMMAND_SYNC_STATE)
     }
+
+    pub fn list(shelf: String) -> Request {
+        let mut request = Request::base(COMMAND_LIST);
+        request.shelf = Some(shelf);
+        request
+    }
+
+    pub fn restart_list() -> Request {
+        Request::base(COMMAND_RESTART_LIST)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
@@ -611,6 +691,8 @@ pub struct Response {
     pub network_record: Option<NetworkRecordView>,
     #[n(11)]
     pub access_requests: Option<Vec<AccessRequestInfo>>,
+    #[n(12)]
+    pub list: Option<ListInfo>,
 }
 
 impl Response {
@@ -628,6 +710,7 @@ impl Response {
             answer: None,
             network_record: None,
             access_requests: None,
+            list: None,
         }
     }
 
@@ -689,6 +772,12 @@ impl Response {
     pub fn access_requests(requests: Vec<AccessRequestInfo>) -> Response {
         let mut resp = Response::base(RESPONSE_ACCESS_REQUESTS);
         resp.access_requests = Some(requests);
+        resp
+    }
+
+    pub fn list(list: ListInfo) -> Response {
+        let mut resp = Response::base(RESPONSE_LIST);
+        resp.list = Some(list);
         resp
     }
 

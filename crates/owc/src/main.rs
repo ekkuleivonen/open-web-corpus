@@ -14,10 +14,10 @@ use owc::format::{
     answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
 };
 use owc_control::{
-    Client, ClientError, CrawlArgs, NetworkRecordView, Offer, PeerReach, QueryAnswer, StatusInfo,
-    check_legacy_layout, format_editable_settings, list_networks, network_dir, parse_bandwidth,
-    parse_settings_overrides, parse_size, prepare_run_dir, resolve_data_dir, resolve_network,
-    selected_network, set_selected_network, settings_diff, validate_network_name,
+    Client, ClientError, CrawlArgs, ListInfo, NetworkRecordView, Offer, PeerReach, QueryAnswer,
+    StatusInfo, check_legacy_layout, format_editable_settings, list_networks, network_dir,
+    parse_bandwidth, parse_settings_overrides, parse_size, prepare_run_dir, resolve_data_dir,
+    resolve_network, selected_network, set_selected_network, settings_diff, validate_network_name,
 };
 use owc_fetcher::Fetcher;
 use owc_membership::{
@@ -248,9 +248,20 @@ enum NetworkCommand {
         /// Do not start the peer automatically after creating the network.
         #[arg(long)]
         no_start: bool,
+        /// How long a shift lasts, in seconds. It cannot be changed later.
+        #[arg(long)]
+        shift_secs: Option<u64>,
     },
     /// Print the current network record.
     Show,
+    /// Print the list of reliable peers in force, and the librarians it gives a shelf.
+    Reliable {
+        /// The shelf to name the librarians of, by the site name it starts at. The first shelf starts at the empty name.
+        #[arg(long, default_value = "")]
+        shelf: String,
+    },
+    /// Sign a new first list of reliable peers from the peers that answer, after a disaster (owners).
+    Restart,
     /// Edit the network record, review the change, and publish a new version.
     Edit {
         /// Read the updated network record from a file instead of opening an editor.
@@ -867,11 +878,21 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 set_selected_network(&data, &name)?;
                 Ok(Some(format!("selected network: {name}")))
             }
-            NetworkCommand::Create { name, no_start } => {
+            NetworkCommand::Create {
+                name,
+                no_start,
+                shift_secs,
+            } => {
                 validate_network_name(&name)?;
                 let peer_dir = network_dir(&data, &name);
-                let loaded =
-                    create_network(&peer_dir, NetworkSettings::default_for(&name), now_millis())?;
+                let mut settings = NetworkSettings::default_for(&name);
+                if let Some(shift_secs) = shift_secs {
+                    settings.list.shift_secs = shift_secs;
+                    settings.list.long_period_secs = settings.list.long_period_secs.max(shift_secs);
+                    settings.list.short_period_secs =
+                        settings.list.short_period_secs.max(shift_secs);
+                }
+                let loaded = create_network(&peer_dir, settings, now_millis())?;
                 let mut lines = vec![
                     format!("network {name}"),
                     format!("network id {}", format_id(&loaded.state.network_id())),
@@ -885,6 +906,39 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                     }
                 }
                 Ok(Some(lines.join("\n")))
+            }
+            NetworkCommand::Reliable { shelf } => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                let list = Client::connect(&peer_dir)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?
+                    .list(shelf)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                Ok(Some(format_list(&list)))
+            }
+            NetworkCommand::Restart => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let peer_dir = network_dir(&data, &network);
+                Client::connect(&peer_dir)
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?
+                    .restart_list()
+                    .await
+                    .map_err(|error| {
+                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
+                    })?;
+                Ok(Some(
+                    "signed a new first list of reliable peers from the peers that answered"
+                        .to_owned(),
+                ))
             }
             NetworkCommand::Show => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
@@ -1075,6 +1129,37 @@ fn now_millis() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+fn format_list(list: &ListInfo) -> String {
+    let mut lines = vec![
+        format!("shift = {}", list.shift),
+        format!("restart = {}", list.restart),
+        format!("fingerprint = {}", list.fingerprint),
+        format!("fixed = {}", list.fixed),
+        format!("notes = {} of {} watchers", list.notes, list.watchers.len()),
+        format!("ranked = {}", list.ranked),
+        format!("reliable = {}", list.reliable.len()),
+    ];
+    for peer in &list.reliable {
+        lines.push(format!(
+            "reliable peer {} member {} score {:.6} open {} bandwidth {}",
+            peer.peer,
+            peer.member,
+            f64::from(peer.score) / 1_000_000.0,
+            peer.open,
+            peer.bandwidth
+        ));
+    }
+    for watcher in &list.watchers {
+        lines.push(format!("watcher {watcher}"));
+    }
+    lines.push(format!(
+        "librarians of shelf {:?} = {}",
+        list.shelf,
+        list.librarians.join(" ")
+    ));
+    lines.join("\n")
+}
+
 fn format_network_record(record: &NetworkRecordView) -> String {
     let mut lines = vec![
         format!("network_id = {}", record.network_id),
@@ -1096,6 +1181,12 @@ fn format_network_record(record: &NetworkRecordView) -> String {
         format!("max_parse_memory_bytes = {}", record.max_parse_memory_bytes),
         format!("max_parse_time_secs = {}", record.max_parse_time_secs),
         format!("copies = {}", record.copies),
+        format!("shift_secs = {}", record.shift_secs),
+        format!("watchers = {}", record.watchers),
+        format!("reliable_one_in = {}", record.reliable_one_in),
+        format!("long_period_secs = {}", record.long_period_secs),
+        format!("short_period_secs = {}", record.short_period_secs),
+        format!("bandwidth_cap = {}", record.bandwidth_cap),
         format!("owners = {}", record.owners.join(", ")),
         format!("admins = {}", record.admins.join(", ")),
     ];
