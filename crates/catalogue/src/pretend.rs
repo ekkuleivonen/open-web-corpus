@@ -515,6 +515,7 @@ pub struct World {
     pool: Vec<PeerId>,
     fixed: BTreeMap<ListName, FixedList>,
     planned: BTreeMap<ListName, FixedList>,
+    never_learned: BTreeSet<(usize, ListName)>,
     next_shift: u64,
     librarians: Vec<PretendLibrarian>,
     peers: Vec<PretendPeer>,
@@ -632,6 +633,7 @@ impl World {
             pool,
             fixed: BTreeMap::from([(first.name, first)]),
             planned: BTreeMap::new(),
+            never_learned: BTreeSet::new(),
             next_shift: 1,
             librarians,
             peers,
@@ -796,6 +798,11 @@ impl World {
                 .collect(),
         };
         self.planned.insert(name, list);
+        for index in 0..self.pool.len() {
+            if !learn.iter().any(|(learner, _)| *learner == index) {
+                self.never_learned.insert((index, name));
+            }
+        }
         self.fault(at, Fault::Fixed(name));
         for (index, when) in learn {
             self.fault((*when).max(at), Fault::Learn(*index, name));
@@ -840,14 +847,23 @@ impl World {
     }
 
     fn learn(&mut self, index: usize, name: ListName) {
-        let Some(list) = self.fixed.get(&name).cloned() else {
-            return;
-        };
-        self.librarians[index].held.insert(name);
-        let now = self.librarians[index].clock.local(self.now);
-        if let Some(librarian) = self.librarians[index].running.as_mut() {
-            let outs = librarian.learn(now, list);
-            self.dispatch(index, outs);
+        let missing: Vec<FixedList> = self
+            .fixed
+            .range(..=name)
+            .filter(|(known, _)| {
+                **known == name
+                    || !(self.librarians[index].held.contains(known)
+                        || self.never_learned.contains(&(index, **known)))
+            })
+            .map(|(_, list)| list.clone())
+            .collect();
+        for list in missing {
+            self.librarians[index].held.insert(list.name);
+            let now = self.librarians[index].clock.local(self.now);
+            if let Some(librarian) = self.librarians[index].running.as_mut() {
+                let outs = librarian.learn(now, list);
+                self.dispatch(index, outs);
+            }
         }
     }
 
@@ -1152,6 +1168,8 @@ impl World {
         if went > self.librarians[from].went_seen {
             self.librarians[from].went_seen = went;
             self.set_back.extend(name);
+            let at = self.now + 2_000;
+            self.schedule(at, Event::Member);
         }
         for done in applied {
             self.note_committed(
@@ -1359,14 +1377,27 @@ impl World {
                 }
             }
             Event::Member => {
+                let active = self
+                    .active()
+                    .and_then(|index| self.librarian(index))
+                    .and_then(Librarian::catalogue);
                 let waiting: Vec<CrawlRequest> = self
                     .requests
                     .iter()
                     .filter(|request| {
-                        request.requested_at <= self.now && !self.receipts.contains(&request.id)
+                        let lost = active.is_some_and(|catalogue| {
+                            catalogue.crawl_of_request(&request.id).is_none()
+                        });
+                        request.requested_at <= self.now
+                            && (lost || !self.receipts.contains(&request.id))
                     })
                     .cloned()
                     .collect();
+                let set_back_waits = !self.set_back.is_empty() && self.finished_at.is_none();
+                if !waiting.is_empty() || set_back_waits {
+                    let at = self.now + 2_000;
+                    self.schedule(at, Event::Member);
+                }
                 if !waiting.is_empty() {
                     let line = self.latest_line();
                     for request in waiting {
@@ -1379,8 +1410,6 @@ impl World {
                             );
                         }
                     }
-                    let at = self.now + 2_000;
-                    self.schedule(at, Event::Member);
                 }
             }
             Event::Fault(fault) => self.apply_fault(fault),
@@ -1945,6 +1974,12 @@ impl World {
             if let Change::Started { .. } = &entry.change {
                 if let Some(started) = self.starts.get(&name) {
                     catalogue = started.clone();
+                    for (site, known) in &catalogue.sites {
+                        let rate = known.rate.thousandths();
+                        rates.insert(site.clone(), rate);
+                        let most = highest.entry(site.clone()).or_insert(first_rate);
+                        *most = (*most).max(rate);
+                    }
                     for site in catalogue.sites.values() {
                         for id in site.out.keys() {
                             handed.entry(*id).or_insert(at);
@@ -2182,12 +2217,25 @@ impl World {
             }
         }
         report.two_captures = captures.values().filter(|count| **count > 1).count() as u64;
+        let ended_late: BTreeSet<LeaseId> = self
+            .committed
+            .values()
+            .filter_map(
+                |(_, entry)| match entry.as_ref().map(|entry| &entry.change) {
+                    Some(
+                        Change::LeaseRanOut { lease, .. } | Change::LeaseRefusedLate { lease, .. },
+                    ) => Some(*lease),
+                    _ => None,
+                },
+            )
+            .collect();
         let ran_out = |site: &str, id: LeaseId| {
-            catalogue
-                .site(site)
-                .and_then(|known| known.lease(id))
-                .and_then(|lease| lease.ended)
-                .is_some_and(|end| matches!(end.how, How::RanOut | How::RefusedLate))
+            ended_late.contains(&id)
+                || catalogue
+                    .site(site)
+                    .and_then(|known| known.lease(id))
+                    .and_then(|lease| lease.ended)
+                    .is_some_and(|end| matches!(end.how, How::RanOut | How::RefusedLate))
         };
         report.fetched_twice = self
             .fetch_log
