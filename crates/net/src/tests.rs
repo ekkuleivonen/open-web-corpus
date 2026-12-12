@@ -1030,6 +1030,65 @@ async fn nat_classification_single_duplicate_ip_easy_hard_and_disconnect() {
 }
 
 #[tokio::test]
+async fn a_second_observer_seeing_the_same_new_outside_address_after_the_cooldown_keeps_the_peer_easy()
+ {
+    let policy = AllowIps::of(&["127.0.0.1", "127.0.0.10", "127.0.0.11", "127.0.0.20"]);
+    let obs1 = start_with_policy(
+        test_config(160, "/ip4/127.0.0.10/udp/0/quic-v1", Vec::new()),
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    let obs2 = start_with_policy(
+        test_config(161, "/ip4/127.0.0.11/udp/0/quic-v1", Vec::new()),
+        policy,
+    )
+    .await
+    .unwrap();
+    let nat = LocalNatRouter::spawn(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 20)),
+        vec![
+            (
+                IpAddr::V4(Ipv4Addr::new(127, 0, 1, 10)),
+                socket_addr_from_multiaddr(&obs1.status().listen_addresses[0]),
+                wire_id_for_byte(160),
+            ),
+            (
+                IpAddr::V4(Ipv4Addr::new(127, 0, 1, 11)),
+                socket_addr_from_multiaddr(&obs2.status().listen_addresses[0]),
+                wire_id_for_byte(161),
+            ),
+        ],
+        false,
+        false,
+    )
+    .await;
+    let client = start_with_policy(
+        test_config(162, "/ip4/127.0.0.30/udp/0/quic-v1", nat.seed_addrs.clone()),
+        AllowIps::of(&["127.0.1.10", "127.0.1.11", "127.0.0.20", "127.0.0.21"]),
+    )
+    .await
+    .unwrap();
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    let new_outside: Multiaddr = "/ip4/127.0.0.21/udp/40000/quic-v1".parse().unwrap();
+    client
+        .report_observed_outbound(wire_id_for_byte(160), new_outside.clone())
+        .await;
+    let _ = wait_reach(&client, Reach::Closed, Duration::from_secs(5)).await;
+    sleep(crate::node::WAN_CHANGE_COOLDOWN + Duration::from_millis(500)).await;
+    client
+        .report_observed_outbound(wire_id_for_byte(161), new_outside)
+        .await;
+    let _ = wait_reach(&client, Reach::Easy, Duration::from_secs(5)).await;
+
+    client.shutdown().await.unwrap();
+    nat.stop();
+    obs2.shutdown().await.unwrap();
+    obs1.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn ephemeral_probe_connections_do_not_pollute_nat_classification() {
     let verifier_policy = AllowIps::of(&["127.0.0.11", "127.0.0.12"]);
     let verifier = start_with_policy(
