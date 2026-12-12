@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { networkKeys, useSelectedNetwork } from "@/features/network/queries";
-import { peerKeys, useStatus } from "@/features/peers/queries";
+import { peerKeys, useStatus } from "@/features/peer/queries";
 import { clearQuery } from "@/features/query/run";
 
 const KEPT = new Set<unknown>([peerKeys.status[0], networkKeys.networks[0]]);

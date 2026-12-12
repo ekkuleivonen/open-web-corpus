@@ -1,5 +1,5 @@
 [package]
-name = "owc-membership"
+name = "owc-keys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,8 +13,3 @@ workspace = true
 [dependencies]
 ed25519-dalek = "3"
 getrandom = "0.4.3"
-minicbor = { version = "2", features = ["alloc", "derive"] }
-sha2 = "0.11"
-
-[dev-dependencies]
-tempfile = "3.27.0"

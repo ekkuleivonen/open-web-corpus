@@ -17,8 +17,7 @@ owc-control = { path = "../control" }
 owc-crawl = { path = "../crawl" }
 owc-diary = { path = "../diary" }
 owc-fetcher = { path = "../fetcher" }
-owc-membership = { path = "../membership" }
-owc-net = { path = "../net" }
+owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 owc-query = { path = "../query" }
 owc-store = { path = "../store" }
