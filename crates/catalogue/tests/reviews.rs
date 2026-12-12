@@ -1,8 +1,8 @@
 use owc_catalogue::disk::PretendDisk;
 use owc_catalogue::pretend::librarian_id;
 use owc_catalogue::{
-    Answer, Ask, CrawlRequest, GiveBack, Input, LeaseGiven, Librarian, Mark, Out, Outcome, Pace,
-    PeerId, Settings, Shelf, Talk, Time, Why,
+    Answer, Ask, CrawlRequest, GiveBack, Input, LeaseGiven, LeaseId, Librarian, ListName, Mark,
+    Out, Outcome, Pace, PeerId, Settings, Shelf, Talk, Time, Why, first_list,
 };
 use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
@@ -50,12 +50,12 @@ impl Hand {
             .map(|index| {
                 Librarian::start(
                     line[index],
-                    &line,
                     Shelf::whole_row(),
                     settings[index].clone(),
                     PretendDisk::new(),
                     index as u64 + 1,
                     0,
+                    vec![first_list(&line)],
                 )
                 .expect("starts")
             })
@@ -504,6 +504,9 @@ fn a_vote_that_ignores_a_working_active_one_is_refused_unless_marked_and_agreed(
                 to: librarian_id(to).into(),
                 mark,
                 message: vote.encode_to_vec().into(),
+                list: ListName::default(),
+                copy: None,
+                first: false,
             };
             let bytes = minicbor::to_vec(&talk).expect("encodes");
             let outs = hand.librarians[to].talk(hand.now[to], librarian_id(standby), &bytes);
@@ -749,7 +752,7 @@ fn a_peer_given_a_lease_in_the_term_before_is_sent_that_lease_and_nothing_more()
     }
     let leases = hand.leases_to(new, Some(FIRST));
     assert_eq!(leases.len(), 1, "{leases:?}");
-    assert_eq!((leases[0].lease, leases[0].ask), (handed, 1));
+    assert_eq!((leases[0].lease.number, leases[0].ask), (handed, 1));
     assert!(
         hand.librarians[new].last_index() <= handed + 1,
         "more leases proposed for a peer that holds one: {}",
@@ -872,6 +875,7 @@ fn a_librarian_that_cannot_send_or_take_a_whole_copy_says_so() {
     let mut hand = Hand::new(Settings {
         compact_after: 4,
         most_talk: 2_048,
+        most_copy: 1_024,
         ..Settings::default()
     });
     let active = hand.elect();
@@ -891,9 +895,15 @@ fn a_librarian_that_cannot_send_or_take_a_whole_copy_says_so() {
             to: librarian_id(starved).into(),
             mark: Mark::AskStuck {
                 term: u64::MAX,
-                last_lease: u64::MAX,
+                last_lease: LeaseId {
+                    number: u64::MAX,
+                    ..LeaseId::default()
+                },
             },
             message: vec![0; length].into(),
+            list: ListName::default(),
+            copy: None,
+            first: false,
         };
         minicbor::to_vec(&talk).expect("encodes")
     };
@@ -901,7 +911,7 @@ fn a_librarian_that_cannot_send_or_take_a_whole_copy_says_so() {
         hand.librarians[starved]
             .counts()
             .refused
-            .get("whole copy too large")
+            .get("too large")
             .copied()
     };
     for (length, refused) in [(2_048, None), (2_049, Some(1))] {
@@ -1071,7 +1081,7 @@ fn a_lease_proposed_before_a_handover_and_held_during_it_is_answered_and_kept_by
     assert!(hand.librarians[active].is_active(), "still handing over");
     let first = hand.leases_to(active, Some(FIRST));
     assert_eq!(first.len(), 1, "answered once a quorum held it");
-    assert_eq!(first[0].lease, handed);
+    assert_eq!(first[0].lease.number, handed);
     send_held(&mut hand, call);
     assert!(!hand.librarians[active].is_active());
     let next = hand.active().expect("the next is active");
@@ -1091,7 +1101,7 @@ fn a_lease_proposed_before_a_handover_and_held_during_it_is_answered_and_kept_by
     pass(&mut hand, 2_000);
     let again = hand.leases_to(next, Some(FIRST));
     assert_eq!(again.len(), 1, "the next does not hold the lease");
-    assert_eq!(again[0].lease, handed);
+    assert_eq!(again[0].lease.number, handed);
 }
 
 #[test]

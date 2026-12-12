@@ -11,8 +11,8 @@ use crate::disk::{Disk, PretendDisk};
 use crate::librarian::{Librarian, Shelf};
 use crate::rules::{Picker, pick};
 use crate::types::{
-    Answer, Ask, Change, CrawlRequest, Entry, GiveBack, Input, LeaseGiven, LeaseId, Out, Outcome,
-    Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why,
+    Answer, Ask, Change, CrawlRequest, Entry, FixedList, GiveBack, Input, LeaseGiven, LeaseId,
+    ListName, Out, Outcome, Pace, PeerId, Posting, Settings, Talk, Time, Watch, Why,
 };
 
 pub const MEMBER: PeerId = [3; 32];
@@ -110,6 +110,7 @@ pub struct Setup {
     pub sites: Vec<(String, u64)>,
     pub peers: usize,
     pub librarians: usize,
+    pub pool: usize,
     pub settings: Settings,
     pub delay: (Time, Time),
     pub drop_per_mille: u64,
@@ -145,6 +146,7 @@ impl Setup {
             sites,
             peers,
             librarians: 3,
+            pool: 3,
             settings: Settings {
                 ask_wait: 5_000,
                 watch_wait: 5_000,
@@ -204,6 +206,9 @@ pub enum Fault {
     Unstick(usize),
     StepBack(usize),
     ReturnAtOnce(usize),
+    Fixed(ListName),
+    Learn(usize, ListName),
+    Forget(usize, Vec<ListName>),
 }
 
 enum Event {
@@ -281,6 +286,7 @@ struct PretendLibrarian {
     clock: Clock,
     stuck: bool,
     starts: u64,
+    held: BTreeSet<ListName>,
 }
 
 enum PeerState {
@@ -361,22 +367,39 @@ pub struct Report {
     pub copies_behind: u64,
     pub miscounted: u64,
     pub whole_copies_too_large: u64,
+    pub went_on_without: u64,
+    pub two_catalogues: u64,
+    pub copies_taken: u64,
+    pub stops: u64,
+    pub lists: u64,
 }
 
 impl Report {
+    pub fn set_back(&self) -> bool {
+        self.went_on_without > 0
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
+        let set_back = self.set_back();
         let mut check = |bad: bool, what: String| {
             if bad {
                 problems.push(what);
             }
         };
         check(
+            !set_back && self.two_catalogues > 0,
+            format!(
+                "{} leases handed out by a catalogue after a later one had acted",
+                self.two_catalogues
+            ),
+        );
+        check(
             self.two_captures > 0,
             format!("{} pages captured twice in one crawl", self.two_captures),
         );
         check(
-            self.lost_acted > 0,
+            !set_back && self.lost_acted > 0,
             format!(
                 "{} acts that the final catalogue does not hold",
                 self.lost_acted
@@ -404,14 +427,14 @@ impl Report {
             ),
         );
         check(
-            self.over_whole_crawl > 0,
+            !set_back && self.over_whole_crawl > 0,
             format!(
                 "{} sites sent more than their rate over the whole crawl",
                 self.over_whole_crawl
             ),
         );
         check(
-            self.fetched_twice > 0,
+            !set_back && self.fetched_twice > 0,
             format!(
                 "{} pages fetched twice, not counting fetches under leases that ran out",
                 self.fetched_twice
@@ -422,7 +445,7 @@ impl Report {
             format!("{} leases carried out twice", self.leases_done_twice),
         );
         check(
-            self.leased_twice > 0,
+            !set_back && self.leased_twice > 0,
             format!("{} addresses held by two running leases", self.leased_twice),
         );
         check(
@@ -483,14 +506,19 @@ pub struct World {
     pub now: Time,
     events: BinaryHeap<Reverse<Scheduled>>,
     seq: u64,
-    line: Vec<PeerId>,
+    pool: Vec<PeerId>,
+    fixed: BTreeMap<ListName, FixedList>,
+    planned: BTreeMap<ListName, FixedList>,
+    next_shift: u64,
     librarians: Vec<PretendLibrarian>,
     peers: Vec<PretendPeer>,
     sites: BTreeMap<String, PretendSite>,
     site_requests: BTreeMap<String, Vec<Time>>,
     lease_requests: BTreeMap<LeaseId, (Pace, Vec<Time>)>,
     returns_sent: BTreeMap<LeaseId, Time>,
-    committed_at: BTreeMap<u64, Time>,
+    committed_at: BTreeMap<(ListName, u64), Time>,
+    starts: BTreeMap<ListName, Catalogue>,
+    lease_acts: Vec<(Time, ListName, LeaseId)>,
     fetches_told: BTreeMap<LeaseId, (String, Vec<(String, bool)>)>,
     troubled: BTreeSet<usize>,
     wanted_rates: BTreeMap<String, Pace>,
@@ -501,13 +529,14 @@ pub struct World {
     receipts: BTreeSet<String>,
     running: BTreeMap<LeaseId, (Running, Time)>,
     acted: Vec<Answer>,
-    acting: BTreeMap<u64, BTreeSet<usize>>,
+    acting: BTreeMap<(ListName, u64), BTreeSet<usize>>,
     told: BTreeSet<LeaseId>,
     lost_with_librarian: BTreeSet<LeaseId>,
-    committed: BTreeMap<u64, (u64, Option<crate::types::Entry>)>,
+    committed: BTreeMap<(ListName, u64), (u64, Option<crate::types::Entry>)>,
     fetch_log: BTreeMap<(String, String, String), Vec<LeaseId>>,
     started: BTreeMap<LeaseId, u64>,
     report: Report,
+    gone_counts: crate::running::Counts,
     finished_at: Option<Time>,
     pub steps: u64,
 }
@@ -544,15 +573,22 @@ impl World {
             offset: dice.below(1_000_000_000),
             speed: dice.between(low, high),
         };
-        let line: Vec<PeerId> = (0..setup.librarians).map(librarian_id).collect();
+        let pool_size = setup.pool.max(setup.librarians);
+        let pool: Vec<PeerId> = (0..pool_size).map(librarian_id).collect();
+        let first = FixedList {
+            name: ListName::default(),
+            librarians: pool[..setup.librarians].to_vec(),
+            reliable: pool.iter().copied().collect(),
+        };
         let mut librarians = Vec::new();
-        for _ in 0..setup.librarians {
+        for _ in 0..pool_size {
             librarians.push(PretendLibrarian {
                 running: None,
                 disk: Some(PretendDisk::new()),
                 clock: clock(&mut dice, setup.librarian_speeds),
                 stuck: false,
                 starts: 0,
+                held: BTreeSet::from([first.name]),
             });
         }
         let mut peers = Vec::new();
@@ -582,7 +618,10 @@ impl World {
             now: 0,
             events: BinaryHeap::new(),
             seq: 0,
-            line,
+            pool,
+            fixed: BTreeMap::from([(first.name, first)]),
+            planned: BTreeMap::new(),
+            next_shift: 1,
             librarians,
             peers,
             sites,
@@ -590,6 +629,8 @@ impl World {
             lease_requests: BTreeMap::new(),
             returns_sent: BTreeMap::new(),
             committed_at: BTreeMap::new(),
+            starts: BTreeMap::new(),
+            lease_acts: Vec::new(),
             fetches_told: BTreeMap::new(),
             troubled: BTreeSet::new(),
             wanted_rates: BTreeMap::new(),
@@ -607,6 +648,7 @@ impl World {
             fetch_log: BTreeMap::new(),
             started: BTreeMap::new(),
             report: Report::default(),
+            gone_counts: crate::running::Counts::default(),
             finished_at: None,
             steps: 0,
             setup,
@@ -638,22 +680,26 @@ impl World {
         place.starts += 1;
         let now = place.clock.local(self.now);
         let seed = self.setup.seed ^ ((index as u64) << 32) ^ place.starts;
-        let mut kept = disk.clone();
+        let lists = place
+            .held
+            .iter()
+            .filter_map(|name| self.fixed.get(name).cloned())
+            .collect();
         let started = Librarian::start(
             librarian_id(index),
-            &self.line,
             Shelf::whole_row(),
             settings,
             disk,
             seed,
             now,
+            lists,
         );
         match started {
             Ok(librarian) => {
                 let applied = librarian.applied();
-                let replayed: Vec<_> = librarian
-                    .disk()
-                    .load()
+                let saved = librarian.disk().load();
+                let list = saved.under.as_ref().map(|(name, _)| *name);
+                let replayed: Vec<_> = saved
                     .entries
                     .into_iter()
                     .filter(|entry| entry.index <= applied)
@@ -665,14 +711,16 @@ impl World {
                     })
                     .collect();
                 place.running = Some(librarian);
-                for (index, term, entry) in replayed {
-                    self.note_committed(index, term, entry);
+                if let Some(list) = list {
+                    for (index, term, entry) in replayed {
+                        self.note_committed(list, index, term, entry, None);
+                    }
                 }
             }
-            Err(stopped) => {
+            Err((stopped, mut disk)) => {
                 self.note_stop(index, &stopped.0);
-                kept.crash(false);
-                self.librarians[index].disk = Some(kept);
+                disk.crash(false);
+                self.librarians[index].disk = Some(disk);
                 self.fault(self.now + 5_000, Fault::ReviveLibrarian(index));
             }
         }
@@ -697,6 +745,88 @@ impl World {
             requested_at: at,
         });
         self.schedule(at, Event::Member);
+    }
+
+    pub fn fix_list(
+        &mut self,
+        at: Time,
+        librarians: &[usize],
+        left_out: &[usize],
+        spread: Time,
+    ) -> ListName {
+        let learn: Vec<(usize, Time)> = (0..self.pool.len())
+            .map(|index| (index, at + self.dice.below(spread.max(1))))
+            .collect();
+        self.fix_list_learned(at, librarians, left_out, &learn)
+    }
+
+    pub fn fix_list_learned(
+        &mut self,
+        at: Time,
+        librarians: &[usize],
+        left_out: &[usize],
+        learn: &[(usize, Time)],
+    ) -> ListName {
+        let name = ListName {
+            restarts: 0,
+            shift: self.next_shift,
+        };
+        self.next_shift += 1;
+        let list = FixedList {
+            name,
+            librarians: librarians.iter().map(|index| self.pool[*index]).collect(),
+            reliable: (0..self.pool.len())
+                .filter(|index| !left_out.contains(index))
+                .map(|index| self.pool[index])
+                .collect(),
+        };
+        self.planned.insert(name, list);
+        self.fault(at, Fault::Fixed(name));
+        for (index, when) in learn {
+            self.fault((*when).max(at), Fault::Learn(*index, name));
+        }
+        name
+    }
+
+    pub fn latest(&self) -> &FixedList {
+        self.fixed
+            .values()
+            .next_back()
+            .expect("the first list is fixed")
+    }
+
+    fn latest_line(&self) -> Vec<usize> {
+        self.latest()
+            .librarians
+            .iter()
+            .filter_map(|id| self.pool.iter().position(|known| known == id))
+            .collect()
+    }
+
+    fn learn(&mut self, index: usize, name: ListName) {
+        let Some(list) = self.fixed.get(&name).cloned() else {
+            return;
+        };
+        self.librarians[index].held.insert(name);
+        let now = self.librarians[index].clock.local(self.now);
+        if let Some(librarian) = self.librarians[index].running.as_mut() {
+            let outs = librarian.learn(now, list);
+            self.dispatch(index, outs);
+        }
+    }
+
+    fn swap_lists(&mut self, from: usize, to: usize) {
+        let last = |world: &World, index: usize| world.librarians[index].held.last().copied();
+        let (theirs, mine) = (last(self, from), last(self, to));
+        if theirs > mine
+            && let Some(name) = theirs
+        {
+            self.learn(to, name);
+        } else if mine > theirs
+            && let Some(name) = mine
+        {
+            self.learn(from, name);
+        }
     }
 
     pub fn request_every_site(&mut self, at: Time) {
@@ -735,14 +865,17 @@ impl World {
     pub fn active(&self) -> Option<usize> {
         (0..self.librarians.len())
             .filter(|index| self.librarian(*index).is_some_and(Librarian::is_active))
-            .max_by_key(|index| self.librarian(*index).map_or(0, Librarian::term))
+            .max_by_key(|index| {
+                self.librarian(*index)
+                    .map(|librarian| (librarian.name(), librarian.term()))
+            })
     }
 
     pub fn best(&self) -> Option<&Catalogue> {
         (0..self.librarians.len())
             .filter_map(|index| self.librarian(index))
             .filter(|librarian| librarian.catalogue().is_some())
-            .max_by_key(|librarian| (librarian.is_active(), librarian.applied()))
+            .max_by_key(|librarian| (librarian.name(), librarian.is_active(), librarian.applied()))
             .and_then(Librarian::catalogue)
     }
 
@@ -764,7 +897,7 @@ impl World {
         &self.acted
     }
 
-    pub fn acting(&self) -> &BTreeMap<u64, BTreeSet<usize>> {
+    pub fn acting(&self) -> &BTreeMap<(ListName, u64), BTreeSet<usize>> {
         &self.acting
     }
 
@@ -794,7 +927,7 @@ impl World {
     }
 
     fn who_is(&self, id: &PeerId) -> Who {
-        if let Some(index) = self.line.iter().position(|known| known == id) {
+        if let Some(index) = self.pool.iter().position(|known| known == id) {
             Who::Librarian(index)
         } else if let Some(index) = self.peers.iter().position(|peer| peer.id == *id) {
             Who::Peer(index)
@@ -856,7 +989,7 @@ impl World {
             }
             1 => (STRANGER, Who::Stranger, bytes.to_vec()),
             2 => {
-                let other = (0..self.line.len()).find(|index| *index != from && *index != to);
+                let other = (0..self.pool.len()).find(|index| *index != from && *index != to);
                 let mut talk: Talk = minicbor::decode(bytes).expect("our own talk decodes");
                 if let Some(other) = other {
                     talk.from = librarian_id(other).into();
@@ -963,11 +1096,22 @@ impl World {
         };
         let applied = librarian.take_applied();
         let acted = librarian.take_acted();
+        let dropped = librarian.take_dropped();
+        self.lost_with_librarian.extend(dropped);
         for done in applied {
-            self.note_committed(done.index, done.term, done.entry);
+            self.note_committed(
+                done.list,
+                done.index,
+                done.term,
+                done.entry,
+                done.started_from.map(|catalogue| *catalogue),
+            );
         }
-        for (term, answer) in acted {
-            self.acting.entry(term).or_default().insert(from);
+        for (list, term, answer) in acted {
+            self.acting.entry((list, term)).or_default().insert(from);
+            if let Answer::Lease(given) = &answer {
+                self.lease_acts.push((self.now, list, given.lease));
+            }
             self.acted.push(answer);
         }
         let Some(librarian) = self.librarians[from].running.as_ref() else {
@@ -980,6 +1124,9 @@ impl World {
                     let Ok(talk) = minicbor::decode::<Talk>(bytes) else {
                         continue;
                     };
+                    if !carries_raft(&talk) {
+                        continue;
+                    }
                     let Ok(message) = Message::decode(talk.message.as_slice()) else {
                         continue;
                     };
@@ -1024,7 +1171,18 @@ impl World {
         }
     }
 
-    fn note_committed(&mut self, index: u64, term: u64, entry: Option<crate::types::Entry>) {
+    fn note_committed(
+        &mut self,
+        list: ListName,
+        index: u64,
+        term: u64,
+        entry: Option<crate::types::Entry>,
+        started_from: Option<Catalogue>,
+    ) {
+        if let Some(catalogue) = started_from {
+            self.starts.entry(list).or_insert(catalogue);
+        }
+        let index = (list, index);
         match self.committed.get(&index) {
             Some(seen) if *seen != (term, entry.clone()) => self.report.disagreements += 1,
             Some(_) => {}
@@ -1089,6 +1247,12 @@ impl World {
                 bytes,
             } => {
                 if !self.cut(from, Who::Librarian(to)) {
+                    if let Who::Librarian(sender) = from
+                        && self.librarians[sender].running.is_some()
+                        && self.librarians[to].running.is_some()
+                    {
+                        self.swap_lists(sender, to);
+                    }
                     let now = self.librarians[to].clock.local(self.now);
                     if let Some(librarian) = self.librarians[to].running.as_mut() {
                         let outs = librarian.talk(now, identity, &bytes);
@@ -1140,8 +1304,9 @@ impl World {
                     .cloned()
                     .collect();
                 if !waiting.is_empty() {
+                    let line = self.latest_line();
                     for request in waiting {
-                        for to in 0..self.librarians.len() {
+                        for to in line.iter().copied() {
                             self.send_input(
                                 Who::Member,
                                 MEMBER,
@@ -1202,6 +1367,7 @@ impl World {
         for lease in librarian.pending_leases() {
             self.lost_with_librarian.insert(lease);
         }
+        self.gone_counts.add(&librarian.counts());
         let mut disk = librarian.into_disk();
         let keep = self.setup.crash_keeps_some && self.dice.chance(500);
         disk.crash(keep);
@@ -1272,6 +1438,16 @@ impl World {
                     self.dispatch(index, outs);
                 }
             }
+            Fault::Fixed(name) => {
+                if let Some(list) = self.planned.remove(&name) {
+                    self.fixed.insert(name, list);
+                    self.report.lists += 1;
+                }
+            }
+            Fault::Learn(index, name) => self.learn(index, name),
+            Fault::Forget(index, keep) => {
+                self.librarians[index].held = keep.into_iter().collect();
+            }
         }
     }
 
@@ -1337,10 +1513,14 @@ impl World {
     }
 
     fn next_guess(&mut self, index: usize) {
-        let count = self.librarians.len();
+        let line = self.latest_line();
         let peer = &mut self.peers[index];
         peer.none_from = Some(librarian_id(peer.guess));
-        peer.guess = (peer.guess + 1) % count;
+        let at = line.iter().position(|known| *known == peer.guess);
+        peer.guess = match at {
+            Some(at) => line[(at + 1) % line.len()],
+            None => line[index % line.len()],
+        };
     }
 
     fn stop_running(&mut self, lease: LeaseId) {
@@ -1496,7 +1676,7 @@ impl World {
                 match why {
                     Why::NotActive { active } => {
                         match active
-                            .and_then(|active| self.line.iter().position(|id| *id == *active))
+                            .and_then(|active| self.pool.iter().position(|id| *id == *active))
                         {
                             Some(guess) => self.peers[index].guess = guess,
                             None => self.next_guess(index),
@@ -1545,7 +1725,7 @@ impl World {
                 match why {
                     Why::NotActive { active } => {
                         match active
-                            .and_then(|active| self.line.iter().position(|id| *id == *active))
+                            .and_then(|active| self.pool.iter().position(|id| *id == *active))
                         {
                             Some(guess) => self.peers[index].guess = guess,
                             None => self.next_guess(index),
@@ -1622,10 +1802,17 @@ impl World {
     fn settle_copies(&mut self) {
         let until = self.now + 300_000;
         loop {
+            let newest = self
+                .librarians
+                .iter()
+                .filter_map(|place| place.running.as_ref())
+                .filter_map(Librarian::name)
+                .max();
             let running: Vec<&Librarian<PretendDisk>> = self
                 .librarians
                 .iter()
                 .filter_map(|place| place.running.as_ref())
+                .filter(|librarian| librarian.name() == newest)
                 .collect();
             let index = running.first().map(|librarian| librarian.applied());
             let level = running.iter().all(|librarian| {
@@ -1654,22 +1841,33 @@ impl World {
 
     fn check_rates(&self, report: &mut Report) {
         let settings = self.librarian_settings();
-        let mut catalogue = Catalogue::new(settings.site_pace, settings.ceiling);
+        let mut catalogue = Catalogue::not_started(settings.site_pace, settings.ceiling);
+        let mut list = None;
         let mut rates: BTreeMap<String, u64> = BTreeMap::new();
         let mut highest: BTreeMap<String, u64> = BTreeMap::new();
         let mut handed: BTreeMap<LeaseId, Time> = BTreeMap::new();
         let mut ended: BTreeMap<LeaseId, Time> = BTreeMap::new();
         let first_rate = self.setup.settings.site_pace.thousandths();
-        for (index, (_, entry)) in &self.committed {
+        for (key, (_, entry)) in &self.committed {
             let Some(entry) = entry else {
                 continue;
             };
-            let at = self.committed_at.get(index).copied().unwrap_or(0);
+            let (name, index) = *key;
+            if list != Some(name) {
+                list = Some(name);
+                catalogue = Catalogue::not_started(settings.site_pace, settings.ceiling);
+            }
+            if let Change::Started { .. } = &entry.change {
+                if let Some(started) = self.starts.get(&name) {
+                    catalogue = started.clone();
+                }
+                continue;
+            }
+            let at = self.committed_at.get(key).copied().unwrap_or(0);
             if let Change::RateSet { site, pace } = &entry.change {
-                let rate = rates.entry(site.clone()).or_insert(first_rate);
-                *rate = pace.thousandths();
+                rates.insert(site.clone(), pace.thousandths());
                 let most = highest.entry(site.clone()).or_insert(first_rate);
-                *most = (*most).max(*rate);
+                *most = (*most).max(pace.thousandths());
             }
             let out_before: BTreeSet<LeaseId> = match &entry.change {
                 Change::LeaseReturned { site, .. }
@@ -1680,12 +1878,16 @@ impl World {
                     .unwrap_or_default(),
                 _ => BTreeSet::new(),
             };
-            if !catalogue.apply(*index, entry) {
+            let id = LeaseId {
+                list: name,
+                number: index,
+            };
+            if !catalogue.apply(id, entry) {
                 continue;
             }
             match &entry.change {
                 Change::LeaseHanded { site, .. } => {
-                    handed.insert(*index, at);
+                    handed.insert(id, at);
                     let rate = rates.get(site).copied().unwrap_or(first_rate);
                     let out: u64 = catalogue
                         .site(site)
@@ -1793,16 +1995,41 @@ impl World {
             .iter()
             .map(|(name, site)| (name.clone(), site.pages()))
             .collect();
+        let mut counts = self.gone_counts.clone();
         for place in &self.librarians {
             if let Some(librarian) = &place.running {
                 report.terms = report.terms.max(librarian.term());
-                report.stuck_calls += librarian.counts().stuck_calls;
-                report.stuck_questions += librarian.counts().stuck_questions;
-                for (why, count) in &librarian.counts().refused {
-                    *report.refused.entry(why.clone()).or_default() += count;
-                }
+                counts.add(&librarian.counts());
             }
         }
+        report.stuck_calls = counts.stuck_calls;
+        report.stuck_questions = counts.stuck_questions;
+        report.refused = counts.refused.clone();
+        report.went_on_without = counts.went_on_without;
+        report.copies_taken = counts.copies_taken;
+        report.stops = counts.stops;
+        let first_acts: BTreeMap<ListName, Time> =
+            self.lease_acts
+                .iter()
+                .fold(BTreeMap::new(), |mut first, (at, list, _)| {
+                    first.entry(*list).or_insert(*at);
+                    first
+                });
+        report.two_catalogues = self
+            .lease_acts
+            .iter()
+            .filter(|(_, list, lease)| {
+                let committed = self
+                    .committed_at
+                    .get(&(lease.list, lease.number))
+                    .copied()
+                    .unwrap_or(0);
+                lease.list == *list
+                    && first_acts
+                        .range((std::ops::Bound::Excluded(*list), std::ops::Bound::Unbounded))
+                        .any(|(_, first)| *first < committed)
+            })
+            .count() as u64;
         report.two_acting = self
             .acting
             .values()
@@ -2003,7 +2230,10 @@ pub fn whole_copy_bytes(pages: u64) -> usize {
         },
         Change::LeaseReturned {
             site,
-            lease: 2,
+            lease: LeaseId {
+                number: 2,
+                ..LeaseId::default()
+            },
             outcomes: vec![Outcome::Fetched {
                 flagged: false,
                 capture: Some([1; 32].into()),
@@ -2021,9 +2251,24 @@ pub fn whole_copy_bytes(pages: u64) -> usize {
     ];
     for (index, change) in changes.into_iter().enumerate() {
         let at = index as u64 + 1;
-        assert!(catalogue.apply(at, &Entry { at, change }));
+        let id = LeaseId {
+            number: at,
+            ..LeaseId::default()
+        };
+        assert!(catalogue.apply(id, &Entry { at, change }));
     }
     catalogue.to_bytes().len()
+}
+
+fn carries_raft(talk: &Talk) -> bool {
+    matches!(
+        talk.mark,
+        crate::types::Mark::No
+            | crate::types::Mark::AskStuck { .. }
+            | crate::types::Mark::AgreeStuck { .. }
+            | crate::types::Mark::CallStuck { .. }
+            | crate::types::Mark::StepBack
+    )
 }
 
 fn carries_entries(bytes: &[u8]) -> bool {
@@ -2074,9 +2319,19 @@ mod tests {
                 member: MEMBER.into(),
                 requested_at: 0,
             };
-            log.add(0, Change::CrawlStarted { request });
+            let settings = log.world.librarian_settings();
+            log.world.starts.insert(
+                ListName::default(),
+                Catalogue::new(settings.site_pace, settings.ceiling),
+            );
+            log.add(0, Change::Started { copy: None });
+            let started = log.add(0, Change::CrawlStarted { request });
             let mut catalogue = Catalogue::new(Pace(1), 1_000);
-            catalogue.apply(1, &log.world.committed[&1].1.clone().unwrap());
+            let entry = log.world.committed[&(ListName::default(), started.number)]
+                .1
+                .clone()
+                .unwrap();
+            catalogue.apply(started, &entry);
             log.crawl = catalogue.crawl_of_request("r").unwrap().1.id.clone();
             let first = log.hand(0, 1, Pace(1), 0);
             let links = (1..=30).map(|page| address_of("site.test", page)).collect();
@@ -2096,13 +2351,17 @@ mod tests {
             log
         }
 
-        fn add(&mut self, at: Time, change: Change) -> u64 {
-            let index = self.world.committed.len() as u64 + 1;
+        fn add(&mut self, at: Time, change: Change) -> LeaseId {
+            let id = LeaseId {
+                number: self.world.committed.len() as u64 + 1,
+                ..LeaseId::default()
+            };
+            let key = (id.list, id.number);
             self.world
                 .committed
-                .insert(index, (1, Some(Entry { at, change })));
-            self.world.committed_at.insert(index, at);
-            index
+                .insert(key, (1, Some(Entry { at, change })));
+            self.world.committed_at.insert(key, at);
+            id
         }
 
         fn hand(&mut self, at: Time, peer: u8, pace: Pace, item: u32) -> LeaseId {
@@ -2195,7 +2454,7 @@ mod tests {
         let mut world = World::new(Setup::new(1, 10, 2));
         world.now = 1_000_000;
         world.running.insert(
-            1,
+            LeaseId::default(),
             (
                 Running {
                     peer: 1,
@@ -2215,7 +2474,10 @@ mod tests {
             let given = LeaseGiven {
                 site: "site.test".to_owned(),
                 crawl: crawl.to_owned(),
-                lease: 100 + ask,
+                lease: LeaseId {
+                    number: 100 + ask,
+                    ..LeaseId::default()
+                },
                 ask,
                 fetches: vec![Fetch {
                     address: address_of("site.test", 0),
@@ -2228,7 +2490,10 @@ mod tests {
             };
             let before = world.report.leased_twice;
             world.receive_lease(0, given);
-            world.running.remove(&(100 + ask));
+            world.running.remove(&LeaseId {
+                number: 100 + ask,
+                ..LeaseId::default()
+            });
             world.report.leased_twice - before
         };
         assert_eq!(leased_twice("first", now), 1);

@@ -119,7 +119,6 @@ pub struct Raft<D: Disk> {
     wait: (u64, StateRole, u64, usize),
     applied: u64,
     stopped: Option<Stopped>,
-    too_large: u64,
 }
 
 pub const DISK_FAILED: &str = "the disk failed";
@@ -149,7 +148,7 @@ impl<D: Disk> Raft<D> {
         timing: Timing,
         seed: u64,
         app: &mut impl Applies,
-    ) -> Result<Raft<D>, Stopped> {
+    ) -> Result<Raft<D>, (Stopped, D)> {
         let mut saved = disk.load();
         if saved.is_empty() {
             let snapshot = Snapshot {
@@ -163,12 +162,17 @@ impl<D: Disk> Raft<D> {
                     term: 0,
                 }),
             };
-            disk.save_whole(vec![Write::Install(snapshot.clone())])
-                .map_err(|_| Stopped(DISK_FAILED.to_owned()))?;
+            if disk
+                .save_whole(vec![Write::Install(snapshot.clone())])
+                .is_err()
+            {
+                return Err((Stopped(DISK_FAILED.to_owned()), disk));
+            }
             saved.write(Write::Install(snapshot));
         } else if !saved.holds_together() {
-            return Err(Stopped(
-                "the disk holds entries of a later term than its own".to_owned(),
+            return Err((
+                Stopped("the disk holds entries of a later term than its own".to_owned()),
+                disk,
             ));
         } else {
             app.take_whole_copy(&saved.snapshot.data);
@@ -200,11 +204,13 @@ impl<D: Disk> Raft<D> {
             ..Config::default()
         };
         let logger = Logger::root(Discard, o!());
-        let raw = catch_unwind(AssertUnwindSafe(|| {
+        let raw = match catch_unwind(AssertUnwindSafe(|| {
             RawNode::new(&config, Memory(saved), &logger)
-        }))
-        .map_err(|payload| Stopped(panic_text(payload)))?
-        .map_err(|error| Stopped(error.to_string()))?;
+        })) {
+            Ok(Ok(raw)) => raw,
+            Ok(Err(error)) => return Err((Stopped(error.to_string()), disk)),
+            Err(payload) => return Err((Stopped(panic_text(payload)), disk)),
+        };
         let mut sorted = voters.to_vec();
         sorted.sort_unstable();
         let mut raft = Raft {
@@ -217,7 +223,6 @@ impl<D: Disk> Raft<D> {
             wait: (u64::MAX, StateRole::Follower, 0, 0),
             applied,
             stopped: None,
-            too_large: 0,
         };
         raft.settle_wait();
         Ok(raft)
@@ -492,6 +497,16 @@ impl<D: Disk> Raft<D> {
             return Err(Refused::TooLarge);
         }
         let message = Message::decode(bytes).map_err(|_| Refused::Unreadable)?;
+        self.receive_message(from, message, may_take_over, app)
+    }
+
+    pub fn receive_message(
+        &mut self,
+        from: u64,
+        message: Message,
+        may_take_over: bool,
+        app: &impl Applies,
+    ) -> Result<MessageType, Refused> {
         self.check(from, &message, may_take_over, app)?;
         let kind = message.msg_type();
         self.guarded(|raw| {
@@ -546,34 +561,32 @@ impl<D: Disk> Raft<D> {
             self.guarded(|raw| raw.advance_apply_to(applied))?;
         }
         self.compact(app)?;
-        let most = self.timing.most_message;
-        let mut messages = Vec::with_capacity(out.len());
-        for message in out {
-            if message.msg_type != MessageType::MsgSnapshot as i32 {
-                messages.push(message);
-                continue;
-            }
-            let to = message.to;
-            let fits = message.encoded_len() <= most;
-            let status = if fits {
-                SnapshotStatus::Finish
-            } else {
-                self.too_large += 1;
-                SnapshotStatus::Failure
-            };
-            self.guarded(|raw| raw.report_snapshot(to, status))?;
-            if fits {
-                messages.push(message);
+        for message in &out {
+            if message.msg_type == MessageType::MsgSnapshot as i32 {
+                let to = message.to;
+                self.guarded(|raw| raw.report_snapshot(to, SnapshotStatus::Finish))?;
             }
         }
         Ok(Done {
-            messages,
+            messages: out,
             confirmed,
         })
     }
 
-    pub fn whole_copies_too_large(&self) -> u64 {
-        self.too_large
+    pub fn unapplied(&self) -> Vec<Entry> {
+        let Some(raw) = self.raw.as_ref() else {
+            return Vec::new();
+        };
+        raw.raft
+            .raft_log
+            .entries(self.applied + 1, None, GetEntriesContext::empty(false))
+            .unwrap_or_default()
+    }
+
+    pub fn last_term(&self) -> u64 {
+        self.raw
+            .as_ref()
+            .map_or(0, |raw| raw.raft.raft_log.last_term())
     }
 
     pub fn confirm_active(&mut self, context: Vec<u8>) -> Result<bool, Stopped> {
@@ -647,6 +660,7 @@ mod tests {
 
     type Log = Rc<RefCell<Vec<String>>>;
 
+    #[derive(Debug)]
     struct Recording {
         disk: PretendDisk,
         log: Log,
@@ -668,6 +682,7 @@ mod tests {
                         entries.iter().map(|entry| entry.index).collect::<Vec<_>>()
                     ),
                     Write::Hard(hard) => format!("hard {}", hard.commit),
+                    other => format!("{other:?}"),
                 })
                 .collect();
             self.log
