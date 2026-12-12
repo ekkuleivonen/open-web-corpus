@@ -6,7 +6,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for contributor paths, documentation con
 
 - [README.md](README.md): what works today; [getting started](docs/getting-started.md): installation and a first query; [running a peer](docs/running-a-peer.md): operating it.
 - [Architecture](docs/architecture/README.md): design by topic and numbered component reference. [Decisions](docs/decisions/README.md): settled choices, grouped by the same topics. Read the index before proposing a change.
-- [Schema](docs/schema.md): tables and columns. [Glossary](docs/glossary.md): terms to use. [Mock session](docs/mock-session.md): an illustration of the planned network.
+- [Schema](docs/schema.md): tables and columns. [Glossary](docs/glossary.md): terms to use.
+- [Network requirements](docs/network/requirements.md) and [facts](docs/network/facts.md): where all network design starts ([decision 78](docs/decisions/078-the-network-starts-again.md)).
 - GitHub milestones and issues: roadmap and implementation progress. Discussions: ideas and unresolved questions.
 
 ## Code map
@@ -16,28 +17,26 @@ The Rust program is one Cargo workspace in `crates/`. The desktop app has its ow
 | Crate | Responsibility |
 |---|---|
 | `owc` | Program entry points, running peer and integration; keep it thin |
-| `address` | Public-address checks, sites and suffixes shared by fetching, networking and queries |
-| `membership` | Keys, signed network records, membership, approvals, passes, announcements and reliable peer rankings |
+| `address` | Public-address checks, sites and suffixes shared by fetching and queries |
+| `keys` | The peer key and capture signatures |
 | `fetcher`, `crawl`, `store` | Fetching, single-peer crawls and capture storage |
 | `parse`, `query`, `flagger` | Repeatable parsing, DataFusion SQL and capture flags |
-| `catalogue` | Shelf catalogue, Raft agreement and librarian handover |
-| `net` | QUIC transport, reachability, authentication, shared-state sync, watcher checks, list exchange and work requests |
 | `control` | Local control protocol, data-folder discovery and network selection |
 | `diary` | Bounded event files written on a separate thread |
 
 - `desktop/`: Tauri, React and shadcn/ui; Rust calls `control`.
 - `testserver/`: hostile and saved-response HTTP fixtures; `testdata/`: saved public-web responses. Each has its own README. `crates/test_server.rs` and `crates/saved_responses.rs` share them across Rust tests.
-- `testworld/`: real peers and home routers on a fake internet in Docker; see its README for commands.
+- `testworld/`: peers behind home routers on a fake internet in Docker; see its README for commands.
 - `site/`: website and installer. `.github/workflows/`: authoritative CI triggers and jobs.
 
 ## Constraints worth finding first
 
-- The catalogue has no network, disk or clock of its own. Time and messages come from outside; disk access is a trait. Keep raft-rs calls in `catalogue`'s `raft.rs`, in its required order. The pinned dependency is named in `NOTICE`. A librarian acts only under its last fixed list; a later list that changes the librarians stops the old group before the new group restarts from the newest copy ([decision 73](docs/decisions/073-only-the-list-changes-a-shelfs-librarians.md)).
+- Network work starts from the [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) only. Do not read the git tag `network-v1`, the withdrawn decisions or the history of the old network code to design or build the new network, and do not give them to reviewers ([decision 78](docs/decisions/078-the-network-starts-again.md)).
 - Parsing runs in a separate process under memory and time limits. Tests use `owc-parse`; the running program starts itself as that process.
 - Row building runs outside the store lock. Queries hold one snapshot and reader guards across tables and workers; delete sealed open files and pieces only after readers that could see them finish.
 - `crates/parse/fingerprints.txt` records saved-response parser fingerprints, including the parser version and dependencies. For an intentional change, raise `PARSER_VERSION` in `crates/parse/src/lib.rs` and run `make fingerprints`. Review changes to `crates/flagger/flags.txt`, raise `FLAGGER_VERSION` in `crates/flagger/src/lib.rs`, then run `make flags`. Every flagging rule must flag a saved response. After intentional query-column changes, run `make query-answers`.
 
-Choose checks from [CONTRIBUTING.md](CONTRIBUTING.md#choose-checks). Useful commands include `make test`, `make lint`, `make fingerprint-test`, `make pretend-network`, `make slow-test`, `make world-test`, `make desktop-dev`, `make desktop-build` and `make desktop-lint`. `make test` does not run the Docker test world.
+Choose checks from [CONTRIBUTING.md](CONTRIBUTING.md#choose-checks). Useful commands include `make test`, `make lint`, `make fingerprint-test`, `make slow-test`, `make world-test`, `make desktop-dev`, `make desktop-build` and `make desktop-lint`. `make test` does not run the Docker test world.
 
 ## How we work
 

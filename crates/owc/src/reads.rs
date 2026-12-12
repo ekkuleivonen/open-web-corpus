@@ -5,30 +5,23 @@ use std::path::Path;
 
 use owc_control::{list_networks, network_dir};
 use owc_diary::{NEWEST, OLDER};
-use owc_membership::{PeerKey, TRUST_FILE, format_id, load_trust};
+use owc_keys::PeerKey;
 use serde_json::{Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
-fn identity(folder: &Path) -> Result<(Option<String>, String), String> {
+fn identity(folder: &Path) -> Result<String, String> {
     let peer = PeerKey::load(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let network = folder
-        .join(TRUST_FILE)
-        .try_exists()
-        .map_err(|e| e.to_string())?
-        .then(|| load_trust(folder))
-        .transpose()?
-        .map(|trust| format_id(&trust.network_id()));
-    Ok((network, format_id(&peer.public())))
+    Ok(owc::format::hex(&peer.public()))
 }
 
 pub async fn networks(data: &Path) -> Result<String, String> {
     let mut networks = Vec::new();
     for name in list_networks(data)? {
         let folder = network_dir(data, &name);
-        let (network, peer) = identity(&folder)?;
+        let peer = identity(&folder)?;
         let state = match probe_status(&folder, PROBE_TIMEOUT).await {
-            Ok(info) if info.peer_id == peer && info.network_id == network => "running",
+            Ok(info) if info.peer_id == peer => "running",
             Err(ProbeError::NotRunning) => "stopped",
             Err(ProbeError::Failed(owc_control::ClientError::Io(e)))
                 if e.kind() == io::ErrorKind::PermissionDenied =>
@@ -37,18 +30,18 @@ pub async fn networks(data: &Path) -> Result<String, String> {
             }
             _ => "unresponsive",
         };
-        networks.push(json!({"name": name, "networkId": network, "peerId": peer, "state": state}));
+        networks.push(json!({"name": name, "peerId": peer, "state": state}));
     }
     Ok(json!({"version": 1, "controlProtocol": owc_control::PROTOCOL_VERSION, "networks": networks}).to_string())
 }
 
 pub fn diary(folder: &Path, limit: usize) -> Result<String, String> {
-    let (network, peer) = identity(folder)?;
+    let peer = identity(folder)?;
     let entries = recent(folder, limit).map_err(|e| format!("{}: {e}", folder.display()))?;
-    if identity(folder)? != (network.clone(), peer.clone()) {
+    if identity(folder)? != peer {
         return Err("peer changed while reading its diary".into());
     }
-    Ok(json!({"version": 1, "networkId": network, "peerId": peer, "entries": entries}).to_string())
+    Ok(json!({"version": 1, "peerId": peer, "entries": entries}).to_string())
 }
 
 fn recent(folder: &Path, limit: usize) -> io::Result<Vec<Value>> {

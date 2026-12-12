@@ -6,7 +6,7 @@ case "$(uname -s):$(uname -m)" in
   *) exit 20 ;;
 esac
 getconf GNU_LIBC_VERSION >/dev/null 2>&1 || exit 20
-for tool in awk df nproc flock mv; do command -v "$tool" >/dev/null || exit 21; done
+for tool in awk df nproc flock mv mktemp; do command -v "$tool" >/dev/null || exit 21; done
 bin=$HOME/.local/bin
 data=$HOME/.local/share/owc
 owc=$bin/owc
@@ -20,14 +20,10 @@ writable() {
 }
 case "$HOME" in /*) ;; *) exit 22 ;; esac
 [ -d "$HOME" ] && [ -x "$HOME" ] || exit 22
-stage=$data/.first-peer
-for path in "$stage" "$stage/networks" "$stage/networks/new"; do
-  [ ! -L "$path" ] || exit 22
-  writable "$path"
-done
 writable "$data"
 writable "$data/networks"
 free=$(df -Pk "$parent" | awk 'END {print $4}')
+tmpbin=
 installed=0
 if [ -e "$owc" ] || [ -L "$owc" ]; then
   [ -f "$owc" ] && [ -x "$owc" ] || exit 23
@@ -46,10 +42,6 @@ if [ "$#" = 0 ]; then
   exit 0
 fi
 name=$1
-id=$2
-address=$3
-note=$4
-shift 4
 dest=$data/networks/$name
 proceed
 if [ "$installed" = 0 ]; then
@@ -66,13 +58,12 @@ exec 9<"$data"
 flock -n 9 || exit 26
 list "$owc" "$data"
 proceed
-[ ! -e "$dest" ] && [ ! -L "$dest" ] && [ ! -L "$stage" ] || exit 26
-if [ ! -f "$stage/networks/new/trust.cbor" ]; then
-  "$owc" --data "$stage" -n new peer join --no-start --network-id="$id" --address="$address" --note="$note" </dev/null >/dev/null || exit 27
-fi
+[ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
+stage=$(mktemp -d "$data/.first-peer.XXXXXXXX")
+trap 'rm -rf "$stage"; if [ -n "${tmpbin:-}" ]; then rm -rf "$tmpbin"; fi' EXIT
+"$owc" --data "$stage" network create new --no-start </dev/null >/dev/null || exit 27
 list "$owc" "$stage"
 proceed
-"$owc" --data "$stage" -n new peer offer "$@" </dev/null >/dev/null || exit 28
 mkdir -p "$data/networks"
 mv -Tn "$stage/networks/new" "$dest"
 [ ! -e "$stage/networks/new" ] || exit 26

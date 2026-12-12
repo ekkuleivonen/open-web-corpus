@@ -1,13 +1,11 @@
 ---
 id: 25
 title: "Two kinds of peer"
-status: decided
+status: withdrawn
 topics: [peers]
-summary: "Reliable and not. Keeping catalogues is a chore of reliable peers, not a third kind."
+summary: "Withdrawn by decision 78, when the network started again from its requirements."
 ---
 
 # 25. Two kinds of peer
 
-Two kinds of peer: reliable and not. Keeping catalogues is a chore of reliable peers, not a third kind of peer.
-
-Where the line between the two falls is decided by a ranking (decision 43).
+**Withdrawn** by [decision 78](078-the-network-starts-again.md). It described a mechanism of the first network, which is being designed again from [what the network must do](../network/requirements.md). Its old text is kept only under the git tag `network-v1`.

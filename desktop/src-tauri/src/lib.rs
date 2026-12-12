@@ -1,7 +1,6 @@
 mod connection;
 #[cfg(target_os = "macos")]
 mod menu_bar;
-mod network;
 mod owc_command;
 mod reads;
 mod setup;
@@ -36,27 +35,15 @@ struct NetworkStatus {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PeerStatus {
-    pending_approval: bool,
     peer_id: String,
     active_crawls: u32,
-    reach: Option<String>,
-    connected_peers: Option<u32>,
-    listen_addresses: Vec<String>,
-    member_id: Option<String>,
-    role: Option<String>,
 }
 
 impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
         PeerStatus {
-            pending_approval: info.role.as_deref() == Some("pending"),
             peer_id: info.peer_id,
             active_crawls: info.active_crawls,
-            reach: info.reach,
-            connected_peers: info.connected_peers,
-            listen_addresses: info.listen_addresses.unwrap_or_default(),
-            member_id: info.member_id,
-            role: info.role,
         }
     }
 }
@@ -252,24 +239,12 @@ const REFRESH: &str = "refresh";
 const GO_ITEMS: [(&str, &str, &str); 4] = [
     ("go-query", "Query", "CmdOrCtrl+1"),
     ("go-crawls", "Crawls", "CmdOrCtrl+2"),
-    ("go-peers", "Peers", "CmdOrCtrl+3"),
-    ("go-diary", "Diary", "CmdOrCtrl+8"),
-];
-
-const ADMIN_ITEMS: [(&str, &str, &str); 4] = [
-    ("go-requests", "Access Requests", "CmdOrCtrl+4"),
-    ("go-removals", "Content Removals", "CmdOrCtrl+5"),
-    ("go-members", "Members", "CmdOrCtrl+6"),
-    ("go-record", "Network Record", "CmdOrCtrl+7"),
+    ("go-peer", "Peer", "CmdOrCtrl+3"),
+    ("go-diary", "Diary", "CmdOrCtrl+4"),
 ];
 
 fn is_app_command(id: &str) -> bool {
-    id == NEW_CRAWL
-        || id == REFRESH
-        || GO_ITEMS
-            .iter()
-            .chain(ADMIN_ITEMS.iter())
-            .any(|(item, _, _)| *item == id)
+    id == NEW_CRAWL || id == REFRESH || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
 }
 
 fn item<R: Runtime>(
@@ -314,10 +289,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )?;
     let go = Submenu::new(app, "Go", true)?;
     for entry in GO_ITEMS {
-        go.append(&item(app, entry)?)?;
-    }
-    go.append(&separator()?)?;
-    for entry in ADMIN_ITEMS {
         go.append(&item(app, entry)?)?;
     }
     go.append(&separator()?)?;
@@ -419,15 +390,6 @@ pub fn run() {
             setup::update::update_remote,
             connection::save_connection,
             connection::forget_connection,
-            network::access_requests,
-            network::approve,
-            network::remove_member,
-            network::network_record,
-            network::publish_network_record,
-            network::make_admin,
-            network::remove_admin,
-            network::make_owner,
-            network::step_down,
         ])
         .build(tauri::generate_context!())
         .expect("the desktop app failed to start")

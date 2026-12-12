@@ -4,7 +4,7 @@ import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useStatus } from "@/features/peers/queries";
+import { useStatus } from "@/features/peer/queries";
 import type { DiaryEntry } from "@/lib/control";
 import { diaryQuery } from "./queries";
 import { copyText, showContextMenu } from "@/lib/native";

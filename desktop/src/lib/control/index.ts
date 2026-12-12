@@ -1,8 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { formatTime } from "@/lib/text";
-import { sampleMemberId, sampleOwnPeers, sampleRemovals } from "./samples";
 import type {
-  AccessRequest,
   FirstPeer,
   UpdateReview,
   RemoteCheck,
@@ -11,17 +9,10 @@ import type {
   Choices,
   Target,
   DiaryEntry,
-  Member,
   NetworkEntry,
-  NetworkRecord,
   NetworkStatus,
   NewCrawl,
-  NewRemoval,
-  Role,
-  OwnPeer,
   QueryResult,
-  RecordChange,
-  Removal,
   TableInfo,
   Value,
 } from "./types";
@@ -56,12 +47,6 @@ async function workspace<T>(command: string, args: Record<string, unknown> = {})
   return result;
 }
 
-const SAMPLE_DELAY_MS = 250;
-
-function sample<T>(value: T): Promise<T> {
-  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), SAMPLE_DELAY_MS));
-}
-
 type Answer = { columns: string[]; rows: Value[][] };
 
 async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
@@ -91,29 +76,6 @@ function columnOf(answer: QueryResult, name: string) {
   const index = answer.columns.indexOf(name);
   if (index < 0) throw new Error(`the peer's answer has no ${name} column`);
   return answer.rows.map((row) => String(row[index]));
-}
-
-async function accessRequests(): Promise<AccessRequest[]> {
-  const requests = await workspace<{ memberId: string; askedAtMillis: number; note: string | null }[]>("access_requests");
-  return requests.map(({ askedAtMillis, ...request }) => ({ ...request, askedAt: formatTime(askedAtMillis) }));
-}
-
-async function members(): Promise<Member[]> {
-  const record = await workspace<NetworkRecord>("network_record");
-  return [
-    ...record.owners.map((memberId): Member => ({ memberId, role: "owner" })),
-    ...record.admins
-      .filter((memberId) => !record.owners.includes(memberId))
-      .map((memberId): Member => ({ memberId, role: "admin" })),
-  ];
-}
-
-async function setRole({ memberId, role, current }: { memberId: string; role: Role; current: Role }): Promise<void> {
-  if (current === "owner" && role === "admin") await workspace("step_down");
-  else if (role === "owner") await workspace("make_owner", { memberId });
-  else if (role === "admin") await workspace("make_admin", { memberId });
-  else if (current === "admin" && role === "member") await workspace("remove_admin", { memberId });
-  else throw new Error(`A ${current} cannot be made ${role}.`);
 }
 
 async function tables(): Promise<TableInfo[]> {
@@ -164,24 +126,4 @@ export const control = {
     crawls = [request, ...crawls.filter((old) => old.id !== id)];
     return request;
   },
-  ownPeers: (): Promise<OwnPeer[]> => sample(sampleOwnPeers),
-  accessRequests,
-  approve: (memberId: string) => workspace<void>("approve", { memberId }),
-  removals: (): Promise<Removal[]> => sample(sampleRemovals),
-  remove: (removal: NewRemoval): Promise<Removal> => {
-    const made: Removal = {
-      ...removal,
-      id: `removal-${sampleRemovals.length + 1}`,
-      removedBy: sampleMemberId,
-      removedAt: formatTime(Date.now()),
-    };
-    sampleRemovals.unshift(made);
-    return sample(made);
-  },
-  members,
-  networkRecord: () => workspace<NetworkRecord>("network_record"),
-  publishRecord: ({ baseVersion, text }: RecordChange) =>
-    workspace<NetworkRecord>("publish_network_record", { baseVersion, text }),
-  setRole,
-  removeMember: (memberId: string) => workspace<void>("remove_member", { memberId }),
 };

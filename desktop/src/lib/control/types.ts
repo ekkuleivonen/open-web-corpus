@@ -1,16 +1,10 @@
 export type PeerStatus = {
-  pendingApproval: boolean;
   peerId: string;
   activeCrawls: number;
-  reach: string | null;
-  connectedPeers: number | null;
-  listenAddresses: string[];
-  memberId: string | null;
-  role: Role | null;
 };
 
 export type Target = { ssh: string | null; network: string; data: string | null };
-export type Connection = { target: Target; networkId: string | null; peerId: string };
+export type Connection = { target: Target; peerId: string };
 
 export type Choices = { generation: number; selected: Target | null; saved: Connection[] };
 
@@ -22,16 +16,8 @@ export type NetworkStatus = {
   peer: PeerStatus | null;
 };
 
-export type Role = "pending" | "member" | "admin" | "owner" | "removed";
-
-export type Membership = {
-  memberId: string;
-  role: Role;
-};
-
 export type NetworkEntry = {
   name: string;
-  networkId: string | null;
   peerId: string;
   state: "running" | "unresponsive" | "stopped";
 };
@@ -74,56 +60,6 @@ export type NewCrawl = {
   limit: number | null;
 };
 
-export type OwnPeer = {
-  peerId: string;
-  thisMachine: boolean;
-  online: boolean;
-  open: boolean;
-  storageOffered: string;
-  doing: string;
-};
-
-export type AccessRequest = {
-  memberId: string;
-  askedAt: string;
-  note: string | null;
-};
-
-export type Member = {
-  memberId: string;
-  role: Role;
-};
-
-export type NetworkRecord = {
-  version: number;
-  text: string;
-  signedBy: string;
-  owners: string[];
-  admins: string[];
-};
-
-export type RecordChange = {
-  baseVersion: number;
-  text: string;
-};
-
-export type RemovalKind = "capture" | "page" | "host";
-
-export type NewRemoval = {
-  targetKind: RemovalKind;
-  target: string;
-  note: string | null;
-};
-
-export type Removal = {
-  id: string;
-  target: string;
-  targetKind: RemovalKind;
-  removedBy: string;
-  removedAt: string;
-  note: string | null;
-};
-
 export type DiaryEntry = {
   id: string;
   fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };
@@ -140,13 +76,6 @@ export type RemoteCheck = {
 export type FirstPeer = {
   computer: RemoteCheck["computer"];
   network: string;
-  networkId: string;
-  address: string;
-  note: string;
-  storage: string;
-  memory: string;
-  bandwidth: string;
-  cores: number;
 };
 
 export type UpdateReview = {

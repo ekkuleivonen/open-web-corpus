@@ -12,8 +12,7 @@ use tokio::{net::UnixStream, sync::watch, time::timeout};
 
 const CHANGED: &str = "The connection changed.";
 const UNKNOWN: &str = "The connection closed. The outcome of the change is unknown. Check the peer before trying again.";
-const MISMATCH: &str =
-    "The network or peer id changed. Confirm the new connection before continuing.";
+const MISMATCH: &str = "The peer id changed. Confirm the new connection before continuing.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,7 +37,6 @@ impl Target {
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
     pub target: Target,
-    pub(crate) network_id: Option<String>,
     pub(crate) peer_id: String,
 }
 
@@ -74,11 +72,11 @@ impl Session {
         }
     }
 
-    pub fn matches_ids(&self, network: Option<&str>, peer: &str) -> bool {
+    pub fn matches_peer(&self, peer: &str) -> bool {
         self.0
             .saved
             .as_ref()
-            .is_some_and(|saved| saved.network_id.as_deref() == network && saved.peer_id == peer)
+            .is_some_and(|saved| saved.peer_id == peer)
     }
 
     async fn stopped(&self) -> Result<(), String> {
@@ -86,7 +84,6 @@ impl Session {
         let entry = if target.ssh.is_some() {
             crate::reads::find(target).await?
         } else {
-            owc_control::check_legacy_layout(&self.0.local_data)?;
             crate::reads::local_networks(&self.0.local_data)
                 .await?
                 .into_iter()
@@ -213,12 +210,12 @@ impl Session {
             }
             Err(e) => return Err(e.to_string()),
         };
-        if info.peer_id.is_empty() || (target.ssh.is_some() && info.network_id.is_none()) {
-            return Err("The peer did not identify its network and peer.".into());
+        if info.peer_id.is_empty() {
+            return Err("The peer did not provide its id.".into());
         }
         let found = Connection {
             target: target.clone(),
-            network_id: info.network_id.clone(),
+
             peer_id: info.peer_id.clone(),
         };
         if check && self.0.saved.as_ref() != Some(&found) {

@@ -192,7 +192,7 @@ async fn apply(command: Command, confirmed: &Installation) -> Result<(), String>
         return result;
     }
     Err(format!(
-        "Restart not confirmed for {}. Check the peer log and both IDs. Use Start peer only if stopped. {}",
+        "Restart not confirmed for {}. Check the peer log and the peer ID. Use Start peer only if stopped. {}",
         failed.join(", "),
         result.err().unwrap_or_default()
     ))

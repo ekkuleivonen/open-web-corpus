@@ -11,10 +11,10 @@ export function connectionState(target: Target | null, status: NetworkStatus | u
   if (!status) return "connecting";
   if (status.confirm) return "confirm";
   if (!status.peer) return target.ssh ? "remote-stopped" : "local-stopped";
-  return status.peer.pendingApproval ? "waiting" : "workspace";
+  return "workspace";
 }
 
 export function connectionLabel(state: ReturnType<typeof connectionState>) {
-  if (state === "workspace" || state === "waiting") return "Connected";
+  if (state === "workspace") return "Connected";
   return state === "connecting" ? "Connecting" : "Disconnected";
 }

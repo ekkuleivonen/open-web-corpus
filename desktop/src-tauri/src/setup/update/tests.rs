@@ -18,14 +18,12 @@ if [ "$3" = network ]; then
   state=running
   if [ -f "$HOME/stopped" ]; then state=stopped; fi
   if [ -f "$HOME/unknown" ]; then state=unresponsive; fi
-  network=NETWORK
   peer=PEER
   if [ -f "$HOME/restarted" ]; then
-    network=${NEW_NETWORK:-$network}
     peer=${NEW_PEER:-$peer}
     protocol=${NEW_PROTOCOL:-$protocol}
   fi
-  echo "{\"version\":1,\"controlProtocol\":$protocol,\"networks\":[{\"name\":\"active\",\"networkId\":\"$network\",\"peerId\":\"$peer\",\"state\":\"$state\"},{\"name\":\"quiet\",\"networkId\":null,\"peerId\":\"QUIET\",\"state\":\"stopped\"}]}"
+  echo "{\"version\":1,\"controlProtocol\":$protocol,\"networks\":[{\"name\":\"active\",\"peerId\":\"$peer\",\"state\":\"$state\"},{\"name\":\"quiet\",\"peerId\":\"QUIET\",\"state\":\"stopped\"}]}"
   exit
 fi
 echo "$version $4 $6" >> "$HOME/actions"
@@ -33,7 +31,6 @@ case "$6" in
   stop) touch "$HOME/stopped" ;;
   start) [ -z "${FAIL_START:-}" ] || exit 1; rm "$HOME/stopped"; touch "$HOME/restarted" ;;
 esac"#
-        .replace("=NETWORK", &format!("={}", "ab".repeat(32)))
         .replace("=PEER", &format!("={}", "cd".repeat(32)))
         .replace("QUIET", &"ef".repeat(32));
     linux.tool(
@@ -90,9 +87,8 @@ async fn only_running_peers_stop_with_the_old_program_and_start_with_the_new_one
 }
 
 #[tokio::test]
-async fn restart_must_match_both_ids_protocol_and_version() {
+async fn restart_must_match_peer_id_protocol_and_version() {
     for (key, value) in [
-        ("NEW_NETWORK", "00".repeat(32)),
         ("NEW_PEER", "11".repeat(32)),
         ("NEW_PROTOCOL", "1".into()),
         ("NEW_VERSION", "0.0.1".into()),

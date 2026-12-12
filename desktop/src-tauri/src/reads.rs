@@ -29,17 +29,14 @@ pub enum PeerState {
 #[serde(rename_all = "camelCase")]
 pub struct Network {
     pub name: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    pub network_id: Option<String>,
+
     pub peer_id: String,
     pub state: PeerState,
 }
 
 impl Network {
     pub fn matches(&self, connection: &Connection) -> bool {
-        self.name == connection.target.network
-            && self.network_id == connection.network_id
-            && self.peer_id == connection.peer_id
+        self.name == connection.target.network && self.peer_id == connection.peer_id
     }
 }
 
@@ -59,8 +56,7 @@ pub async fn find(target: &Target) -> Result<Option<Network>, String> {
 #[serde(rename_all = "camelCase")]
 struct Diary {
     version: u32,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    network_id: Option<String>,
+
     peer_id: String,
     entries: Vec<Entry>,
 }
@@ -98,10 +94,7 @@ pub(crate) fn network_list(bytes: &[u8]) -> Result<List, String> {
     check_version(result.version)?;
     let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     for item in &result.networks {
-        if validate_network_name(&item.name).is_err()
-            || !valid(&item.peer_id)
-            || !item.network_id.as_deref().is_none_or(valid)
-        {
+        if validate_network_name(&item.name).is_err() || !valid(&item.peer_id) {
             return Err(INVALID.into());
         }
     }
@@ -111,10 +104,9 @@ pub(crate) fn network_list(bytes: &[u8]) -> Result<List, String> {
 pub(crate) fn entries(session: &Session, bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let result: Diary = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     check_version(result.version)?;
-    if !session.matches_ids(result.network_id.as_deref(), &result.peer_id) {
+    if !session.matches_peer(&result.peer_id) {
         return Err(
-            "The diary belongs to a different network or peer. Reconnect to check the connection."
-                .into(),
+            "The diary belongs to a different peer. Reconnect to check the connection.".into(),
         );
     }
     if result.entries.len() > 250

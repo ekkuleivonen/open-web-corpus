@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 import { choicesKey } from "@/features/network/queries";
-import { peerKeys, useStatus } from "@/features/peers/queries";
+import { peerKeys, useStatus } from "@/features/peer/queries";
 import { clearQuery } from "@/features/query/run";
 import { lastActionError, newCrawlSheet, queryDraft } from "./session";
 
@@ -11,7 +11,7 @@ export function NetworkScope() {
   const queryClient = useQueryClient();
   const { data: status, isSuccess } = useStatus();
   const peerNetwork = status?.network;
-  const scope = `${status?.generation}/${peerNetwork ?? ""}/${isSuccess && status?.peer && !status.peer.pendingApproval ? "running" : "stopped"}`;
+  const scope = `${status?.generation}/${peerNetwork ?? ""}/${isSuccess && status?.peer ? "running" : "stopped"}`;
   const previous = useRef<string | null>(null);
 
   useLayoutEffect(() => {

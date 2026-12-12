@@ -7,8 +7,8 @@ import { OwcLogo } from "@/components/brand/owc-logo";
 import { StateLabel } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { RunPeerAction } from "@/features/peers/peer-action";
-import type { useStatus } from "@/features/peers/queries";
+import { RunPeerAction } from "@/features/peer/peer-action";
+import type { useStatus } from "@/features/peer/queries";
 import { control, type Connection, type Target } from "@/lib/control";
 import { connectionLabel, type connectionState } from "@/features/network/connection-state";
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
@@ -104,7 +104,7 @@ export function StartPage({ choices, status, state }: Props) {
           data-tauri-drag-region
           className="flex h-16 shrink-0 items-center justify-end px-6 text-xs text-muted-foreground"
         >
-          <StateLabel tone={state === "waiting" ? "success" : state === "connecting" ? "info" : "idle"}>
+          <StateLabel tone={state === "connecting" ? "info" : "idle"}>
             {connectionLabel(state)}
           </StateLabel>
         </div>
@@ -177,7 +177,7 @@ export function StartPage({ choices, status, state }: Props) {
               <>
                 <Heading>Connect to a peer</Heading>
                 <p className="text-muted-foreground">
-                  Choose where your peer runs. You can switch computers or networks without stopping a peer.
+                  Choose where your peer runs. You can switch peers without stopping a peer.
                 </p>
                 <Button
                   className="h-12 w-full justify-start"
@@ -218,10 +218,8 @@ function Heading({ children }: { children: string }) {
 function Confirm({ connection, save }: { connection: Connection; save: (item: Connection) => void }) {
   return (
     <>
-      <p>Check both IDs before saving this connection or replacing its saved IDs.</p>
+      <p>Check the peer ID before saving or replacing this connection.</p>
       <dl className="rounded-lg border bg-muted/30 p-4 text-xs select-text">
-        <dt>Network ID</dt>
-        <dd className="mt-1 mb-3 font-mono break-all">{connection.networkId ?? "Local store only"}</dd>
         <dt>Peer ID</dt>
         <dd className="mt-1 font-mono break-all">{connection.peerId}</dd>
       </dl>
@@ -322,7 +320,7 @@ function Discover({
               placeholder="Default data folder"
             />
           </label>
-          <Button disabled={!ssh || networks.isFetching}>Find networks</Button>
+          <Button disabled={!ssh || networks.isFetching}>Find peers</Button>
         </form>
       )}
       {ssh && !data && (
@@ -344,12 +342,12 @@ function Discover({
             setFirst(true);
           }}
         >
-          Set up my first peer in a network
+          Set up a new peer
         </Button>
       )}
       {search &&
         (networks.isFetching ? (
-          <p>Looking for networks…</p>
+          <p>Looking for peers…</p>
         ) : networks.isError ? (
           <>
             <p role="alert" className="select-text">
@@ -368,7 +366,7 @@ function Discover({
           </>
         ) : !networks.data?.length ? (
           <>
-            <p>No networks found on {ssh ?? "this computer"}.</p>
+            <p>No peers found on {ssh ?? "this computer"}.</p>
             {!remote && !previous && (
               <Button onClick={() => connect({ network: "owc-main", ssh: null, data: null })}>
                 Set up local peer
@@ -377,11 +375,11 @@ function Discover({
           </>
         ) : (
           <div className="divide-y rounded-lg border">
-            {networks.data.map(({ name, peerId, networkId, state }) => (
+            {networks.data.map(({ name, peerId, state }) => (
               <button
                 key={name}
                 className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-accent"
-                onClick={() => setCandidate({ target: { ssh, data, network: name }, peerId, networkId })}
+                onClick={() => setCandidate({ target: { ssh, data, network: name }, peerId })}
               >
                 <span className="min-w-0 font-medium">{name}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">
@@ -404,13 +402,6 @@ function Recovery({
 }: Pick<Props, "status" | "state"> & { target: Target; retry: () => void; confirm: (c: Connection) => void }) {
   const run = useContext(RunPeerAction);
   if (state === "connecting") return <Heading>Checking the peer…</Heading>;
-  if (state === "waiting")
-    return (
-      <>
-        <Heading>Waiting for approval</Heading>
-        <p>Peer running. An admin needs to approve your access request. This page will update automatically.</p>
-      </>
-    );
   if (state === "confirm" && status.data?.confirm)
     return (
       <>

@@ -29,7 +29,7 @@ function screen(target, data, error) {
       useChoices: () => ({ data: { selected: target, saved: [], generation: 1 } }),
       useChangeConnection: () => ({}),
     },
-    "@/features/peers/queries": { useStatus: () => ({ data, error }) },
+    "@/features/peer/queries": { useStatus: () => ({ data, error }) },
     "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => "crawl-dialog" },
     "@tanstack/react-router": { Outlet: () => "workspace-screen" },
     "./menu-bar": { MenuBar: () => null },
@@ -45,23 +45,20 @@ function screen(target, data, error) {
 }
 
 const remote = { ssh: "vps", network: "lab", data: null };
-const verified = { peer: { connectedPeers: 0, pendingApproval: false }, generation: 1, network: "lab", ssh: "vps" };
+const verified = { peer: { peerId: "abc", activeCrawls: 0 }, generation: 1, network: "lab", ssh: "vps" };
 
 function blocked(text) {
   assert.doesNotMatch(text, /workspace-screen|workspace-shortcuts|crawl-dialog/);
   assert.match(text, /New connection/);
 }
 
-test("only verified and approved peers mount the workspace and shortcuts, even with no neighbours", () => {
+test("only a verified running peer opens the workspace and shortcuts", () => {
   blocked(screen(null, verified));
   assert.match(screen(null), /No connections saved yet.*Connect to a peer/);
   blocked(screen(remote));
-  const approval = screen(remote, { ...verified, peer: { pendingApproval: true, connectedPeers: 0 } });
-  blocked(approval);
-  assert.match(approval, /Waiting for approval/);
-  const changed = screen(remote, { confirm: { target: remote, peerId: "different-peer", networkId: "network-id" } });
+  const changed = screen(remote, { confirm: { target: remote, peerId: "different-peer" } });
   blocked(changed);
-  assert.match(changed, /network-id.*different-peer.*Save and connect/);
+  assert.match(changed, /different-peer.*Save and connect/);
   assert.match(screen(remote, verified), /workspace-screen.*workspace-shortcuts.*crawl-dialog/);
 });
 
@@ -76,7 +73,7 @@ test("a failed poll closes the workspace and never offers a local start for SSH"
   assert.match(screen({ ...remote, ssh: null }, { peer: null }), /Start peer/);
 });
 
-test("protocol mismatch directs the member to update only the older side", () => {
+test("protocol mismatch directs the user to update only the older side", () => {
   const olderPeer = screen(remote, verified, "control protocol mismatch: update owc");
   const olderApp = screen(remote, verified, "control protocol mismatch: update this client");
   blocked(olderPeer);

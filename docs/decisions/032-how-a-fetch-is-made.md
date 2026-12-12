@@ -14,7 +14,7 @@ summary: "An honest User-Agent with a contact address, gzip only, no credentials
 
 **No credentials.** An address with a user name or password in it is refused, so none is ever sent.
 
-**The first limits.** Until a network record sets them, the program uses these, per peer:
+**The first limits.** Until the network's settings set them, the program uses these, per peer:
 
 - At most 24 MiB of document, counted after compression is undone. The number is set with the two limits on parsing, in [decision 45](045-the-whole-text-is-always-there.md).
 - 10 seconds to connect, and 30 seconds for the whole response.

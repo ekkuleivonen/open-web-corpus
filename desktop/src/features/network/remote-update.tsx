@@ -41,7 +41,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
     before.networks.every((n, i) => {
       const now = installed.networks[i];
       return (
-        now?.name === n.name && now.networkId === n.networkId && now.peerId === n.peerId && now.state === n.state
+        now?.name === n.name && now.peerId === n.peerId && now.state === n.state
       );
     });
   return (
@@ -77,8 +77,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
                 <b>{n.name}</b> · {n.state}
                 {!before && !review.blocked && !custom && n.state === "running" && " · will restart"}
                 <details className="text-xs text-muted-foreground">
-                  <summary>Check IDs</summary>Network: {n.networkId ?? "not joined"}
-                  <br />
+                  <summary>Check peer ID</summary>
                   Peer: {n.peerId}
                 </details>
               </div>
@@ -86,7 +85,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
           </div>
           {before ? (
             <>
-              {verified && <p>Update verified. Use Find networks to reconnect.</p>}
+              {verified && <p>Update verified. Use Find peers to reconnect.</p>}
               {update.isSuccess && !verified && (
                 <p role="alert">The installation or peer states changed after the update.</p>
               )}
@@ -108,8 +107,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
                       <p key={n.name}>
                         {n.name} · {n.state}
                         <br />
-                        Network: {n.networkId ?? "not joined"}
-                        <br />
+
                         Peer: {n.peerId}
                       </p>
                     ))}

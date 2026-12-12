@@ -8,28 +8,12 @@ struct Fixture {
     listener: ControlListener,
 }
 
-fn status(network: &str, peer: &str, role: &str) -> Response {
+fn status(peer: &str) -> Response {
     Response::status(StatusInfo {
         peer_id: peer.into(),
-        network_id: Some(network.into()),
         protocol_version: PROTOCOL_VERSION,
-        role: Some(role.into()),
-        connected_peers: Some(0),
         active_crawls: 0,
         pid: None,
-        reach: None,
-        listen_addresses: None,
-        external_addresses: None,
-        mapped_port: None,
-        port_map_status: None,
-        open_lines: None,
-        held_lines: None,
-        member_id: None,
-        network_record_version: None,
-        peer_members: None,
-        neighbours: None,
-        announcements: None,
-        announcements_fingerprint: None,
     })
 }
 
@@ -53,17 +37,14 @@ impl Fixture {
             listener,
         };
         let session = fixture.state.active().unwrap();
-        let (seen, _) = tokio::join!(
-            session.status(),
-            fixture.reply(status("net", "peer", "pending"))
-        );
+        let (seen, _) = tokio::join!(session.status(), fixture.reply(status("peer")));
         let seen = seen.unwrap();
         assert!(seen.peer.is_none());
         let (confirmed, _) = tokio::join!(
             fixture
                 .state
                 .confirm(seen.generation, seen.confirm.unwrap()),
-            fixture.reply(status("net", "peer", "pending"))
+            fixture.reply(status("peer"))
         );
         confirmed.unwrap();
         fixture.state = Connections::load(path, data).unwrap();
@@ -97,24 +78,21 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn neither_a_reinstalled_peer_nor_a_different_network_receives_a_change() {
+async fn a_reinstalled_peer_does_not_receive_a_change() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    for (network, peer) in [("net", "new"), ("new", "peer")] {
+    {
         let (result, ()) = tokio::join!(
-            session.call(true, Client::member_step_down),
-            fixture.expect_no_command(status(network, peer, "owner"))
+            session.call(true, Client::stop),
+            fixture.expect_no_command(status("new"))
         );
         assert_eq!(result.unwrap_err(), MISMATCH);
     }
-    let (result, _) = tokio::join!(
-        session.status(),
-        fixture.reply(status("net", "new", "owner"))
-    );
+    let (result, _) = tokio::join!(session.status(), fixture.reply(status("new")));
     let candidate = result.unwrap().confirm.unwrap();
     let (result, _) = tokio::join!(
         fixture.state.confirm(session.generation(), candidate),
-        fixture.reply(status("net", "third", "owner"))
+        fixture.reply(status("third"))
     );
     assert_eq!(result.unwrap_err(), MISMATCH);
 }
@@ -139,22 +117,11 @@ async fn protocol_mismatch_says_which_side_to_update_before_sending_sql() {
 }
 
 #[tokio::test]
-async fn approval_is_not_inferred_from_the_number_of_neighbours() {
-    let fixture = Fixture::confirmed().await;
-    let session = fixture.state.active().unwrap();
-    for (role, pending) in [("pending", true), ("member", false)] {
-        let (result, _) =
-            tokio::join!(session.status(), fixture.reply(status("net", "peer", role)));
-        assert_eq!(result.unwrap().peer.unwrap().pending_approval, pending);
-    }
-}
-
-#[tokio::test]
 async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
     let task = tokio::spawn(crate::answer(session.clone(), "select 1".into()));
-    let mut stream = fixture.reply(status("net", "peer", "member")).await;
+    let mut stream = fixture.reply(status("peer")).await;
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
         Some(Request::sql("select 1".into()))
@@ -191,11 +158,11 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
 async fn disconnect_after_sending_a_change_reports_unknown_and_leaves_the_peer_alone() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    let task = tokio::spawn(async move { session.call(true, Client::member_step_down).await });
-    let mut stream = fixture.reply(status("net", "peer", "owner")).await;
+    let task = tokio::spawn(async move { session.call(true, Client::stop).await });
+    let mut stream = fixture.reply(status("peer")).await;
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
-        Some(Request::member_step_down())
+        Some(Request::stop())
     );
     fixture
         .state
@@ -225,18 +192,11 @@ async fn disconnect_after_sending_a_change_reports_unknown_and_leaves_the_peer_a
 }
 
 #[tokio::test]
-async fn diary_must_match_both_saved_ids_even_after_a_successful_status_check() {
+async fn diary_must_match_the_saved_peer_even_after_a_successful_status_check() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    for (net, peer, version, valid) in [
-        ("net", "peer", 1, true),
-        ("net", "other", 1, false),
-        ("other", "peer", 1, false),
-        ("net", "peer", 2, false),
-    ] {
-        let reply =
-            serde_json::json!({"version":version,"networkId":net,"peerId":peer,"entries":[]})
-                .to_string();
+    for (peer, version, valid) in [("peer", 1, true), ("other", 1, false), ("peer", 2, false)] {
+        let reply = serde_json::json!({"version":version,"peerId":peer,"entries":[]}).to_string();
         assert_eq!(
             crate::reads::entries(&session, reply.as_bytes()).is_ok(),
             valid
@@ -252,7 +212,7 @@ async fn diary_must_match_both_saved_ids_even_after_a_successful_status_check() 
         .state
         .select(fixture.state.snapshot().generation, None)
         .unwrap();
-    let _ = write_frame(&mut stream, &status("net", "peer", "owner")).await;
+    let _ = write_frame(&mut stream, &status("peer")).await;
     assert_eq!(task.await.unwrap().err().unwrap(), CHANGED);
 }
 
@@ -307,11 +267,11 @@ async fn restart_requires_a_stop_reply_from_the_saved_peer() {
     let generation = state.snapshot().generation;
     let (result, ()) = tokio::join!(
         state.perform(generation, PeerAction::Restart),
-        fixture.expect_no_command(status("net", "other", "member"))
+        fixture.expect_no_command(status("other"))
     );
     assert_eq!(result.err().unwrap(), MISMATCH);
     let (result, ()) = tokio::join!(state.perform(generation, PeerAction::Restart), async {
-        let mut stream = fixture.reply(status("net", "peer", "member")).await;
+        let mut stream = fixture.reply(status("peer")).await;
         assert_eq!(
             read_frame::<_, Request>(&mut stream).await.unwrap(),
             Some(Request::stop())
@@ -355,22 +315,15 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
         .into_iter()
         .find(|n| n.name == "lab")
         .unwrap();
-    let json = serde_json::to_value(entry).unwrap();
     let saved = Connection {
         target: target.clone(),
-        network_id: Some(json["networkId"].as_str().unwrap().into()),
-        peer_id: json["peerId"].as_str().unwrap().into(),
+        peer_id: entry.peer_id,
     };
-    for bad in [
-        Connection {
+    {
+        let bad = Connection {
             peer_id: "new".into(),
             ..saved.clone()
-        },
-        Connection {
-            network_id: None,
-            ..saved.clone()
-        },
-    ] {
+        };
         state
             .replace(Some(target.clone()), Some(bad), None, None, true)
             .unwrap();
@@ -412,7 +365,7 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
         .unwrap();
     assert_ne!(before.pid, after.pid);
     assert_eq!(after.peer_id, saved.peer_id);
-    assert_eq!(after.network_id, saved.network_id);
+
     assert!(stopped.selected.is_none());
     assert!(
         Connections::load(data.join("book"), data.into())
@@ -449,10 +402,7 @@ async fn saved_menu_selection_rechecks_identity_and_cannot_undo_a_later_disconne
         .select(state.snapshot().generation, Some(target))
         .unwrap();
     let session = state.active().unwrap();
-    let (reply, _) = tokio::join!(
-        session.status(),
-        fixture.reply(status("net", "replacement", "owner"))
-    );
+    let (reply, _) = tokio::join!(session.status(), fixture.reply(status("replacement")));
     let reply = reply.unwrap();
     assert!(reply.peer.is_none());
     assert_eq!(reply.confirm.unwrap().peer_id, "replacement");

@@ -1,29 +1,25 @@
 mod reads;
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use clap::{ArgGroup, Parser, Subcommand};
-use owc::daemon::{DaemonOptions, NetOptions, serve_with_options};
+use owc::daemon::serve;
 use owc::format::{
-    answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
+    answer_table, crawl_file, crawl_summary, hex, log_line, parse_crawl_request, start_command_hint,
 };
 use owc_control::{
-    Client, ClientError, CrawlArgs, ListInfo, NetworkRecordView, Offer, PeerReach, QueryAnswer,
-    StatusInfo, check_legacy_layout, format_editable_settings, list_networks, network_dir,
-    parse_bandwidth, parse_settings_overrides, parse_size, prepare_run_dir, resolve_data_dir,
-    resolve_network, selected_network, set_selected_network, settings_diff, validate_network_name,
+    Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, list_networks, network_dir,
+    prepare_run_dir, resolve_data_dir, resolve_network, selected_network, set_selected_network,
+    validate_network_name,
 };
 use owc_fetcher::Fetcher;
-use owc_membership::{
-    NetworkSettings, create_network, format_id, initialize_join, parse_id, validate_note,
-};
-use owc_net::Multiaddr;
+use owc_keys::PeerKey;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
 use tokio::time::{Instant, sleep, timeout};
@@ -50,7 +46,7 @@ struct Owc {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show the network, your peers, what this peer is doing, and active crawls.
+    /// Show this peer and what it is doing.
     Status,
     /// Run a read-only SQL query over the corpus.
     #[command(group(
@@ -86,147 +82,33 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Show what the network watches about its connections and reliable peers.
-    Stats {
-        /// Show numbers for the last 24 hours.
-        #[arg(long = "24h")]
-        last_24h: bool,
-    },
-    /// Remove a capture, page or host from the corpus, or lift an earlier removal.
-    #[command(group(
-        ArgGroup::new("remove_target")
-            .required(true)
-            .multiple(false)
-            .args(["capture", "page", "host", "lift"])
-    ))]
-    Remove {
-        /// Remove one capture by its capture id.
-        #[arg(long)]
-        capture: Option<String>,
-        /// Remove one page and all its captures.
-        #[arg(long)]
-        page: Option<String>,
-        /// Remove every page and capture from one host.
-        #[arg(long)]
-        host: Option<String>,
-        /// Lift an earlier removal by its removal id.
-        #[arg(long)]
-        lift: Option<String>,
-        /// A short note saying why.
-        #[arg(long)]
-        note: Option<String>,
-    },
-    /// Manage this machine's peer and your other peers in the network.
+    /// Start, run or stop this machine's peer.
     Peer {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    /// Manage networks on this machine and this network's settings.
+    /// Manage the networks on this machine.
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
-    },
-    /// Manage members, admins and owners in this network.
-    Member {
-        #[command(subcommand)]
-        command: MemberCommand,
     },
 }
 
 #[derive(Subcommand)]
 enum PeerCommand {
-    /// Read the most recent diary entries, even while the peer is stopped.
     Diary {
         #[arg(long, required = true)]
         json: bool,
         #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u16).range(1..=250))]
         limit: u16,
     },
+
     /// Start this peer in the background and wait until it is ready.
-    Start {
-        /// QUIC multiaddr to listen on (repeatable).
-        #[arg(long)]
-        listen: Vec<String>,
-        /// Seed open peer QUIC multiaddr to connect to (repeatable).
-        #[arg(long)]
-        seed: Vec<String>,
-        /// Do not ask the router to open a port when connecting to seeds.
-        #[arg(long)]
-        no_port_map: bool,
-    },
+    Start,
     /// Run this peer in the foreground and listen on its control socket.
-    Run {
-        /// QUIC multiaddr to listen on (repeatable).
-        #[arg(long)]
-        listen: Vec<String>,
-        /// Seed open peer QUIC multiaddr to connect to (repeatable).
-        #[arg(long)]
-        seed: Vec<String>,
-        /// Do not ask the router to open a port when connecting to seeds.
-        #[arg(long)]
-        no_port_map: bool,
-    },
-    /// Stop a running peer cleanly, keeping its membership and data.
-    Stop {
-        /// Target another of your peers in this network by its peer id.
-        #[arg(long)]
-        peer: Option<String>,
-    },
-    /// Set up a peer on this machine, ask to join a network, and start it.
-    #[command(group(
-        ArgGroup::new("join_mode")
-            .required(false)
-            .multiple(false)
-            .args(["address", "code"])
-    ))]
-    Join {
-        /// Address of a peer in the network to join.
-        #[arg(long)]
-        address: Option<String>,
-        /// Network id of the network to join (64 hex characters).
-        #[arg(long)]
-        network_id: Option<String>,
-        /// Optional note for the network's admins, up to 280 characters.
-        #[arg(long)]
-        note: Option<String>,
-        /// One-time code from `owc peer add` to link another of your machines.
-        #[arg(long)]
-        code: Option<String>,
-        /// Do not start the peer automatically after joining.
-        #[arg(long)]
-        no_start: bool,
-    },
-    /// Show a one-time code for adding another machine as one of your peers.
-    Add,
-    /// List your peers in this network.
-    List,
-    /// Change what a peer offers and which sites it works on.
-    Offer {
-        /// Target another of your peers in this network by its peer id.
-        #[arg(long)]
-        peer: Option<String>,
-        /// Storage offered, such as 500GB.
-        #[arg(long)]
-        storage: Option<String>,
-        /// Bandwidth offered, such as 50GB/day.
-        #[arg(long)]
-        bandwidth: Option<String>,
-        /// CPU cores offered.
-        #[arg(long)]
-        cores: Option<u32>,
-        /// Memory offered, such as 8GB.
-        #[arg(long)]
-        memory: Option<String>,
-        /// Minimum members asking for a site before this peer works on it.
-        #[arg(long)]
-        asking_members: Option<u64>,
-    },
-    /// Leave the network gracefully, handing off parts and closing the router port.
-    Leave {
-        /// Target another of your peers in this network by its peer id.
-        #[arg(long)]
-        peer: Option<String>,
-    },
+    Run,
+    /// Stop a running peer cleanly, keeping its data.
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -241,69 +123,14 @@ enum NetworkCommand {
         /// Name of an existing network on this machine.
         name: String,
     },
-    /// Start a new network of one, making you its first owner, and start its peer.
+    /// Set up a new network on this machine, with its own data and peer key, and start its peer.
     Create {
         /// Name for the new network.
         name: String,
         /// Do not start the peer automatically after creating the network.
         #[arg(long)]
         no_start: bool,
-        /// How long a shift lasts, in seconds. It cannot be changed later.
-        #[arg(long)]
-        shift_secs: Option<u64>,
     },
-    /// Print the current network record.
-    Show,
-    /// Print the list of reliable peers in force, and the librarians it gives a shelf.
-    Reliable {
-        /// The shelf to name the librarians of, by the site name it starts at. The first shelf starts at the empty name.
-        #[arg(long, default_value = "")]
-        shelf: String,
-    },
-    /// Sign a new first list of reliable peers from the peers that answer, after a disaster (owners).
-    Restart,
-    /// Edit the network record, review the change, and publish a new version.
-    Edit {
-        /// Read the updated network record from a file instead of opening an editor.
-        #[arg(long)]
-        file: Option<PathBuf>,
-        /// Publish without asking for confirmation.
-        #[arg(long)]
-        yes: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum MemberCommand {
-    /// List pending access requests.
-    Requests,
-    /// Approve an access request by its member id.
-    Approve {
-        /// Member id to approve.
-        member: String,
-    },
-    /// Remove a member and all of their peers from the network.
-    Remove {
-        /// Member id to remove.
-        member: String,
-    },
-    /// Make a member an admin.
-    MakeAdmin {
-        /// Member id to promote.
-        member: String,
-    },
-    /// Take the admin role away from an admin.
-    RemoveAdmin {
-        /// Admin's member id.
-        member: String,
-    },
-    /// Make an admin an owner.
-    MakeOwner {
-        /// Admin's member id.
-        member: String,
-    },
-    /// Give up your own owner role and remain an admin.
-    StepDown,
 }
 
 enum ProbeError {
@@ -364,10 +191,6 @@ fn ignore_hangup() {
     }
 }
 
-fn not_built(command: &str) -> Result<Option<String>, String> {
-    Err(format!("{command} is not built yet"))
-}
-
 async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
     let selected = selected_network(data)?;
     let names = list_networks(data)?;
@@ -391,142 +214,17 @@ async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
     Ok(Some(lines.join("\n")))
 }
 
-fn parse_multiaddrs(flag: &str, values: &[String]) -> Result<Vec<Multiaddr>, String> {
-    values
-        .iter()
-        .map(|value| {
-            value
-                .parse::<Multiaddr>()
-                .map_err(|error| format!("invalid {flag} address {value}: {error}"))
-        })
-        .collect()
-}
-
 fn format_status(network: &str, status: &StatusInfo) -> String {
-    let mut lines = vec![
+    [
         format!("network {network}"),
         format!("peer {}", status.peer_id),
         "status running".to_owned(),
-    ];
-    if let Some(network_id) = status.network_id.as_deref() {
-        lines.push(format!("network id {network_id}"));
-    }
-    if let Some(member_id) = status.member_id.as_deref() {
-        lines.push(format!("member {member_id}"));
-    }
-    if let Some(role) = status.role.as_deref() {
-        lines.push(format!("role {role}"));
-    }
-    if let Some(version) = status.network_record_version
-        && version > 0
-    {
-        lines.push(format!("network record version {version}"));
-    }
-    if let Some(reach) = status.reach.as_deref() {
-        lines.push(format!("reach {reach}"));
-    }
-    if let Some(peers) = status.connected_peers {
-        lines.push(format!("peers {peers}"));
-    }
-    if let Some(peer_members) = status.peer_members.as_deref()
-        && !peer_members.is_empty()
-    {
-        let formatted: Vec<String> = peer_members
-            .iter()
-            .map(|(peer, member)| format!("{peer} (member {member})"))
-            .collect();
-        lines.push(format!("connected peers {}", formatted.join(", ")));
-    }
-    if let Some(neighbours) = status.neighbours.as_deref()
-        && !neighbours.is_empty()
-    {
-        lines.push(format!("neighbours {}", neighbours.join(", ")));
-    }
-    if let Some(announcements) = status.announcements {
-        let fingerprint = status.announcements_fingerprint.as_deref().unwrap_or("");
-        lines.push(format!(
-            "announcements {announcements} fingerprint {}",
-            &fingerprint[..fingerprint.len().min(16)]
-        ));
-    }
-    if let Some(open_lines) = status.open_lines.as_deref()
-        && !open_lines.is_empty()
-    {
-        lines.push(format!("open lines {}", open_lines.join(", ")));
-    }
-    if let Some(held) = status.held_lines
-        && held > 0
-    {
-        lines.push(format!("holding lines {held}"));
-    }
-    if let Some(port) = status.mapped_port {
-        lines.push(format!("mapped port {port}"));
-    }
-    if let Some(port_map) = status.port_map_status.as_deref() {
-        if let Some(ip) = port_map.strip_prefix("cgnat:") {
-            lines.push(format!("router carrier NAT ({ip})"));
-        } else if let Some(reason) = port_map.strip_prefix("renewal_failed:") {
-            lines.push(format!("router port renewal failed ({reason})"));
-        }
-    }
-    if let Some(external) = status.external_addresses.as_deref()
-        && !external.is_empty()
-    {
-        lines.push(format!("external {}", external.join(", ")));
-    }
-    if let Some(listen) = status.listen_addresses.as_deref()
-        && !listen.is_empty()
-    {
-        lines.push(format!("listen {}", listen.join(", ")));
-    }
-    if let Some(peer_reach) = status.peer_reach()
-        && peer_reach.is_not_open()
-    {
-        let hint = match status.port_map_status.as_deref() {
-            Some(port_map) if port_map.starts_with("cgnat:") => {
-                let ip = &port_map["cgnat:".len()..];
-                format!(
-                    "hint your router's outside address ({ip}) is behind carrier NAT (CGNAT); forwarding ports on your router will not open this peer, so use IPv6 or ask your ISP for a public address"
-                )
-            }
-            Some("mapped") => {
-                "hint your router opened a UDP port, but incoming traffic did not reach this peer; check upstream firewalls or carrier NAT, or use IPv6"
-                    .to_owned()
-            }
-            Some(port_map) if port_map.starts_with("renewal_failed:") => {
-                "hint renewing the router port failed; check UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
-                    .to_owned()
-            }
-            _ => match peer_reach {
-                PeerReach::Hard => {
-                    "hint this peer is behind a hard NAT (different outside ports per destination); enable UPnP on your router, forward a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1), or use IPv6"
-                        .to_owned()
-                }
-                PeerReach::Easy => {
-                    "hint this peer is behind an easy NAT; enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
-                        .to_owned()
-                }
-                _ => {
-                    "hint enable UPnP on your router, or listen on a fixed UDP port (--listen /ip4/0.0.0.0/udp/<port>/quic-v1) and forward it, or use IPv6"
-                        .to_owned()
-                }
-            },
-        };
-        lines.push(hint);
-    }
-    lines.push(format!("active crawls {}", status.active_crawls));
-    lines.join("\n")
+        format!("active crawls {}", status.active_crawls),
+    ]
+    .join("\n")
 }
 
-async fn run_peer_start(
-    data: &Path,
-    network: &str,
-    listen: &[String],
-    seed: &[String],
-    no_port_map: bool,
-) -> Result<Option<String>, String> {
-    parse_multiaddrs("--listen", listen)?;
-    parse_multiaddrs("--seed", seed)?;
+async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, String> {
     let peer_dir = network_dir(data, network);
     match probe_status(&peer_dir, PROBE_TIMEOUT).await {
         Ok(_) => return Err(format!("peer for {network} is already running")),
@@ -559,15 +257,6 @@ async fn run_peer_start(
         .arg("--network")
         .arg(network)
         .args(["peer", "run"]);
-    for addr in listen {
-        command.arg("--listen").arg(addr);
-    }
-    for addr in seed {
-        command.arg("--seed").arg(addr);
-    }
-    if no_port_map {
-        command.arg("--no-port-map");
-    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_stdout))
@@ -626,7 +315,6 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
     let data_flag = cli.data.clone();
     let network_flag = cli.network.clone();
     let data = resolve_data_dir(cli.data)?;
-    check_legacy_layout(&data)?;
     match cli.command {
         Command::Status => {
             let network = resolve_network(&data, network_flag.as_deref())?;
@@ -639,12 +327,7 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             .map_err(|error| {
                 format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
             })?;
-            let offer = Offer::load(&peer_dir)?;
-            Ok(Some(format!(
-                "{}\n{}",
-                format_status(&network, &status),
-                offer.summary()
-            )))
+            Ok(Some(format_status(&network, &status)))
         }
         Command::Sql { query, file } => {
             let sql = match (query, file) {
@@ -719,54 +402,26 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 })?;
             Ok(None)
         }
-        Command::Stats { .. } => not_built("owc stats"),
-        Command::Remove { .. } => not_built("owc remove"),
         Command::Peer { command } => match command {
             PeerCommand::Diary { limit, .. } => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 reads::diary(&network_dir(&data, &network), usize::from(limit)).map(Some)
             }
-            PeerCommand::Start {
-                listen,
-                seed,
-                no_port_map,
-            } => {
+            PeerCommand::Start => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
-                run_peer_start(&data, &network, &listen, &seed, no_port_map).await
+                run_peer_start(&data, &network).await
             }
-            PeerCommand::Run {
-                listen,
-                seed,
-                no_port_map,
-            } => {
+            PeerCommand::Run => {
                 ignore_hangup();
-                let options = DaemonOptions {
-                    net: Some(NetOptions {
-                        listen: parse_multiaddrs("--listen", &listen)?,
-                        seeds: parse_multiaddrs("--seed", &seed)?,
-                        enable_igd: !no_port_map,
-                    }),
-                    ..DaemonOptions::default()
-                };
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 let peer_dir = network_dir(&data, &network);
                 let owc = std::env::current_exe()
                     .map_err(|error| format!("finding owc executable: {error}"))?;
                 let program = ParseProgram::new(owc, ParseLimits::default());
-                serve_with_options(
-                    peer_dir,
-                    Fetcher::new(),
-                    program,
-                    options,
-                    shutdown_signal(),
-                )
-                .await?;
+                serve(peer_dir, Fetcher::new(), program, shutdown_signal()).await?;
                 Ok(None)
             }
-            PeerCommand::Stop { peer } => {
-                if peer.is_some() {
-                    return not_built("remote peer control (--peer)");
-                }
+            PeerCommand::Stop => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 let peer_dir = network_dir(&data, &network);
                 Client::connect(&peer_dir)
@@ -781,480 +436,33 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                     })?;
                 Ok(Some("peer stopped".to_owned()))
             }
-            PeerCommand::Join {
-                address,
-                network_id,
-                note,
-                code,
-                no_start,
-            } => {
-                if code.is_some() {
-                    return not_built("owc peer join --code");
-                }
-                let address = address.ok_or_else(|| {
-                    "provide --address <multiaddr> and --network-id <id> to join a network"
-                        .to_owned()
-                })?;
-                let _: Multiaddr = address
-                    .parse()
-                    .map_err(|error| format!("invalid --address {address}: {error}"))?;
-                let network_id_hex = network_id.ok_or_else(|| {
-                    "provide --network-id <id> to verify the network you are joining".to_owned()
-                })?;
-                let network_id = parse_id(&network_id_hex).map_err(|e| e.to_string())?;
-                let note = validate_note(note).map_err(|e| e.to_string())?;
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
-                let loaded =
-                    initialize_join(&peer_dir, network_id, vec![address], note, now_millis())?;
-                let mut lines = vec![
-                    "fetching pages uses this connection's network address; sites may rate-limit or challenge it".to_owned(),
-                    format!("network {network}"),
-                    format!("network id {}", format_id(&network_id)),
-                    format!("member {}", format_id(&loaded.member_key.public())),
-                    format!("peer {}", format_id(&loaded.peer_key.public())),
-                ];
-                if !no_start {
-                    let started = run_peer_start(&data, &network, &[], &[], false).await?;
-                    if let Some(msg) = started {
-                        lines.push(msg);
-                    }
-                }
-                lines.push("access request prepared; check approval with `owc status`".to_owned());
-                Ok(Some(lines.join("\n")))
-            }
-            PeerCommand::Add => not_built("owc peer add"),
-            PeerCommand::List => not_built("owc peer list"),
-            PeerCommand::Offer {
-                peer,
-                storage,
-                bandwidth,
-                cores,
-                memory,
-                asking_members,
-            } => {
-                if peer.is_some() {
-                    return not_built("remote peer control (--peer)");
-                }
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
-                if !peer_dir.is_dir() {
-                    return Err(format!(
-                        "network {network} has no peer on this machine; start one with `{}`",
-                        start_command_hint(data_flag.as_deref(), network_flag.as_deref())
-                    ));
-                }
-                let mut offer = Offer::load(&peer_dir)?;
-                let before = offer.clone();
-                if let Some(storage) = storage {
-                    offer.storage_bytes = Some(parse_size(&storage)?);
-                }
-                if let Some(bandwidth) = bandwidth {
-                    offer.bandwidth_bytes_per_day = Some(parse_bandwidth(&bandwidth)?);
-                }
-                if let Some(cores) = cores {
-                    if cores == 0 {
-                        return Err("--cores must be at least 1".to_owned());
-                    }
-                    offer.cores = Some(cores);
-                }
-                if let Some(memory) = memory {
-                    offer.memory_bytes = Some(parse_size(&memory)?);
-                }
-                if let Some(asking_members) = asking_members {
-                    offer.asking_members = Some(asking_members);
-                }
-                if offer != before {
-                    offer.save(&peer_dir)?;
-                }
-                Ok(Some(offer.lines().join("\n")))
-            }
-            PeerCommand::Leave { .. } => not_built("owc peer leave"),
         },
         Command::Network { command } => match command {
-            NetworkCommand::List { json: false } => run_network_list(&data).await,
             NetworkCommand::List { json: true } => reads::networks(&data).await.map(Some),
+            NetworkCommand::List { json: false } => run_network_list(&data).await,
             NetworkCommand::Use { name } => {
                 set_selected_network(&data, &name)?;
                 Ok(Some(format!("selected network: {name}")))
             }
-            NetworkCommand::Create {
-                name,
-                no_start,
-                shift_secs,
-            } => {
+            NetworkCommand::Create { name, no_start } => {
                 validate_network_name(&name)?;
                 let peer_dir = network_dir(&data, &name);
-                let mut settings = NetworkSettings::default_for(&name);
-                if let Some(shift_secs) = shift_secs {
-                    settings.list.shift_secs = shift_secs;
-                    settings.list.long_period_secs = settings.list.long_period_secs.max(shift_secs);
-                    settings.list.short_period_secs =
-                        settings.list.short_period_secs.max(shift_secs);
+                if peer_dir.exists() {
+                    return Err(format!("network {name} already exists on this machine"));
                 }
-                let loaded = create_network(&peer_dir, settings, now_millis())?;
+                let key = PeerKey::load_or_create(&peer_dir)
+                    .map_err(|error| format!("{}: {error}", peer_dir.display()))?;
                 let mut lines = vec![
                     format!("network {name}"),
-                    format!("network id {}", format_id(&loaded.state.network_id())),
-                    format!("member {}", format_id(&loaded.member_key.public())),
-                    format!("peer {}", format_id(&loaded.peer_key.public())),
+                    format!("peer {}", hex(&key.public())),
                 ];
-                if !no_start {
-                    let started = run_peer_start(&data, &name, &[], &[], false).await?;
-                    if let Some(msg) = started {
-                        lines.push(msg);
-                    }
+                if !no_start && let Some(started) = run_peer_start(&data, &name).await? {
+                    lines.push(started);
                 }
                 Ok(Some(lines.join("\n")))
             }
-            NetworkCommand::Reliable { shelf } => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
-                let list = Client::connect(&peer_dir)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?
-                    .list(shelf)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                Ok(Some(format_list(&list)))
-            }
-            NetworkCommand::Restart => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
-                Client::connect(&peer_dir)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?
-                    .restart_list()
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                Ok(Some(
-                    "signed a new first list of reliable peers from the peers that answered"
-                        .to_owned(),
-                ))
-            }
-            NetworkCommand::Show => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
-                let record = Client::connect(&peer_dir)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?
-                    .network_show()
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                Ok(Some(format_network_record(&record)))
-            }
-            NetworkCommand::Edit { file, yes } => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
-                let current = Client::connect(&peer_dir)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?
-                    .network_show()
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                let text = match file {
-                    Some(path) => fs::read_to_string(&path)
-                        .map_err(|error| format!("{}: {error}", path.display()))?,
-                    None => edit_settings_in_editor(&current)?,
-                };
-                let updated = parse_settings_overrides(&current, &text)?;
-                let diff_lines = settings_diff(&current, &updated);
-                if diff_lines.is_empty() {
-                    return Ok(Some("no changes".to_owned()));
-                }
-                if !yes {
-                    for line in &diff_lines {
-                        eprintln!("{line}");
-                    }
-                    eprint!(
-                        "publish network record version {}? [y/N] ",
-                        current.version + 1
-                    );
-                    let _ = io::stderr().flush();
-                    let mut answer = String::new();
-                    io::stdin()
-                        .read_line(&mut answer)
-                        .map_err(|error| format!("reading confirmation: {error}"))?;
-                    let normalized = answer.trim().to_ascii_lowercase();
-                    if normalized != "y" && normalized != "yes" {
-                        return Ok(Some("cancelled".to_owned()));
-                    }
-                }
-                let published = Client::connect(&peer_dir)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?
-                    .network_edit(updated)
-                    .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                Ok(Some(format_network_record(&published)))
-            }
         },
-        Command::Member { command } => {
-            let network = resolve_network(&data, network_flag.as_deref())?;
-            let peer_dir = network_dir(&data, &network);
-            let client = Client::connect(&peer_dir).await.map_err(|error| {
-                format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-            })?;
-            match command {
-                MemberCommand::Requests => {
-                    let requests = client.member_requests().await.map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                    if requests.is_empty() {
-                        return Ok(Some("no pending access requests".to_owned()));
-                    }
-                    let lines: Vec<String> = requests
-                        .into_iter()
-                        .map(|req| match req.note {
-                            Some(note) => format!("{}  {note}", req.member_id),
-                            None => req.member_id,
-                        })
-                        .collect();
-                    Ok(Some(lines.join("\n")))
-                }
-                MemberCommand::Approve { member } => {
-                    client
-                        .member_approve(member.clone())
-                        .await
-                        .map_err(|error| {
-                            format_client_error(
-                                error,
-                                data_flag.as_deref(),
-                                network_flag.as_deref(),
-                            )
-                        })?;
-                    Ok(Some(format!("approved member {member}")))
-                }
-                MemberCommand::Remove { member } => {
-                    client
-                        .member_remove(member.clone())
-                        .await
-                        .map_err(|error| {
-                            format_client_error(
-                                error,
-                                data_flag.as_deref(),
-                                network_flag.as_deref(),
-                            )
-                        })?;
-                    Ok(Some(format!("removed member {member}")))
-                }
-                MemberCommand::MakeAdmin { member } => {
-                    let record =
-                        client
-                            .member_make_admin(member.clone())
-                            .await
-                            .map_err(|error| {
-                                format_client_error(
-                                    error,
-                                    data_flag.as_deref(),
-                                    network_flag.as_deref(),
-                                )
-                            })?;
-                    Ok(Some(format!(
-                        "made {member} an admin (network record version {})",
-                        record.version
-                    )))
-                }
-                MemberCommand::RemoveAdmin { member } => {
-                    let record =
-                        client
-                            .member_remove_admin(member.clone())
-                            .await
-                            .map_err(|error| {
-                                format_client_error(
-                                    error,
-                                    data_flag.as_deref(),
-                                    network_flag.as_deref(),
-                                )
-                            })?;
-                    Ok(Some(format!(
-                        "removed admin role from {member} (network record version {})",
-                        record.version
-                    )))
-                }
-                MemberCommand::MakeOwner { member } => {
-                    let record =
-                        client
-                            .member_make_owner(member.clone())
-                            .await
-                            .map_err(|error| {
-                                format_client_error(
-                                    error,
-                                    data_flag.as_deref(),
-                                    network_flag.as_deref(),
-                                )
-                            })?;
-                    Ok(Some(format!(
-                        "made {member} an owner (network record version {})",
-                        record.version
-                    )))
-                }
-                MemberCommand::StepDown => {
-                    let record = client.member_step_down().await.map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
-                    Ok(Some(format!(
-                        "stepped down as owner (network record version {})",
-                        record.version
-                    )))
-                }
-            }
-        }
     }
-}
-
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-fn format_list(list: &ListInfo) -> String {
-    let mut lines = vec![
-        format!("shift = {}", list.shift),
-        format!("restart = {}", list.restart),
-        format!("fingerprint = {}", list.fingerprint),
-        format!("fixed = {}", list.fixed),
-        format!("notes = {} of {} watchers", list.notes, list.watchers.len()),
-        format!("ranked = {}", list.ranked),
-        format!("reliable = {}", list.reliable.len()),
-    ];
-    for peer in &list.reliable {
-        lines.push(format!(
-            "reliable peer {} member {} score {:.6} open {} bandwidth {}",
-            peer.peer,
-            peer.member,
-            f64::from(peer.score) / 1_000_000.0,
-            peer.open,
-            peer.bandwidth
-        ));
-    }
-    for watcher in &list.watchers {
-        lines.push(format!("watcher {watcher}"));
-    }
-    lines.push(format!(
-        "librarians of shelf {:?} = {}",
-        list.shelf,
-        list.librarians.join(" ")
-    ));
-    lines.join("\n")
-}
-
-fn format_network_record(record: &NetworkRecordView) -> String {
-    let mut lines = vec![
-        format!("network_id = {}", record.network_id),
-        format!("version = {}", record.version),
-        format!("name = {}", record.name),
-        format!("rules = {}", record.rules),
-        format!("honour_robots_txt = {}", record.honour_robots_txt),
-        format!("browser_rendering = {}", record.browser_rendering),
-        format!(
-            "per_peer_requests_per_sec = {}",
-            record.per_peer_requests_per_sec
-        ),
-        format!(
-            "per_network_requests_per_sec = {}",
-            record.per_network_requests_per_sec
-        ),
-        format!("max_crawl_pages = {}", record.max_crawl_pages),
-        format!("max_document_bytes = {}", record.max_document_bytes),
-        format!("max_parse_memory_bytes = {}", record.max_parse_memory_bytes),
-        format!("max_parse_time_secs = {}", record.max_parse_time_secs),
-        format!("copies = {}", record.copies),
-        format!("shift_secs = {}", record.shift_secs),
-        format!("watchers = {}", record.watchers),
-        format!("reliable_one_in = {}", record.reliable_one_in),
-        format!("long_period_secs = {}", record.long_period_secs),
-        format!("short_period_secs = {}", record.short_period_secs),
-        format!("bandwidth_cap = {}", record.bandwidth_cap),
-        format!("owners = {}", record.owners.join(", ")),
-        format!("admins = {}", record.admins.join(", ")),
-    ];
-    if !record.former_admins.is_empty() {
-        lines.push(format!(
-            "former_admins = {}",
-            record.former_admins.join(", ")
-        ));
-    }
-    lines.push(format!("signed_by = {}", record.signed_by));
-    lines.join("\n")
-}
-
-fn edit_settings_in_editor(current: &NetworkRecordView) -> Result<String, String> {
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".to_owned());
-    let mut parts = editor.split_whitespace();
-    let program = parts
-        .next()
-        .ok_or_else(|| "EDITOR/VISUAL is empty".to_owned())?;
-    let args: Vec<&str> = parts.collect();
-    let base = std::env::temp_dir();
-    let mut path = None;
-    let mut file = None;
-    for attempt in 0..32u32 {
-        let candidate = base.join(format!(
-            "owc-network-edit-{}-{}-{attempt}.txt",
-            std::process::id(),
-            now_millis()
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&candidate)
-        {
-            Ok(opened) => {
-                path = Some(candidate);
-                file = Some(opened);
-                break;
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("{}: {error}", candidate.display())),
-        }
-    }
-    let (Some(path), Some(mut file)) = (path, file) else {
-        return Err("could not create temporary editor file".to_owned());
-    };
-    if let Err(error) = file.write_all(format_editable_settings(current).as_bytes()) {
-        let _ = fs::remove_file(&path);
-        return Err(format!("{}: {error}", path.display()));
-    }
-    drop(file);
-    let status = ProcessCommand::new(program)
-        .args(&args)
-        .arg(&path)
-        .status()
-        .map_err(|error| {
-            let _ = fs::remove_file(&path);
-            format!("running {editor}: {error}")
-        })?;
-    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()));
-    let _ = fs::remove_file(&path);
-    if !status.success() {
-        return Err(format!("{editor} exited with {status}"));
-    }
-    text
 }
 
 fn main() -> ExitCode {

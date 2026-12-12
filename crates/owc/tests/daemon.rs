@@ -9,10 +9,10 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, NetOptions, serve, serve_with_options};
+use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
 use owc_control::{
-    Client, ClientError, CrawlArgs, ErrorCode, Offer, PROTOCOL_VERSION, Request, Response, Value,
-    read_frame, socket_path, write_frame,
+    Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
+    prepare_run_dir, read_frame, socket_path, write_frame,
 };
 use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
@@ -409,13 +409,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             version: PROTOCOL_VERSION + 1,
             command: 1,
             crawls: None,
-            line_query: None,
-            message: None,
             sql: None,
-            member: None,
-            settings: None,
-            peer: None,
-            shelf: None,
         },
     )
     .await
@@ -433,13 +427,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             version: PROTOCOL_VERSION,
             command: 99,
             crawls: None,
-            line_query: None,
-            message: None,
             sql: None,
-            member: None,
-            settings: None,
-            peer: None,
-            shelf: None,
         },
     )
     .await
@@ -547,7 +535,6 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
             DaemonOptions {
                 progress_capacity: 1,
                 write_timeout: DEFAULT_WRITE_TIMEOUT,
-                net: None,
             },
             async {
                 let _ = shutdown_rx.await;
@@ -628,9 +615,9 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
     wait::peer_answers(dir.path(), &daemon).await;
 
     let mut rows = 0;
-    let mut client = Client::connect(dir.path()).await.unwrap();
-    client.check_target().await.unwrap();
-    client
+    Client::connect(dir.path())
+        .await
+        .unwrap()
         .sql(
             "WITH t(n) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)) SELECT repeat('x', 2000) AS x FROM t a, t b, t c".to_owned(),
             |part| {
@@ -646,60 +633,6 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
 
     shutdown_tx.send(()).unwrap();
     daemon.await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn a_query_may_use_half_of_the_memory_the_peer_offers() {
-    let server = TestServer::start().await;
-    let dir = short_dir();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let data = dir.path().to_path_buf();
-    let fetcher = server.fetcher();
-    let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
-            let _ = shutdown_rx.await;
-        })
-        .await
-    });
-    wait::peer_answers(dir.path(), &daemon).await;
-    let sort = || async {
-        Client::connect(dir.path())
-            .await
-            .unwrap()
-            .sql(
-                "SELECT value FROM generate_series(1, 10000000) ORDER BY value DESC".to_owned(),
-                |_| {},
-            )
-            .await
-    };
-
-    Offer {
-        memory_bytes: Some(64_000_000),
-        ..Offer::default()
-    }
-    .save(dir.path())
-    .unwrap();
-    let refused = sort().await.unwrap_err().to_string();
-    assert!(refused.contains("more than 30 MiB of memory"), "{refused}");
-
-    Offer {
-        memory_bytes: Some(8_000_000_000),
-        ..Offer::default()
-    }
-    .save(dir.path())
-    .unwrap();
-    sort().await.unwrap();
-
-    shutdown_tx.send(()).unwrap();
-    daemon.await.unwrap().unwrap();
-}
-
-#[test]
-fn peer_key_matches_between_store_and_net() {
-    let dir = short_dir();
-    let store = Store::open(dir.path()).unwrap();
-    let keypair = owc_net::keypair_from_secret(store.peer_secret()).unwrap();
-    assert_eq!(owc_net::public_key_bytes(&keypair), Some(store.peer()));
 }
 
 async fn links_counted(data: &Path) -> i64 {
@@ -892,18 +825,12 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
 async fn a_peer_that_fails_to_start_says_why_in_its_diary() {
     let server = TestServer::start().await;
     let dir = short_dir();
-    let error = serve_with_options(
+    prepare_run_dir(dir.path()).unwrap();
+    fs::write(socket_path(dir.path()), b"not a socket").unwrap();
+    let error = serve(
         dir.path().to_path_buf(),
         server.fetcher(),
         parse_program(),
-        DaemonOptions {
-            net: Some(NetOptions {
-                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()],
-                seeds: Vec::new(),
-                enable_igd: false,
-            }),
-            ..DaemonOptions::default()
-        },
         std::future::pending(),
     )
     .await

@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { RunPeerAction, type PeerAction } from "@/features/peers/peer-action";
+import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
 import { Outlet } from "@tanstack/react-router";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
-import { useStatus } from "@/features/peers/queries";
+import { useStatus } from "@/features/peer/queries";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
-import { control, type PeerStatus } from "@/lib/control";
+import { control } from "@/lib/control";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -47,7 +47,7 @@ export function Shell() {
           </div>
         </main>
       ) : state === "workspace" && status.data?.peer ? (
-        <Workspace key={status.data.generation} network={status.data.network} peer={status.data.peer} />
+        <Workspace key={status.data.generation} />
       ) : (
         <StartPage choices={choices} status={status} state={state} />
       )}
@@ -55,13 +55,13 @@ export function Shell() {
   );
 }
 
-function Workspace({ network, peer }: { network: string; peer: PeerStatus }) {
+function Workspace() {
   return (
     <div className="flex h-screen overflow-hidden text-foreground">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col bg-background">
         <Outlet />
-        <StatusBar network={network} peer={peer} />
+        <StatusBar />
       </main>
       <MenuCommands />
       <NewCrawlDialog />

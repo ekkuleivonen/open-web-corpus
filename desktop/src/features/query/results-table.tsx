@@ -1,6 +1,5 @@
-import { Copy, Download, Plus, X } from "lucide-react";
+import { Copy, Download, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { openNewCrawl } from "@/app/session";
 import { type Column, DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
 import type { QueryResult, Value } from "@/lib/control";
@@ -104,12 +103,8 @@ function NoRows() {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
       <p className="text-[13px]">No rows</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        Zero rows describes the corpus, not the web. If a site is missing or stale, ask the network to crawl it.
+        Zero rows describes the corpus, not the web. If a site is missing or stale, crawl it with <code>owc crawl</code>.
       </p>
-      <Button variant="outline" size="sm" onClick={openNewCrawl}>
-        <Plus />
-        Request a crawl
-      </Button>
     </div>
   );
 }

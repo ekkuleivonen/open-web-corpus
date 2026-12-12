@@ -4,7 +4,7 @@ use crate::{
     reads::{self, Network, PeerState},
     ssh::remote_command,
 };
-use owc_control::{parse_bandwidth, parse_size, validate_network_name};
+use owc_control::validate_network_name;
 use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -13,7 +13,8 @@ use tokio::{
     time::timeout,
 };
 
-const LOST: &str = "Setup interrupted. Check Find networks first. If the peer is missing, repeat setup with the same network ID to resume.";
+const LOST: &str =
+    "Setup interrupted. Check Find peers first. If the peer is missing, repeat setup.";
 const UPDATE: &str = "Check the data folder and update owc to a release compatible with this app. No existing installation was replaced.";
 const INVALID: &str = "Could not read the remote computer’s details.";
 
@@ -42,13 +43,6 @@ pub struct Check {
 pub struct Request {
     computer: Computer,
     network: String,
-    network_id: String,
-    address: String,
-    note: String,
-    storage: String,
-    bandwidth: String,
-    memory: String,
-    cores: u32,
 }
 
 impl Request {
@@ -64,34 +58,14 @@ impl Request {
         .len()
             > 107
         {
-            return Err("Use a shorter network name for the Linux socket.".into());
-        }
-        if self.network_id.len() != 64
-            || !self.network_id.bytes().all(|b| b.is_ascii_hexdigit())
-            || !self.address.starts_with('/')
-            || self.note.chars().count() > 280
-        {
-            return Err("Provide the 64-digit hexadecimal network ID, a peer address and at most 280 characters of note.".into());
-        }
-        parse_bandwidth(&self.bandwidth)?;
-        if self.cores == 0
-            || self.cores > check.cores
-            || parse_size(&self.memory)? > check.memory_mb * 1_000_000
-            || parse_size(&self.storage)? > check.storage_mb * 1_000_000
-        {
-            return Err(
-                "Choose a positive offer within the available cores, memory and storage.".into(),
-            );
+            return Err("Use a shorter folder name for the Linux socket.".into());
         }
         Ok(())
     }
 
     fn available(&self, networks: &[Network]) -> Result<(), String> {
-        if networks
-            .iter()
-            .any(|n| n.name == self.network || n.network_id.as_ref() == Some(&self.network_id))
-        {
-            return Err("A peer already exists for this name or network ID. Use Find networks to connect without joining again.".into());
+        if networks.iter().any(|n| n.name == self.network) {
+            return Err("A peer already exists for this name. Use Find peers to connect.".into());
         }
         Ok(())
     }
@@ -121,23 +95,8 @@ fn script(request: Option<&Request>) -> String {
     let body = with_installer(include_str!("setup.sh"));
     let mut cmd = format!("exec sh -c {} setup", quote(&body));
     if let Some(r) = request {
-        for arg in [
-            &r.network,
-            &r.network_id,
-            &r.address,
-            &r.note,
-            "--storage",
-            &r.storage,
-            "--bandwidth",
-            &r.bandwidth,
-            "--memory",
-            &r.memory,
-            "--cores",
-            &r.cores.to_string(),
-        ] {
-            cmd.push(' ');
-            cmd.push_str(&quote(arg));
-        }
+        cmd.push(' ');
+        cmd.push_str(&quote(&r.network));
     }
     cmd
 }
@@ -180,9 +139,8 @@ impl Remote {
             Some(25) => {
                 "Could not download, verify SHA-256 or run the matching release. Check the release and available disk space."
             }
-            Some(26) => "The destination is busy or already exists. Check Find networks.",
-            Some(27) => "Could not prepare access. Check the peer address and permissions.",
-            Some(28) => "Could not save the offer. Repeat setup with the same network ID.",
+            Some(26) => "The destination is busy or already exists. Check Find peers.",
+            Some(27) => "Could not create the peer. Check the data folder permissions.",
             Some(30) => update::MANUAL,
             Some(31) => "Another change is in progress. Check again when it finishes.",
             Some(32) => "Could not replace owc. Check the installation and stopped peers.",
@@ -296,11 +254,8 @@ async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
     let [entry] = staged.as_slice() else {
         return Err(INVALID.into());
     };
-    if entry.name != "new"
-        || entry.network_id.as_ref() != Some(&r.network_id)
-        || !matches!(entry.state, PeerState::Stopped)
-    {
-        return Err("An unfinished setup belongs to another network or peer. Check the remote .first-peer folder.".into());
+    if entry.name != "new" || !matches!(entry.state, PeerState::Stopped) {
+        return Err("Could not verify the new stopped peer.".into());
     }
     let connection = Connection {
         target: Target {
@@ -308,7 +263,7 @@ async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
             network: r.network.clone(),
             data: None,
         },
-        network_id: entry.network_id.clone(),
+
         peer_id: entry.peer_id.clone(),
     };
     remote.proceed().await?;
@@ -318,15 +273,14 @@ async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
         .iter()
         .any(|n| n.matches(&connection))
     {
-        return Err("The network or peer ID changed during setup.".into());
+        return Err("The peer ID changed during setup.".into());
     }
     remote.finish().await?;
     Ok(connection)
 }
 
 #[tauri::command]
-pub async fn prepare_remote(mut request: Request) -> Result<Connection, String> {
-    request.network_id.make_ascii_lowercase();
+pub async fn prepare_remote(request: Request) -> Result<Connection, String> {
     timeout(
         Duration::from_secs(300),
         prepare(remote_command(&request.computer.ssh)?, &request),

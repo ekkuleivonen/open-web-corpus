@@ -32,7 +32,7 @@ export function QueryScreen() {
   return (
     <Screen
       title="Query"
-      subtitle="Read-only SQL over everything the network holds"
+      subtitle="Read-only SQL over this peer’s data"
       actions={
         run.status === "running" ? (
           <Button variant="outline" size="sm" onClick={cancelQuery}>

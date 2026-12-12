@@ -18,8 +18,7 @@ owc-control = { path = "../control" }
 owc-crawl = { path = "../crawl" }
 owc-diary = { path = "../diary" }
 owc-fetcher = { path = "../fetcher" }
-owc-membership = { path = "../membership" }
-owc-net = { path = "../net" }
+owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 owc-query = { path = "../query" }
 owc-store = { path = "../store" }
@@ -29,7 +28,6 @@ url = "2.5.9"
 [dev-dependencies]
 libtest-mimic = "0.8.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
-owc-diary = { path = "../diary" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "signal", "sync", "time"] }
 

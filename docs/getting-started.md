@@ -1,6 +1,6 @@
 # Your first query
 
-This guide runs one peer, crawls a small amount of public web text and queries what it keeps. It creates a network of your own; it does not join an existing network. Crawling and querying are local today. A network of peers sharing crawl work, stored data and queries is still being built.
+This guide runs one peer, crawls a small amount of public web text and queries what it keeps. Crawling and querying are local. Networks of peers sharing crawl work, stored data and queries are being designed again from their [requirements](network/requirements.md).
 
 ## Install owc
 
@@ -32,13 +32,13 @@ owc --data "$owc_data" peer start
 owc --data "$owc_data" status
 ```
 
-Creating a network makes you its first owner and creates member and peer keys. `--no-start` lets you start the peer separately here; without it, creation starts the peer automatically. The peer runs in the background and continues after the terminal closes.
+Creating a network makes a folder for its peer and the peer's key. For now the name only names that local folder. `--no-start` lets you start the peer separately here; without it, creation starts the peer automatically. The peer runs in the background and continues after the terminal closes.
 
 Every command for this temporary peer needs `--data "$owc_data"`. Without it, v0.1.0 uses `$XDG_DATA_HOME/owc` if `XDG_DATA_HOME` is non-empty, otherwise `~/.local/share/owc`. Builds from `main` use `~/.local/share/owc` on both Linux and macOS. `network use` selects a network within that data folder; `-n first-query` can override the selection for one command. The desktop app uses the default folder and will not see this temporary peer.
 
 ## Capture a few pages
 
-Choose a site you have permission to crawl. The current crawler does not check `robots.txt`, even when the network setting is enabled. Fetching uses your connection’s network address. Sites can rate-limit or challenge that address, affecting others who share the connection. Use a small limit. For a first request:
+Choose a site you have permission to crawl. The crawler does not check `robots.txt`. Fetching uses your connection’s network address. Sites can rate-limit or challenge that address, affecting others who share the connection. Use a small limit. For a first request:
 
 ```sh
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
@@ -66,7 +66,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer offers, two minutes and 80 MiB of answer; a query that exceeds a limit fails. The [command reference](architecture/cli.md) distinguishes working commands from the planned interface.
+The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. The [command reference](architecture/cli.md) lists every command.
 
 ## Stop the peer
 
@@ -74,11 +74,11 @@ The [schema](schema.md) explains the tables and columns. Queries are read-only. 
 owc --data "$owc_data" peer stop
 ```
 
-Stopping keeps its keys and captures. Start it again with the same data folder and network selection to query them later. The terminal’s variable will disappear when it closes, so save the folder path if you want to keep this trial. Once stopped, the temporary folder can be deleted if you no longer need its data or keys.
+Stopping keeps its keys and captures. Start it again with the same data folder and network selection to query them later. The terminal’s variable will disappear when it closes, so save the folder path if you want to keep this trial. Once stopped, the temporary folder can be deleted if you no longer need its data or key.
 
 ## Keep using OWC
 
-For a new collection in the default folder, omit `--data`. The desktop app can see this peer if it uses the same default folder. On v0.1.0, check that the app and terminal have the same `XDG_DATA_HOME` setting. It does not copy the trial’s keys or captures.
+For a new collection in the default folder, omit `--data`. The desktop app can see this peer if it uses the same default folder. On v0.1.0, check that the app and terminal have the same `XDG_DATA_HOME` setting. It does not copy the trial’s key or captures.
 
 ```sh
 owc network create my-web --no-start
@@ -86,8 +86,8 @@ owc network use my-web
 owc peer start
 ```
 
-If you already have a network, choose its name from `owc network list` and skip creation. OWC remembers your selection. Use `owc peer stop` when you’re finished and `owc peer start` to resume. See [`owc peer offer`](architecture/cli.md#peers-owc-peer) to adjust resources and [running a peer](running-a-peer.md) before sharing your connection with others.
+If you already have a network, choose its name from `owc network list` and skip creation. OWC remembers your selection. Use `owc peer stop` when you’re finished and `owc peer start` to resume. Read [running a peer](running-a-peer.md) before crawling from a connection you share with others.
 
 ## Verification scope
 
-This flow was checked with the installed v0.1.0 Linux x86-64 release using temporary data and two controlled HTML pages in an isolated network with no outside route. Both pages appeared in `captures` and `pages`, the host had two pages and two captures, and the heading query returned both headings. The test substituted its controlled HTTP address for `https://example.com/*`; it did not contact that site or join a public network. macOS, ARM64, desktop installation and live HTTPS fetching were not checked in this walkthrough.
+This flow was checked with the installed v0.1.0 Linux x86-64 release using temporary data and two controlled HTML pages in an isolated network with no outside route. Both pages appeared in `captures` and `pages`, the host had two pages and two captures, and the heading query returned both headings. The test substituted its controlled HTTP address for `https://example.com/*`; it did not contact that site. macOS, ARM64, desktop installation and live HTTPS fetching were not checked in this walkthrough.

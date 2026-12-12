@@ -7,7 +7,6 @@ import { useTables } from "./queries";
 const GROUPS: { title: string; tables: string[] }[] = [
   { title: "Corpus", tables: ["hosts", "pages", "captures", "documents"] },
   { title: "Parsed", tables: ["dom", "links", "json", "csv"] },
-  { title: "Network", tables: ["peers", "members", "crawl_requests", "leases", "removals", "removed_captures"] },
 ];
 
 type TableBrowserProps = {
