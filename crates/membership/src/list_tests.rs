@@ -843,6 +843,11 @@ fn a_peer_whose_list_is_far_from_its_neighbours_still_takes_theirs() {
         Some(behind)
     );
     assert_eq!(lists.list_to_take(3, [&ahead, &ahead, &ours]), Some(ahead));
+    let same_elsewhere = ListMark { shift: 2, ..ours };
+    assert_eq!(
+        lists.list_to_take(3, [&same_elsewhere, &same_elsewhere]),
+        None
+    );
 }
 
 fn shelf_peers() -> Vec<Ranked> {

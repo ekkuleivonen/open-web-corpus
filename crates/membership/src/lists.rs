@@ -338,9 +338,18 @@ impl Lists {
         neighbours: usize,
         marks: impl IntoIterator<Item = &'a ListMark>,
     ) -> Option<ListMark> {
+        let held: BTreeSet<[u8; 32]> = self
+            .fixed
+            .iter()
+            .chain(&self.chain)
+            .map(|link| link.fingerprint)
+            .collect();
         let mut named: BTreeMap<ListMark, usize> = BTreeMap::new();
         for mark in marks {
-            if mark.restart == self.restart_number() && self.agrees(mark) != Some(true) {
+            if mark.restart == self.restart_number()
+                && self.agrees(mark) != Some(true)
+                && !held.contains(&*mark.fingerprint)
+            {
                 *named.entry(*mark).or_default() += 1;
             }
         }

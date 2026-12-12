@@ -6762,6 +6762,15 @@ async fn a_note_that_could_not_be_saved_is_not_sent() {
         .await
         .unwrap();
     wait_for_list(&other, first, "the other peer holds the list").await;
+    for handle in [&watcher, &other] {
+        wait_status(
+            handle,
+            |status| status.neighbours.len() == 1,
+            "the two are neighbours",
+            Duration::from_secs(15),
+        )
+        .await;
+    }
     let file = folder
         .path()
         .join(owc_membership::SHARED_DIR)
