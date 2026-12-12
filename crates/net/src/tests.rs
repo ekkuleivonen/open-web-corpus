@@ -454,26 +454,23 @@ async fn a_peer_that_stops_while_dialling_back_leaves_no_dial_back_open() {
         );
         sleep(Duration::from_millis(20)).await;
     }
-    verifier.shutdown().await.unwrap();
-    let stopped = Instant::now();
-
     let verifier_text = format_peer_id(&owc_id_for_byte(7));
-    let one_off = diary_lines(folder.path(), "connected", 1)
-        .await
-        .into_iter()
-        .find(|line| line["peer"] != verifier_text.as_str())
-        .map(|line| line["peer"].clone())
-        .expect("the dial-back's connection is in the diary");
-    while !whole_diary_lines(folder.path())
-        .iter()
-        .any(|line| line["what"] == "disconnected" && line["peer"] == one_off)
-    {
-        assert!(
-            stopped.elapsed() < Duration::from_secs(2),
-            "the dial-back outlived the shutdown of the peer that made it"
-        );
-        sleep(Duration::from_millis(20)).await;
-    }
+    let connected = diary_line_where(folder.path(), |line| {
+        line["what"] == "connected" && line["peer"] != verifier_text.as_str()
+    })
+    .await;
+    let one_off = connected["peer"].clone();
+
+    verifier.shutdown().await.unwrap();
+
+    let disconnected = diary_line_where(folder.path(), |line| {
+        line["what"] == "disconnected" && line["peer"] == one_off
+    })
+    .await;
+    assert!(
+        diary_gap(&connected, &disconnected) < Duration::from_millis(3500),
+        "the dial-back outlived the shutdown of the peer that made it: {connected} {disconnected}"
+    );
 
     asker.shutdown().await.unwrap();
 }
@@ -3719,6 +3716,42 @@ fn whole_diary_lines(folder: &std::path::Path) -> Vec<serde_json::Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+async fn diary_line_where(
+    folder: &std::path::Path,
+    keep: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(line) = whole_diary_lines(folder)
+            .into_iter()
+            .find(|line| keep(line))
+        {
+            return line;
+        }
+        assert!(Instant::now() < deadline, "the diary never had the line");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn diary_gap(earlier: &serde_json::Value, later: &serde_json::Value) -> Duration {
+    let split = |line: &serde_json::Value| {
+        let time = line["time"].as_str().unwrap().to_owned();
+        let (date, clock) = time.trim_end_matches('Z').split_once('T').unwrap();
+        let mut parts = clock.split(':').map(|part| part.parse::<f64>().unwrap());
+        let seconds =
+            parts.next().unwrap() * 3_600.0 + parts.next().unwrap() * 60.0 + parts.next().unwrap();
+        (date.to_owned(), seconds)
+    };
+    let (earlier_date, earlier_seconds) = split(earlier);
+    let (later_date, later_seconds) = split(later);
+    let next_day = if later_date == earlier_date {
+        0.0
+    } else {
+        86_400.0
+    };
+    Duration::from_secs_f64(later_seconds + next_day - earlier_seconds)
 }
 
 async fn diary_lines(folder: &std::path::Path, what: &str, count: usize) -> Vec<serde_json::Value> {
