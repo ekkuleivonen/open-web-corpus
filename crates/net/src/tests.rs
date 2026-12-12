@@ -6388,7 +6388,7 @@ async fn a_peer_that_does_not_know_yet_whether_it_is_open_says_not_yet_and_accep
 #[tokio::test]
 async fn a_peer_announces_a_change_of_its_storage_alone_only_once_a_shift() {
     let mut config = neighbour_config(0x7D, Vec::new());
-    config.shift = Duration::from_secs(2);
+    config.shift_override = Some(Duration::from_secs(2));
     let peer = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
         .await
         .unwrap();

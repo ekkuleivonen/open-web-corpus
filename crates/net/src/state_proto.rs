@@ -5,12 +5,12 @@ use libp2p::StreamProtocol;
 use libp2p::request_response::Codec;
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
-use owc_membership::SignedEnvelope;
+use owc_membership::{ListMark, NoteId, Ranking, SignedEnvelope};
 
 use crate::frame::{read_framed, write_framed};
 
-pub(crate) const STATE_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/state/2.0.0");
-pub(crate) const STATE_VERSION: u32 = 2;
+pub(crate) const STATE_PROTOCOL: StreamProtocol = StreamProtocol::new("/owc/state/3.0.0");
+pub(crate) const STATE_VERSION: u32 = 3;
 pub(crate) const MAX_STATE_FRAME_BYTES: usize = 1024 * 1024;
 pub(crate) const STATE_ITEMS_BUDGET_BYTES: usize = 768 * 1024;
 pub(crate) const MAX_RECORDS_PAGE: usize = 64;
@@ -28,6 +28,11 @@ pub(crate) const STATE_REQ_NEIGHBOUR: u32 = 7;
 pub(crate) const STATE_REQ_LET_GO: u32 = 8;
 pub(crate) const STATE_REQ_ANNOUNCEMENT_NUMBERS: u32 = 9;
 pub(crate) const STATE_REQ_ANNOUNCEMENTS: u32 = 10;
+pub(crate) const STATE_REQ_NOTE_IDS: u32 = 11;
+pub(crate) const STATE_REQ_NOTES: u32 = 12;
+pub(crate) const STATE_REQ_RESTART: u32 = 13;
+pub(crate) const STATE_REQ_BASE: u32 = 14;
+pub(crate) const STATE_REQ_THERE: u32 = 15;
 
 pub(crate) const STATE_RESP_SUMMARY: u32 = 1;
 pub(crate) const STATE_RESP_ITEMS: u32 = 2;
@@ -35,6 +40,8 @@ pub(crate) const STATE_RESP_ACCEPTED: u32 = 3;
 pub(crate) const STATE_RESP_ERROR: u32 = 4;
 pub(crate) const STATE_RESP_FULL: u32 = 5;
 pub(crate) const STATE_RESP_NUMBERS: u32 = 6;
+pub(crate) const STATE_RESP_NOTE_IDS: u32 = 7;
+pub(crate) const STATE_RESP_BASE: u32 = 8;
 
 pub(crate) const STATE_ERR_UNAUTHORIZED: u32 = 1;
 pub(crate) const STATE_ERR_INVALID: u32 = 2;
@@ -69,6 +76,12 @@ pub(crate) struct StateRequest {
     pub(crate) asker: Option<StateSummary>,
     #[n(12)]
     pub(crate) neighbour: bool,
+    #[n(13)]
+    pub(crate) notes: Vec<SignedEnvelope>,
+    #[n(14)]
+    pub(crate) restarts: Vec<SignedEnvelope>,
+    #[n(15)]
+    pub(crate) wanted_notes: Vec<ByteArray<32>>,
 }
 
 impl StateRequest {
@@ -87,6 +100,9 @@ impl StateRequest {
             peers: Vec::new(),
             asker: None,
             neighbour: false,
+            notes: Vec::new(),
+            restarts: Vec::new(),
+            wanted_notes: Vec::new(),
         }
     }
 
@@ -144,6 +160,29 @@ impl StateRequest {
         }
     }
 
+    pub(crate) fn note_ids() -> StateRequest {
+        StateRequest::of(STATE_REQ_NOTE_IDS)
+    }
+
+    pub(crate) fn notes(wanted: Vec<[u8; 32]>) -> StateRequest {
+        StateRequest {
+            wanted_notes: wanted.into_iter().map(ByteArray::from).collect(),
+            ..StateRequest::of(STATE_REQ_NOTES)
+        }
+    }
+
+    pub(crate) fn restart() -> StateRequest {
+        StateRequest::of(STATE_REQ_RESTART)
+    }
+
+    pub(crate) fn base() -> StateRequest {
+        StateRequest::of(STATE_REQ_BASE)
+    }
+
+    pub(crate) fn there() -> StateRequest {
+        StateRequest::of(STATE_REQ_THERE)
+    }
+
     pub(crate) fn neighbour() -> StateRequest {
         StateRequest::of(STATE_REQ_NEIGHBOUR)
     }
@@ -159,6 +198,8 @@ impl StateRequest {
             approvals: news.approvals,
             access_requests: news.access_requests,
             announcements: news.announcements,
+            notes: news.notes,
+            restarts: news.restarts,
             ..StateRequest::of(STATE_REQ_PUSH)
         }
     }
@@ -171,6 +212,8 @@ pub(crate) struct News {
     pub(crate) approvals: Vec<SignedEnvelope>,
     pub(crate) access_requests: Vec<SignedEnvelope>,
     pub(crate) announcements: Vec<SignedEnvelope>,
+    pub(crate) notes: Vec<SignedEnvelope>,
+    pub(crate) restarts: Vec<SignedEnvelope>,
 }
 
 impl News {
@@ -180,6 +223,8 @@ impl News {
             && self.approvals.is_empty()
             && self.access_requests.is_empty()
             && self.announcements.is_empty()
+            && self.notes.is_empty()
+            && self.restarts.is_empty()
     }
 }
 
@@ -213,6 +258,23 @@ pub(crate) struct StateSummary {
     pub(crate) announcement_fingerprint: ByteArray<32>,
     #[n(8)]
     pub(crate) announcement_count: u64,
+    #[n(9)]
+    pub(crate) notes_fingerprint: ByteArray<32>,
+    #[n(10)]
+    pub(crate) list: Option<ListMark>,
+    #[n(11)]
+    pub(crate) restart_number: u64,
+    #[n(12)]
+    pub(crate) restart_fingerprint: Option<ByteArray<32>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub(crate) struct HandedBase {
+    #[n(0)]
+    pub(crate) shift: u64,
+    #[n(1)]
+    pub(crate) ranking: Ranking,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -236,6 +298,10 @@ pub(crate) struct StateResponse {
     pub(crate) numbers: Vec<AnnouncementNumber>,
     #[n(8)]
     pub(crate) neighbour: Option<bool>,
+    #[n(9)]
+    pub(crate) note_ids: Vec<NoteId>,
+    #[n(10)]
+    pub(crate) base: Option<HandedBase>,
 }
 
 impl StateResponse {
@@ -250,6 +316,8 @@ impl StateResponse {
             error_message: None,
             numbers: Vec::new(),
             neighbour: None,
+            note_ids: Vec::new(),
+            base: None,
         }
     }
 
@@ -264,6 +332,8 @@ impl StateResponse {
             error_message: None,
             numbers: Vec::new(),
             neighbour: None,
+            note_ids: Vec::new(),
+            base: None,
         }
     }
 
@@ -289,6 +359,22 @@ impl StateResponse {
         }
     }
 
+    pub(crate) fn note_ids(ids: Vec<NoteId>) -> StateResponse {
+        StateResponse {
+            kind: STATE_RESP_NOTE_IDS,
+            note_ids: ids,
+            ..StateResponse::accepted()
+        }
+    }
+
+    pub(crate) fn base(base: Option<HandedBase>) -> StateResponse {
+        StateResponse {
+            kind: STATE_RESP_BASE,
+            base,
+            ..StateResponse::accepted()
+        }
+    }
+
     pub(crate) fn accepted() -> StateResponse {
         StateResponse {
             version: STATE_VERSION,
@@ -300,6 +386,8 @@ impl StateResponse {
             error_message: None,
             numbers: Vec::new(),
             neighbour: None,
+            note_ids: Vec::new(),
+            base: None,
         }
     }
 
@@ -314,6 +402,8 @@ impl StateResponse {
             error_message: Some(message.into()),
             numbers: Vec::new(),
             neighbour: None,
+            note_ids: Vec::new(),
+            base: None,
         }
     }
 }

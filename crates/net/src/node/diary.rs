@@ -104,7 +104,14 @@ pub(super) fn state_part(op: &PendingStateOp) -> Option<(&'static str, PeerId)> 
         PendingStateOp::Requests { peer } => Some(("access_requests", *peer)),
         PendingStateOp::Numbers { peer, .. } => Some(("announcement_numbers", *peer)),
         PendingStateOp::Fetch { peer, .. } => Some(("announcements", *peer)),
-        PendingStateOp::Neighbour { .. } | PendingStateOp::LetGo | PendingStateOp::Push => None,
+        PendingStateOp::NoteIds { peer } => Some(("note_ids", *peer)),
+        PendingStateOp::Notes { peer, .. } => Some(("notes", *peer)),
+        PendingStateOp::Restart { peer } => Some(("restart_list", *peer)),
+        PendingStateOp::Base { peer } => Some(("list", *peer)),
+        PendingStateOp::Neighbour { .. }
+        | PendingStateOp::LetGo
+        | PendingStateOp::Push
+        | PendingStateOp::There { .. } => None,
     }
 }
 

@@ -67,7 +67,11 @@ fn two_thirds_of_the_watchers_is_two_of_three_and_five_of_seven() {
         (5, 7, true),
     ];
     for (notes, watchers, expected) in cases {
-        assert_eq!(two_thirds(notes, watchers), expected, "{notes} of {watchers}");
+        assert_eq!(
+            two_thirds(notes, watchers),
+            expected,
+            "{notes} of {watchers}"
+        );
     }
 }
 
@@ -327,7 +331,9 @@ fn a_note_that_names_another_list_does_not_count() {
     elsewhere.list = ByteArray::from([0x55; 32]);
     let elsewhere = SignedNote::sign(elsewhere, world.key_of(&watchers[1])).unwrap();
     lists.take_note(named, &world.state, &settings()).unwrap();
-    lists.take_note(elsewhere, &world.state, &settings()).unwrap();
+    lists
+        .take_note(elsewhere, &world.state, &settings())
+        .unwrap();
     assert_eq!(*mark(&lists).fingerprint, *before.fingerprint);
 }
 
@@ -343,12 +349,15 @@ fn a_late_note_changes_the_list_until_the_next_shifts_notes_fix_it_and_then_chan
         .map(|(watcher, online)| world.note(&early, 10, *watcher, online))
         .collect();
     for note in &notes[..2] {
-        early.take_note(note.clone(), &world.state, &settings()).unwrap();
+        early
+            .take_note(note.clone(), &world.state, &settings())
+            .unwrap();
     }
     let mut late = world.lists(10);
     late.advance(11, &settings());
     for note in &notes[..2] {
-        late.take_note(note.clone(), &world.state, &settings()).unwrap();
+        late.take_note(note.clone(), &world.state, &settings())
+            .unwrap();
     }
     let unfixed = mark(&late);
     assert!(!late.in_force().unwrap().fixed);
@@ -454,7 +463,12 @@ fn a_shelfs_librarians_are_open_peers_of_three_members_where_there_are_such() {
         let three = librarians(&shelf(number), &reliable, 10);
         let chosen: Vec<&Ranked> = three
             .iter()
-            .map(|peer| *reliable.iter().find(|ranked| *ranked.peer == *peer).unwrap())
+            .map(|peer| {
+                *reliable
+                    .iter()
+                    .find(|ranked| *ranked.peer == *peer)
+                    .unwrap()
+            })
             .collect();
         assert_eq!(chosen.len(), 3);
         assert!(chosen.iter().all(|ranked| ranked.open));

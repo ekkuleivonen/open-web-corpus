@@ -122,7 +122,11 @@ impl Lists {
             self.chain.clear();
             return;
         };
-        let first_note = self.notes.keys().next().map_or(u64::MAX, |(shift, _)| *shift);
+        let first_note = self
+            .notes
+            .keys()
+            .next()
+            .map_or(u64::MAX, |(shift, _)| *shift);
         self.base_shift = self.base_shift.max(first_note.min(*window.start()));
         let mut chain = Vec::new();
         let last = self.base_shift.max(now);
@@ -179,7 +183,8 @@ impl Lists {
 
     fn link(&self, shift: u64) -> Option<&Link> {
         let first = self.chain.first()?.shift;
-        self.chain.get(usize::try_from(shift.checked_sub(first)?).ok()?)
+        self.chain
+            .get(usize::try_from(shift.checked_sub(first)?).ok()?)
     }
 
     fn mark_of(link: &Link) -> ListMark {
@@ -206,9 +211,7 @@ impl Lists {
     }
 
     pub fn base(&self) -> Option<(u64, &Ranking)> {
-        self.chain
-            .first()
-            .map(|link| (link.shift, &link.ranking))
+        self.chain.first().map(|link| (link.shift, &link.ranking))
     }
 
     pub fn watchers_of(&self, shift: u64) -> Option<&[[u8; 32]]> {
@@ -239,7 +242,9 @@ impl Lists {
     ) -> Result<Taken, MembershipError> {
         let payload = note.payload();
         if *payload.network_id != state.network_id() {
-            return Err(MembershipError::new("a note belongs to a different network"));
+            return Err(MembershipError::new(
+                "a note belongs to a different network",
+            ));
         }
         if !self.window().contains(&payload.shift) || payload.shift < self.base_shift {
             return Err(MembershipError::new(
@@ -264,7 +269,10 @@ impl Lists {
             ));
         }
         let held = self.notes.entry((payload.shift, watcher)).or_default();
-        if held.iter().any(|kept| kept.fingerprint() == note.fingerprint()) {
+        if held
+            .iter()
+            .any(|kept| kept.fingerprint() == note.fingerprint())
+        {
             return Ok(Taken::Held);
         }
         if held.len() >= MOST_NOTES_FROM_ONE_WATCHER {
@@ -310,7 +318,9 @@ impl Lists {
             .filter(|id| {
                 self.notes.get(&(id.shift, *id.watcher)).is_none_or(|held| {
                     held.len() < MOST_NOTES_FROM_ONE_WATCHER
-                        && held.iter().all(|note| note.fingerprint() != *id.fingerprint)
+                        && held
+                            .iter()
+                            .all(|note| note.fingerprint() != *id.fingerprint)
                 })
             })
             .map(|id| *id.fingerprint)

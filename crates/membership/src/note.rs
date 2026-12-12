@@ -36,7 +36,11 @@ impl NotePayload {
         if self.seen.len() > MAX_LIST_PEERS {
             return Err(MembershipError::new("a note speaks of too many peers"));
         }
-        if self.seen.windows(2).any(|pair| pair[0].peer >= pair[1].peer) {
+        if self
+            .seen
+            .windows(2)
+            .any(|pair| pair[0].peer >= pair[1].peer)
+        {
             return Err(MembershipError::new(
                 "a note must be sorted by peer id with each peer once",
             ));
@@ -45,7 +49,9 @@ impl NotePayload {
             return Err(MembershipError::new("a note holds a share above the whole"));
         }
         if self.seen.iter().any(|seen| seen.peer == self.watcher) {
-            return Err(MembershipError::new("a note says nothing about its watcher"));
+            return Err(MembershipError::new(
+                "a note says nothing about its watcher",
+            ));
         }
         Ok(())
     }
@@ -107,7 +113,10 @@ pub struct SignedRestart {
 }
 
 impl SignedRestart {
-    pub fn sign(payload: RestartPayload, owner: &MemberKey) -> Result<SignedRestart, MembershipError> {
+    pub fn sign(
+        payload: RestartPayload,
+        owner: &MemberKey,
+    ) -> Result<SignedRestart, MembershipError> {
         if *payload.signed_by != owner.public() {
             return Err(MembershipError::new(
                 "a restart list is signed by the owner it names",
@@ -132,7 +141,9 @@ impl SignedRestart {
         }
         payload.ranking.check()?;
         if !envelope.verify(RESTART_LABEL, &payload.signed_by) {
-            return Err(MembershipError::new("a restart list's signature is invalid"));
+            return Err(MembershipError::new(
+                "a restart list's signature is invalid",
+            ));
         }
         Ok(SignedRestart { envelope, payload })
     }

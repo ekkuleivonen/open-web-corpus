@@ -10,10 +10,10 @@ use libp2p::{PeerId, identify};
 use minicbor::bytes::ByteArray;
 use owc_diary::{Diary, Line};
 use owc_membership::{
-    AnnouncementLog, Announcements, Change, Kept, MemberKey, MemberRole, NetworkState, PeerPass,
-    SignedAccessRequest, SignedAnnouncement, SignedEnvelope, SignedMemberApproval,
-    SignedNetworkRecord, SignedRemovedMember, TrustAnchor, encode_cbor, save_pass,
-    save_shared_state, save_trust,
+    AnnouncementLog, Announcements, Change, Kept, LIST_FILE, MemberKey, MemberRole, NetworkState,
+    PeerPass, SHARED_DIR, SignedAccessRequest, SignedAnnouncement, SignedEnvelope,
+    SignedMemberApproval, SignedNetworkRecord, SignedRemovedMember, TrustAnchor, atomic_write,
+    encode_cbor, save_pass, save_shared_state, save_trust,
 };
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -134,9 +134,36 @@ pub(crate) enum PendingStateOp {
     },
     LetGo,
     Push,
+    NoteIds {
+        peer: PeerId,
+    },
+    Notes {
+        peer: PeerId,
+        rest: Vec<[u8; 32]>,
+    },
+    Restart {
+        peer: PeerId,
+    },
+    Base {
+        peer: PeerId,
+    },
+    There {
+        waiter: u64,
+    },
 }
 
 impl PendingStateOp {
+    pub(crate) fn is_the_lists(&self) -> bool {
+        matches!(
+            self,
+            PendingStateOp::NoteIds { .. }
+                | PendingStateOp::Notes { .. }
+                | PendingStateOp::Restart { .. }
+                | PendingStateOp::Base { .. }
+                | PendingStateOp::There { .. }
+        )
+    }
+
     pub(crate) fn peer(&self) -> Option<PeerId> {
         match self {
             PendingStateOp::Summary { peer }
@@ -146,8 +173,12 @@ impl PendingStateOp {
             | PendingStateOp::Requests { peer }
             | PendingStateOp::Numbers { peer, .. }
             | PendingStateOp::Fetch { peer, .. }
-            | PendingStateOp::Neighbour { peer } => Some(*peer),
-            PendingStateOp::LetGo | PendingStateOp::Push => None,
+            | PendingStateOp::Neighbour { peer }
+            | PendingStateOp::NoteIds { peer }
+            | PendingStateOp::Notes { peer, .. }
+            | PendingStateOp::Restart { peer }
+            | PendingStateOp::Base { peer } => Some(*peer),
+            PendingStateOp::LetGo | PendingStateOp::Push | PendingStateOp::There { .. } => None,
         }
     }
 }
@@ -157,6 +188,7 @@ struct PersistSlots {
     pass: Option<PeerPass>,
     trust: Option<TrustAnchor>,
     shared: Option<NetworkState>,
+    lists: Option<Vec<u8>>,
     waiters: Vec<oneshot::Sender<Result<(), String>>>,
     closed: bool,
 }
@@ -305,16 +337,22 @@ impl PersistHandle {
         let worker_shared = Arc::clone(&shared);
         let task = tokio::spawn(async move {
             loop {
-                let (pass, trust, state, waiters, closed) = {
+                let (pass, trust, state, lists, waiters, closed) = {
                     let mut guard = worker_shared.0.lock().unwrap();
                     let pass = guard.pass.take();
                     let trust = guard.trust.take();
                     let state = guard.shared.take();
+                    let lists = guard.lists.take();
                     let waiters = std::mem::take(&mut guard.waiters);
                     let closed = guard.closed;
-                    (pass, trust, state, waiters, closed)
+                    (pass, trust, state, lists, waiters, closed)
                 };
-                if pass.is_none() && trust.is_none() && state.is_none() && waiters.is_empty() {
+                if pass.is_none()
+                    && trust.is_none()
+                    && state.is_none()
+                    && lists.is_none()
+                    && waiters.is_empty()
+                {
                     if closed {
                         break;
                     }
@@ -331,6 +369,11 @@ impl PersistHandle {
                     }
                     if let Some(trust) = trust {
                         save_trust(&dir, &trust)?;
+                    }
+                    if let Some(lists) = lists {
+                        let path = dir.join(SHARED_DIR).join(LIST_FILE);
+                        atomic_write(&path, &lists, 0o600)
+                            .map_err(|error| format!("{}: {error}", path.display()))?;
                     }
                     Ok(())
                 })
@@ -356,6 +399,14 @@ impl PersistHandle {
         if let Some(shared) = &self.shared {
             let mut guard = shared.0.lock().unwrap();
             guard.shared = Some(state.clone());
+            shared.1.notify_one();
+        }
+    }
+
+    pub(crate) fn persist_lists(&self, bytes: Vec<u8>) {
+        if let Some(shared) = &self.shared {
+            let mut guard = shared.0.lock().unwrap();
+            guard.lists = Some(bytes);
             shared.1.notify_one();
         }
     }
@@ -581,6 +632,10 @@ impl MembershipRuntime {
             latest_record_fingerprint: self.latest_record_fingerprint().map(ByteArray::from),
             announcement_fingerprint: ByteArray::from(self.announcements.fingerprint()),
             announcement_count: self.announcements.len() as u64,
+            notes_fingerprint: ByteArray::from([0; 32]),
+            list: None,
+            restart_number: 0,
+            restart_fingerprint: None,
         }
     }
 

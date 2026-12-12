@@ -88,11 +88,13 @@ impl Ranking {
 
     pub fn check(&self) -> Result<(), MembershipError> {
         if self.peers.is_empty() || self.peers.len() > MAX_LIST_PEERS {
-            return Err(MembershipError::new(
-                "a ranking names no peer, or too many",
-            ));
+            return Err(MembershipError::new("a ranking names no peer, or too many"));
         }
-        if self.peers.windows(2).any(|pair| pair[0].peer >= pair[1].peer) {
+        if self
+            .peers
+            .windows(2)
+            .any(|pair| pair[0].peer >= pair[1].peer)
+        {
             return Err(MembershipError::new(
                 "a ranking must be sorted by peer id with each peer once",
             ));
@@ -102,7 +104,9 @@ impl Ranking {
             .iter()
             .any(|ranked| ranked.long > WHOLE || ranked.short > WHOLE)
         {
-            return Err(MembershipError::new("a ranking holds a share above the whole"));
+            return Err(MembershipError::new(
+                "a ranking holds a share above the whole",
+            ));
         }
         Ok(())
     }
