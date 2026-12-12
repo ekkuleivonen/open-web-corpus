@@ -1,22 +1,8 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-const PHRASES = [
-  "Gathering peers",
-  "Joining forces",
-  "Asking around",
-  "Splitting the work",
-  "Comparing notes",
-  "Leafing through captures",
-  "Counting rows",
-  "Herding packets",
-  "Shaking hands",
-  "Merging answers",
-];
-
 const COLUMNS = 6;
 const ROWS = 3;
-const PHRASE_SECONDS = 3.5;
 
 const cells = Array.from({ length: COLUMNS * ROWS }, (_, index) => {
   const column = index % COLUMNS;
@@ -26,14 +12,7 @@ const cells = Array.from({ length: COLUMNS * ROWS }, (_, index) => {
 });
 
 export function QueryProgress({ startedAt, onCancel }: { startedAt: number; onCancel: () => void }) {
-  const [firstPhrase] = useState(() => Math.floor(Math.random() * PHRASES.length));
-  const [step, setStep] = useState(0);
   const cancel = useEffectEvent(onCancel);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setStep((current) => current + 1), PHRASE_SECONDS * 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     const cancelOnEscape = (event: KeyboardEvent) => {
@@ -43,9 +22,6 @@ export function QueryProgress({ startedAt, onCancel }: { startedAt: number; onCa
     window.addEventListener("keydown", cancelOnEscape);
     return () => window.removeEventListener("keydown", cancelOnEscape);
   }, []);
-
-  const phrase = PHRASES[(firstPhrase + step) % PHRASES.length];
-  const previous = step > 0 ? PHRASES[(firstPhrase + step - 1) % PHRASES.length] : null;
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-6 p-8">
@@ -62,16 +38,7 @@ export function QueryProgress({ startedAt, onCancel }: { startedAt: number; onCa
         ))}
       </div>
       <div aria-hidden className="flex flex-col items-center gap-1.5">
-        <span className="relative h-5 w-56 overflow-hidden text-center font-mono text-xs leading-5 text-muted-foreground">
-          {previous && (
-            <span key={`out-${step}`} className="absolute inset-0 animate-[owc-roll-out_450ms_ease-in_forwards]">
-              {previous}
-            </span>
-          )}
-          <span key={`in-${step}`} className="absolute inset-0 animate-[owc-roll-in_450ms_ease-out_both]">
-            {phrase}
-          </span>
-        </span>
+        <span className="text-xs text-muted-foreground">Running query…</span>
         <Elapsed since={startedAt} />
       </div>
       <Button variant="ghost" size="xs" onClick={onCancel}>

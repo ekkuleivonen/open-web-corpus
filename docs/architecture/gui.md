@@ -1,7 +1,7 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 74, 75, 76]
+decisions: [51, 54, 74, 75, 76, 79, 80]
 ---
 
 # Desktop app
@@ -10,17 +10,26 @@ The desktop app uses the same [control socket](../decisions/054-the-desktop-app-
 
 ## What it does
 
-The app queries the local peer, shows its status, and starts it. Its network switcher lists the networks in the data folder, whether each one's peer is running, and selects one the same way `owc network use` does. Every screen uses the real control interface. Networks of many peers are being designed again from the [network requirements](../network/requirements.md), and the app shows nothing of them.
+In builds from `main`, choose **This computer** or **Remote computer via SSH**. A saved connection identifies one standalone peer. The folder name is what the command line calls a network. Two peers with the same folder name on different computers do not share data. The [network redesign](../decisions/078-the-network-starts-again.md) is separate.
 
-The app uses the [default data folder](cli.md), which in v0.1.0 can differ from the terminal’s if `XDG_DATA_HOME` differs. A peer started with a separate `--data` folder, as in getting started, is not visible in the app.
+## Start page and workspace
 
-## Screen design
+The start page lists saved connections. Find a peer, check its id and save the connection. If it is stopped, choose **Start peer**. The workspace opens only when that peer answers. If it stops answering, the app returns to the start page. Switching connections leaves the previous peer running and clears its results. The app does not change the terminal’s selection ([decision 79](../decisions/079-local-and-remote-peers.md)).
 
-**Query** discovers tables and columns through `SHOW TABLES` and `DESCRIBE`. It supports SQL completion, example queries, copying results and CSV export. Cancelling closes the connection to the peer. Zero rows describes the local corpus, not the web.
+- **Query** runs read-only SQL against this peer’s data. Cancelling closes the query stream. Results can be copied or exported as CSV.
+- **Crawls** requests a crawl and lists completed requests from this connection, not a permanent history.
+- **Peer** shows the peer id and active crawl count. Stop and restart require confirmation. Restart stops the peer and then starts it again.
+- **Diary** shows the newest 250 entries from the selected peer ([decision 80](../decisions/080-structured-network-and-diary-reads.md)).
 
-**Peers** shows this computer’s peer and its running crawls. In v0.1.0, run `owc peer start` in a terminal. In builds from `main`, **Start** runs the bundled command and refreshes status or reports the error. Closing the window leaves the peer running. Use `owc peer stop` to stop it.
+On macOS, closing the window keeps the app in the menu bar. Its status describes the selected connection only. Open the window, switch saved connections, disconnect or quit there. None of those actions stops a peer.
 
-Screens in `desktop/src/features/` call the peer through `desktop/src/lib/control`.
+## Remote control
+
+First connect in Terminal and verify the computer’s identity. The app needs an SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. No local peer is needed. The remote command lives at `~/.local/bin/owc`. Choose another absolute data folder for discovery if needed. Local discovery uses the default folder only.
+
+On Linux with glibc (x86-64 or ARM64), setup can install the matching release and create a stopped peer in the default data folder. The app checks the archive against `SHA256SUMS.txt` and verifies compatibility before use. A development build may have no matching published binary. In that case install `owc` from the same source on the remote computer first.
+
+An update affects every peer using that installation. Review the list before applying it. The app checks the replacement before stopping peers and restarts only those previously running. Use manual updates for custom data folders or if the installed command cannot list peers safely. After an interrupted change, check the actual state before trying again.
 
 ## How it is built
 
@@ -51,7 +60,3 @@ Every installer carries the `owc` built in the same run as the app, with the sam
 Install a newer package to update the app and bundled command together. A separate `install.sh` copy in `~/.local/bin` may take precedence. Check `owc --version`.
 
 On macOS with v0.1.0, use [the command-line installer](../getting-started.md#install-owc). With a build from `main`, move the app to Applications before choosing **Install owc Command…**. This links `/usr/local/bin/owc` to the bundled command. [Decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md) covers permissions, replacement and refused locations.
-
-## Remote control
-
-A mobile app would need a way to control a peer on another machine. Neither is built. *(Open)*

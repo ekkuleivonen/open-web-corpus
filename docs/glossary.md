@@ -32,11 +32,15 @@ One fetch of one page at one moment: the time, how it was requested, what came b
 
 The SHA-256 fingerprint of a capture record’s deterministic CBOR encoding. The record names its document’s fingerprint, while the peer’s signature is kept beside the record. Moving a capture to another part or changing its sequence number does not change its id ([decision 34](decisions/034-signed-captures.md)).
 
+## Connection
+
+The desktop app’s choice of computer, data folder and peer folder, checked against a saved peer id. It does not link two peers.
+
 ## Control socket
 
 The local socket a running peer listens on, inside a private directory in its data folder, so `owc` commands on the same machine can talk to it.
 
-- **It is not** a network port, and no other machine can reach it.
+- **It is not** a network port, and is not exposed directly to other computers. The desktop app can forward it over SSH.
 - **Use instead of:** IPC socket, admin socket, daemon socket, RPC socket.
 
 ## Corpus
@@ -65,7 +69,7 @@ The local folder where OWC keeps network folders and the selected network. On Li
 
 ## Desktop app
 
-The window a member opens on their own computer to see and use their network: the same things `owc` commands do, shown on screen. It talks to a running peer over its control socket.
+The window for controlling a single peer locally or over SSH. Its **start page** chooses and checks a connection. Its **workspace** shows the connected peer’s queries, crawls, status and diary.
 
 - **It is not** a peer, and closing it does not stop one. It is not a web page that others can reach.
 - **Use instead of:** GUI, graphical interface, app, frontend, dashboard.

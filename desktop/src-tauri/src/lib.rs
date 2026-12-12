@@ -1,29 +1,33 @@
+mod connection;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod owc_command;
+mod reads;
+mod setup;
+mod ssh;
+
+use connection::{Connection, Connections, Session};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::Duration;
 
-use owc_control::{
-    Client, ClientError, StatusInfo, Value, list_networks, network_dir, resolve_data_dir,
-    resolve_network, set_selected_network, validate_network_name,
-};
+use owc_control::{Client, ClientError, StatusInfo, Value, resolve_data_dir};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
-use tokio::time::timeout;
-
-const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NetworkStatus {
+    generation: u64,
+    ssh: Option<String>,
+    confirm: Option<Connection>,
     network: String,
     peer: Option<PeerStatus>,
 }
@@ -42,14 +46,6 @@ impl From<StatusInfo> for PeerStatus {
             active_crawls: info.active_crawls,
         }
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NetworkEntry {
-    name: String,
-    selected: bool,
-    peer: &'static str,
 }
 
 #[derive(Serialize)]
@@ -94,26 +90,15 @@ enum Run {
 }
 
 #[derive(Default)]
-struct RunningQueries(Mutex<HashMap<u32, Run>>);
+struct RunningQueries(Mutex<HashMap<(u64, u32), Run>>);
 
-fn selected_peer() -> Result<(String, PathBuf), String> {
-    let data = resolve_data_dir(None)?;
-    let network = resolve_network(&data, None)?;
-    let peer_dir = network_dir(&data, &network);
-    Ok((network, peer_dir))
+async fn answer(session: Session, sql: String) -> Result<Answer, String> {
+    session.call(false, |client| collect(client, sql)).await
 }
 
-async fn answer(sql: String) -> Result<Answer, String> {
-    let (_, peer_dir) = selected_peer()?;
-    collect(&peer_dir, sql)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-async fn collect(peer_dir: &Path, sql: String) -> Result<Answer, ClientError> {
+async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
     let mut answer = Answer::default();
-    Client::connect(peer_dir)
-        .await?
+    client
         .sql(sql, |frame| {
             answer.columns = frame.columns;
             answer.rows.extend(
@@ -128,18 +113,24 @@ async fn collect(peer_dir: &Path, sql: String) -> Result<Answer, ClientError> {
 }
 
 #[tauri::command]
-async fn sql(running: State<'_, RunningQueries>, id: u32, sql: String) -> Result<Answer, String> {
-    let task = tokio::spawn(answer(sql));
+async fn sql(
+    state: State<'_, Connections>,
+    generation: u64,
+    running: State<'_, RunningQueries>,
+    id: u32,
+    sql: String,
+) -> Result<Answer, String> {
+    let task = tokio::spawn(answer(state.session(generation)?, sql));
     {
         let mut runs = running.0.lock().unwrap();
-        if let Some(Run::CancelledBeforeStart) = runs.remove(&id) {
+        if let Some(Run::CancelledBeforeStart) = runs.remove(&(generation, id)) {
             task.abort();
         } else {
-            runs.insert(id, Run::Started(task.abort_handle()));
+            runs.insert((generation, id), Run::Started(task.abort_handle()));
         }
     }
     let outcome = task.await;
-    running.0.lock().unwrap().remove(&id);
+    running.0.lock().unwrap().remove(&(generation, id));
     match outcome {
         Ok(answer) => answer,
         Err(error) if error.is_cancelled() => Err("the query was cancelled".to_owned()),
@@ -148,12 +139,12 @@ async fn sql(running: State<'_, RunningQueries>, id: u32, sql: String) -> Result
 }
 
 #[tauri::command]
-fn cancel_sql(running: State<'_, RunningQueries>, id: u32) {
+fn cancel_sql(generation: u64, running: State<'_, RunningQueries>, id: u32) {
     let mut runs = running.0.lock().unwrap();
-    match runs.remove(&id) {
+    match runs.remove(&(generation, id)) {
         Some(Run::Started(task)) => task.abort(),
         _ => {
-            runs.insert(id, Run::CancelledBeforeStart);
+            runs.insert((generation, id), Run::CancelledBeforeStart);
         }
     }
 }
@@ -181,14 +172,21 @@ async fn export_csv(app: AppHandle, name: String, contents: String) -> Result<bo
     Ok(true)
 }
 
+#[cfg(not(test))]
 fn bundled_owc() -> Result<PathBuf, String> {
     let app = std::env::current_exe()
         .map_err(|error| format!("could not find the desktop app's own file: {error}"))?;
     Ok(app.with_file_name(format!("owc{}", std::env::consts::EXE_SUFFIX)))
 }
 
+#[cfg(test)]
+fn bundled_owc() -> Result<PathBuf, String> {
+    Ok(tests::bundled_owc_of_this_build())
+}
+
 async fn start_peer(owc: &Path, data: &Path, network: &str) -> Result<String, String> {
     let output = Command::new(owc)
+        .kill_on_drop(true)
         .arg("--data")
         .arg(data)
         .arg("--network")
@@ -210,77 +208,43 @@ async fn start_peer(owc: &Path, data: &Path, network: &str) -> Result<String, St
 }
 
 #[tauri::command]
-async fn start(network: String) -> Result<String, String> {
-    validate_network_name(&network)?;
-    let data = resolve_data_dir(None)?;
-    start_peer(&bundled_owc()?, &data, &network).await
+async fn status(state: State<'_, Connections>) -> Result<NetworkStatus, String> {
+    state.active()?.status().await
 }
 
 #[tauri::command]
-async fn status() -> Result<NetworkStatus, String> {
-    let (network, peer_dir) = selected_peer()?;
-    let reply = timeout(STATUS_TIMEOUT, async {
-        Client::connect(&peer_dir).await?.status().await
-    })
-    .await
-    .map_err(|_| format!("the peer of {network} did not answer"))?;
-    match reply {
-        Ok(info) => Ok(NetworkStatus {
-            network,
-            peer: Some(info.into()),
-        }),
-        Err(ClientError::NotRunning(_)) => Ok(NetworkStatus {
-            network,
-            peer: None,
-        }),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-async fn peer_state(peer_dir: &Path) -> &'static str {
-    let reply = timeout(STATUS_TIMEOUT, async {
-        Client::connect(peer_dir).await?.status().await
-    })
-    .await;
-    match reply {
-        Ok(Ok(_)) => "running",
-        Ok(Err(ClientError::NotRunning(_))) => "stopped",
-        _ => "unresponsive",
-    }
-}
-
-#[tauri::command]
-async fn networks() -> Result<Vec<NetworkEntry>, String> {
-    let data = resolve_data_dir(None)?;
-    let selected = resolve_network(&data, None).ok();
-    let mut entries = Vec::new();
-    for name in list_networks(&data)? {
-        let peer = peer_state(&network_dir(&data, &name)).await;
-        entries.push(NetworkEntry {
-            selected: selected.as_deref() == Some(name.as_str()),
-            name,
-            peer,
-        });
-    }
-    Ok(entries)
-}
-
-#[tauri::command]
-fn select_network(network: String) -> Result<(), String> {
-    validate_network_name(&network)?;
-    set_selected_network(&resolve_data_dir(None)?, &network)
+async fn crawl(
+    state: State<'_, Connections>,
+    generation: u64,
+    pattern: String,
+    from: Option<String>,
+    limit: Option<u64>,
+) -> Result<(String, u64, bool), String> {
+    let args = owc_control::CrawlArgs {
+        pattern,
+        from,
+        limit,
+    };
+    let report = state
+        .session(generation)?
+        .call(true, |client| client.crawl(args, |_| {}))
+        .await?;
+    Ok((report.crawl, report.captured, report.capped))
 }
 
 const MENU_EVENT: &str = "menu";
+const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 2] = [
+const GO_ITEMS: [(&str, &str, &str); 4] = [
     ("go-query", "Query", "CmdOrCtrl+1"),
-    ("go-peer", "Peer", "CmdOrCtrl+2"),
+    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
+    ("go-peer", "Peer", "CmdOrCtrl+3"),
+    ("go-diary", "Diary", "CmdOrCtrl+4"),
 ];
 
 fn is_app_command(id: &str) -> bool {
-    id == REFRESH || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
+    id == NEW_CRAWL || id == REFRESH || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
 }
 
 fn item<R: Runtime>(
@@ -297,7 +261,11 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         app,
         "File",
         true,
-        &[&PredefinedMenuItem::close_window(app, None)?],
+        &[
+            &item(app, (NEW_CRAWL, "New Crawl Request…", "CmdOrCtrl+N"))?,
+            &separator()?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
     )?;
     let edit = Submenu::with_items(
         app,
@@ -369,12 +337,32 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            app.manage(Connections::load(
+                app.path().app_config_dir()?.join("connections.json"),
+                resolve_data_dir(None)?,
+            )?);
+            #[cfg(target_os = "macos")]
+            menu_bar::setup(app.handle())?;
+            Ok(())
+        })
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
+            #[cfg(target_os = "macos")]
+            match id {
+                "owc-open" => {
+                    if let Err(error) = menu_bar::open(app) {
+                        eprintln!("Could not open window: {error}");
+                    }
+                    return;
+                }
+                "owc-quit" => return app.exit(0),
+                _ => {}
+            }
             if id == owc_command::INSTALL_OWC {
                 owc_command::install(app);
-            } else if is_app_command(id)
+            } else if (is_app_command(id) || id.starts_with("tray:"))
                 && let Err(error) = app.emit(MENU_EVENT, id)
             {
                 eprintln!("could not pass the menu command {id} to the window: {error}");
@@ -383,23 +371,60 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            menu_bar::update_menu_bar,
+            connection::saved_connections,
+            connection::select_connection,
+            connection::confirm_connection,
+            crawl,
             status,
-            start,
-            networks,
-            select_network,
+            connection::peer_action,
             sql,
             cancel_sql,
-            export_csv
+            export_csv,
+            reads::diary,
+            reads::discover,
+            setup::check_remote,
+            setup::prepare_remote,
+            setup::update::inspect_update,
+            setup::update::update_remote,
+            connection::save_connection,
+            connection::forget_connection,
         ])
-        .run(tauri::generate_context!())
-        .expect("the desktop app failed to start");
+        .build(tauri::generate_context!())
+        .expect("the desktop app failed to start")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            match &event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label == "main" => {
+                    if let Some(window) = app.get_webview_window(label)
+                        && window.hide().is_ok()
+                    {
+                        api.prevent_close();
+                    }
+                }
+                tauri::RunEvent::Reopen { .. } => {
+                    if let Err(error) = menu_bar::open(app) {
+                        eprintln!("Could not reopen window: {error}");
+                    }
+                }
+                _ => {}
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Connections>().shutdown();
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn bundled_owc_of_this_build() -> PathBuf {
+    pub(super) fn bundled_owc_of_this_build() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
             .join(format!(
@@ -412,30 +437,29 @@ mod tests {
     #[test]
     fn start_runs_the_peer_the_app_looks_at_and_passes_on_what_owc_says() {
         let owc = bundled_owc_of_this_build();
-        let data = PathBuf::from("/tmp").join(format!("owcd-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
-        let network = "other";
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let data = folder.path();
+        let network = "not-the-selected-one";
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let (started, reached, again) = runtime.block_on(async {
-            let started = start_peer(&owc, &data, network).await;
-            let reached = match Client::connect(&network_dir(&data, network)).await {
+            let started = start_peer(&owc, data, network).await;
+            let reached = match Client::connect(&owc_control::network_dir(data, network)).await {
                 Ok(client) => client.status().await.map(|info| info.peer_id),
                 Err(error) => Err(error),
             };
-            let again = start_peer(&owc, &data, network).await;
+            let again = start_peer(&owc, data, network).await;
             (started, reached, again)
         });
         let stopped = std::process::Command::new(&owc)
             .arg("--data")
-            .arg(&data)
+            .arg(data)
             .arg("--network")
             .arg(network)
             .args(["peer", "stop"])
             .status();
-        let _ = std::fs::remove_dir_all(&data);
         let started = started.unwrap();
         let peer_id = reached.unwrap();
         assert!(started.contains(&peer_id), "{started}");

@@ -46,6 +46,17 @@ impl From<FrameError> for ClientError {
     }
 }
 
+fn version_error(version: u32) -> ClientError {
+    let update = if version < PROTOCOL_VERSION {
+        "update owc on the peer computer and restart the peer"
+    } else {
+        "update this client"
+    };
+    ClientError::Protocol(format!(
+        "control protocol mismatch: peer {version}, client {PROTOCOL_VERSION}; {update}"
+    ))
+}
+
 pub struct Client {
     stream: UnixStream,
 }
@@ -76,21 +87,32 @@ impl Client {
             ClientError::Protocol("peer closed the connection before finishing".to_owned())
         })?;
         if response.version != PROTOCOL_VERSION {
-            return Err(ClientError::Protocol(format!(
-                "unsupported control protocol version {}",
-                response.version
-            )));
+            return Err(version_error(response.version));
         }
         Ok(response)
     }
 
     pub async fn status(mut self) -> Result<StatusInfo, ClientError> {
-        write_frame(&mut self.stream, &Request::status()).await?;
+        self.read_status(Request::status()).await
+    }
+
+    pub async fn check_target(&mut self) -> Result<StatusInfo, ClientError> {
+        self.read_status(Request::check_target()).await
+    }
+
+    async fn read_status(&mut self, request: Request) -> Result<StatusInfo, ClientError> {
+        write_frame(&mut self.stream, &request).await?;
         let response = self.read_response().await?;
         match response.kind {
-            RESPONSE_STATUS => response
-                .status
-                .ok_or_else(|| ClientError::Protocol("missing status payload".to_owned())),
+            RESPONSE_STATUS => {
+                let info = response
+                    .status
+                    .ok_or_else(|| ClientError::Protocol("missing status payload".to_owned()))?;
+                if info.protocol_version != PROTOCOL_VERSION {
+                    return Err(version_error(info.protocol_version));
+                }
+                Ok(info)
+            }
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for status"

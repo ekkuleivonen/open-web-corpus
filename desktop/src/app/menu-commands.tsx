@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useMenuEvents } from "@/lib/native";
 import { destinationFor } from "./navigation";
+import { openNewCrawl } from "./session";
 
 export function MenuCommands() {
   const navigate = useNavigate();
@@ -10,6 +11,10 @@ export function MenuCommands() {
   useMenuEvents((id) => {
     if (id === "refresh") {
       void queryClient.invalidateQueries();
+      return;
+    }
+    if (id === "new-crawl") {
+      openNewCrawl();
       return;
     }
     const destination = destinationFor(id);

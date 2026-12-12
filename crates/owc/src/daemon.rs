@@ -378,51 +378,56 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         crawl_req_tx,
         readers,
     } = ctx;
-    let request: Request = match timeout(
-        REQUEST_TIMEOUT,
-        read_frame_with_limit(&mut stream, MAX_REQUEST_FRAME_BYTES),
-    )
-    .await
-    {
-        Ok(Ok(Some(request))) => request,
-        Ok(Ok(None)) | Err(_) => return,
-        Ok(Err(error)) => {
-            let _ = write_bounded(
-                &mut stream,
-                &Response::error(ErrorCode::InvalidRequest, error.to_string()),
-                write_timeout,
-            )
-            .await;
+    let mut checked = false;
+    let request = loop {
+        let request: Request = match timeout(
+            REQUEST_TIMEOUT,
+            read_frame_with_limit(&mut stream, MAX_REQUEST_FRAME_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(Some(request))) => request,
+            Ok(Ok(None)) | Err(_) => return,
+            Ok(Err(error)) => {
+                let _ = write_bounded(
+                    &mut stream,
+                    &Response::error(ErrorCode::InvalidRequest, error.to_string()),
+                    write_timeout,
+                )
+                .await;
+                return;
+            }
+        };
+
+        if request.version != PROTOCOL_VERSION {
+            let message = format!(
+                "unsupported control protocol version {}; peer speaks version {PROTOCOL_VERSION}",
+                request.version
+            );
+            let response = Response::error(ErrorCode::IncompatibleVersion, message);
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
             return;
         }
-    };
 
-    if request.version != PROTOCOL_VERSION {
-        let _ = write_bounded(
-            &mut stream,
-            &Response::error(
-                ErrorCode::IncompatibleVersion,
-                format!(
-                    "unsupported control protocol version {}; peer speaks version {PROTOCOL_VERSION}",
-                    request.version
-                ),
-            ),
-            write_timeout,
-        )
-        .await;
-        return;
-    }
-
-    match request.command {
-        COMMAND_STATUS => {
-            let info = StatusInfo {
-                peer_id: (*peer_id).clone(),
-                protocol_version: PROTOCOL_VERSION,
-                active_crawls: active_crawls.load(Ordering::Relaxed),
-                pid: Some(std::process::id()),
-            };
-            let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
+        let check = request.command == owc_control::protocol::COMMAND_CHECK_TARGET;
+        if !check && request.command != COMMAND_STATUS {
+            break request;
         }
+        if checked {
+            return;
+        }
+        let info = StatusInfo {
+            peer_id: (*peer_id).clone(),
+            protocol_version: PROTOCOL_VERSION,
+            active_crawls: active_crawls.load(Ordering::Relaxed),
+            pid: Some(std::process::id()),
+        };
+        if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
+            return;
+        }
+        checked = true;
+    };
+    match request.command {
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
             let answering = send_answer(&mut writer, &data, request.sql, &readers);

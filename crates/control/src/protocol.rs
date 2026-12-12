@@ -4,12 +4,13 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
 pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_SQL: u32 = 4;
+pub const COMMAND_CHECK_TARGET: u32 = 5;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -214,6 +215,10 @@ impl Request {
             crawls: None,
             sql: None,
         }
+    }
+
+    pub fn check_target() -> Request {
+        Request::base(COMMAND_CHECK_TARGET)
     }
 
     pub fn status() -> Request {

@@ -1,22 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { control } from "@/lib/control";
+import { control, type Choices } from "@/lib/control";
 
-export const networkKeys = {
-  networks: ["networks"] as const,
-};
+export const choicesKey = ["connections"] as const;
 
-export function useNetworks() {
-  return useQuery({ queryKey: networkKeys.networks, queryFn: control.networks });
+export function useChoices() {
+  return useQuery({ queryKey: choicesKey, networkMode: "always", queryFn: control.savedConnections, staleTime: "static" });
 }
 
-export function useSelectedNetwork() {
-  return useNetworks().data?.find((network) => network.selected)?.name;
-}
-
-export function useSelectNetwork() {
-  const queryClient = useQueryClient();
+export function useChangeConnection() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: control.selectNetwork,
-    onSuccess: () => queryClient.invalidateQueries(),
+    networkMode: "always",
+    mutationFn: (change: () => Promise<Choices>) => change(),
+    onSuccess: (choices) => client.setQueryData(choicesKey, choices),
   });
 }

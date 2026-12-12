@@ -486,3 +486,56 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(stopped.status.success());
     assert!(peer.wait().await.unwrap().success());
 }
+
+#[tokio::test]
+async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    let created = run_cli(&["--data", data, "network", "create", "lab", "--no-start"]).await;
+    let text = String::from_utf8(created.stdout).unwrap();
+    let folder = network_dir(dir.path(), "lab");
+    let newest = folder.join(owc_diary::NEWEST);
+    let args = [
+        "--data",
+        data,
+        "--network",
+        "lab",
+        "peer",
+        "diary",
+        "--json",
+    ];
+    fs::write(&newest, "{\"time\":\"a\",\"what\":\"first\"}\n").unwrap();
+    let first: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
+    fs::rename(&newest, folder.join(owc_diary::OLDER)).unwrap();
+    let lines: String = (0..249)
+        .map(|i| {
+            format!(
+                "{{\"time\":\"b\",\"what\":\"{i}\",\"note\":\"{}\"}}\n",
+                "x".repeat(1200)
+            )
+        })
+        .collect();
+    fs::write(
+        &newest,
+        format!("{lines}broken\n{{\"time\":\"c\",\"what\":\"partial\"}}"),
+    )
+    .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
+    assert_eq!(reply["peerId"], line_value(&text, "peer ").unwrap());
+    let entries = reply["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 250);
+    assert_eq!(entries[249], first["entries"][0]);
+    for (i, entry) in entries[..249].iter().enumerate() {
+        assert_eq!(entry["fields"]["what"], (248 - i).to_string());
+    }
+    for limit in ["0", "251", "1"] {
+        let output = run_cli(&[args.as_slice(), &["--limit", limit]].concat()).await;
+        if limit == "1" {
+            let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["entries"], serde_json::json!([entries[0]]));
+        } else {
+            assert!(!output.status.success() && output.stdout.is_empty());
+        }
+    }
+    assert!(!socket_path(&folder).exists());
+}

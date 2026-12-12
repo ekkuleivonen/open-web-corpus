@@ -28,6 +28,11 @@ pub struct PeerKey {
 }
 
 impl PeerKey {
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            signing: load_secret_file(&dir.join(PEER_KEY_FILE))?,
+        })
+    }
     pub fn load_or_create(dir: &Path) -> io::Result<PeerKey> {
         fs::create_dir_all(dir)?;
         let path = dir.join(PEER_KEY_FILE);

@@ -133,28 +133,6 @@
     }
 }
 
-@keyframes owc-roll-in {
-    from {
-        transform: translateY(100%);
-        opacity: 0;
-    }
-    to {
-        transform: translateY(0);
-        opacity: 1;
-    }
-}
-
-@keyframes owc-roll-out {
-    from {
-        transform: translateY(0);
-        opacity: 1;
-    }
-    to {
-        transform: translateY(-100%);
-        opacity: 0;
-    }
-}
-
 @keyframes owc-row-in {
     from {
         opacity: 0;

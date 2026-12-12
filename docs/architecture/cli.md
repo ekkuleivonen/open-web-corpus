@@ -1,7 +1,7 @@
 ---
 topic: cli
 summary: "The commands a member types to run a peer, crawl and query."
-decisions: [13, 36, 51, 74]
+decisions: [13, 36, 51, 74, 80]
 ---
 
 # Command line
@@ -29,13 +29,14 @@ A network's name only names a local data folder for now. Networks of many peers 
 |---|---|
 | `owc peer start` | Starts the peer of the selected network in the background and waits until its control socket is ready. |
 | `owc peer run` | Runs the peer in the foreground, for service managers, containers and debugging, holding its store lock and listening on its control socket. |
+| `owc peer diary --json [--limit N]` | Reads up to 250 recent entries, newest first, even when stopped ([decision 80](../decisions/080-structured-network-and-diary-reads.md)). |
 | `owc peer stop` | Stops a running peer cleanly: cancels active crawls so they can carry on later, removes the control socket, and releases the store lock. Keeps its data intact. |
 
 ## Networks (`owc network`)
 
 | Command | What it does |
 |---|---|
-| `owc network list` | Lists the networks set up on this machine, marking the selected one and showing whether each one's peer is running, unresponsive or stopped. |
+| `owc network list [--json]` | With `--json`, returns folder names, peer ids and states for the desktop app. Without it, lists the networks set up on this machine, marking the selected one and showing whether each one's peer is running, unresponsive or stopped. |
 | `owc network use <name>` | Selects a network on this machine for commands that omit `-n`. |
 | `owc network create <name>` | Creates the folder and peer key of a new network's peer, and starts the peer (`--no-start` skips starting it). |
 

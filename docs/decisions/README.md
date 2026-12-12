@@ -105,12 +105,14 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [51. The peer runs on its own, and commands talk to it](051-peer-process-and-control.md)
 - [74. One data folder for the app and the terminal](074-one-data-folder.md)
+- [80. The command line lists peer folders and reads the diary as JSON](080-structured-network-and-diary-reads.md)
 
 **[gui](../architecture/gui.md)**: the desktop app
 
 - [54. The desktop app is a control client](054-the-desktop-app-is-a-control-client.md)
 - [75. The app and owc come from one build](075-the-app-and-owc-come-from-one-build.md)
 - [76. The macOS app links its owc onto PATH when asked](076-the-macos-app-links-owc-onto-path.md)
+- [79. The desktop app controls one peer at a time](079-local-and-remote-peers.md)
 
 ## Changing the list
 

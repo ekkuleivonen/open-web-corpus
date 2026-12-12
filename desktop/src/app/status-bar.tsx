@@ -20,7 +20,7 @@ export function StatusBar() {
     <footer className="flex h-6 shrink-0 items-center gap-2.5 border-t px-3 text-[11px] text-muted-foreground tabular-nums">
       <Link to="/peer" className="flex cursor-default items-center gap-1.5 hover:text-foreground">
         <StateDot tone={peer ? "success" : isError ? "error" : "idle"} />
-        {isPending ? "Asking the peer…" : isError ? "Peer unreachable" : peer ? "Peer running" : "No peer running"}
+        {isPending ? "Asking the peer…" : isError ? "Peer unreachable" : peer ? "Connected" : "No peer running"}
       </Link>
       {items.map((item) => (
         <span key={item} className="flex items-center gap-2.5">

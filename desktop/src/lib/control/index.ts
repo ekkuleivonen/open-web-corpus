@@ -1,17 +1,62 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NetworkEntry, NetworkStatus, QueryResult, TableInfo, Value } from "./types";
+import { formatTime } from "@/lib/text";
+import type {
+  FirstPeer,
+  UpdateReview,
+  RemoteCheck,
+  CrawlRequest,
+  Connection,
+  Choices,
+  Target,
+  DiaryEntry,
+  NetworkEntry,
+  NetworkStatus,
+  NewCrawl,
+  QueryResult,
+  TableInfo,
+  Value,
+} from "./types";
 
 export type * from "./types";
+
+let generation = 0;
+let crawls: CrawlRequest[] = [];
+
+export function connectionGeneration() {
+  return generation;
+}
+
+async function choices(command: string, args = {}) {
+  const result = await invoke<Choices>(command, args);
+  if (result.generation < generation) throw new Error("The connection changed.");
+  if (result.generation !== generation) crawls = [];
+  generation = result.generation;
+  return result;
+}
+
+async function status({ queryKey }: { queryKey: readonly unknown[] }) {
+  const result = await invoke<NetworkStatus>("status");
+  if (result.generation !== generation || result.generation !== queryKey[1]) throw new Error("The connection changed.");
+  return result;
+}
+
+async function workspace<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const current = generation;
+  const result = await invoke<T>(command, { ...args, generation: current });
+  if (current !== generation) throw new Error("The connection changed.");
+  return result;
+}
 
 type Answer = { columns: string[]; rows: Value[][] };
 
 async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
   const [id] = crypto.getRandomValues(new Uint32Array(1));
   const startedAt = performance.now();
-  const cancel = () => void invoke("cancel_sql", { id });
+  const runGeneration = generation;
+  const cancel = () => void invoke("cancel_sql", { id, generation: runGeneration });
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const answer = await invoke<Answer>("sql", { id, sql: query });
+    const answer = await workspace<Answer>("sql", { id, sql: query });
     return { ...answer, elapsedMs: Math.round(performance.now() - startedAt) };
   } finally {
     signal?.removeEventListener("abort", cancel);
@@ -50,10 +95,35 @@ async function tables(): Promise<TableInfo[]> {
 }
 
 export const control = {
-  status: () => invoke<NetworkStatus>("status"),
-  start: (network: string) => invoke<string>("start", { network }),
-  networks: () => invoke<NetworkEntry[]>("networks"),
-  selectNetwork: (network: string) => invoke<void>("select_network", { network }),
+  diary: (generation: number) => invoke<DiaryEntry[]>("diary", { generation }),
+  status,
+  savedConnections: () => choices("saved_connections"),
+  selectConnection: (target: Target | null) => choices("select_connection", { target, generation }),
+  confirmConnection: (connection: Connection) => choices("confirm_connection", { generation, connection }),
+  peerAction: (action: "start" | "stop" | "restart", generation: number) => choices("peer_action", { action, generation }),
+  inspectUpdate: (ssh: string) => invoke<UpdateReview>("inspect_update", { ssh }),
+  updateRemote: (installed: UpdateReview["installed"]) => workspace<void>("update_remote", { installed }),
+  checkRemote: (ssh: string) => invoke<RemoteCheck>("check_remote", { ssh }),
+  prepareRemote: (request: FirstPeer) => workspace<Connection>("prepare_remote", { request }),
+  discover: (ssh: string | null, data: string | null = null) => invoke<NetworkEntry[]>("discover", { ssh, data }),
+  forgetConnection: (connection: Connection) => choices("forget_connection", { generation, connection }),
+  saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
+  crawls: async () => [...crawls],
+  requestCrawl: async (crawl: NewCrawl): Promise<CrawlRequest> => {
+    const requestedAt = formatTime(Date.now());
+    const [id, captured, capped] = await workspace<[string, number, boolean]>("crawl", crawl);
+    const request: CrawlRequest = {
+      id, captured, requestedAt,
+      pattern: crawl.pattern,
+      site: crawl.pattern.replace(/^\*\./, "").split("/")[0],
+      limit: crawl.limit,
+      state: "done",
+      pending: 0,
+      reason: capped ? "Page limit reached" : null,
+    };
+    crawls = [request, ...crawls.filter((old) => old.id !== id)];
+    return request;
+  },
 };

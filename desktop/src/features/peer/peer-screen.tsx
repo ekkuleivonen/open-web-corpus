@@ -1,15 +1,19 @@
 import { EmptyState, PropertyList, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/native";
-import { useStartPeer, useStatus } from "./queries";
+import { useContext, useState } from "react";
+import { RunPeerAction } from "./peer-action";
+import { useStatus } from "./queries";
 
 export function PeerScreen() {
   const status = useStatus();
   const peer = status.data?.peer;
 
+  const run = useContext(RunPeerAction);
+  const [action, select] = useState<"stop" | "restart" | null>(null);
+  const target = `${status.data?.ssh ?? "This computer"} · ${status.data?.network}`;
   return (
-    <Screen title="Peer" subtitle={status.data ? `This computer's peer in ${status.data.network}` : "This computer's peer"}>
-      {status.data?.peer === null && <StartPeer network={status.data.network} />}
+    <Screen title="Peer" subtitle={target}>
       {status.isError ? (
         <EmptyState>Could not reach the peer: {status.error.message}</EmptyState>
       ) : peer ? (
@@ -23,27 +27,18 @@ export function PeerScreen() {
           <Button variant="outline" size="xs" onClick={() => copyText(peer.peerId)}>
             Copy peer id
           </Button>
+          <div className="flex flex-wrap items-center gap-3">
+            {action ? <>
+              <p>{action === "stop" ? "Stop" : "Restart"} the peer on {target}? This interrupts active work.</p>
+              <Button variant="destructive" onClick={() => run(action)}>Confirm {action}</Button>
+              <Button variant="outline" onClick={() => select(null)}>Cancel</Button>
+            </> : <>
+              <Button variant="outline" onClick={() => select("restart")}>Restart peer</Button>
+              <Button variant="outline" onClick={() => select("stop")}>Stop peer</Button>
+            </>}
+          </div>
         </div>
       ) : null}
     </Screen>
-  );
-}
-
-function StartPeer({ network }: { network: string }) {
-  const start = useStartPeer();
-  return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-b bg-panel px-4 py-2 text-xs text-muted-foreground">
-      <div className="flex items-center gap-3">
-        <span className="min-w-0 flex-1">This computer's peer is not running in {network}.</span>
-        <Button size="xs" disabled={start.isPending} onClick={() => start.mutate(network)}>
-          {start.isPending ? "Starting…" : "Start"}
-        </Button>
-      </div>
-      {start.isError && (
-        <p role="alert" className="whitespace-pre-wrap text-destructive-foreground select-text">
-          {start.error instanceof Error ? start.error.message : String(start.error)}
-        </p>
-      )}
-    </div>
   );
 }
