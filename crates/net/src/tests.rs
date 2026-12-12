@@ -7137,6 +7137,79 @@ async fn a_voice_that_does_not_hand_over_an_earlier_fixed_list_is_passed_over_fo
 }
 
 #[tokio::test]
+async fn a_peer_whose_voices_all_withhold_the_newest_missing_fixed_list_goes_on_to_an_older_one() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let shift = now_shift() - 2;
+    let list = ranking_of(&[0xF7, 0xF8, 0xF9]);
+    let newer = ranking_of(&[0xF7, 0xF8]);
+    let older = ranking_of(&[0xF7, 0xF9]);
+    let mut config = member_config(0xF7, 0xB0, Vec::new());
+    config.neighbours = 0;
+    hold_handed(&mut config, folders[0].path(), list.clone(), shift, &[]);
+    let handed = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = handed.status().listen_addresses[0].parse().unwrap();
+    let mut others = Vec::new();
+    for (index, byte) in [0xF8u8, 0xF9].into_iter().enumerate() {
+        let mut config = member_config(byte, 0xB1 + index as u8, vec![seed.clone()]);
+        config.hand_no_list_for = Some(shift - 1);
+        hold_handed(
+            &mut config,
+            folders[1 + index].path(),
+            list.clone(),
+            shift,
+            &[(shift - 1, newer.clone()), (shift - 2, older.clone())],
+        );
+        others.push(start_with_policy(config, policy.clone()).await.unwrap());
+    }
+    let wanted = mark_of(&older, shift - 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !fixed_lists_held(&handed).await.contains(&wanted)
+        && tokio::time::Instant::now() < deadline
+    {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let held = fixed_lists_held(&handed).await;
+    for handle in others {
+        handle.shutdown().await.unwrap();
+    }
+    handed.shutdown().await.unwrap();
+    assert!(held.contains(&wanted), "{held:?}");
+    assert!(!held.contains(&mark_of(&newer, shift - 1)), "{held:?}");
+}
+
+#[tokio::test]
+async fn an_answer_that_hands_no_list_is_written_to_the_diary_as_failed() {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut config = neighbour_config(0xFA, Vec::new());
+    config.hand_no_list = true;
+    hold_list(&mut config, folders[0].path(), &[0xFA]);
+    let holder = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = holder.status().listen_addresses[0].parse().unwrap();
+    let mut config = neighbour_config(0xFB, vec![seed]);
+    config.diary = owc_diary::Diary::open(folders[1].path());
+    let newcomer = start_with_policy(config, policy).await.unwrap();
+    let answers = |event: &str| {
+        std::fs::read_to_string(folders[1].path().join(owc_diary::NEWEST))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| line["part"] == "list" && line["what"] == event)
+            .count()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while answers("state_sync_failed") == 0 && tokio::time::Instant::now() < deadline {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let (failed, fetched) = (answers("state_sync_failed"), answers("state_fetched"));
+    newcomer.shutdown().await.unwrap();
+    holder.shutdown().await.unwrap();
+    assert!(failed > 0);
+    assert_eq!(fetched, 0);
+}
+
+#[tokio::test]
 async fn an_owners_restart_list_names_the_peers_that_answered_and_reaches_the_others() {
     let policy = AllowIps::of(&["127.0.0.1"]);
     let folder = tempfile::tempdir().unwrap();

@@ -761,17 +761,26 @@ fn ask_next_fixed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {
             )
         })
         .collect();
-    let Some(mark) = state.reliable.lists.fixed_to_take(named) else {
-        return;
-    };
-    let Some(peer) = voices.iter().map(|(peer, _)| *peer).find(|peer| {
-        !state.reliable.failed.contains(&(*peer, mark))
-            && state
-                .reliable
-                .marks
-                .get(peer)
-                .is_some_and(|named| named.fixed.contains(&mark))
-    }) else {
+    let asked = state
+        .reliable
+        .lists
+        .fixed_to_take(named)
+        .into_iter()
+        .find_map(|mark| {
+            voices
+                .iter()
+                .map(|(peer, _)| *peer)
+                .find(|peer| {
+                    !state.reliable.failed.contains(&(*peer, mark))
+                        && state
+                            .reliable
+                            .marks
+                            .get(peer)
+                            .is_some_and(|named| named.fixed.contains(&mark))
+                })
+                .map(|peer| (peer, mark))
+        });
+    let Some((peer, mark)) = asked else {
         return;
     };
     send_state_request(
@@ -879,7 +888,9 @@ pub(super) fn on_base(
     wanted: ListMark,
     base: Option<HandedBase>,
 ) -> Option<String> {
-    let base = base?;
+    let Some(base) = base else {
+        return Some("no list was handed".to_owned());
+    };
     let settings = advance(state);
     if let Err(error) = state
         .reliable

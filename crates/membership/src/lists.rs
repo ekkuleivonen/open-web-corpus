@@ -353,37 +353,42 @@ impl Lists {
     pub fn fixed_to_take<'a>(
         &self,
         voices: impl IntoIterator<Item = ([u8; 32], &'a [ListMark])> + Clone,
-    ) -> Option<ListMark> {
-        let handed = self.handed?;
+    ) -> Vec<ListMark> {
+        let Some(handed) = self.handed else {
+            return Vec::new();
+        };
         let restart = self.restart_number();
         let from = self
             .restart
             .as_ref()
             .map_or(0, |held| held.payload().shift)
             .max(*self.window().start());
-        (from..handed).rev().find_map(|shift| {
-            if self.fixed.iter().any(|link| link.shift == shift) {
-                return None;
-            }
-            let named = one_voice_each(voices.clone().into_iter().map(|(member, marks)| {
-                (
-                    member,
-                    marks
-                        .iter()
-                        .find(|mark| mark.restart == restart && mark.shift == shift)
-                        .copied(),
-                )
-            }));
-            let counting = named.len();
-            let mut counts: BTreeMap<ListMark, usize> = BTreeMap::new();
-            for mark in named.into_iter().flatten().flatten() {
-                *counts.entry(mark).or_default() += 1;
-            }
-            counts
-                .into_iter()
-                .find(|(_, count)| 2 * count > counting)
-                .map(|(mark, _)| mark)
-        })
+        (from..handed)
+            .rev()
+            .filter_map(|shift| {
+                if self.fixed.iter().any(|link| link.shift == shift) {
+                    return None;
+                }
+                let named = one_voice_each(voices.clone().into_iter().map(|(member, marks)| {
+                    (
+                        member,
+                        marks
+                            .iter()
+                            .find(|mark| mark.restart == restart && mark.shift == shift)
+                            .copied(),
+                    )
+                }));
+                let counting = named.len();
+                let mut counts: BTreeMap<ListMark, usize> = BTreeMap::new();
+                for mark in named.into_iter().flatten().flatten() {
+                    *counts.entry(mark).or_default() += 1;
+                }
+                counts
+                    .into_iter()
+                    .find(|(_, count)| 2 * count > counting)
+                    .map(|(mark, _)| mark)
+            })
+            .collect()
     }
 
     pub fn fixed_lists(&self) -> Vec<ListMark> {

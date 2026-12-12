@@ -1307,7 +1307,7 @@ fn taking_another_list_keeps_the_fixed_lists_a_peer_holds_from_before_it_and_no_
     let marks = [made_up];
     assert_eq!(
         lists.fixed_to_take([(id(0xB0), &marks[..]), (id(0xC0), &marks[..])]),
-        None
+        Vec::<ListMark>::new()
     );
 }
 
@@ -1335,14 +1335,25 @@ fn a_peer_handed_a_list_takes_an_earlier_fixed_list_that_more_than_half_of_its_o
         .unwrap();
     let (b, c, d) = (id(0xB0), id(0xC0), id(0xD0));
     let none: &[ListMark] = &[];
+    let newest_first: Vec<ListMark> = earlier.iter().rev().copied().collect();
     assert_eq!(
         taker.fixed_to_take([(b, &earlier[..]), (c, &earlier[..])]),
-        Some(newest)
+        newest_first
     );
-    assert_eq!(taker.fixed_to_take([(b, &earlier[..]), (c, none)]), None);
-    assert_eq!(
-        taker.fixed_to_take([(b, &earlier[..]), (c, &earlier[..]), (c, none), (d, none)]),
-        None
+    assert!(
+        taker
+            .fixed_to_take([(b, &earlier[..]), (c, none)])
+            .is_empty()
+    );
+    assert!(
+        taker
+            .fixed_to_take([(b, &earlier[..]), (c, &earlier[..]), (c, none)])
+            .is_empty()
+    );
+    assert!(
+        taker
+            .fixed_to_take([(b, &earlier[..]), (c, &earlier[..]), (c, none), (d, none)])
+            .is_empty()
     );
     taker
         .take_fixed(
@@ -1353,7 +1364,7 @@ fn a_peer_handed_a_list_takes_an_earlier_fixed_list_that_more_than_half_of_its_o
         .unwrap();
     assert_eq!(
         taker.fixed_to_take([(b, &earlier[..]), (c, &earlier[..])]),
-        Some(earlier[earlier.len() - 2])
+        newest_first[1..]
     );
 }
 

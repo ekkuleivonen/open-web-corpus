@@ -291,6 +291,8 @@ pub struct NetConfig {
     #[cfg(test)]
     pub(crate) hand_no_list: bool,
     #[cfg(test)]
+    pub(crate) hand_no_list_for: Option<u64>,
+    #[cfg(test)]
     pub(crate) delay_dialback_after_ok: bool,
     #[cfg(test)]
     pub(crate) dialback_on_existing: bool,
@@ -355,6 +357,8 @@ impl NetConfig {
             answer_numbers_out_of_order: false,
             #[cfg(test)]
             hand_no_list: false,
+            #[cfg(test)]
+            hand_no_list_for: None,
             #[cfg(test)]
             delay_dialback_after_ok: false,
             #[cfg(test)]
@@ -7253,7 +7257,11 @@ fn handle_inbound_state_request(
         STATE_REQ_BASE => {
             let answer = reliable::answer_base(state, request.list.as_ref());
             #[cfg(test)]
-            let answer = if config.hand_no_list {
+            let answer = if config.hand_no_list
+                || request
+                    .list
+                    .is_some_and(|mark| config.hand_no_list_for == Some(mark.shift))
+            {
                 reliable::answer_base(state, None)
             } else {
                 answer
