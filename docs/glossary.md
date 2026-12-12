@@ -190,6 +190,13 @@ For one site and one crawl, the pages found and not yet fetched: the librarians'
 - **It is not** a table. Its size is the `pending` column of `crawl_requests`.
 - **Use instead of:** queue, backlog, crawl list.
 
+## Handover
+
+The one way a shelf's librarians change. When the last fixed list of reliable peers gives a shelf other librarians, the old ones stop, and the new ones take the newest copy of the catalogue and start it again under that list. Once a quorum of the old ones have stopped, nothing is lost. Where the old ones are gone, the catalogue can be set back, and pages are fetched twice.
+
+- **It is not** stepping back, where an active librarian passes its role to another of the same three.
+- **Use instead of:** reconfiguration, failover, migration, recovery.
+
 ## Host
 
 One host name under a site, such as `shop.example.com` under `example.com`. Hosts are found by following links, and listed in the `hosts` table.
@@ -206,7 +213,7 @@ A short-lived permission to fetch a few pages of one site, at a set pace. It say
 
 ## Librarian
 
-A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members where there are that many, one active and the others standing by, and a site's librarians are those of its shelf. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone, and two need each other. They are worked out from the shelf's name and the list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the shelf's librarians hold it, and with three, two of them can replace it or bring in a new third. They keep their copies in step by Raft.
+A reliable peer doing a chore for one shelf of sites: keeping its catalogue. That means, for each site on the shelf, keeping its to-do list, handing out crawl work at the site's rate, knowing which peers hold which part, and topping up the parts that have too few copies. Each shelf has three, from three different members where there are that many, one active and the others standing by, and a site's librarians are those of its shelf. Where a network has fewer than three reliable peers, a shelf has the librarians there are: one works alone, and two need each other. They are worked out from the shelf's name and the last fixed list of reliable peers: the first three in the shelf's ranking of reliable peers that are open peers and belong to different members, with others filling the places that are left where there are not enough. A peer that offers more bandwidth comes up more often, and so keeps more catalogues. The active one acts on a change only once a quorum of the shelf's librarians hold it, and with three, two of them can replace it. Only a new fixed list of reliable peers changes which peers a shelf's librarians are, by a handover. They keep their copies in step by Raft.
 
 - **It is not** a third kind of peer, and it is not chosen by anyone. A reliable peer is a librarian for some sites whatever its site minimum, and open peers come first: it holds a site's list of addresses, never its pages. It has no say over content or membership.
 - **Use instead of:** bookkeeper, coordinator, leader, tracker, scheduler, master.
@@ -408,7 +415,7 @@ One line on a board: a site that has room for more fetching peers, with how many
 
 ## Quorum
 
-More than half of a shelf's librarians: two of three, both of two, the one of one. A shelf's active librarian needs a quorum to hold each change, itself among them, before it hands out work or passes on a removal. With three, two are also what it takes to replace a stuck active librarian, or to bring in a new third. The two sides of a split cannot both have a quorum, so while both sides of a split network hold the same list of reliable peers, it never has two librarians acting for one shelf.
+More than half of a shelf's librarians: two of three, both of two, the one of one. A shelf's active librarian needs a quorum to hold each change, itself among them, before it hands out work or passes on a removal. With three, two are also what it takes to replace a stuck active librarian. The two sides of a split cannot both have a quorum, so while both sides of a split network hold the same list of reliable peers, it never has two librarians acting for one shelf.
 
 - **It is not** about members. It concerns only a shelf's librarians. Saying which peers hold a site needs no quorum: any one of the shelf's librarians answers. It is not the rule for the list of reliable peers either, which changes only with notes from two-thirds of a shift's watchers.
 - **Use instead of:** majority, consensus.
@@ -491,7 +498,7 @@ A capture's place within its part: 1, 2, 3 and so on, with no gaps. It is kept b
 
 ## Shared state
 
-What a network's peers hold in common, apart from the corpus and the catalogues: the network record, the member list, the removals, every peer's announcement, the ranking in force and the watchers' notes with the list of reliable peers worked out from them, and the map of shelves. Every peer holds the announcements, the ranking, the notes, the list and the map. The reliable peers hold all of it.
+What a network's peers hold in common, apart from the corpus and the catalogues: the network record, the member list, the removals, every peer's announcement, the ranking in force and the watchers' notes with the list of reliable peers and the fixed lists of the last few shifts worked out from them, and the map of shelves. Every peer holds the announcements, the ranking, the notes, the list and the map. The reliable peers hold all of it.
 
 - **It is not** the corpus. Only its small parts are on every peer: what a peer needs to find the others. An ordinary peer fetches the rest when it needs it.
 - **Use instead of:** metadata, control plane, ledger, global state.

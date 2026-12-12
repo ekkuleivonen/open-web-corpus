@@ -12,12 +12,12 @@ The network will have more roles over time: librarians and watchers now, and lat
 
 **One method.** Who holds a role is worked out from three things: the role, what it is for, and the list of reliable peers in force.
 
-- A shelf's librarians: `librarian`, the shelf's name, and the list ([decision 26](026-librarian-quorum.md)). A site's librarians are those of its shelf ([decision 67](067-sites-share-a-shelf.md)).
+- A shelf's librarians: `librarian`, the shelf's name, and the last fixed list ([decision 26](026-librarian-quorum.md)). A site's librarians are those of its shelf ([decision 67](067-sites-share-a-shelf.md)).
 - A shift's watchers: `watcher`, the shift's number, and the list ([decision 61](061-watchers-and-the-list.md)).
 
-Every peer that holds the same list gets the same answer, so no person appoints anyone. For a shelf's librarians the answer is where to start: which of the three is active is voted among them ([decision 68](068-librarians-agree-by-raft.md)), and which three they are can move between lists, as below. A site that was never crawled has librarians the moment someone asks for it: those of its shelf.
+Every peer that holds the same list gets the same answer, so no person appoints anyone. For a shelf's librarians it is the last fixed list that counts: which of the three is active is voted among them ([decision 68](068-librarians-agree-by-raft.md)), and which three they are changes only with a new fixed list, as below. A site that was never crawled has librarians the moment someone asks for it: those of its shelf.
 
-**Between lists, a shelf's librarians can change.** When one of a shelf's librarians is gone, the other two bring in the next peer in the same ranking (decision 26), by a change to the catalogue that a quorum of them write down. Which peers are a shelf's librarians at this moment is written in its catalogue. The list gives the three to ask first, any of them says who the three are now, and the active librarian moves them towards what a new list gives, one at a time.
+**Between lists, a shelf's librarians do not change.** Only a new list changes them, once it is fixed ([decision 73](073-only-the-list-changes-a-shelfs-librarians.md)). When one of a shelf's librarians is gone, the other two work on until a fixed list leaves it out. Then the old ones stop, and the ones the list gives take the catalogue and start it again under that list. A catalogue says which list it was started under, and the list says who its librarians are.
 
 **The list names only the reliable peers,** each with its score, what it offers and whether it is open. It names no roles. So it stays small however many sites and roles a network has.
 

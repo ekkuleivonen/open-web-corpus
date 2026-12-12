@@ -56,6 +56,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [65. What is written down as work happens](065-what-is-written-down.md)
 - [67. Sites share a shelf](067-sites-share-a-shelf.md)
 - [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
+- [73. Only the list changes a shelf's librarians](073-only-the-list-changes-a-shelfs-librarians.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
@@ -101,11 +102,13 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 **[cli](../architecture/cli.md)**: the commands a member and an admin type
 
 - [51. The peer runs on its own, and commands talk to it](051-peer-process-and-control.md)
+- [74. One data folder for the app and the terminal](074-one-data-folder.md)
 
 **[gui](../architecture/gui.md)**: the desktop app
 
 - [54. The desktop app is a control client](054-the-desktop-app-is-a-control-client.md)
-- [73. The macOS app links its owc onto PATH when asked](073-the-macos-app-links-owc-onto-path.md)
+- [75. The app and owc come from one build](075-the-app-and-owc-come-from-one-build.md)
+- [76. The macOS app links its owc onto PATH when asked](076-the-macos-app-links-owc-onto-path.md)
 
 ## Changing the list
 

@@ -312,6 +312,11 @@ async fn pieced_and_sealed(
         owc_store::rows_folder(&segment).is_some()
     })
     .await;
+    wait_until(
+        "the builder waits for the queries that saw the pieces",
+        || running.is_waiting(),
+    )
+    .await;
     (store, running)
 }
 
