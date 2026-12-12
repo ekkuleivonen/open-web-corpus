@@ -1,7 +1,7 @@
 ---
 topic: peers
 summary: "What a peer is, whose it is, the two kinds of peer, and what each one holds."
-decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62, 64, 65, 66, 67, 69, 72]
+decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62, 64, 65, 66, 67, 69, 72, 73]
 ---
 
 # Peers
@@ -46,15 +46,15 @@ A peer is one running copy of OWC. It is a single program with these parts.
 - **A peer that has just joined, or was away for long,** is handed the list and the ranking in force by the first peer it reaches, and works out each new list from there on. As it picks its neighbours it checks what it was handed against what they hold, and where they differ it takes what most of them hold.
 - The two periods, the share, how long a shift lasts and how many watchers it has are settings in the network record. `owc stats` shows where the line falls, so a network's members can see when its reliable peers are weak.
 
-*(Decided: see decisions 61 and 72. Proposed: how the watchers are drawn, what a note and a list carry, when a list is fixed, and the check of a handed-over list against a peer's neighbours. Open: how many shifts of notes a peer keeps.)*
+*(Decided: see decisions 61 and 72. Proposed: how the watchers are drawn, what a note and a list carry, when a list is fixed, and the check of a list a peer was handed against its neighbours. Open: how many shifts of notes a peer keeps.)*
 
-**Every role is worked out.** Who holds a role is never chosen by a person. Any peer works it out from the role, what it is for, and the list in force: a shelf's librarians from the shelf's name, a shift's watchers from the shift's number. Every peer with the same list gets the same answer. For librarians that answer is where to start: which three they are at this moment is written in the shelf's catalogue, which of them is active is voted among them, and the active one moves the three towards what a new list gives. A role added later is one more rule of the same kind, and the list still names only the reliable peers. Which peers hold which part of a site is not a role: it depends on who is willing and has room, so a site's librarians write it in their catalogue. *(Decided: see decision 62.)*
+**Every role is worked out.** Who holds a role is never chosen by a person. Any peer works it out from the role, what it is for, and the list in force: a shelf's librarians from the shelf's name, a shift's watchers from the shift's number. Every peer with the same list gets the same answer. For librarians it is the last fixed list that counts: only a new fixed list changes which three they are, and which of them is active is voted among them. A role added later is one more rule of the same kind, and the list still names only the reliable peers. Which peers hold which part of a site is not a role: it depends on who is willing and has room, so a site's librarians write it in their catalogue. *(Decided: see decisions 62 and 73.)*
 
 **Who holds what.** Nothing large is copied to everyone: it is fetched when needed. The small things a peer needs to find the others are on every peer. Everything shared is signed, by an admin or by the member or the peer it belongs to, so it can be fetched from any peer and checked. The list of reliable peers is the exception: nobody signs it, and a peer checks it by working it out from the ranking it holds and the watchers' signed notes. A peer that has just joined, or was away for a long time, starts from the ranking the first peer it reaches hands it. *(Decided: see decisions 24, 61, 66 and 72. Proposed: the rest of the split.)*
 
 | Who | Holds |
 |---|---|
-| Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the removed list, and the parts of the corpus placed on it. And what it takes to find the others: the newest announcement of every peer, the ranking in force and the watchers' notes of the last few shifts, the list of reliable peers it works out from them, and the map of shelves (decision 66). |
+| Every peer | A copy of the member key, its own peer key and membership pass, the admins' ids, the removed list, and the parts of the corpus placed on it. And what it takes to find the others: the newest announcement of every peer, the ranking in force, the watchers' notes and the fixed lists of the last few shifts, the list of reliable peers it works out from them, and the map of shelves (decision 66). |
 | Reliable peers | Also the rest of the shared state: the network record, the member list and the removals. And the catalogues of the shelves they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
 
