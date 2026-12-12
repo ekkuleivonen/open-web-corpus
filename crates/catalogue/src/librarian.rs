@@ -472,6 +472,14 @@ impl<D: Disk> Librarian<D> {
             .all(|(_, later)| later.same_librarians(&list.librarians))
     }
 
+    fn answers_for(&self, named: ListName) -> bool {
+        self.current(named)
+            && self
+                .running
+                .as_ref()
+                .is_none_or(|running| running.name() <= named)
+    }
+
     fn speaks_for(&self, named: ListName, peer: &PeerId) -> bool {
         self.gives(named, peer) && self.current(named)
     }
@@ -748,7 +756,7 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("stranger");
             return;
         }
-        if !self.current(named) {
+        if !self.answers_for(named) {
             self.refuse_count("older list");
             return;
         }
@@ -936,7 +944,7 @@ impl<D: Disk> Librarian<D> {
             self.refuse_count("stranger");
             return;
         }
-        if !self.current(named) {
+        if !self.answers_for(named) {
             self.refuse_count("older list");
             return;
         }
@@ -1139,13 +1147,6 @@ impl<D: Disk> Librarian<D> {
         if !self.gives(named, &from) {
             self.refuse_count("stranger");
             return;
-        }
-        if self
-            .running
-            .as_ref()
-            .is_none_or(|running| running.name() != named)
-        {
-            self.stop_before(named, now, outs);
         }
         let Some(running) = &self.running else {
             return;

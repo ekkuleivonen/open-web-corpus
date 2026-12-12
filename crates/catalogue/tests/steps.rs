@@ -931,6 +931,7 @@ fn any_message_from_a_librarian_naming_a_later_list_stops_an_older_catalogue() {
             piece: 0,
         },
         Mark::NoPiece { copy: none },
+        Mark::Whole { copy: none },
     ] {
         let mut desk = Desk::new(&[0, 1, 2]);
         elected(&mut desk, ListName::default());
@@ -1384,4 +1385,54 @@ fn a_librarian_gives_up_the_pull_of_a_first_changes_copy_whose_only_holder_died(
     desk.cut.clear();
     let active = elected_within(&mut desk, later.name, 200_000);
     assert!(desk.holds_request(active, "a"));
+}
+
+#[test]
+fn a_librarian_running_under_a_later_list_answers_no_ask_naming_an_earlier_one() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    elected(&mut desk, ListName::default());
+    let _between = desk.list(&[3, 4, 5], &[]);
+    let again = desk.list(&[0, 1, 2], &[]);
+    desk.learn(0, &again);
+    desk.say(1, 0, again.name, Mark::AskCopy);
+    assert_eq!(desk.librarians[&0].name(), Some(again.name));
+    desk.mail.clear();
+    desk.say(1, 0, ListName::default(), Mark::AskCopy);
+    assert!(!desk.sent(0, 1, |mark| matches!(mark, Mark::HasCopy { .. })));
+    assert_eq!(desk.refused(0, "older list"), 1);
+}
+
+#[test]
+fn a_librarian_forgets_only_lists_older_than_both_the_one_named_and_its_catalogues() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    elected(&mut desk, ListName::default());
+    let one = desk.list(&[0, 1, 2], &[]);
+    let two = desk.list(&[0, 1, 2], &[]);
+    let names = |desk: &Desk, index: usize| -> Vec<ListName> {
+        desk.librarians[&index]
+            .lists()
+            .map(|list| list.name)
+            .collect()
+    };
+    desk.learn(0, &one);
+    desk.learn(0, &two);
+    let librarian = desk.librarians.get_mut(&0).expect("running");
+    librarian.forget_lists_before(two.name);
+    assert_eq!(names(&desk, 0), [ListName::default(), one.name, two.name]);
+    desk.kill(0);
+    desk.start(0, &[ListName::default(), one.name]);
+    desk.say(1, 0, one.name, Mark::AskCopy);
+    assert_eq!(desk.librarians[&0].name(), Some(one.name));
+    desk.learn(0, &two);
+    let librarian = desk.librarians.get_mut(&0).expect("running");
+    librarian.forget_lists_before(two.name);
+    assert_eq!(names(&desk, 0), [one.name, two.name]);
+    desk.start(5, &[ListName::default(), one.name]);
+    let beyond = ListName {
+        restarts: 1,
+        shift: 0,
+    };
+    let idle = desk.librarians.get_mut(&5).expect("running");
+    idle.forget_lists_before(beyond);
+    assert_eq!(names(&desk, 5), [one.name]);
 }
