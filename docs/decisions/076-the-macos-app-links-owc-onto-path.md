@@ -1,12 +1,12 @@
 ---
-id: 73
+id: 76
 title: "The macOS app links its owc onto PATH when asked"
 status: decided
 topics: [gui]
 summary: "On macOS, the desktop app's menu has Install owc Command…, which, after the macOS admin password prompt, links /usr/local/bin/owc to the owc inside the app, so updating the app updates the command. It replaces its own earlier link and asks before replacing anything else. On Linux the .deb puts owc in /usr/bin, so the command is only on macOS."
 ---
 
-# 73. The macOS app links its owc onto PATH when asked
+# 76. The macOS app links its owc onto PATH when asked
 
 Every desktop installer carries the `owc` of the same build beside the [desktop app](../glossary.md#desktop-app) (issue #137). The Linux `.deb` installs it at `/usr/bin/owc`, which is on `PATH`. A macOS app is dragged into Applications and runs no install step, so its `owc` stays at `Open Web Corpus.app/Contents/MacOS/owc`.
 

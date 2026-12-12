@@ -1,7 +1,7 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55, 73, 74, 75]
+decisions: [51, 54, 55, 74, 75, 76]
 ---
 
 # Desktop app
@@ -63,7 +63,7 @@ There is no updater. Updating means installing a newer installer, which replaces
 
 Two copies can still drift apart when a member also runs `install.sh`, which puts its own `owc` in `~/.local/bin`, usually ahead of `/usr/bin` on `PATH`. `owc --version` shows which one runs. This is named, not solved.
 
-On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from its disk image. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 73](../decisions/073-the-macos-app-links-owc-onto-path.md).)*
+On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from its disk image. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 76](../decisions/076-the-macos-app-links-owc-onto-path.md).)*
 
 ## Later
 
