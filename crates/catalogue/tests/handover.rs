@@ -313,6 +313,13 @@ fn old_librarians_answer_a_librarian_that_kept_its_catalogue_under_a_later_list_
 }
 
 #[test]
+fn a_catalogue_whose_first_change_was_applied_only_at_a_restart_is_checked_from_where_it_started() {
+    let mut world = seeded(3_397);
+    let report = world.run();
+    assert_sound(&world, &report, "seed 3397");
+}
+
+#[test]
 #[ignore]
 fn every_rule_holds_across_many_more_seeds_with_lists_that_change() {
     for seed in 60..10_000 {

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use owc_catalogue::disk::{Disk, PretendDisk};
 use owc_catalogue::pretend::{complete_from, librarian_id};
 use owc_catalogue::{
-    Answer, CopyKey, CrawlRequest, FixedList, Input, Librarian, ListName, Mark, Out, PeerId,
+    Answer, CopyKey, CrawlRequest, FixedList, Input, Librarian, ListName, Lists, Mark, Out, PeerId,
     Settings, Shelf, Talk, Time, first_list,
 };
 
@@ -107,8 +107,10 @@ impl Desk {
             disk,
             index as u64 + 1,
             self.now,
-            lists,
-            complete,
+            Lists {
+                fixed: lists,
+                complete_from: complete,
+            },
         )
         .expect("starts");
         self.librarians.insert(index, librarian);

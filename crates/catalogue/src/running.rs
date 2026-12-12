@@ -2565,8 +2565,10 @@ mod tests {
             Unreadable,
             1,
             0,
-            vec![crate::librarian::first_list(&[ME])],
-            Some(ListName::default()),
+            crate::librarian::Lists {
+                fixed: vec![crate::librarian::first_list(&[ME])],
+                complete_from: Some(ListName::default()),
+            },
         );
         assert!(started.is_err());
     }

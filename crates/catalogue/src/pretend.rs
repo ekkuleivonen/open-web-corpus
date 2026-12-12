@@ -8,7 +8,7 @@ use raft::eraftpb::{Message, MessageType};
 use crate::catalogue::{Catalogue, How};
 use crate::dice::Dice;
 use crate::disk::{Disk, PretendDisk};
-use crate::librarian::{Librarian, Shelf};
+use crate::librarian::{Librarian, Lists, Shelf};
 use crate::rules::{Picker, pick};
 use crate::types::{
     Answer, Ask, Change, CopyKey, CrawlRequest, Entry, FixedList, GiveBack, Input, LeaseGiven,
@@ -703,6 +703,7 @@ impl World {
 
     fn start_librarian(&mut self, index: usize) {
         let settings = self.librarian_settings();
+        let (pace, ceiling) = (settings.site_pace, settings.ceiling);
         let place = &mut self.librarians[index];
         let Some(disk) = place.disk.take() else {
             return;
@@ -723,14 +724,28 @@ impl World {
             disk,
             seed,
             now,
-            lists,
-            complete,
+            Lists {
+                fixed: lists,
+                complete_from: complete,
+            },
         );
         match started {
             Ok(librarian) => {
                 let applied = librarian.applied();
                 let saved = librarian.disk().load();
                 let list = saved.under.as_ref().map(|(name, _)| *name);
+                let held = saved.copy.clone();
+                let started_from = |copy: Option<CopyKey>| match copy {
+                    None => Some(Catalogue::new(pace, ceiling)),
+                    Some(key) => held
+                        .as_ref()
+                        .filter(|held| held.key == key)
+                        .and_then(|held| Catalogue::from_bytes(&held.bytes))
+                        .map(|mut catalogue| {
+                            catalogue.started = true;
+                            catalogue
+                        }),
+                };
                 let replayed: Vec<_> = saved
                     .entries
                     .into_iter()
@@ -739,13 +754,17 @@ impl World {
                         let decoded = (!entry.data.is_empty())
                             .then(|| crate::types::Entry::decode_sound(&entry.data))
                             .flatten();
-                        (entry.index, entry.term, decoded)
+                        let start = match decoded.as_ref().map(|entry| &entry.change) {
+                            Some(Change::Started { copy }) => started_from(*copy),
+                            _ => None,
+                        };
+                        (entry.index, entry.term, decoded, start)
                     })
                     .collect();
                 place.running = Some(librarian);
                 if let Some(list) = list {
-                    for (index, term, entry) in replayed {
-                        self.note_committed(list, index, term, entry, None);
+                    for (index, term, entry, start) in replayed {
+                        self.note_committed(list, index, term, entry, start);
                     }
                 }
             }
@@ -2486,8 +2505,10 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
             disk,
             1,
             0,
-            lists.clone(),
-            Some(first_name),
+            Lists {
+                fixed: lists.clone(),
+                complete_from: Some(first_name),
+            },
         )
         .map_err(|(stopped, _)| stopped)
         .expect("starts")

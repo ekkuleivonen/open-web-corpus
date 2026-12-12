@@ -61,6 +61,11 @@ pub struct Librarian<D: Disk> {
     dropped: Vec<LeaseId>,
 }
 
+pub struct Lists {
+    pub fixed: Vec<FixedList>,
+    pub complete_from: Option<ListName>,
+}
+
 pub fn quorum(count: usize) -> usize {
     count / 2 + 1
 }
@@ -73,8 +78,7 @@ impl<D: Disk> Librarian<D> {
         disk: D,
         seed: u64,
         now: Time,
-        lists: Vec<FixedList>,
-        complete_from: Option<ListName>,
+        lists: Lists,
     ) -> Result<Librarian<D>, (Stopped, D)> {
         let saved = match catch_unwind(AssertUnwindSafe(|| disk.load())) {
             Ok(saved) => saved,
@@ -85,8 +89,12 @@ impl<D: Disk> Librarian<D> {
             shelf,
             settings,
             seed,
-            lists: lists.into_iter().map(|list| (list.name, list)).collect(),
-            complete_from,
+            lists: lists
+                .fixed
+                .into_iter()
+                .map(|list| (list.name, list))
+                .collect(),
+            complete_from: lists.complete_from,
             acts_from: saved.acts_from,
             running: None,
             idle: None,

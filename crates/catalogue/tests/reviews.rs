@@ -1,8 +1,8 @@
 use owc_catalogue::disk::PretendDisk;
 use owc_catalogue::pretend::librarian_id;
 use owc_catalogue::{
-    Answer, Ask, CrawlRequest, GiveBack, Input, LeaseGiven, LeaseId, Librarian, ListName, Mark,
-    Out, Outcome, Pace, PeerId, Settings, Shelf, Talk, Time, Why, first_list,
+    Answer, Ask, CrawlRequest, GiveBack, Input, LeaseGiven, LeaseId, Librarian, ListName, Lists,
+    Mark, Out, Outcome, Pace, PeerId, Settings, Shelf, Talk, Time, Why, first_list,
 };
 use prost::Message as _;
 use raft::eraftpb::{Message, MessageType};
@@ -55,8 +55,10 @@ impl Hand {
                     PretendDisk::new(),
                     index as u64 + 1,
                     0,
-                    vec![first_list(&line)],
-                    Some(ListName::default()),
+                    Lists {
+                        fixed: vec![first_list(&line)],
+                        complete_from: Some(ListName::default()),
+                    },
                 )
                 .expect("starts")
             })
