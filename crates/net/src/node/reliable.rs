@@ -6,7 +6,7 @@ use libp2p::{Multiaddr, PeerId};
 use minicbor::bytes::ByteArray;
 use owc_diary::Line;
 use owc_membership::{
-    ListMark, ListSettings, Lists, MemberKey, MemberRole, NoteId, NotePayload, Ranked,
+    KEPT_SHIFTS, ListMark, ListSettings, Lists, MemberKey, MemberRole, NoteId, NotePayload, Ranked,
     RestartPayload, Seen, SignedEnvelope, SignedNote, SignedRestart, Taken, encode_cbor, format_id,
     librarians, load_lists, restart_ranking, unix_millis,
 };
@@ -19,23 +19,31 @@ use super::{
     Behaviour, Command, LocalMutationCommit, LoopState, NetClient, NetConfig, push_state_to_peers,
     send_state_request, strip_p2p,
 };
+use crate::identity::owc_peer_id;
 use crate::membership::{MembershipRuntime, PendingStateOp, PersistHandle};
 use crate::state_proto::{
     HandedBase, News, STATE_ITEMS_BUDGET_BYTES, StateRequest, StateResponse, StateSummary,
 };
 
 const MOST_NOTES_ASKED_AT_ONCE: usize = 1;
+const MOST_FIXED_LISTS_NAMED: usize = KEPT_SHIFTS as usize + 2;
 
 #[derive(Default)]
 pub(super) struct Keeper {
     lists: Lists,
-    marks: HashMap<PeerId, ListMark>,
+    marks: HashMap<PeerId, Named>,
     marks_shift: Option<u64>,
     shown: Option<(ListMark, bool)>,
     unsaved: bool,
     saving: Option<Own>,
     next_waiter: u64,
     there: HashMap<u64, (PeerId, [u8; 32], oneshot::Sender<There>)>,
+}
+
+#[derive(Clone, Debug)]
+struct Named {
+    list: Option<ListMark>,
+    fixed: Vec<ListMark>,
 }
 
 #[derive(Clone, Debug)]
@@ -127,12 +135,19 @@ impl Keeper {
             .lists
             .restart()
             .map(|restart| ByteArray::from(restart.fingerprint()));
-        summary.oldest_fixed = self.oldest_fixed();
+        summary.fixed = self.lists.fixed_lists();
     }
+}
 
-    fn oldest_fixed(&self) -> Option<u64> {
-        self.lists.fixed_lists().first().map(|mark| mark.shift)
-    }
+fn voices(state: &LoopState) -> Vec<(PeerId, [u8; 32])> {
+    state
+        .voices()
+        .into_iter()
+        .filter_map(|peer| {
+            let member = member_of(&state.membership, &owc_peer_id(&peer)?)?;
+            Some((peer, member))
+        })
+        .collect()
 }
 
 fn bytes(state: &LoopState, settings: &ListSettings) -> Vec<u8> {
@@ -591,12 +606,19 @@ pub(super) fn on_summary(
         return;
     }
     advance(state);
-    let chosen = state.compared_with();
-    if chosen.contains(&peer) {
-        match summary.list {
-            Some(mark) => state.reliable.marks.insert(peer, mark),
-            None => state.reliable.marks.remove(&peer),
-        };
+    if state.voices().contains(&peer) {
+        state.reliable.marks.insert(
+            peer,
+            Named {
+                list: summary.list,
+                fixed: summary
+                    .fixed
+                    .iter()
+                    .take(MOST_FIXED_LISTS_NAMED)
+                    .copied()
+                    .collect(),
+            },
+        );
     }
     let ours = state.reliable.lists.restart();
     let restart_newer = match (ours, &summary.restart_fingerprint) {
@@ -625,15 +647,16 @@ pub(super) fn on_summary(
         return;
     }
     let to_take = if state.reliable.lists.has_base() {
-        state.reliable.lists.list_to_take(
-            chosen.len(),
-            state
-                .reliable
-                .marks
-                .iter()
-                .filter(|(held, _)| chosen.contains(held))
-                .map(|(_, mark)| mark),
-        )
+        let named: Vec<([u8; 32], Option<ListMark>)> = voices(state)
+            .into_iter()
+            .map(|(held, member)| {
+                (
+                    member,
+                    state.reliable.marks.get(&held).and_then(|named| named.list),
+                )
+            })
+            .collect();
+        state.reliable.lists.list_to_take(named)
     } else {
         Some(mark)
     };
@@ -641,17 +664,7 @@ pub(super) fn on_summary(
         ask_base(swarm, state, peer, mark);
         return;
     }
-    let ours = state.reliable.oldest_fixed();
-    let asking = state.membership.pending_state_ops.values().any(
-        |pending| matches!(pending.op, PendingStateOp::Fixed { peer: asked } if asked == peer),
-    );
-    if let (Some(theirs), Some(ours)) = (summary.oldest_fixed, ours)
-        && state.reliable.lists.last_fixed() == Some(mark)
-        && theirs < ours
-        && !asking
-    {
-        ask_fixed(swarm, state, peer, ours);
-    }
+    ask_next_fixed(swarm, state);
     if summary.notes_fingerprint[..] != state.reliable.lists.notes_fingerprint() {
         send_state_request(
             swarm,
@@ -708,19 +721,6 @@ pub(super) fn answer_base(state: &LoopState, wanted: Option<&ListMark>) -> State
     }))
 }
 
-pub(super) fn answer_fixed(state: &LoopState, before: Option<u64>) -> StateResponse {
-    StateResponse::base(before.and_then(|before| {
-        state
-            .reliable
-            .lists
-            .fixed_before(before)
-            .map(|(shift, ranking)| HandedBase {
-                shift,
-                ranking: ranking.clone(),
-            })
-    }))
-}
-
 pub(super) fn ask_note_ids(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId) {
     send_state_request(
         swarm,
@@ -732,13 +732,47 @@ pub(super) fn ask_note_ids(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, 
     );
 }
 
-fn ask_fixed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, before: u64) {
+fn ask_next_fixed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState) {
+    let asking = state
+        .membership
+        .pending_state_ops
+        .values()
+        .any(|pending| matches!(pending.op, PendingStateOp::Fixed { .. }));
+    if asking {
+        return;
+    }
+    let voices = voices(state);
+    let named: Vec<([u8; 32], &[ListMark])> = voices
+        .iter()
+        .map(|(peer, member)| {
+            (
+                *member,
+                state
+                    .reliable
+                    .marks
+                    .get(peer)
+                    .map_or(&[][..], |named| named.fixed.as_slice()),
+            )
+        })
+        .collect();
+    let Some(mark) = state.reliable.lists.fixed_to_take(named) else {
+        return;
+    };
+    let Some(peer) = voices.iter().map(|(peer, _)| *peer).find(|peer| {
+        state
+            .reliable
+            .marks
+            .get(peer)
+            .is_some_and(|named| named.fixed.contains(&mark))
+    }) else {
+        return;
+    };
     send_state_request(
         swarm,
         state,
         peer,
-        StateRequest::fixed_before(before),
-        PendingStateOp::Fixed { peer },
+        StateRequest::base(mark),
+        PendingStateOp::Fixed { peer, mark },
         0,
     );
 }
@@ -747,24 +781,24 @@ pub(super) fn on_fixed(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     peer: PeerId,
+    mark: ListMark,
     fixed: Option<HandedBase>,
 ) -> Option<String> {
-    let Some(fixed) = fixed else {
-        ask_note_ids(swarm, state, peer);
-        return None;
-    };
+    let fixed = fixed?;
     let settings = advance(state);
-    let shift = fixed.shift;
+    if fixed.shift != mark.shift {
+        return Some("the handed fixed list is not for the shift asked for".to_owned());
+    }
     if let Err(error) = state
         .reliable
         .lists
-        .take_fixed(shift, fixed.ranking, &settings)
+        .take_fixed(&mark, fixed.ranking, &settings)
     {
-        ask_note_ids(swarm, state, peer);
+        state.reliable.marks.remove(&peer);
         return Some(error.to_string());
     }
     state.reliable.unsaved = true;
-    ask_fixed(swarm, state, peer, shift);
+    ask_next_fixed(swarm, state);
     None
 }
 
@@ -836,7 +870,8 @@ pub(super) fn on_base(
             .number("shift", wanted.shift)
             .text("fingerprint", format_id(&wanted.fingerprint)),
     );
-    ask_fixed(swarm, state, peer, wanted.shift);
+    ask_note_ids(swarm, state, peer);
+    ask_next_fixed(swarm, state);
     None
 }
 

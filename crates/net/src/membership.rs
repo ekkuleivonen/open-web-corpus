@@ -150,6 +150,7 @@ pub(crate) enum PendingStateOp {
     },
     Fixed {
         peer: PeerId,
+        mark: ListMark,
     },
     There {
         waiter: u64,
@@ -183,7 +184,7 @@ impl PendingStateOp {
             | PendingStateOp::Notes { peer, .. }
             | PendingStateOp::Restart { peer }
             | PendingStateOp::Base { peer, .. }
-            | PendingStateOp::Fixed { peer } => Some(*peer),
+            | PendingStateOp::Fixed { peer, .. } => Some(*peer),
             PendingStateOp::LetGo | PendingStateOp::Push | PendingStateOp::There { .. } => None,
         }
     }
@@ -661,7 +662,7 @@ impl MembershipRuntime {
             list: None,
             restart_number: 0,
             restart_fingerprint: None,
-            oldest_fixed: None,
+            fixed: Vec::new(),
         }
     }
 

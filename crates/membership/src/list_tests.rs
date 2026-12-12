@@ -252,6 +252,36 @@ fn a_peer_is_ranked_only_where_more_than_half_of_the_notes_name_the_same_member_
 }
 
 #[test]
+fn a_line_that_names_another_member_than_most_counts_as_not_seeing_the_peer() {
+    let before = Ranking {
+        restart: 0,
+        peers: (1..=3)
+            .map(|byte| ranked(id(byte), id(byte), 0, true, 0))
+            .collect(),
+    };
+    let watchers: Vec<[u8; 32]> = (1..=3).map(id).collect();
+    let line = |member: u8, open: bool, bandwidth: u64| Seen {
+        bandwidth,
+        open,
+        ..named(id(8), id(member))
+    };
+    let notes: Vec<Vec<Seen>> = vec![
+        vec![line(0xB8, true, 100)],
+        vec![line(0xB8, false, 0)],
+        vec![line(0xC8, true, 1000)],
+    ];
+    let counted: Vec<Counted<'_>> = watchers
+        .iter()
+        .zip(&notes)
+        .map(|(watcher, seen)| note_of(*watcher, seen))
+        .collect();
+    let after = before.next(&watchers, &counted, &settings());
+    let ranked = after.get(&id(8)).unwrap();
+    assert!(!ranked.open);
+    assert_eq!(ranked.bandwidth, 0);
+}
+
+#[test]
 fn a_lone_watcher_keeps_its_place_and_a_peer_that_answered_no_check_is_not_ranked() {
     let before = Ranking {
         restart: 0,
@@ -469,25 +499,17 @@ fn notes_that_speak_of_nobody_leave_the_list_in_force_and_it_reads_back() {
 }
 
 #[test]
-fn two_peers_work_out_the_same_list_from_the_same_notes_with_each_peers_member_from_the_notes() {
+fn the_same_notes_taken_in_two_different_orders_give_the_same_list() {
     let world = world(3);
     let mut first = world.lists(10);
     let mut second = world.lists(10);
     let watchers = first.watchers_of(10).unwrap().to_vec();
     world.advance(&mut first, 11);
     world.advance(&mut second, 11);
-    let outsider = id(0xEE);
     let notes: Vec<SignedNote> = watchers
         .iter()
-        .enumerate()
-        .map(|(index, watcher)| {
-            let mut payload = world.payload(&first, 10, *watcher, WHOLE);
-            if index < 2 {
-                payload.seen.push(named(outsider, id(0xEF)));
-                payload.seen.sort_by_key(|line| line.peer);
-            }
-            SignedNote::sign(payload, world.key_of(watcher)).unwrap()
-        })
+        .zip([WHOLE, WHOLE / 2, WHOLE / 4])
+        .map(|(watcher, online)| world.note(&first, 10, *watcher, online))
         .collect();
     for note in &notes {
         world.take(&mut first, note.clone());
@@ -496,8 +518,6 @@ fn two_peers_work_out_the_same_list_from_the_same_notes_with_each_peers_member_f
         world.take(&mut second, note.clone());
     }
     assert_eq!(mark(&first), mark(&second));
-    let ranked = first.in_force().unwrap().ranking.get(&outsider).cloned();
-    assert_eq!(ranked.map(|ranked| *ranked.member), Some(id(0xEF)));
 }
 
 #[test]
@@ -643,17 +663,22 @@ fn a_peer_keeps_the_fixed_lists_of_the_last_few_shifts() {
 }
 
 fn hand_fixed_lists(giver: &Lists, taker: &mut Lists) -> Vec<Result<(), String>> {
-    let mut before = taker.last_fixed().unwrap().shift;
-    let mut outcomes = Vec::new();
-    while let Some((shift, ranking)) = giver.fixed_before(before) {
-        outcomes.push(
+    let handed = taker.last_fixed().unwrap().shift;
+    giver
+        .fixed_lists()
+        .iter()
+        .rev()
+        .filter(|mark| mark.shift < handed)
+        .map(|mark| {
             taker
-                .take_fixed(shift, ranking.clone(), &settings())
-                .map_err(|error| error.to_string()),
-        );
-        before = shift;
-    }
-    outcomes
+                .take_fixed(
+                    mark,
+                    giver.fixed_ranking(mark).unwrap().clone(),
+                    &settings(),
+                )
+                .map_err(|error| error.to_string())
+        })
+        .collect()
 }
 
 #[test]
@@ -668,6 +693,13 @@ fn a_peer_that_takes_a_list_is_also_handed_the_fixed_lists_of_the_kept_shifts_be
     taker
         .take_base(&base, base.shift, ranking, &settings())
         .unwrap();
+    let mut taker = Lists::from_bytes(&taker.to_bytes(), 15, &world.state, &settings()).unwrap();
+    let earlier = giver.fixed_lists()[0];
+    assert!(
+        taker
+            .take_fixed(&earlier, world.ranking(), &settings())
+            .is_err()
+    );
     assert!(
         hand_fixed_lists(&giver, &mut taker)
             .iter()
@@ -689,14 +721,61 @@ fn a_handed_fixed_list_that_the_notes_held_show_was_not_fixed_is_refused() {
     taker
         .take_base(&base, base.shift, ranking, &settings())
         .unwrap();
-    let shift = base.shift - 1;
-    let mut false_ranking = giver.fixed_before(base.shift).unwrap().1.clone();
+    let true_mark = giver
+        .fixed_lists()
+        .into_iter()
+        .find(|mark| mark.shift == base.shift - 1)
+        .unwrap();
+    let true_ranking = giver.fixed_ranking(&true_mark).unwrap().clone();
+    let mut false_ranking = true_ranking.clone();
     for ranked in &mut false_ranking.peers {
         ranked.long = ranked.long.saturating_sub(1);
     }
-    assert!(taker.take_fixed(shift, false_ranking, &settings()).is_err());
-    let true_ranking = giver.fixed_before(base.shift).unwrap().1.clone();
-    assert!(taker.take_fixed(shift, true_ranking, &settings()).is_ok());
+    let false_mark = ListMark {
+        fingerprint: ByteArray::from(false_ranking.fingerprint()),
+        ..true_mark
+    };
+    assert!(
+        taker
+            .take_fixed(&false_mark, false_ranking.clone(), &settings())
+            .is_err()
+    );
+    assert!(
+        taker
+            .take_fixed(&true_mark, false_ranking, &settings())
+            .is_err()
+    );
+    assert!(
+        taker
+            .take_fixed(&true_mark, true_ranking, &settings())
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_handed_list_or_fixed_list_from_before_the_restart_list_held_is_refused() {
+    let world = world(3);
+    let mut lists = world.lists(9);
+    world.advance(&mut lists, 13);
+    lists
+        .take_restart(world.restart(1, 11), &world.state, &settings())
+        .unwrap();
+    let ranking = world.restart(1, 11).payload().ranking.clone();
+    let at = |shift: u64| ListMark {
+        restart: 1,
+        shift,
+        fingerprint: ByteArray::from(ranking.fingerprint()),
+    };
+    assert!(
+        lists
+            .take_base(&at(10), 10, ranking.clone(), &settings())
+            .is_err()
+    );
+    lists
+        .take_base(&at(12), 12, ranking.clone(), &settings())
+        .unwrap();
+    assert!(lists.take_fixed(&at(10), ranking, &settings()).is_err());
+    assert!(Lists::from_bytes(&lists.to_bytes(), 13, &world.state, &settings()).is_ok());
 }
 
 #[test]
@@ -763,6 +842,8 @@ struct SavedByHand {
     notes: Vec<crate::types::SignedEnvelope>,
     #[n(4)]
     fixed: Vec<KeptByHand>,
+    #[n(5)]
+    made: u64,
 }
 
 #[derive(minicbor::Encode)]
@@ -775,7 +856,8 @@ struct KeptByHand {
 }
 
 #[test]
-fn a_saved_file_is_not_read_when_its_list_or_a_kept_list_comes_from_before_its_restart_list() {
+fn a_saved_file_is_read_with_its_kept_lists_in_order_and_not_when_one_comes_from_before_its_restart_list()
+ {
     let world = world(3);
     let restart = world.restart(1, 11);
     let after = restart.payload().ranking.clone();
@@ -786,6 +868,7 @@ fn a_saved_file_is_not_read_when_its_list_or_a_kept_list_comes_from_before_its_r
             restart: Some(restart.envelope().clone()),
             notes: Vec::new(),
             fixed,
+            made: shift,
         });
         Lists::from_bytes(&bytes, 13, &world.state, &settings())
     };
@@ -801,6 +884,13 @@ fn a_saved_file_is_not_read_when_its_list_or_a_kept_list_comes_from_before_its_r
     assert!(read(12, vec![kept(1, 11)]).is_ok());
     assert!(read(12, vec![kept(0, 11)]).is_err());
     assert!(read(12, vec![kept(1, 10)]).is_err());
+    let unsorted = read(13, vec![kept(1, 12), kept(1, 11)]).unwrap();
+    let shifts: Vec<u64> = unsorted
+        .fixed_lists()
+        .iter()
+        .map(|mark| mark.shift)
+        .collect();
+    assert!(shifts.is_sorted(), "{shifts:?}");
 }
 
 #[test]
@@ -974,7 +1064,7 @@ fn neighbours_world() -> (World, Lists, ListMark, ListMark) {
 }
 
 #[test]
-fn a_peer_takes_another_list_when_more_than_half_of_itself_and_the_peers_it_chose_name_it() {
+fn a_peer_takes_another_list_when_more_than_half_of_its_voices_name_it_one_voice_for_each_member() {
     let (_, lists, ours, other) = neighbours_world();
     let third = ListMark {
         fingerprint: ByteArray::from([0x66; 32]),
@@ -984,12 +1074,29 @@ fn a_peer_takes_another_list_when_more_than_half_of_itself_and_the_peers_it_chos
         restart: 1,
         ..other
     };
-    assert_eq!(lists.list_to_take(3, [&other]), None);
-    assert_eq!(lists.list_to_take(3, [&other, &third, &third]), None);
-    assert_eq!(lists.list_to_take(4, [&ours, &other, &other]), None);
-    assert_eq!(lists.list_to_take(2, [&elsewhere, &elsewhere]), None);
-    assert_eq!(lists.list_to_take(2, [&other, &other]), Some(other));
-    assert_eq!(lists.list_to_take(4, [&other, &other, &other]), Some(other));
+    let (b, c, d) = (id(0xB0), id(0xC0), id(0xD0));
+    assert_eq!(lists.list_to_take([(b, Some(other))]), None);
+    assert_eq!(lists.list_to_take([(b, Some(other)), (c, None)]), None);
+    assert_eq!(
+        lists.list_to_take([(b, Some(other)), (c, Some(third)), (d, Some(third))]),
+        None
+    );
+    assert_eq!(
+        lists.list_to_take([(b, Some(ours)), (c, Some(other)), (d, Some(other))]),
+        None
+    );
+    assert_eq!(
+        lists.list_to_take([(b, Some(elsewhere)), (c, Some(elsewhere))]),
+        None
+    );
+    assert_eq!(
+        lists.list_to_take([(b, Some(other)), (c, Some(other))]),
+        Some(other)
+    );
+    assert_eq!(
+        lists.list_to_take([(b, Some(other)), (b, Some(third)), (c, Some(other))]),
+        None
+    );
 }
 
 #[test]
@@ -1000,12 +1107,19 @@ fn a_peer_whose_list_is_far_from_its_neighbours_still_takes_theirs() {
         shift: 1_000,
         ..other
     };
+    let (b, c) = (id(0xB0), id(0xC0));
     assert_eq!(lists.agrees(&behind), None);
-    assert_eq!(lists.list_to_take(2, [&behind, &behind]), Some(behind));
-    assert_eq!(lists.list_to_take(2, [&ahead, &ahead]), Some(ahead));
+    assert_eq!(
+        lists.list_to_take([(b, Some(behind)), (c, Some(behind))]),
+        Some(behind)
+    );
+    assert_eq!(
+        lists.list_to_take([(b, Some(ahead)), (c, Some(ahead))]),
+        Some(ahead)
+    );
     let same_elsewhere = ListMark { shift: 2, ..ours };
     assert_eq!(
-        lists.list_to_take(2, [&same_elsewhere, &same_elsewhere]),
+        lists.list_to_take([(b, Some(same_elsewhere)), (c, Some(same_elsewhere))]),
         None
     );
 }
@@ -1013,10 +1127,10 @@ fn a_peer_whose_list_is_far_from_its_neighbours_still_takes_theirs() {
 fn swap_once(one: &mut Lists, other: &mut Lists) {
     let (one_mark, other_mark) = (one.last_fixed().unwrap(), other.last_fixed().unwrap());
     let one_takes = one
-        .list_to_take(1, [&other_mark])
+        .list_to_take([(id(0xB0), Some(other_mark))])
         .map(|mark| (mark, other.fixed_ranking(&mark).unwrap().clone()));
     let other_takes = other
-        .list_to_take(1, [&one_mark])
+        .list_to_take([(id(0xC0), Some(one_mark))])
         .map(|mark| (mark, one.fixed_ranking(&mark).unwrap().clone()));
     for (lists, taken) in [(one, one_takes), (other, other_takes)] {
         if let Some((mark, ranking)) = taken {
@@ -1028,12 +1142,13 @@ fn swap_once(one: &mut Lists, other: &mut Lists) {
 }
 
 #[test]
-fn in_a_network_of_two_the_older_list_gives_way_and_the_two_never_swap() {
+fn in_a_network_of_two_the_peer_that_was_away_takes_the_later_list_also_after_a_restart() {
     let world = world(3);
     let mut stayed = world.lists(10);
     fix_shifts(&world, &mut stayed, 10..15);
     let mut slept = world.lists(10);
     world.advance(&mut slept, 15);
+    let mut slept = Lists::from_bytes(&slept.to_bytes(), 15, &world.state, &settings()).unwrap();
     let later = stayed.last_fixed().unwrap();
     assert_ne!(slept.last_fixed(), Some(later));
     for _ in 0..3 {
@@ -1041,26 +1156,6 @@ fn in_a_network_of_two_the_older_list_gives_way_and_the_two_never_swap() {
     }
     assert_eq!(slept.last_fixed(), Some(later));
     assert_eq!(stayed.last_fixed(), Some(later));
-}
-
-#[test]
-fn two_peers_with_different_lists_of_the_same_shift_come_to_the_same_one() {
-    let world = world(3);
-    let mut first = world.lists(10);
-    let mut second = Lists::default();
-    second.advance(10, &settings());
-    let ranking = three_at_nothing();
-    let other = ListMark {
-        restart: 0,
-        shift: 10,
-        fingerprint: ByteArray::from(ranking.fingerprint()),
-    };
-    second.take_base(&other, 10, ranking, &settings()).unwrap();
-    assert_ne!(first.last_fixed(), second.last_fixed());
-    for _ in 0..3 {
-        swap_once(&mut first, &mut second);
-    }
-    assert_eq!(first.last_fixed(), second.last_fixed());
 }
 
 fn shelf_peers() -> Vec<Ranked> {

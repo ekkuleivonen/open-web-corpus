@@ -804,6 +804,17 @@ impl LoopState {
             && (self.neighbours.picked.contains(peer) || self.active_lines.contains_key(peer))
     }
 
+    pub(super) fn voices(&self) -> BTreeSet<PeerId> {
+        self.neighbours
+            .picked
+            .iter()
+            .chain(self.neighbours.accepted.iter())
+            .chain(self.active_lines.keys())
+            .filter(|peer| self.has_normal_connection(peer))
+            .copied()
+            .collect()
+    }
+
     pub(super) fn compared_with(&self) -> Vec<PeerId> {
         self.neighbours
             .picked
@@ -1096,7 +1107,7 @@ pub(super) fn compare_back(
         && theirs.notes_fingerprint == ours.notes_fingerprint
         && theirs.list == ours.list
         && theirs.restart_fingerprint == ours.restart_fingerprint
-        && theirs.oldest_fixed == ours.oldest_fixed
+        && theirs.fixed == ours.fixed
         && !members_differ
         && !requests_differ;
     if same {
