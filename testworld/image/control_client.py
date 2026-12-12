@@ -144,8 +144,7 @@ def recv_exact(sock, size):
 
 
 def socket_path():
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    base = Path.home() / ".local" / "share"
     network = os.environ.get("OWC_NETWORK") or "owc-main"
     return base / "owc" / "networks" / network / "run" / "owc.sock"
 
