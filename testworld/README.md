@@ -16,7 +16,7 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 - **`router-1`** is a home router. It passes its peers' traffic on to the fake internet under its own address, and drops what nobody inside asked for.
 - **`laptop-1`** is a peer. It holds `owc` as built from your working tree, runs `owc peer run` as soon as the world is up, and reaches the fake internet only through its router.
 
-Nothing in a world can reach the real internet or your machine.
+The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies.
 
 ## What you need
 
@@ -27,6 +27,8 @@ Nothing in a world can reach the real internet or your machine.
 `make world-up` checks for these and says what is missing.
 
 ## Commands
+
+Run these from the repository root. `make world-up` replaces any world of the same name and deletes its peers' stores. Use a different `WORLD` name to keep an existing session.
 
 ```sh
 make world-up                                 # start a fresh world in the background
@@ -64,7 +66,6 @@ Good to know:
 - **Every command prints what it ran underneath,** each line starting with `$`. `world-owc` and `world-requests` also print the line a test would use for the same thing.
 - **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
 - **Crawls are slow on purpose.** The real program fetches one page a second from a site (decision 32), so 20 pages take 20 seconds.
-- **`make world-up` always starts fresh.** A world of the same name is taken down first, and its peers' stores go with it.
 - **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
 - **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
 
@@ -88,7 +89,11 @@ Router modes:
 - **`upnp_blocked`** runs `miniupnpd` on `router-1` so local port mapping succeeds, while the router firewall still drops unsolicited inbound traffic on that mapped port.
 - **`symmetric`** drops all unsolicited inbound traffic and maps outbound UDP to each open peer (`open-1`..`open-4`) and other home routers through disjoint outside port ranges so different destinations always see different outside ports (`hard` NAT).
 
-A world can also define multiple home routers (such as `World(peers=2, open_peers=2, routers=["closed", "symmetric"])`), placing each peer behind its own home network (`router-1`, `router-2`, ...).
+Tests can also define multiple home routers (such as `World(peers=2, open_peers=2, routers=["closed", "symmetric"])`), placing each peer behind its own home network (`router-1`, `router-2`, ...).
+
+Carrier NAT mode supports only one home router per world.
+
+For `easy` or `hard` classification, connect at least two open observers on distinct IP addresses. With fewer observers, the peer can remain `closed`. A successful UPnP mapping alone does not establish `open`: an inbound check must succeed. The checks have an address-restricted firewall limitation; see [reachability](../docs/architecture/networking.md#how-peers-connect).
 
 A canary is a listener that the program must never reach. Each one prints a line for every visit, and `canary_visits()` reads them.
 
@@ -150,23 +155,10 @@ What a test can use:
 What keeps a world test giving the same answer every time:
 
 - **A fresh world for every test,** with address ranges of its own.
-- **Nothing waits a fixed time.** A world counts as up when every container says it is ready.
+- **Readiness is checked.** Containers must report ready, and started peers must answer `owc status`. Tests wait for the state they need within a deadline.
 - **The test server's pages come from a seed,** and it knows what a crawl must capture. For a crawl with a limit it cannot say which pages, so such a test checks the count, and that every captured address is on the list.
 
-Every test must be able to catch a mistake that no faster test catches. The tests here:
-
-- **`test_diaries.py`** catches a diary that cannot be used to follow a crawl: two peers each crawl a site, and the collected diaries must hold every fetch of each crawl, in the order the test server saw them, with the crawl's id, on the peer that made them.
-- **`test_crawl_behind_a_router.py`** catches a program whose own name lookup or own connection only works with the stand-ins the Rust tests hand it.
-- **`test_refuses_private_addresses.py`** catches a program that reaches its own machine or its own router. It first shows that every canary can be reached, so it cannot pass because a canary was down.
-- **`test_open_peer.py`** exercises the shipped `owc` peer against real routers: opening a UPnP port, verifying reachability, accepting a second inbound peer, and removing the mapping on `owc peer stop`; catching CGNAT early with the carrier NAT status and hint; catching a working UPnP mapping whose inbound traffic is blocked; and refusing private UDP seed addresses with zero UDP canary hits.
-- **`test_open_lines.py`** exercises open lines with the shipped `owc` peer over its local control socket: keeping two open lines behind CGNAT, announcing them to other peers, and replacing a stopped open peer while the other line stays up; delivering a small message and establishing a direct call-back that survives stopping the open-line peer; and recovering an open line under the same peer id after the router's outside address changes.
-- **`test_reachability.py`** exercises two-observer NAT classification and silent router reboot recovery with the shipped `owc` peer: classifying and announcing `easy` behind a `closed` router and `hard` behind a `symmetric` router; withdrawing `open`, failing over a child peer, and falling back to `easy` with two open lines after `reboot_router(keep_upnp=False)`; and withdrawing stale `open`, holding temporary lines, remapping UPnP, recovering `open`, and unmapping cleanly on `owc peer stop` after `reboot_router(keep_upnp=True)`.
-- **`test_simultaneous_dial.py`** exercises simultaneous dial between two closed peers behind separate home routers: two easy routers punch through both firewalls and keep talking directly after the open-line peer stops, while an easy peer attempting a simultaneous dial against a peer behind a `symmetric` router receives a structured `direct_failed` error promptly.
-- **`test_kill_and_start_again.py`** catches a kill that is really a clean stop, a start again that loses the peer's keys or the flags it was started with, and one that does not work after a clean stop: the peer that other peers know by its fixed address is killed, the other peer must see it gone, its last diary line must not be `peer_stopped`, and once started again it must have the same peer id and be connected again, also after a clean stop.
-- **`test_cut.py`** catches a cut that misses packets that pass through a home router, that leaves open connections carrying, that cuts a side from itself or from the test server, a `without_server` that does nothing, and a mend that leaves rules behind: with an open peer and a peer behind a home router on each side, each laptop keeps only its line to the open peer on its own side, the open peers lose each other, a message across the cut fails, every peer still fetches from the test server, and after mending each laptop holds lines with both open peers again.
-- **`test_neighbours.py`** catches announcements and neighbours that do not hold up when things break: after a cut is mended, every peer of both sides must hold the same announcements again, including one signed on one side during the cut, and open peers of the two sides must be neighbours again, within 60 seconds; a peer killed while another signed a new announcement must hold it soon after it starts again; and a peer whose router gets a new outside address, and restarts its UPnP service as a home router does when it reconnects, must sign a new announcement that reaches another peer within 30 seconds, which then reaches it by its peer id.
-- **`test_reliable_peers.py`** catches a list of reliable peers that does not grow, does not agree, or changes on the wrong side of a cut, with a shift of a minute: a network started from one open peer, joined by seven more open peers and three behind a home router, must come to one list on every peer with all eleven ranked and three reliable, and the same three librarians for the first shelf; cut so that one of the three reliable peers and one other peer are on the smaller side, the larger side must work out a list without the smaller side's peers, while the smaller side keeps the very list it had; and after mending, every peer must hold one list again.
-- **`test_membership.py`** exercises creating a network, joining with a note across a closed router, pending refusal before approval, admin approval and member id display, network record edits and on-demand show, foreign-network rejection, admin/owner role transitions and last-owner step-down refusal, and live member removal with eviction and self-removal.
+Choose a world test when the mistake needs the shipped program, real name lookup, routing or process failure to reproduce. See [`tests/`](tests/) for current cases and [Contributing](../CONTRIBUTING.md#code) for the test rules.
 
 ## Breaking things
 
@@ -198,10 +190,8 @@ A world's name is its test class's name, in small letters with hyphens.
 - **Docker's own names do not reach a peer behind a router,** so the names are lines in the peer's hosts file.
 - **`owc` is the build from your working tree.** Every `make world-up` and `make world-test` builds it again first, which takes under a second when nothing changed.
 
-On a Mac, and anywhere with `BUILD=container`, the build is kept between runs in two Docker volumes. To remove them: `docker volume rm owc-world-target owc-world-cargo`.
+With `BUILD=container`, the build cache persists in the Docker volumes `owc-world-target` and `owc-world-cargo`.
 
-## Not here yet
+## Limits
 
-- Other ways to break things: a peer that sleeps, a slow link, a peer whose data folder is deleted. Each comes with the networking part it tests.
-- IPv6 home routers.
-- Saved real responses, and names under `replay.test`.
+The world has IPv4 home routers only. It does not simulate sleeping machines, slow links or deleted data folders. Saved responses are disabled with `--no-replay`; use the [standalone test server](../testserver/README.md#replaytest) for them.
