@@ -369,6 +369,7 @@ pub struct Report {
     pub whole_copies_too_large: u64,
     pub went_on_without: u64,
     pub two_catalogues: u64,
+    pub two_first_changes: u64,
     pub copies_taken: u64,
     pub stops: u64,
     pub lists: u64,
@@ -387,6 +388,13 @@ impl Report {
                 problems.push(what);
             }
         };
+        check(
+            self.two_first_changes > 0,
+            format!(
+                "{} lists under which two first changes were committed",
+                self.two_first_changes
+            ),
+        );
         check(
             !set_back && self.two_catalogues > 0,
             format!(
@@ -516,6 +524,7 @@ pub struct World {
     site_requests: BTreeMap<String, Vec<Time>>,
     lease_requests: BTreeMap<LeaseId, (Pace, Vec<Time>)>,
     returns_sent: BTreeMap<LeaseId, Time>,
+    outcomes_sent: BTreeMap<LeaseId, Vec<Outcome>>,
     committed_at: BTreeMap<(ListName, u64), Time>,
     starts: BTreeMap<ListName, Catalogue>,
     lease_acts: Vec<(Time, ListName, LeaseId)>,
@@ -628,6 +637,7 @@ impl World {
             site_requests: BTreeMap::new(),
             lease_requests: BTreeMap::new(),
             returns_sent: BTreeMap::new(),
+            outcomes_sent: BTreeMap::new(),
             committed_at: BTreeMap::new(),
             starts: BTreeMap::new(),
             lease_acts: Vec::new(),
@@ -701,7 +711,8 @@ impl World {
                 let list = saved.under.as_ref().map(|(name, _)| *name);
                 let replayed: Vec<_> = saved
                     .entries
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .filter(|entry| entry.index <= applied)
                     .map(|entry| {
                         let decoded = (!entry.data.is_empty())
@@ -786,6 +797,27 @@ impl World {
             self.fault((*when).max(at), Fault::Learn(*index, name));
         }
         name
+    }
+
+    pub fn pool(&self) -> usize {
+        self.pool.len()
+    }
+
+    pub fn newest_catalogue(&self) -> Option<ListName> {
+        self.librarians
+            .iter()
+            .filter_map(|place| place.running.as_ref())
+            .filter(|librarian| librarian.holds_first())
+            .filter_map(Librarian::name)
+            .max()
+    }
+
+    pub fn holding_first(&self, name: ListName) -> usize {
+        self.librarians
+            .iter()
+            .filter_map(|place| place.running.as_ref())
+            .filter(|librarian| librarian.name() == Some(name) && librarian.holds_first())
+            .count()
     }
 
     pub fn latest(&self) -> &FixedList {
@@ -1507,6 +1539,9 @@ impl World {
 
     fn give_back_from(&mut self, index: usize, mut back: GiveBack) {
         self.returns_sent.entry(back.lease).or_insert(self.now);
+        self.outcomes_sent
+            .entry(back.lease)
+            .or_insert_with(|| back.outcomes.clone());
         back.none_from = self.peers[index].none_from.map(Into::into);
         self.peers[index].state = PeerState::Returning { back: back.clone() };
         self.peer_send(index, Input::GiveBack(back));
@@ -1857,13 +1892,18 @@ impl World {
                 list = Some(name);
                 catalogue = Catalogue::not_started(settings.site_pace, settings.ceiling);
             }
+            let at = self.committed_at.get(key).copied().unwrap_or(0);
             if let Change::Started { .. } = &entry.change {
                 if let Some(started) = self.starts.get(&name) {
                     catalogue = started.clone();
+                    for site in catalogue.sites.values() {
+                        for id in site.out.keys() {
+                            handed.entry(*id).or_insert(at);
+                        }
+                    }
                 }
                 continue;
             }
-            let at = self.committed_at.get(key).copied().unwrap_or(0);
             if let Change::RateSet { site, pace } = &entry.change {
                 rates.insert(site.clone(), pace.thousandths());
                 let most = highest.entry(site.clone()).or_insert(first_rate);
@@ -2030,6 +2070,17 @@ impl World {
                         .any(|(_, first)| *first < committed)
             })
             .count() as u64;
+        let mut firsts: BTreeMap<ListName, u64> = BTreeMap::new();
+        for ((list, _), (_, entry)) in &self.committed {
+            if let Some(Entry {
+                change: Change::Started { .. },
+                ..
+            }) = entry
+            {
+                *firsts.entry(*list).or_default() += 1;
+            }
+        }
+        report.two_first_changes = firsts.values().filter(|count| **count > 1).count() as u64;
         report.two_acting = self
             .acting
             .values()
@@ -2040,19 +2091,7 @@ impl World {
         };
         self.check_rates(&mut report);
         let mut captures: BTreeMap<(String, String), u64> = BTreeMap::new();
-        let mut returned: BTreeMap<LeaseId, &Vec<Outcome>> = BTreeMap::new();
-        for (_, entry) in self.committed.values() {
-            if let Some(crate::types::Entry {
-                change:
-                    Change::LeaseReturned {
-                        lease, outcomes, ..
-                    },
-                ..
-            }) = entry
-            {
-                returned.entry(*lease).or_insert(outcomes);
-            }
-        }
+        let returned = &self.outcomes_sent;
         for (name, site) in &catalogue.sites {
             let pages = report.pages.entry(name.clone()).or_default();
             for (id, lease) in site.out.iter().chain(&site.ended) {

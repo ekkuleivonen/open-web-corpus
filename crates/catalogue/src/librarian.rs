@@ -27,7 +27,8 @@ struct Taking {
 }
 
 enum Then {
-    Hold,
+    Newest,
+    First,
     Whole(Box<Message>),
 }
 
@@ -39,6 +40,7 @@ struct Pull {
     got: Vec<u8>,
     next: u64,
     asked_at: Time,
+    misses: usize,
     then: Then,
 }
 
@@ -249,6 +251,12 @@ impl<D: Disk> Librarian<D> {
         self.running
             .as_ref()
             .map_or_else(Vec::new, |running| running.postings(now))
+    }
+
+    pub fn pulling_from(&self) -> Option<PeerId> {
+        self.pull
+            .as_ref()
+            .and_then(|pull| pull.from.get(pull.at).copied())
     }
 
     pub fn is_ready(&self, now: Time) -> bool {
@@ -743,7 +751,7 @@ impl<D: Disk> Librarian<D> {
         if self
             .pull
             .as_ref()
-            .is_some_and(|pull| matches!(pull.then, Then::Whole(_)) || pull.key.order >= best.order)
+            .is_some_and(|pull| !matches!(pull.then, Then::Newest) || pull.key.order >= best.order)
         {
             return;
         }
@@ -755,7 +763,7 @@ impl<D: Disk> Librarian<D> {
             .map(|(peer, _)| *peer)
             .collect();
         let list = running.name();
-        self.start_pull(best, list, from, Then::Hold, now, outs);
+        self.start_pull(best, list, from, Then::Newest, now, outs);
     }
 
     fn start_pull(
@@ -790,6 +798,7 @@ impl<D: Disk> Librarian<D> {
             got: Vec::new(),
             next: 0,
             asked_at: now,
+            misses: 0,
             then,
         });
         self.ask_piece(now, outs);
@@ -814,6 +823,19 @@ impl<D: Disk> Librarian<D> {
             return;
         };
         if now.saturating_sub(pull.asked_at) < wait {
+            return;
+        }
+        pull.misses += 1;
+        if matches!(pull.then, Then::Newest) && pull.misses >= 2 * pull.from.len() {
+            let pull = self.pull.take().expect("checked above");
+            if let Some(taking) = self.taking.as_mut() {
+                for peer in &pull.from {
+                    if taking.answers.get(peer) == Some(&Some(pull.key)) {
+                        taking.answers.remove(peer);
+                    }
+                }
+            }
+            self.pull_newest(now, outs);
             return;
         }
         pull.at = (pull.at + 1) % pull.from.len().max(1);
@@ -885,6 +907,7 @@ impl<D: Disk> Librarian<D> {
         }
         pull.got.extend_from_slice(&bytes);
         pull.next += 1;
+        pull.misses = 0;
         if pull.next < copy.pieces(size) {
             self.ask_piece(now, outs);
             return;
@@ -900,7 +923,7 @@ impl<D: Disk> Librarian<D> {
             bytes: pull.got,
         };
         match pull.then {
-            Then::Hold => self.hold(Some(held), now, outs),
+            Then::Newest | Then::First => self.hold(Some(held), now, outs),
             Then::Whole(mut message) => {
                 if let Some(snapshot) = message.snapshot.as_mut() {
                     snapshot.data = held.bytes;
@@ -1075,7 +1098,7 @@ impl<D: Disk> Librarian<D> {
                         if let Some(taking) = self.taking.as_mut() {
                             taking.first_seen = true;
                         }
-                        self.start_pull(key, named, vec![from], Then::Hold, now, outs);
+                        self.start_pull(key, named, vec![from], Then::First, now, outs);
                         false
                     }
                     None if held.is_some() => {
