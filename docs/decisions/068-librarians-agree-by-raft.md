@@ -42,4 +42,4 @@ Proposed, the details:
 
 Weaknesses named, and not built against:
 
-- One dishonest librarian of a shelf's three can stop that shelf, force votes, and while it is active hand out work faster than a site's rate or hold it back. It cannot forge a crawl request, a capture or a removal. This is the weakness already named in [crawling](../architecture/crawling.md), for a shelf where it was for a site.
+- One dishonest librarian of a shelf's three can stop that shelf, force votes, and while it is active hand out work faster than a site's rate or hold it back. It can also make the shelf's catalogue start empty or be replaced, with a whole copy or a first change it made up. That loses the running crawls, to-do lists and rates of the shelf's sites, and the loss lasts after it stops being a librarian. It never loses a capture, and it cannot forge a crawl request, a capture or a removal. This is the weakness already named in [crawling](../architecture/crawling.md), for a shelf where it was for a site.
