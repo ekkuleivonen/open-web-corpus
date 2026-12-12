@@ -90,6 +90,11 @@ pub fn validate_transition(
                 "only an owner may change network settings",
             ));
         }
+        if next.payload().settings.list.shift_secs != prev.payload().settings.list.shift_secs {
+            return Err(MembershipError::new(
+                "how long a shift lasts is set when a network is created",
+            ));
+        }
         return Ok(RecordChange::Settings(next.payload().settings.clone()));
     }
 

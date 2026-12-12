@@ -804,7 +804,18 @@ impl LoopState {
             && (self.neighbours.picked.contains(peer) || self.active_lines.contains_key(peer))
     }
 
-    fn compared_with(&self) -> Vec<PeerId> {
+    pub(super) fn voices(&self) -> BTreeSet<PeerId> {
+        self.neighbours
+            .picked
+            .iter()
+            .chain(self.neighbours.accepted.iter())
+            .chain(self.active_lines.keys())
+            .filter(|peer| self.has_normal_connection(peer))
+            .copied()
+            .collect()
+    }
+
+    pub(super) fn compared_with(&self) -> Vec<PeerId> {
         self.neighbours
             .picked
             .iter()
@@ -1065,7 +1076,7 @@ fn compare_with(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerI
     if state.is_asking_something_of(&peer) {
         return;
     }
-    let summary = state.membership.summary();
+    let summary = state.summary();
     send_state_request(
         swarm,
         state,
@@ -1085,7 +1096,7 @@ pub(super) fn compare_back(
     if !state.is_neighbour(&peer) || state.is_asking_something_of(&peer) {
         return;
     }
-    let ours = state.membership.summary();
+    let ours = state.summary();
     let members_differ =
         state.membership.fetch_full_state && theirs.member_list_digest != ours.member_list_digest;
     let requests_differ = state.membership.requests_differ(theirs, &peer);
@@ -1093,6 +1104,10 @@ pub(super) fn compare_back(
         && theirs.latest_record_fingerprint == ours.latest_record_fingerprint
         && theirs.removed_list_digest == ours.removed_list_digest
         && theirs.announcement_fingerprint == ours.announcement_fingerprint
+        && theirs.notes_fingerprint == ours.notes_fingerprint
+        && theirs.list == ours.list
+        && theirs.restart_fingerprint == ours.restart_fingerprint
+        && theirs.fixed == ours.fixed
         && !members_differ
         && !requests_differ;
     if same {

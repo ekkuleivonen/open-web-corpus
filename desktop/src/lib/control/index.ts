@@ -84,6 +84,7 @@ async function tables(): Promise<TableInfo[]> {
 
 export const control = {
   status: () => invoke<NetworkStatus>("status"),
+  start: (network: string) => invoke<string>("start", { network }),
   membership: (): Promise<Membership> => sample(sampleMembership),
   networks: (): Promise<NetworkEntry[]> => sample(sampleNetworks),
   selectNetwork: (name: string): Promise<void> => {

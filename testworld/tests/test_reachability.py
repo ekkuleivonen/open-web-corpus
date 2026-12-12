@@ -231,7 +231,7 @@ class RouterRebootWithoutUpnpDemotesAndFailsOverChild(WorldTest):
         holder_addrs = {ids["open-1"]: addrs["open-1"], ids["open-2"]: addrs["open-2"], open4_id: open4_addr}
         found = wait_for_find_lines(
             world,
-            "open-2",
+            "open-3",
             holder_addrs[sorted(demoted["open_lines"])[0]],
             laptop_id,
             lambda r: r.get("reach") == "easy" and len(r.get("holders", [])) == 2,

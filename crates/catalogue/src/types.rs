@@ -3,18 +3,104 @@ use std::fmt;
 
 use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Encode};
+use sha2::{Digest, Sha256};
 
 pub type Time = u64;
 pub type PeerId = [u8; 32];
 pub type MemberId = [u8; 32];
-pub type LeaseId = u64;
 
 pub const MOST_PACE: u64 = 1_000_000_000;
 pub const MOST_TEXT: usize = 8_192;
 pub const MOST_LEASE_PAGES: usize = 10_000;
 pub const MOST_LINKS: usize = 1_000_000;
 pub const MOST_LASTS: Time = 86_400_000;
+pub const MOST_AROUND_A_MESSAGE: usize = 256;
 pub const LEASES_KEPT: Time = 30 * 86_400_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
+pub struct ListName {
+    #[n(0)]
+    pub restarts: u64,
+    #[n(1)]
+    pub shift: u64,
+}
+
+impl fmt::Display for ListName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.restarts, self.shift)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
+pub struct LeaseId {
+    #[n(0)]
+    pub list: ListName,
+    #[n(1)]
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedList {
+    pub name: ListName,
+    pub librarians: Vec<PeerId>,
+    pub reliable: BTreeSet<PeerId>,
+}
+
+impl FixedList {
+    pub fn gives(&self, peer: &PeerId) -> bool {
+        self.librarians.contains(peer)
+    }
+
+    pub fn same_librarians(&self, line: &[PeerId]) -> bool {
+        let mine: BTreeSet<&PeerId> = self.librarians.iter().collect();
+        let theirs: BTreeSet<&PeerId> = line.iter().collect();
+        mine == theirs
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
+pub struct CopyOrder {
+    #[n(0)]
+    pub list: ListName,
+    #[n(1)]
+    pub term: u64,
+    #[n(2)]
+    pub index: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct CopyKey {
+    #[n(0)]
+    pub order: CopyOrder,
+    #[n(1)]
+    pub length: u64,
+    #[n(2)]
+    pub fingerprint: ByteArray<32>,
+}
+
+impl CopyKey {
+    pub fn of(order: CopyOrder, bytes: &[u8]) -> CopyKey {
+        CopyKey {
+            order,
+            length: bytes.len() as u64,
+            fingerprint: fingerprint_of(bytes).into(),
+        }
+    }
+
+    pub fn pieces(&self, piece: u64) -> u64 {
+        self.length.div_ceil(piece.max(1)).max(1)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldCopy {
+    pub key: CopyKey,
+    pub bytes: Vec<u8>,
+}
+
+pub fn fingerprint_of(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 #[cbor(transparent)]
@@ -62,6 +148,10 @@ pub struct Settings {
     pub compact_after: u64,
     pub most_talk: usize,
     pub most_input: usize,
+    pub piece: u64,
+    pub most_copy: u64,
+    pub copy_ask_again: Time,
+    pub old_ones_wait: Time,
 }
 
 impl Default for Settings {
@@ -81,8 +171,12 @@ impl Default for Settings {
             ask_wait: 30_000,
             watch_wait: 30_000,
             compact_after: 1_000,
-            most_talk: 64 << 20,
+            most_talk: 17 << 20,
             most_input: 16 << 20,
+            piece: 1 << 20,
+            most_copy: 1 << 30,
+            copy_ask_again: 2_000,
+            old_ones_wait: 300_000,
         }
     }
 }
@@ -216,6 +310,11 @@ pub enum Change {
         #[n(1)]
         pace: Pace,
     },
+    #[n(7)]
+    Started {
+        #[n(0)]
+        copy: Option<CopyKey>,
+    },
 }
 
 impl Change {
@@ -248,6 +347,7 @@ impl Change {
                 text_is_sound(site)
             }
             Change::RateSet { site, pace } => text_is_sound(site) && pace.is_sound(),
+            Change::Started { .. } => true,
         }
     }
 }
@@ -490,6 +590,37 @@ pub enum Mark {
     },
     #[n(4)]
     StepBack,
+    #[n(5)]
+    AskCopy,
+    #[n(6)]
+    HasCopy {
+        #[n(0)]
+        copy: Option<CopyKey>,
+    },
+    #[n(7)]
+    WantPiece {
+        #[n(0)]
+        copy: CopyKey,
+        #[n(1)]
+        piece: u64,
+    },
+    #[n(8)]
+    Piece {
+        #[n(0)]
+        copy: CopyKey,
+        #[n(1)]
+        piece: u64,
+    },
+    #[n(9)]
+    NoPiece {
+        #[n(0)]
+        copy: CopyKey,
+    },
+    #[n(10)]
+    Whole {
+        #[n(0)]
+        copy: CopyKey,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -502,10 +633,42 @@ pub struct Talk {
     pub mark: Mark,
     #[n(3)]
     pub message: ByteVec,
+    #[n(4)]
+    pub list: ListName,
+    #[n(5)]
+    pub copy: Option<CopyOrder>,
+    #[n(6)]
+    pub first: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     Talk { to: PeerId, bytes: Vec<u8> },
     Answer { to: PeerId, answer: Answer },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_started_after_an_owners_restart_is_newer_than_any_before_it() {
+        let before = CopyOrder {
+            list: ListName {
+                restarts: 0,
+                shift: 9,
+            },
+            term: 9,
+            index: 99,
+        };
+        let after = CopyOrder {
+            list: ListName {
+                restarts: 1,
+                shift: 0,
+            },
+            term: 1,
+            index: 1,
+        };
+        assert!(after > before);
+    }
 }

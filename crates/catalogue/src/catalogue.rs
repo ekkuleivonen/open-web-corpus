@@ -947,6 +947,8 @@ struct CatalogueOut<'a> {
     last_lease: LeaseId,
     #[n(4)]
     latest: Time,
+    #[n(5)]
+    started: bool,
 }
 
 #[derive(Decode)]
@@ -961,6 +963,8 @@ struct CatalogueIn {
     last_lease: LeaseId,
     #[n(4)]
     latest: Time,
+    #[n(5)]
+    started: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -970,6 +974,7 @@ pub struct Catalogue {
     pub sites: BTreeMap<String, Site>,
     pub last_lease: LeaseId,
     pub latest: Time,
+    pub started: bool,
     requests: BTreeMap<String, (String, String)>,
     waiting_sites: BTreeSet<String>,
     forget_at: BTreeSet<(Time, String, String)>,
@@ -981,11 +986,19 @@ impl Catalogue {
             rate,
             ceiling,
             sites: BTreeMap::new(),
-            last_lease: 0,
+            last_lease: LeaseId::default(),
             latest: 0,
+            started: true,
             requests: BTreeMap::new(),
             waiting_sites: BTreeSet::new(),
             forget_at: BTreeSet::new(),
+        }
+    }
+
+    pub fn not_started(rate: Pace, ceiling: u64) -> Catalogue {
+        Catalogue {
+            started: false,
+            ..Catalogue::new(rate, ceiling)
         }
     }
 
@@ -1125,10 +1138,14 @@ impl Catalogue {
                     .rate = *pace;
                 Some((site.clone(), None))
             }
+            Change::Started { .. } => None,
         }
     }
 
     pub fn apply(&mut self, id: LeaseId, entry: &Entry) -> bool {
+        if !self.started {
+            return false;
+        }
         let changed = self.change(id, entry);
         if let Some((name, crawl)) = &changed {
             self.latest = self.latest.max(entry.at);
@@ -1178,6 +1195,7 @@ impl<C> Encode<C> for Catalogue {
             sites: &self.sites,
             last_lease: self.last_lease,
             latest: self.latest,
+            started: self.started,
         }
         .encode(e, ctx)
     }
@@ -1193,6 +1211,7 @@ impl<'b, C> Decode<'b, C> for Catalogue {
         let mut catalogue = Catalogue::new(stored.rate, stored.ceiling);
         catalogue.last_lease = stored.last_lease;
         catalogue.latest = stored.latest;
+        catalogue.started = stored.started;
         for (name, stored_site) in stored.sites {
             if !text_is_sound(&name) {
                 return Err(refuse());
@@ -1243,6 +1262,13 @@ mod tests {
 
     const SITE: &str = "example.com";
 
+    fn number(number: u64) -> LeaseId {
+        LeaseId {
+            number,
+            ..LeaseId::default()
+        }
+    }
+
     fn request(id: &str, pattern: &str, limit: Option<u64>) -> CrawlRequest {
         CrawlRequest {
             id: id.to_owned(),
@@ -1275,7 +1301,11 @@ mod tests {
 
         fn apply_at(&mut self, change: Change, at: Time) -> bool {
             self.index += 1;
-            self.catalogue.apply(self.index, &Entry { at, change })
+            let id = LeaseId {
+                number: self.index,
+                ..LeaseId::default()
+            };
+            self.catalogue.apply(id, &Entry { at, change })
         }
 
         fn crawl(&self) -> &Crawl {
@@ -1292,7 +1322,7 @@ mod tests {
                 lasts: 60_000,
                 ask: 1,
             });
-            handed.then_some(self.index)
+            handed.then_some(number(self.index))
         }
 
         fn fetch_all(&mut self, found: impl Fn(&str) -> Outcome) -> Vec<String> {
@@ -1455,12 +1485,12 @@ mod tests {
             lease("other.test", "r", vec![1]),
             Change::LeaseReturned {
                 site: SITE.to_owned(),
-                lease: 1,
+                lease: number(1),
                 outcomes: Vec::new(),
             },
             Change::LeaseRanOut {
                 site: SITE.to_owned(),
-                lease: 77,
+                lease: number(77),
             },
             Change::RequestJoined {
                 crawl: "nothing".to_owned(),
@@ -1566,7 +1596,7 @@ mod tests {
             site(c).out.values_mut().next().unwrap().items.push(1);
         });
         refused("an item leased by no lease", |c| {
-            site(c).crawls[0].items[3].state = ItemState::Leased(999);
+            site(c).crawls[0].items[3].state = ItemState::Leased(number(999));
         });
         refused("a lease whose item is not leased to it", |c| {
             site(c).crawls[0].items[1].state = ItemState::Done;
@@ -1616,7 +1646,7 @@ mod tests {
                 format!("https://example.com/{}", "x".repeat(MOST_TEXT));
         });
         refused("a lease numbered past the last one handed out", |c| {
-            c.last_lease = 1;
+            c.last_lease = number(1);
         });
         refused("one crawl request twice", |c| {
             let mut copy = c.sites["other.test"].crawls[0].clone();
@@ -1633,7 +1663,7 @@ mod tests {
             at: 1,
             change: Change::LeaseReturned {
                 site: SITE.to_owned(),
-                lease: 3,
+                lease: number(3),
                 outcomes: vec![links(&["https://example.com/x"], &[])],
             },
         })
@@ -1663,7 +1693,7 @@ mod tests {
             }
             if let Some(entry) = Entry::decode_sound(&spoiled) {
                 let mut log = sound();
-                log.catalogue.apply(50, &entry);
+                log.catalogue.apply(number(50), &entry);
                 assert!(log.round_trip().is_some());
             }
         }

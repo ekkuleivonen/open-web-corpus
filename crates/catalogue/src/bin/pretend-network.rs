@@ -104,13 +104,17 @@ fn main() -> ExitCode {
         println!("problem: {:?}", report.problems());
         sound = false;
     }
+    let most_copy = Settings::default().most_copy;
     for pages in [100_000, 1_000_000] {
-        let bytes = owc_catalogue::pretend::whole_copy_bytes(pages);
+        let taken = owc_catalogue::pretend::copy_handed_over(pages, 100);
+        let per_page = taken.bytes / pages;
         println!(
-            "a whole copy of a shelf with one running crawl of {pages} pages, addresses of about 60 bytes: {:.1} MiB, {} bytes a page; one message carries at most {} MiB",
-            bytes as f64 / f64::from(1 << 20),
-            bytes as u64 / pages,
-            Settings::default().most_talk >> 20
+            "a whole copy of a shelf with one running crawl of {pages} pages, addresses of about 60 bytes: {:.1} MiB, {per_page} bytes a page, handed over in {} pieces in {:.1} s at a round trip of 100 ms; a copy may hold at most {} MiB, about {} million pages",
+            taken.bytes as f64 / f64::from(1 << 20),
+            taken.pieces,
+            taken.took as f64 / 1000.0,
+            most_copy >> 20,
+            most_copy / per_page.max(1) / 1_000_000
         );
     }
     if sound {
