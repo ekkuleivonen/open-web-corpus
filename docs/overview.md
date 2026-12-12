@@ -32,7 +32,7 @@ Fixed parsers turn HTML, JSON and CSV into tables. Members cannot insert other d
 
 Every member can query the entire corpus with read-only SQL. The peers holding the data do as much of the computation as possible. A count across a million pages can return just one number. You can also export rows within the [query limits](architecture/queries.md#limits-and-failures).
 
-A query can return no matches even when the pages you want exist on the web. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions. A new capture may appear before its parsed rows. If the active librarian is unreachable, a standby may omit a new site until it catches up.
+A query can return no matches even when the pages you want exist on the web. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions. A new capture may appear before its parsed rows. If a query has to use a backup copy of the catalogue, it may miss a newly crawled site until that copy catches up.
 
 OWC is designed for analysis in seconds to minutes, not instant keyword search. Focusing on particular sites reduces the work. If a known part of the answer is unreachable, the [query](architecture/queries.md) fails and identifies what was missing.
 

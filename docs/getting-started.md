@@ -34,7 +34,7 @@ owc --data "$owc_data" status
 
 Creating a network makes you its first owner and creates member and peer keys. `--no-start` lets you start the peer separately here; without it, creation starts the peer automatically. The peer runs in the background and continues after the terminal closes.
 
-Every command in this guide needs `--data "$owc_data"`. Without it, commands use `~/.local/share/owc`, including on macOS. `network use` selects a network within that data folder; `-n first-query` can override the selection for one command. The desktop app uses the default folder and will not see this temporary peer.
+Every command for this temporary peer needs `--data "$owc_data"`. Without it, commands use `~/.local/share/owc`, including on macOS. `network use` selects a network within that data folder; `-n first-query` can override the selection for one command. The desktop app uses the default folder and will not see this temporary peer.
 
 ## Capture a few pages
 
@@ -74,7 +74,19 @@ The [schema](schema.md) explains the tables and columns. Queries are read-only. 
 owc --data "$owc_data" peer stop
 ```
 
-Stopping keeps its keys and captures. Start it again with the same data folder and network selection to query them later. The terminal’s variable will disappear when it closes, so save the folder path if you want to keep this trial. Once stopped, the temporary folder can be deleted if you no longer need its data or keys. For an ongoing installation, see [running a peer](running-a-peer.md).
+Stopping keeps its keys and captures. Start it again with the same data folder and network selection to query them later. The terminal’s variable will disappear when it closes, so save the folder path if you want to keep this trial. Once stopped, the temporary folder can be deleted if you no longer need its data or keys.
+
+## Keep using OWC
+
+For a new collection in the default folder, omit `--data`. This lets the desktop app see your peer. It does not copy the trial’s keys or captures.
+
+```sh
+owc network create my-web --no-start
+owc network use my-web
+owc peer start
+```
+
+If you already have a network, choose its name from `owc network list` and skip creation. OWC remembers your selection. Use `owc peer stop` when you’re finished and `owc peer start` to resume. See [`owc peer offer`](architecture/cli.md#peers-owc-peer) to adjust resources and [running a peer](running-a-peer.md) before sharing your connection with others.
 
 ## Verification scope
 
