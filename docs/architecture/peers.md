@@ -58,13 +58,17 @@ A peer that answered no check since the last list is not ranked, so a dead peer 
 
 ### Watchers
 
-Time is cut into numbered **shifts** of 6 hours. Each shift has up to seven **watchers**, reliable peers, no more than two of them from one member where there are enough members. Each of them asks every peer whether it is there, at random moments, and at the end of the shift signs one note of what it saw and publishes it. The note says nothing about the watcher itself. A peer's time online in a shift is the middle value of what the notes say, so where three or more notes speak of a peer, one watcher that lies cannot move it past what the honest ones saw. A peer never reports its own time online.
+Time is cut into numbered **shifts** of 6 hours, numbered from the clock, so the numbers keep rising whatever happens to the network. How long a shift lasts is set when a network is created. Each shift has up to seven **watchers**, reliable peers, no more than two of them from one member where there are enough members. Each of them asks every peer whether it is there, twelve times a shift at random moments, and at the end of the shift signs one note of what it saw and publishes it: for each peer, the share of checks it answered, what its announcement offered, and whether the watcher reached it at an address its announcement names.
+
+The note says nothing about the watcher itself. For each peer it names the member the peer belongs to, which the watcher copies from the signed records it holds, leaving out a peer whose member it cannot establish or whose member is removed.
+
+A peer is ranked only where more than half of the counted notes other than its own name it with the same member, so no peer looks at the records it holds to work out a list. A peer's time online in a shift is the middle value of what the counted notes other than its own say, a note that does not speak of it, or names another member for it, saying it was not seen, so where three or more notes count, one watcher that lies can neither move a peer past what the honest ones saw nor put on the list a peer they did not see. A peer never reports its own time online.
 
 ### List of reliable peers
 
-The reliable peers are named in a numbered **list of reliable peers**, each with its score, what it offers and whether it is open. Nobody writes it and nobody signs it. Every peer holds the ranking in force and the watchers' notes, and works out the new ranking from the two by the same fixed rule, so peers that hold the same ranking and the same notes get the same list.
+The **list of reliable peers** gives each reliable peer’s score, offer and open status. Peers derive the same list from the same ranking and signed watcher notes. An empty ranking leaves the previous list in force.
 
-Every message about a shelf's catalogue names the number and the fingerprint of the list it was worked out from. If two peers name different lists, they swap their notes before acting. The same notes produce agreement only if both peers started from the same ranking.
+Each catalogue message identifies its list by restart number, shift number and fingerprint, and says whether it is fixed. Peers with different lists exchange notes. If their starting rankings differ or they no longer hold the relevant notes, they compare lists using the [rule of voices](#joining-and-returning).
 
 ### Updating the list
 
@@ -76,19 +80,23 @@ When too few notes arrive, the list in force stays for another shift. In a netwo
 
 ### Restart after a disaster
 
-If so many reliable peers are lost at once that no shift can gather notes from two-thirds of its watchers, the list never changes again: most of them in a large network whose reliable peers are spread over many members, and more than a third in one so small that every reliable peer is a watcher. The peers that are left cannot tell that from being cut off themselves. An owner then signs a new first list (see [admin](admin.md)). The catalogues and the data stay as they are.
+If so many reliable peers are lost at once that no shift can gather notes from two-thirds of its watchers, the list never changes again: most of them in a large network whose reliable peers are spread over many members, and more than a third in one so small that every reliable peer is a watcher. The peers that are left cannot tell that from being cut off themselves. An owner then signs a new first list, from the peers that answer, with a restart number one higher, so that it is newer than every list before it (see [admin](admin.md)). The catalogues and the data stay as they are.
 
 ### The first peer
 
-The peer that creates a network is its only reliable peer, its only watcher and every site's librarian. While there is one watcher, nobody can check it, and it stays on the list. As peers arrive, the same rules spread the roles out. A lab where one person runs every machine starts the same way.
+The peer that creates a network is its only reliable peer, its only watcher and every site's librarian. While a shift has one watcher, nobody can check it, and it stays on the list. From the second watcher on, each is checked by the others. As peers arrive, the same rules spread the roles out. A lab where one person runs every machine starts the same way.
 
 ### Joining and returning
 
-A peer that has just joined, or was away for a long time, is handed the list and the ranking in force by the first peer it reaches, and works out each new list from there on. As it picks its neighbours it checks what it was handed against what they hold, and where they differ it takes what most of them hold.
+A new peer or one returning after a long absence starts from the ranking, list and notes supplied by its first contact. It checks that list against its neighbours’ summaries. Each peer counts itself as one [voice](../glossary.md#voice) and each member among its neighbours as one more, including its own member. Conflicting or missing reports from a member’s peers count as one voice naming nothing.
 
-The two periods, the share, how long a shift lasts and how many watchers it has are settings in the network record. `owc stats` shows where the line falls, so a network's members can see when its reliable peers are weak.
+The peer takes another list if more than half its voices name it. At exactly half it keeps its own, unless its list predates the retained shifts and the other list was worked out later. This lets a returning peer catch up even in a two-peer network.
 
-*(Decided: see decisions 61 and 72. Proposed: how the watchers are drawn, what a note and a list carry, when a list is fixed, and the check of a list a peer was handed against its neighbours. Open: how many shifts of notes a peer keeps.)*
+Taking a list discards fixed lists from that shift onwards. For missing earlier fixed lists, a majority of the other voices must agree. The peer asks those voices in turn, once each, and moves back a shift if none supplies the list. It rejects a list if its notes show it was not fixed. [Decision 61](../decisions/061-watchers-and-the-list.md) describes how peers check replies and handle silence.
+
+The two periods, the share, how long a shift lasts and how many watchers it has are settings in the network record. The planned `owc stats` command shows where the line falls, so a network's members can see when its reliable peers are weak.
+
+*(Decided: see decisions 61 and 72, including the rule of voices: who has a voice, more than half, the tie and being away, earlier fixed lists by the same rule and the fixed lists a peer gives up when it takes a list, and the three weaknesses of that rule named below. Proposed, and built: how the watchers are drawn and how often they check, what a note and a list carry, when a list is fixed, how a list is named, the restart list, how a handed-over list is asked for and checked, and the size limits. Open: how many shifts of notes a peer keeps; four for now.)*
 
 ## Assigning roles
 
@@ -96,7 +104,7 @@ Peers work out who holds a role from the list. An owner can sign a restart list 
 
 A role added later is one more rule of the same kind, and the list still names only the reliable peers. Which peers hold which part of a site is not a role: it depends on who is willing and has room, so a site's librarians write it in their catalogue. *(Decided: see decisions 62 and 73.)*
 
-**Proposed:** a list becomes fixed one shift later when two-thirds of the later shift’s notes name its fingerprint. Late notes for the preceding shift then stop changing it. A first or restart list is fixed immediately. [Decision 61](../decisions/061-watchers-and-the-list.md) specifies the rule and restart ordering.
+**Proposed:** a list becomes fixed when two-thirds of the watchers for the shift in which it is in force name its fingerprint in their notes, or when it ages beyond the retained shifts. Peers keep four past shifts of notes and fixed lists, plus the next shift. Late notes for the preceding shift then stop changing it. A first or restart list is fixed immediately. [Decision 61](../decisions/061-watchers-and-the-list.md) specifies the rule and restart ordering.
 
 ## State held by each peer
 
@@ -137,11 +145,16 @@ The event names and fields below are **Proposed**. The diary records events with
 | `reach_changed`, `port_map_changed` | How this peer can be reached changes, or its router's port mapping does | `reach`, `ipv4` and `ipv6`; or `port_map` and its `address` |
 | `work_answered`, `work_refused`, `work_timed_out`, `work_failed` | A [work request](../glossary.md#work-request) this peer sent is answered; is refused, because the other peer is busy or will not take it; gets no answer within the time limit this peer gave; or cannot be sent, or loses its connection | `peer`, the `kind`, and the `crawl_request`, `crawl` and `lease` it names, how long it took, and the `problem`. Never the body |
 | `work_handled` | A work request from another peer is answered or turned away, written once the answer was sent or could not be | `peer`; the `kind` and the ids it names, unless it was refused before they were read; how long it waited for its answer; and the `problem` if it was not answered or the answer did not reach the asker. Never the body |
-| `state_fetched`, `state_sync_failed` | Shared state came from another peer and was checked, or asking for it failed, or what came was not what was asked for or could not be verified | `peer`, which `part` of the shared state (`announcement_numbers` and `announcements` among them), how long it took, and the `problem` |
+| `state_fetched`, `state_sync_failed` | Shared state came from another peer and was checked, or asking for it failed, or what came was not what was asked for or could not be verified | `peer`, which `part` of the shared state (`announcement_numbers`, `announcements`, `note_ids`, `notes`, `restart_list` and `list` among them), how long it took, and the `problem` |
 | `announcement_signed` | This peer signed a new announcement of itself | its `number`, `reach` and the `addresses` it names |
 | `announcements_not_saved` | The log of announcements could not be opened or written; the peer carries on with what it holds | the `problem` |
 | `neighbour_picked`, `neighbour_refused`, `neighbour_lost`, `neighbour_swapped`, `neighbour_let_go` | A peer this peer asked to be its neighbour said yes, or said it has as many as it accepts; a neighbour was lost, or said it no longer counts this peer, or was not heard from for too long; a neighbour this peer picked was let go to pick another, or let go because this peer is not open | `peer` |
 | `peer_reached` | A try to reach a peer by its peer id, from its announcement | `peer`, how long it took, and the `problem` if it failed |
+| `list_in_force` | The list of reliable peers in force changed, or became fixed | its `restart`, `shift` and `fingerprint`, whether it is `fixed`, how many peers are `ranked` and `reliable`, and how many `notes` of its shift count |
+| `list_handed` | This peer took a list another peer handed it | `peer`, and the list's `restart`, `shift` and `fingerprint` |
+| `list_not_read` | The saved list could not be read when the peer started; it starts with none and is handed one | the `problem` |
+| `note_published` | This peer, a watcher, saved and sent its note for a shift | the `shift`, and how many `peers` it speaks of |
+| `restart_signed` | This peer's owner signed a restart list, and it was saved and sent | the `restart` number, the `shift`, and how many `peers` it names |
 
 ## Announcements
 
@@ -197,10 +210,11 @@ These limitations are accepted (**Decided**). Remedies in the second column are 
 
 | Limitation | Existing response or possible remedy |
 |---|---|
-| In a network of machines that come and go, the reliable peers are only the best of those. Librarians vanish more often and crawls pause more. | None. `owc stats` shows where the line falls, and the admins bring in better machines. |
-| More than a third of a shift's watchers can keep the list from changing, by publishing nothing. | None. The list in force stays, and in a network with more reliable peers than watchers the next shift has other watchers, which they cannot choose. |
+| In a network of machines that come and go, the reliable peers are only the best of those. Librarians vanish more often and crawls pause more. | None. The planned `owc stats` command shows where the line falls, and the admins bring in better machines. |
+| More than a third of a shift's watchers can keep the list from changing, by publishing nothing. Doing it for longer than the kept shifts puts every peer in the place of one that was away, where half of its voices decide which later list it takes. | None. The list in force stays, and in a network with more reliable peers than watchers the next shift has other watchers, which they cannot choose. A peer cannot tell a long silence from being on the smaller side of a long cut, where taking the later list is right. |
 | A network that stays split for days: the larger side's list comes to leave out the smaller side's peers and it picks new librarians, while the smaller side keeps its old list and, where it holds two of a site's three old librarians, goes on fetching that site. | A list that has not changed for a stated time stops counting, so the smaller side's librarians stop. |
-| The first peer that a peer reaches after joining can hand it a false list of reliable peers, or leave announcements out. | None. It works from what it was handed until its neighbours show otherwise. |
+| The first peer that a peer reaches after joining can hand it a false list of reliable peers and false earlier fixed lists, or leave announcements out. A peer that was away for longer than the kept shifts takes a later list that half of its voices name, so its first voices decide for it too. | None. It works from what it was handed until more than half of its voices name another list. |
+| Two peers alone whose lists differ and are of the same age, both current or both older than the kept shifts, each count one voice for either list. So do the peers of a network of any size run by one member, as a lab is: for each, all the other machines are one voice against its own. | None. They stay apart until a peer of another member joins them or an owner restarts the list. |
 | Every peer holds every peer's announcement. At a million peers that is about 500 MB on each. | Reliable peers hold all of them, and the others ask for the ones they need. |
 | One member with many machines that are always on can take many of the places among the reliable peers. | Use different members for librarians and copies where enough are available; one member fills the remaining places in a small network. |
 | Whoever gets hold of one of a member's machines has the member key, and is that member: crawl requests and queries in their name, and for an admin, approvals and removals. That includes a company the member rents a server from. | None. The member asks an admin to remove the old member id and approve a new one. For an admin, an owner takes the admin role away first. A stolen owner's key cannot be undone (see [admin](admin.md)). |

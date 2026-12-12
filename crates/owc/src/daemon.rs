@@ -5,22 +5,24 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owc_control::{
-    AccessRequestInfo, COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_MEMBER_APPROVE,
-    COMMAND_MEMBER_MAKE_ADMIN, COMMAND_MEMBER_MAKE_OWNER, COMMAND_MEMBER_REMOVE,
-    COMMAND_MEMBER_REMOVE_ADMIN, COMMAND_MEMBER_REQUESTS, COMMAND_MEMBER_STEP_DOWN,
-    COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH, COMMAND_REACH_PEER,
-    COMMAND_SEND_DIRECT, COMMAND_SEND_MESSAGE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP,
-    COMMAND_SYNC_STATE, COMMAND_TAKE_MESSAGES, CaptureEvent, ControlError, ControlListener,
-    CrawlReport, ErrorCode, InboxMessage, LineHolderInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES,
-    NetworkRecordView, NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, Request,
+    AccessRequestInfo, COMMAND_CALLBACK, COMMAND_CRAWL, COMMAND_FIND_LINES, COMMAND_LIST,
+    COMMAND_MEMBER_APPROVE, COMMAND_MEMBER_MAKE_ADMIN, COMMAND_MEMBER_MAKE_OWNER,
+    COMMAND_MEMBER_REMOVE, COMMAND_MEMBER_REMOVE_ADMIN, COMMAND_MEMBER_REQUESTS,
+    COMMAND_MEMBER_STEP_DOWN, COMMAND_NETWORK_EDIT, COMMAND_NETWORK_SHOW, COMMAND_PUNCH,
+    COMMAND_REACH_PEER, COMMAND_RESTART_LIST, COMMAND_SEND_DIRECT, COMMAND_SEND_MESSAGE,
+    COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_SYNC_STATE, COMMAND_TAKE_MESSAGES,
+    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, InboxMessage,
+    LineHolderInfo, ListInfo, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, NetworkRecordView,
+    NetworkSettingsInput, Offer, PROTOCOL_VERSION, QueryAnswer, ReliablePeerInfo, Request,
     Response, StatusInfo, Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_membership::{
-    AnnouncedOffer, NetworkCapabilities, NetworkLimits, NetworkSettings, RecordChange,
-    SignedAccessRequest, SignedNetworkRecord, format_id, has_membership, load_membership, parse_id,
+    AnnouncedOffer, ListSettings, NetworkCapabilities, NetworkLimits, NetworkSettings,
+    RecordChange, SignedAccessRequest, SignedNetworkRecord, format_id, has_membership,
+    load_membership, parse_id,
 };
 use owc_net::{
     ConnectError, Multiaddr, NetClient, NetConfig, NetHandle, NetMembershipConfig, format_peer_id,
@@ -602,6 +604,20 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             };
             let _ = write_bounded(&mut stream, &Response::status(info), write_timeout).await;
         }
+        COMMAND_LIST => {
+            let response = handle_list(net.as_ref(), request.shelf.unwrap_or_default()).await;
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_RESTART_LIST => {
+            let response = match net.as_ref() {
+                None => Response::error(ErrorCode::Internal, "networking is not enabled"),
+                Some(net) => match net.restart_list().await {
+                    Ok(()) => Response::ok(),
+                    Err(error) => Response::error(ErrorCode::InvalidRequest, error),
+                },
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
         COMMAND_NETWORK_SHOW => {
             let response = handle_network_show(net.as_ref()).await;
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
@@ -1181,6 +1197,47 @@ fn record_view(record: &SignedNetworkRecord) -> NetworkRecordView {
             .collect(),
         owners: payload.owners.iter().map(|id| format_id(id)).collect(),
         signed_by: format_id(&payload.signed_by),
+        shift_secs: payload.settings.list.shift_secs,
+        watchers: payload.settings.list.watchers,
+        reliable_one_in: payload.settings.list.reliable_one_in,
+        long_period_secs: payload.settings.list.long_period_secs,
+        short_period_secs: payload.settings.list.short_period_secs,
+        bandwidth_cap: payload.settings.list.bandwidth_cap,
+    }
+}
+
+async fn handle_list(net: Option<&NetClient>, shelf: String) -> Response {
+    let Some(net) = net else {
+        return Response::error(ErrorCode::Internal, "networking is not enabled");
+    };
+    match net.reliable_list(shelf).await {
+        Ok(Some(view)) => Response::list(ListInfo {
+            shift: view.mark.shift,
+            restart: view.mark.restart,
+            fingerprint: format_id(&view.mark.fingerprint),
+            fixed: view.fixed,
+            notes: view.notes as u64,
+            watchers: view.watchers.iter().map(format_id).collect(),
+            ranked: view.ranked as u64,
+            reliable: view
+                .reliable
+                .iter()
+                .map(|ranked| ReliablePeerInfo {
+                    peer: format_id(&ranked.peer),
+                    member: format_id(&ranked.member),
+                    score: ranked.score(),
+                    open: ranked.open,
+                    bandwidth: ranked.bandwidth,
+                })
+                .collect(),
+            shelf: view.shelf,
+            librarians: view.librarians.iter().map(format_id).collect(),
+        }),
+        Ok(None) => Response::error(
+            ErrorCode::Internal,
+            "this peer holds no list of reliable peers yet",
+        ),
+        Err(error) => Response::error(ErrorCode::Internal, error),
     }
 }
 
@@ -1227,6 +1284,14 @@ async fn handle_network_edit(
             max_parse_time_secs: input.max_parse_time_secs,
         },
         copies: input.copies,
+        list: ListSettings {
+            shift_secs: input.shift_secs,
+            watchers: input.watchers,
+            reliable_one_in: input.reliable_one_in,
+            long_period_secs: input.long_period_secs,
+            short_period_secs: input.short_period_secs,
+            bandwidth_cap: input.bandwidth_cap,
+        },
     };
     match net.update_settings(settings).await {
         Ok(record) => Response::network_record(record_view(&record)),

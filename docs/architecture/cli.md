@@ -19,7 +19,7 @@ For a working local walkthrough, use [getting started](../getting-started.md). T
 
 The tables below describe the command design. The following commands work in the current implementation: `status`, `sql`, `crawl`, `peer start/run/stop`, local `peer offer`, `peer join --address … --network-id …`, `network list/use/create/show/edit`, and the `member` commands. Crawls and queries run locally; network membership does not yet make them distributed.
 
-`stats`, `remove`, `peer add/list/leave`, `peer join --code` and remote control with `--peer` are accepted by the argument parser but return “not built yet”. `network restart` is proposed and has no command. Help text lists some of these future commands, so appearing in `--help` does not establish availability.
+`stats`, `remove`, `peer add/list/leave`, `peer join --code` and remote control with `--peer` are accepted by the argument parser but return “not built yet”. Builds from `main` also support `network reliable`, `network restart` and `network create --shift-secs`; v0.1.0 does not. Help text lists some of these future commands, so appearing in `--help` does not establish availability.
 
 Joining currently requires an explicit peer address and network id. It prepares an access request and starts the peer unless `--no-start` is given; it does not run the interactive setup shown in the mock session. There is no automatic main-network join or resource questionnaire. Approval is checked with `owc status`. The future default-main-network experience remains the choice in [decision 20](../decisions/020-main-network.md).
 
@@ -55,9 +55,10 @@ Commands that act on a single peer default to this machine's peer in the selecte
 |---|---|
 | `owc network list` | Lists the networks set up on this machine, marking the selected network and showing whether each network's local peer is running, unresponsive or stopped. |
 | `owc network use <name>` | Selects an existing network on this machine for commands that omit `-n`. |
-| `owc network create <name>` | Starts a new network of one, making you its first owner, and starts its peer automatically (`--no-start` skips starting it). |
+| `owc network create <name>` | Starts a new network of one, making you its first owner, and starts its peer automatically (`--no-start` skips starting it). `--shift-secs` sets how long a shift lasts, 6 hours unless given; it cannot be changed later. |
 | `owc network show` | Prints the current network record. |
-| `owc network restart` | Signs a new first list of reliable peers, for when so many of them are lost at once that the list can no longer change (owners). *(Proposed)* |
+| `owc network reliable` | Prints the list of reliable peers in force: its restart number, shift number and fingerprint, whether it is fixed, how many of the shift's watchers' notes are in, how many peers are ranked, each reliable peer with its score, member, bandwidth and whether it is open, the shift's watchers, and the three librarians the list gives a shelf (`--shelf <name>`, the first shelf by default, which starts at the empty name). |
+| `owc network restart` | Signs a new first list of reliable peers from the peers that answer, for when so many of them are lost at once that the list can no longer change (owners). |
 | `owc network edit` | Opens the network record in an editor, shows the change, and publishes a new version after confirmation (owners). Accepts `--file <path>` and `--yes` for scripts and AI agents. |
 
 ## For admins and owners (`owc member` and `owc remove`)

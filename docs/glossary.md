@@ -154,7 +154,7 @@ A short value computed from some bytes, which changes if they change. OWC uses S
 
 ## Fixed list
 
-A list of reliable peers that no longer changes when late watchers’ notes arrive. Under the proposed rule, notes from two-thirds of the next shift’s watchers must name the same list to fix it. The network’s first list and an owner’s restart list are fixed from the start. A shelf’s librarians are determined by the last fixed list, rather than a list still subject to change ([decision 61](decisions/061-watchers-and-the-list.md)).
+A list of reliable peers that no longer changes when late watchers’ notes arrive. Under the proposed rule, a list becomes fixed when two-thirds of its shift’s watchers name it in their notes or it ages beyond the retained shifts. The network’s first list and an owner’s restart list are fixed from the start. A shelf’s librarians are determined by the last fixed list, rather than a list still subject to change ([decision 61](decisions/061-watchers-and-the-list.md)).
 
 ## Flag
 
@@ -224,7 +224,7 @@ A reliable peer responsible for a shelf’s catalogue, crawl rates, leases and p
 
 ## List of reliable peers
 
-A numbered list of reliable peers, scores, offers and open status. Peers derive it from the ranking and signed watcher notes. Only a restart list carries an owner’s signature. Roles are calculated from the list, not assigned in it. See [decision 61](decisions/061-watchers-and-the-list.md).
+A list of reliable peers, scores, offers and open status, identified by restart number, shift number and fingerprint. Peers derive it from the ranking and signed watcher notes. Only a restart list carries an owner’s signature. Roles are calculated from the list, not assigned in it. See [decision 61](decisions/061-watchers-and-the-list.md).
 
 - **Use instead of:** core list, validator set, roster.
 
@@ -514,7 +514,7 @@ A range of sites ordered by reversed domain labels. Its librarians share one cat
 
 ## Shift
 
-A numbered period, initially six hours, with one set of watchers. At its end peers derive the next list of reliable peers or retain the current one if too few notes arrive.
+A period with one set of watchers, numbered from 1970. Its length is set at network creation and defaults to six hours. At its end peers derive the next list of reliable peers or retain the current one if too few notes arrive.
 
 - **Use instead of:** term, epoch, round, period.
 
@@ -550,6 +550,13 @@ The rule that decides whether a response is kept: its document must contain none
 
 - **It is not** the format, which is decided only for documents that pass.
 - **Use instead of:** binary check, text detection.
+
+## Voice
+
+What a peer counts when it checks the list of reliable peers it holds against the lists others hold. The peer itself is one voice, and each member among its neighbours is one more, its own member too: all of that member's peers count once, and where they name different lists, or one of them has not said yet what it holds, that member is one voice that names nothing. A neighbour's member is the one its membership pass names. Neighbours here are the peers it picked and the peers it accepted, and for a peer that is not open, the open peers it keeps a line with. A peer takes another list when more than half of its voices name it, and takes an earlier fixed list it was not there to work out only when more than half of its other voices name it. When it takes a list, it keeps the fixed lists it holds from before that list's shift and gives up those from that shift on, which were worked out from the list it was just told was wrong. A lab where one member runs every machine counts by the same rule, so there all the other machines are one voice.
+
+- **It is not** a vote anyone casts: a peer counts what its neighbours already say whenever they compare what they hold. Nor does a peer that only holds a line on another count as one of its voices.
+- **Use instead of:** vote, quorum, peer count.
 
 ## Watcher
 

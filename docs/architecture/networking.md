@@ -68,7 +68,7 @@ The following neighbour and shared-state mechanics are **Proposed**.
 
 ### Asking
 
-Peers request a neighbour relationship over `/owc/state/2.0.0`. The response depends on the recipient’s reach:
+Peers request a neighbour relationship over `/owc/state/3.0.0`. The response depends on the recipient’s reach:
 
 | Recipient | Response | Caller action |
 |---|---|---|
@@ -120,7 +120,7 @@ The first peer a peer reaches after it starts hands it every announcement it hol
 
 ### Comparing
 
-Every 15 seconds a peer compares a summary of what it holds with each neighbour it picked and each open peer that holds one of its lines, and at once with a neighbour it has just picked. The summary has the newest network record, a fingerprint of the removed list, a fingerprint of the member list, a fingerprint of the access requests it holds and a fingerprint of the announcements.
+Every 15 seconds a peer compares a summary of what it holds with each neighbour it picked and each open peer that holds one of its lines, and at once with a neighbour it has just picked. The summary has the newest network record, a fingerprint of the removed list, a fingerprint of the member list, and fingerprints of access requests, announcements and watcher notes. It also includes the last fixed list of reliable peers and when it was worked out, the restart list and the retained fixed lists (see [peers](peers.md#list-of-reliable-peers)).
 
 The asking peer puts its own summary in the question, so when the two differ the other peer compares back, and news crosses both ways: also when the member lists differ and the other peer holds one, or the access requests differ and both peers are admins'. Only admins' peers ask each other for access requests. A pull of announcements under way does not stop a peer comparing with that neighbour.
 
@@ -262,6 +262,6 @@ These limitations are accepted (**Decided**). The second column names possible f
 | A member can learn the network address behind any member id: from the announcement of a peer that is open, or by having their peer connect to one that is not. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
 | An open peer on a home connection has a public address that others depend on. Someone with a grudge can flood it, and take the household's connection down with it. | Say so before a peer becomes open, and let a member keep theirs closed. |
 | One member can make as many peers with valid passes as they like, and so fill the 100,000 announcements a peer holds, after which a new peer's announcement is refused. | Count announcements per member as well, and give each member a share. |
-| A member can announce many peers as open at someone else's address, and honest peers call that address when they pick neighbours. Each peer tries each such announcement once, then again after 30 seconds, a minute and so on, and calls any one address at most 8 times a minute. | Pick only peers that a watcher saw open, using the observations proposed in [decision 61](../decisions/061-watchers-and-the-list.md). |
+| A member can announce many peers as open at someone else's address, and honest peers call that address when they pick neighbours. Each peer tries each such announcement once, then again after 30 seconds, a minute and so on, and calls any one address at most 8 times a minute. | Prefer peers the reliable peer list counts as open, then peers no watcher has seen. A watcher must connect at an address in the peer’s announcement to count it as open. |
 | One member with 32 peers can hold every place an open peer has for accepted neighbours for ever, since a peer changes only the neighbours it picked. In a lab one member runs every peer, so a limit per member would get in the way there (decision 72). | Let an open peer let an accepted neighbour go now and then too, as it does a picked one. |
 | One member with many peers can take every place for waiting work on a peer: 32 peers with 8 work requests each fill the 256, and every other peer is answered busy. In a lab one member runs every peer, so a limit per member would get in the way there. | Count waiting work requests per member as well as per peer, and give each member an equal share of the 256. |

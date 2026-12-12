@@ -129,7 +129,7 @@ What a test can use:
 |---|---|
 | `owc(peer, *arguments)` | Runs `owc` on that peer and returns everything it printed. The test fails if `owc` ends with an error |
 | `start_peer(peer, *extra_args)` | Starts `owc peer run` with extra flags on a peer (when `World(..., auto_start=False)`) and waits until `owc status` answers. It refuses while `owc` still runs there, and remembers the flags once the peer is up, for `start_again` |
-| `create_network(peer, network="owc-main")` | Creates a new network on `peer` (`owc network create --no-start`) and returns its `network_id` |
+| `create_network(peer, network="owc-main", shift_secs=None)` | Creates a new network on `peer` (`owc network create --no-start`, with `--shift-secs` when given) and returns its `network_id` |
 | `join_network(peer, seed_addr, network_id, note=None, network="owc-main")` | Runs `owc peer join --no-start` on `peer` and returns its `member_id` |
 | `join_and_approve(admin_peer, join_peer, seed_addr, network_id, *start_args, ...)` | Joins `join_peer`, approves it on `admin_peer`, starts `join_peer`, and waits until it holds its membership pass |
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |

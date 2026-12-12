@@ -17,11 +17,11 @@ The Rust program is one Cargo workspace in `crates/`. The desktop app has its ow
 |---|---|
 | `owc` | Program entry points, running peer and integration; keep it thin |
 | `address` | Public-address checks, sites and suffixes shared by fetching, networking and queries |
-| `membership` | Keys, signed network records, membership, approvals, passes and announcements |
+| `membership` | Keys, signed network records, membership, approvals, passes, announcements and reliable peer rankings |
 | `fetcher`, `crawl`, `store` | Fetching, single-peer crawls and capture storage |
 | `parse`, `query`, `flagger` | Repeatable parsing, DataFusion SQL and capture flags |
 | `catalogue` | Shelf catalogue, Raft agreement and librarian handover |
-| `net` | QUIC transport, reachability, authentication, shared-state sync and work requests |
+| `net` | QUIC transport, reachability, authentication, shared-state sync, watcher checks, list exchange and work requests |
 | `control` | Local control protocol, data-folder discovery and network selection |
 | `diary` | Bounded event files written on a separate thread |
 
