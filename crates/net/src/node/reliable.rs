@@ -1212,3 +1212,37 @@ mod tests {
         assert!(keeper.failed.is_empty());
     }
 }
+
+#[cfg(test)]
+mod shelf_tests {
+    use super::*;
+    use owc_catalogue::Settings;
+    use owc_catalogue::disk::PretendDisk;
+    use owc_catalogue::peer::PeerShelf;
+
+    #[test]
+    fn the_first_peer_starts_without_lists_from_before_the_network() {
+        let settings = ListSettings::default();
+        let me = [1; 32];
+        let mut lists = Lists::first(me, [2; 32], 10);
+        lists.advance(10, &settings);
+        let mut shelf = PeerShelf::new(me, 1, Settings::default(), crate::MAX_WORK_BODY_BYTES);
+        shelf
+            .update(
+                0,
+                Held::from(&lists).for_shelf(&lists, &settings),
+                false,
+                || Ok(PretendDisk::new()),
+            )
+            .unwrap();
+        assert!(shelf.librarian().unwrap().is_ready(0));
+        for tick in 1..=110 {
+            assert!(shelf.tick(tick * 100).unwrap().is_empty());
+        }
+        assert!(shelf.librarian().unwrap().is_active());
+        lists.advance(11, &settings);
+        assert!(!lists.in_force().unwrap().fixed);
+        let held = Held::from(&lists).for_shelf(&lists, &settings);
+        assert_eq!(held.fixed.len(), 1);
+    }
+}

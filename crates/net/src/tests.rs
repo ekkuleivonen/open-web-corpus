@@ -8004,3 +8004,68 @@ async fn a_note_that_could_not_be_saved_is_not_sent() {
     other.shutdown().await.unwrap();
     watcher.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn three_peers_elect_a_librarian_and_replace_it_when_it_stops() {
+    async fn elected(peers: &[NetHandle]) -> usize {
+        let mut votes = futures::stream::FuturesUnordered::new();
+        for (index, peer) in peers.iter().enumerate() {
+            let mut active = peer.active_librarian();
+            votes.push(async move {
+                active.wait_for(|active| *active).await.unwrap();
+                index
+            });
+        }
+        let index = timeout(Duration::from_secs(45), votes.next())
+            .await
+            .expect("no active librarian")
+            .unwrap();
+        assert_eq!(
+            peers
+                .iter()
+                .filter(|peer| *peer.active_librarian().borrow())
+                .count(),
+            1
+        );
+        index
+    }
+
+    let ids = [71, 72, 73];
+    let mut peers: Vec<NetHandle> = Vec::new();
+    let folders = ids.map(|_| tempfile::tempdir().unwrap());
+    let start = Instant::now();
+    for (byte, folder) in ids.into_iter().zip(&folders) {
+        let mut config = test_config(byte, "/ip4/127.0.0.1/udp/0/quic-v1", Vec::new());
+        hold_list_behind(
+            &mut config,
+            folder.path(),
+            &ids,
+            owc_membership::KEPT_SHIFTS,
+        );
+        config.run_shelves = true;
+        let handle = start_with_policy(config, AllowIps::of(&["127.0.0.1"]))
+            .await
+            .unwrap();
+        for other in &peers {
+            handle
+                .dial(other.status().listen_addresses[0].parse().unwrap())
+                .await
+                .unwrap();
+        }
+        peers.push(handle);
+    }
+    let first = elected(&peers).await;
+    eprintln!("three peers elected in {:?}", start.elapsed());
+    let stopped = Instant::now();
+    peers.remove(first).shutdown().await.unwrap();
+    elected(&peers).await;
+    eprintln!("two peers replaced in {:?}", stopped.elapsed());
+    for peer in peers {
+        peer.shutdown().await.unwrap();
+    }
+    for folder in folders {
+        use owc_catalogue::disk::{Disk, Folder};
+        let disk = Folder::open(&folder.path().join("whole-row")).unwrap();
+        assert!(disk.load().under.is_some());
+    }
+}

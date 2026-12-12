@@ -142,3 +142,20 @@ async fn run(
         status.send_if_modified(|old| std::mem::replace(old, active) != active);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_time_advances_the_starting_clock_across_a_second() {
+        let since = Instant::now();
+        let clock = Clock {
+            start: 42_000,
+            since,
+        };
+        let before = clock.at(since + Duration::from_millis(990));
+        let after = clock.at(since + Duration::from_millis(1_010));
+        assert_eq!(after.checked_sub(before), Some(20));
+    }
+}

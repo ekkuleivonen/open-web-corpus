@@ -1144,6 +1144,11 @@ pub struct NetHandle {
 }
 
 impl NetHandle {
+    #[cfg(test)]
+    pub(crate) fn active_librarian(&self) -> watch::Receiver<bool> {
+        self.shelf.as_ref().unwrap().active.clone()
+    }
+
     pub fn client(&self) -> NetClient {
         self.client.clone()
     }
