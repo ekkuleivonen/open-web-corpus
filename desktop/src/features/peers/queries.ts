@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { control } from "@/lib/control";
 
 export const peerKeys = {
@@ -18,4 +18,12 @@ export function useStatus() {
 
 export function useOwnPeers() {
   return useQuery({ queryKey: peerKeys.ownPeers, queryFn: control.ownPeers });
+}
+
+export function useStartPeer() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: control.start,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: peerKeys.status }),
+  });
 }
