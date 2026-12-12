@@ -1,12 +1,12 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55]
+decisions: [51, 54, 55, 74]
 ---
 
 # Desktop app
 
-The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer inside its own process. It may start one, by running `owc peer start`. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)*
+The desktop app is a window for members who do not live in a terminal. It is a client of a running peer's control socket, like every `owc` command, and never runs a peer inside its own process. It may start one, by running `owc peer start`. *(Decided: see [decision 54](../decisions/054-the-desktop-app-is-a-control-client.md).)* It uses the same data folder as a terminal, so the app and `owc` commands always see the same peers. *(Decided: see [decision 74](../decisions/074-one-data-folder.md).)*
 
 ## What it does now
 

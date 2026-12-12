@@ -101,6 +101,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 **[cli](../architecture/cli.md)**: the commands a member and an admin type
 
 - [51. The peer runs on its own, and commands talk to it](051-peer-process-and-control.md)
+- [74. One data folder for the app and the terminal](074-one-data-folder.md)
 
 **[gui](../architecture/gui.md)**: the desktop app
 
