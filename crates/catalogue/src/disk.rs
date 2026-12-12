@@ -1,27 +1,64 @@
+mod codec;
+mod record;
+
+use minicbor::{Decode, Encode};
 use raft::eraftpb::{Entry, HardState, Snapshot, SnapshotMetadata};
 
 use crate::types::{FixedList, HeldCopy, ListName};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
 pub struct Saved {
+    #[n(0)]
+    #[cbor(with = "codec")]
     pub hard: HardState,
+    #[n(1)]
+    #[cbor(with = "codec")]
     pub snapshot: Snapshot,
+    #[n(2)]
+    #[cbor(with = "codec::entries")]
     pub entries: Vec<Entry>,
+    #[n(3)]
     pub acts_from: Option<ListName>,
+    #[n(4)]
     pub under: Option<FixedList>,
+    #[n(5)]
     pub copy: Option<HeldCopy>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum Write {
-    Install(Snapshot),
-    Compact(Snapshot),
-    Append(Vec<Entry>),
-    Hard(HardState),
-    ActsFrom(ListName),
-    Begin(FixedList),
+    #[n(0)]
+    Install(
+        #[n(0)]
+        #[cbor(with = "codec")]
+        Snapshot,
+    ),
+    #[n(1)]
+    Compact(
+        #[n(0)]
+        #[cbor(with = "codec")]
+        Snapshot,
+    ),
+    #[n(2)]
+    Append(
+        #[n(0)]
+        #[cbor(with = "codec::entries")]
+        Vec<Entry>,
+    ),
+    #[n(3)]
+    Hard(
+        #[n(0)]
+        #[cbor(with = "codec")]
+        HardState,
+    ),
+    #[n(4)]
+    ActsFrom(#[n(0)] ListName),
+    #[n(5)]
+    Begin(#[n(0)] FixedList),
+    #[n(6)]
     End,
-    Copy(Option<HeldCopy>),
+    #[n(7)]
+    Copy(#[n(0)] Option<HeldCopy>),
 }
 
 impl Saved {
