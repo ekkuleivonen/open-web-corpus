@@ -152,7 +152,7 @@ One row per fetch.
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |
-| `byte_length` | integer | Size of the kept document in bytes, before decoding it into characters |
+| `byte_length` | integer | Size in bytes of the fully read response body after decompression, before character decoding. Includes bodies rejected as `not_text` even though `has_body` is false. Null if the body was not fully read. |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `crawl` | text | The crawl the fetch was part of |
 | `peer` | text | The id of the peer that made the fetch |
