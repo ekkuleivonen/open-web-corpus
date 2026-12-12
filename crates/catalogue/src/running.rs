@@ -10,8 +10,8 @@ use crate::raft::{Applies, Raft, Refused, Stopped, Timing, encode, panic_text};
 use crate::rules::{self, Comer, SiteNow};
 use crate::types::{
     Answer, Ask, Change, CopyKey, CopyOrder, CrawlRequest, Entry, Fetch, GiveBack, HeldCopy, Input,
-    LeaseGiven, LeaseId, ListName, Mark, Out, Pace, PeerId, Posting, Settings, Talk, Time, Watch,
-    Why, Work,
+    LeaseGiven, LeaseId, ListName, MOST_AROUND_A_MESSAGE, Mark, Out, Pace, PeerId, Posting,
+    Settings, Talk, Time, Watch, Why, Work,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,8 +391,6 @@ pub struct Running<D: Disk> {
     acted: Vec<(u64, Answer)>,
     recent: Vec<Applied>,
 }
-
-const MOST_AROUND_A_MESSAGE: usize = 128;
 
 fn work_of(input: &Input) -> Work {
     match input {
@@ -1112,7 +1110,7 @@ impl<D: Disk> Running<D> {
     }
 
     fn rate_set(&mut self, now: Time, site: &str, pace: Pace, outs: &mut Vec<Out>) {
-        if self.active.is_some() && pace.is_sound() {
+        if self.active.as_ref().is_some_and(|active| active.ready) && pace.is_sound() {
             let change = Change::RateSet {
                 site: site.to_owned(),
                 pace,

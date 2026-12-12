@@ -3,6 +3,7 @@ use std::fmt;
 
 use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Encode};
+use sha2::{Digest, Sha256};
 
 pub type Time = u64;
 pub type PeerId = [u8; 32];
@@ -13,6 +14,7 @@ pub const MOST_TEXT: usize = 8_192;
 pub const MOST_LEASE_PAGES: usize = 10_000;
 pub const MOST_LINKS: usize = 1_000_000;
 pub const MOST_LASTS: Time = 86_400_000;
+pub const MOST_AROUND_A_MESSAGE: usize = 256;
 pub const LEASES_KEPT: Time = 30 * 86_400_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
@@ -73,7 +75,7 @@ pub struct CopyKey {
     #[n(1)]
     pub length: u64,
     #[n(2)]
-    pub sum: u64,
+    pub fingerprint: ByteArray<32>,
 }
 
 impl CopyKey {
@@ -81,7 +83,7 @@ impl CopyKey {
         CopyKey {
             order,
             length: bytes.len() as u64,
-            sum: sum_of(bytes),
+            fingerprint: fingerprint_of(bytes).into(),
         }
     }
 
@@ -96,10 +98,8 @@ pub struct HeldCopy {
     pub bytes: Vec<u8>,
 }
 
-pub fn sum_of(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, byte| {
-        (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+pub fn fingerprint_of(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]

@@ -10,13 +10,11 @@ use crate::disk::{Disk, Write};
 use crate::raft::{Stopped, panic_text};
 use crate::running::{Applied, Counts, Place, Running, first_copy, is_first_change};
 use crate::types::{
-    Answer, CopyKey, CopyOrder, FixedList, HeldCopy, Input, LeaseId, ListName, Mark, Out, Pace,
-    PeerId, Posting, Settings, Talk, Time, Why, Work,
+    Answer, CopyKey, CopyOrder, FixedList, HeldCopy, Input, LeaseId, ListName,
+    MOST_AROUND_A_MESSAGE, Mark, Out, Pace, PeerId, Posting, Settings, Talk, Time, Why, Work,
 };
 
 pub use crate::running::Shelf;
-
-const MOST_AROUND_A_MESSAGE: usize = 256;
 
 struct Taking {
     since: Time,
