@@ -6,7 +6,7 @@ decisions: [37, 38, 42, 61, 64, 65, 66, 69, 72]
 
 # Networking
 
-How peers reach each other, and what each of your actions shows to whom. Everything goes directly from one peer to another.
+Peers use direct connections for data and work. Open peers also forward small messages and arrange direct connections for peers behind routers. This document describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is.
 
 ## What others can see
 
@@ -19,7 +19,7 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 | A peer that yours connects to | Your network address, beside your peer id and your member id. And what you send it: a crawl request if it is a librarian of that site's shelf, a query if it holds the data. |
 | Any member, from the tables | Your member id, your crawl requests, and your peers with what they offer, what they fetched and the leases they took. Not your queries, which are in no table. And how to reach your peers, from their announcements: the network address of a peer that is open, and for one that is not, the open peers that hold its lines. |
 | An admin or an owner | What any member sees, and your access request with the request's note, if you wrote one. |
-| Someone outside the network | Nothing from the network. A peer answers only peers that show a pass, except for a newcomer's bounded access request and approval check for a network id. |
+| Someone outside the network | No authenticated shared state or work answers without a valid pass. A newcomer can make a bounded access request and approval check for a network id. Public addresses and observable connection traffic still reveal that a peer is running. |
 
 **Your network address.** Two kinds of onlooker learn it.
 
@@ -30,17 +30,23 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 
 ## How peers connect
 
-**Directly.** Data moves straight from one peer to another, and nothing carries it in between. There are no relays. *(Decided: see decision 38.)*
+**Directly.** Corpus data and work requests move over direct connections. Open lines forward small messages and connection setup requests, rather than carrying corpus transfers. *(Decided: see decision 38.)*
 
-**Callable first.** A home router lets a machine inside call out, and lets in only answers to something that went out. So by default nobody can call a peer at home. The program first tries to change that without the member doing anything: it asks the router to open a port, and where the connection gives the peer an address of its own (IPv6) it uses that. A peer that others can call is an **open peer**. `owc status` says whether this peer is open, and what to do if it is not. When the peer leaves the network, the program closes a port it opened. *(Decided)*
+## Making a peer open
 
-**An open line as the fallback.** A peer that cannot be made open calls out to a few open peers when it starts, and keeps those lines alive. If one drops, it calls another at once. It announces which peers it can be reached through. Others use such a line in three ways. *(Decided: the fallback and its three uses. Proposed: keeping 2 lines, renewing them periodically to hold the connection open, and announcing the active open peers through those open peers.)*
+A home router lets a machine inside call out, and lets in only answers to something that went out. So by default nobody can call a peer at home. The program first tries to change that without the member doing anything: it asks the router to open a port, and where the connection gives the peer an address of its own (IPv6) it uses that. A peer that others can call is an **open peer**. `owc status` says whether this peer is open, and what to do if it is not. When the peer leaves the network, the program closes a port it opened. *(Decided)*
 
-- To send the peer something small, such as a lease. The open peer enforces a small size cap and passes the message into the receiving peer's bounded inbox (with per-sender limits; Part 11 consumes incoming leases and requests). Because the open peer reports who sent a forwarded message, any record whose sender matters—such as a lease—must carry its own signature.
-- To ask it to call back. This always works when the asker is open. The open peer forwards only addresses that match the asker's own connection address (so an asker on both IPv4 and IPv6 gets called back on the family it used to reach the open peer), and the receiving peer still checks every address before dialing.
-- When neither side is open, to arrange a **simultaneous dial**: the open peer tells each peer the other's observed outside network address (requiring the same address family and one listening UDP socket per family on each peer), and both call at once so each router lets the other side in as its answer. Each peer validates the address and enforces rate limits before dialing, and a failed direct attempt returns a structured error so the caller can try another holder of the data.
+## Open lines
 
-**Work between peers.** Crawl work passes between two peers as [work requests](../glossary.md#work-request), straight from one to the other like everything else, over a connection that is already there or that was made directly, by a call-back or by a simultaneous dial. Every work request names the work it is about. *(Decided: see decisions 38 and 65.)* The details: *(Proposed)*
+A peer that cannot be made open calls out to a few open peers when it starts, and keeps those lines alive. If one drops, it calls another at once. It announces which peers it can be reached through. Others use such a line in three ways. *(Decided: the fallback and its three uses. Proposed: keeping 2 lines, renewing them periodically to hold the connection open, and announcing the active open peers through those open peers.)*
+
+- To send the peer something small, such as a lease. The open peer enforces a small size cap and passes the message into the receiving peer's bounded inbox (with per-sender limits; the [crawling code](crawling.md) consumes incoming leases and requests). Because the open peer reports who sent a forwarded message, any record whose sender matters, such as a lease, must carry its own signature.
+- To ask it to call back. An open asker can receive the direct call-back; this still depends on the peers and connection remaining available. The open peer forwards only addresses that match the asker's own connection address (so an asker on both IPv4 and IPv6 gets called back on the family it used to reach the open peer), and the receiving peer still checks every address before dialling.
+- When neither side is open, to arrange a **simultaneous dial**: the open peer tells each peer the other's observed outside network address (requiring the same address family and one listening UDP socket per family on each peer), and both call at once so each router lets the other side in as its answer. Each peer validates the address and enforces rate limits before dialling, and a failed direct attempt returns a structured error so the caller can try another holder of the data.
+
+## Work requests
+
+Crawl work passes between two peers as [work requests](../glossary.md#work-request), straight from one to the other like everything else, over a connection that is already there or that was made directly, by a call-back or by a simultaneous dial. Every work request names the work it is about. *(Decided: see decisions 38 and 65.)* The details: *(Proposed)*
 
 - One protocol carries them all, `/owc/work/1.0.0`. A work request and its answer each carry the ids of the work: its crawl request, its crawl and its lease, each only once it exists. Each also carries a kind, a small number, and a body that the network layer passes on without reading. What the kinds and bodies mean belongs to the crawling code that sends them. Each id is at most 64 bytes, and a body at most 1 MiB. A work request that breaks either is refused, and so is an answer, when the part of the program that gives it does.
 - Only a peer that showed a valid membership pass may send one. A peer without one, a removed member's peer, and a [dial-back](../glossary.md#dial-back) are refused. Nothing a work request says is read, kept or written in the diary before its sender is known to be such a peer. When a member is removed, the work requests of its peers that are still waiting are dropped at once.
@@ -48,34 +54,103 @@ A member has one **member id**, and each of their peers shows it. So inside the 
 - An answer may take up to a minute, so that a peer can ask and wait, as when it watches a board (decision 64). At most 8 work requests from one peer, and 256 in all, wait on a peer at once, and any more are answered busy. A peer has at most 8 work requests out to one peer, and 256 in all, and is told at once that it is busy when it asks for more. The asking peer gives its own time limit; when it is reached, or the asker stops waiting for any other reason, the work request ends there and then. A work request has 10 seconds to arrive in full, and a connection carries at most 16 at once, in both directions together.
 - **A connection stays open while work is under way.** A connection closes after a minute with nothing on it. A work request waiting for its answer is something on it, so a connection to a peer that is not open stays open while a work request waits on it, and for a minute after the last one. A peer that watches a board asks again as soon as it is answered, so its connection stays open for as long as it watches.
 
-**A few neighbours.** A peer keeps a connection to a few peers, its **neighbours**, and what every peer holds is passed from neighbour to neighbour: announcements, watchers' notes and the map of shelves. In a network of ten thousand peers it reaches everyone in four or five steps, within seconds. Every other connection is made for a piece of work and closes about a minute after the last message on it. *(Decided: see decision 69.)*
+## Neighbours and discovery
 
-- A peer picks its neighbours at random from the announcements it holds, lets one go every few minutes and picks another, and replaces a lost one at once. So a network that was split comes together again: each side still holds the other side's announcements, and before long a pick lands across the old split.
+A peer keeps a connection to a few peers, its **neighbours**, and what every peer holds is passed from neighbour to neighbour: announcements, watchers' notes and the map of shelves. Decision 69 estimates four or five forwarding steps in a network of ten thousand peers. Delivery time depends on connections and catch-up; this is not a deadline. Every other connection is made for a piece of work and closes about a minute after the last message on it. *(Decided: see decision 69.)*
+
+- A peer picks its neighbours at random from the announcements it holds, lets one go every few minutes and picks another, and replaces a lost one at once. If each side still holds announcements from the other side, a random pick can cross a healed split. Retry delays and neighbour swaps affect how soon this happens; see [failed addresses](#failed-addresses).
 - A peer has as many neighbours as there are peers it can keep a connection to, up to its number, and a network of one peer has none (decision 72). An open peer's number is eight, and it accepts a stated number. A peer that is not open keeps its open lines, and the open peers that hold them are its neighbours. *(Proposed: the numbers.)*
 - A peer passes news on as soon as it arrives, and now and then compares what it holds with a neighbour, so that a peer that was asleep catches up. *(Proposed)*
 
-How neighbours are built: *(Proposed)*
+Announcement validation, numbering, storage and size limits are specified in [peers](peers.md#announcements).
 
-- **Asking.** A peer asks another to be its neighbour over the same protocol as the rest of the shared state, `/owc/state/3.0.0`. An open peer accepts up to 32 peers that asked it. When it has 32 it answers that it is full, and the asker leaves that peer alone for the time between swaps and picks another. A peer that is not open accepts nobody, and says it is full. One that does not know yet whether it is open accepts nobody either, and says so; the asker tries it again 2 seconds later.
-- **One pair, one tie.** Two peers are neighbours of each other once, whichever of them asked: a peer does not ask a peer it has accepted, and when two ask each other at the same moment, the one with the smaller peer id counts as the one that picked. A peer this peer picked stays picked when it asks back, so on each side a pair counts against one number, the picked or the accepted, and both numbers hold on every path: a peer that is told yes when it already has as many picked neighbours as its number lets that one go at once. Letting go ends the tie for both, and each leaves the other alone for the time between swaps. A let-go is the quick way, but nothing depends on it arriving: messages between two peers can arrive in any order, and a let-go can be lost.
-- **Keeping the tie true.** Every question a peer asks about the shared state says whether it counts the peer it asks as a neighbour: the comparing it does every 15 seconds with each neighbour it picked, and any other. A peer told so by a neighbour has heard from it. Every answer says whether the one asked counts the asker as a neighbour, also when it refuses the question for being asked too often, and also while the asker pulls page after page of the shared state; only the answers to a let-go and to an ask to be a neighbour do not, since those change the tie themselves. A peer told that it is not counted ends the tie on its side at once. A peer that has heard nothing of that kind from a neighbour for four rounds of comparing, a minute, ends the tie on its side. A let-go is taken whenever it comes, however often that peer has asked.
-- **Who is picked.** A peer picks among the peers whose announcement says they are open at an address it may call: a public IPv4 or IPv6 address with a UDP port and QUIC, the same check it makes before any other call. A name to look up, a private address, a TCP address, or none at all does not count, for neighbours, for open lines or for reaching a peer by its peer id. It calls the addresses that pass. As announcements change, it keeps which peers are announced open at such an address, and picks among them at random, without going through every announcement. It picks only once it knows it is open itself. While its reach is not known yet, it keeps the neighbours it has and picks no new ones. When it finds it is not open, it lets go of every neighbour it picked or accepted, and from then on the open peers that hold its lines are its neighbours.
-- **Swapping.** An open peer whose places are all full lets one neighbour it picked go every 3 minutes, give or take a tenth, and picks another, as long as there is another to pick. The one let go is not picked again for that time. With a free place it lets nobody go: it just picks.
-- **Losing one.** A lost neighbour is replaced at once, from the peers that are not resting. A peer that cannot be connected to within 10 seconds counts as not reached. Once the ask is sent, the asker waits for the answer as long as an answer can take, 10 seconds from sending. When the answer does not come, or comes after the asker stopped waiting for it, the other peer may have said yes, so the asker lets it go, whatever else ties them. When the answer failed to come on a connection that is still open, the asker leaves that peer alone only for the rest of a failed call, 2 seconds and up to as long again at random, so two peers whose asks crossed are not without a neighbour for the time between swaps, and do not ask each other at the same moment again.
-- **An address that failed.** A peer calls an announced address once. When the call fails, it leaves that announcement alone until it holds another one of that peer, or for 30 seconds, then a minute, twice as long with each failure, up to 6 hours. It counts a failure against the announcement the call was made for, and only while it still holds that one, so a call to an old address does not rest a newer announcement that was never tried. It counts the failures only of an announcement that says the peer is open at an address it may call, and keeps counting them until it holds another announcement of that peer, a call to it succeeds or its announcement is dropped, so it keeps one count for each announcement it holds at most. Every rest ends, whether this peer is open or not. And it calls any one network address at most 8 times a minute, whichever announcements name it. The rest and the limit hold for every call made because of an announcement: to pick a neighbour, to make an open line, and to reach a peer by its peer id. The limit also holds for the addresses of the open peers that hold a line, when a peer reaches a peer that is not open by its peer id, and is counted when the call is made: looking a peer up calls nobody and counts nothing. So two halves of a mended network find each other again when a rest ends or a newer announcement crosses: within about a minute after a short split, where peers have free places. Where every place is full, a pick across the old split waits for a swap, about three minutes, and lands across by chance. After a long split the rests have grown, and it can take hours.
-- **Starting.** The first peer a peer reaches after it starts hands it every announcement it holds, before the newcomer is anyone's neighbour (decision 72). While a peer has no neighbour, it asks the starting peers it is connected to, whatever calls to announced peers are still under way, as long as its picked neighbours and the asks it has sent leave a place, and every 2 seconds calls the starting peers it is not connected to. A peer that keeps no neighbours does neither.
-- **Comparing.** Every 15 seconds a peer compares a summary of what it holds with each neighbour it picked and each open peer that holds one of its lines, and at once with a neighbour it has just picked. The summary has the newest network record, a fingerprint of the removed list, a fingerprint of the member list, a fingerprint of the access requests it holds, a fingerprint of the announcements, a fingerprint of the watchers' notes it holds, the last fixed list of reliable peers it holds and when that list was worked out, the restart list it holds, and the fixed lists it keeps (see [peers](peers.md)). The asking peer puts its own summary in the question, so when the two differ the other peer compares back, and news crosses both ways: also when the member lists differ and the other peer holds one, or the access requests differ and both peers are admins'. Only admins' peers ask each other for access requests. A pull of announcements under way does not stop a peer comparing with that neighbour. The comparing is also what keeps a neighbour's connection open, so it is shorter than the idle time of a minute.
-- **Catching up.** Where the fingerprints of the announcements differ, the peer asks for the peer id and number of every announcement the other holds, 1,024 at a time, and then for the ones that are newer than its own, 64 at a time. It asks for at most as many pages as 100,000 announcements fill, and pulls from one peer at a time only once. When the other peer answers that it is asked too often, the peer waits a second and asks again from where it was, so any number of announcements up to the limit is pulled to the end: 100,000 take about 9 minutes from one peer, at 32 questions in 10 seconds. When it is told that more than 10 times in a row, or the pull fails in any other way, the pull ends, and the peer leaves that peer's announcements alone for 2 seconds, then twice as long with each failure, up to 10 minutes. A peer that has just joined counts itself caught up only once its first pull has ended; if it fails before that, it pulls again from another peer it is connected to, or from the same one once its rest ends.
-- **Keeping them.** A peer writes each announcement it keeps, and each it drops, at the end of a log file, so one change costs one short write however many announcements a peer holds. It saves on a worker of its own, at most once a second, the newest change of each peer since the last save, so saving the network record, the member list and the pass never waits behind announcements, and a slow disk holds at most one waiting change for each peer. Reading the log back, for each peer the announcement with the highest number wins among the entries that decode, carry a valid signature and are filed under the peer inside them, whatever their order; a drop clears what came before it. An entry that does not check out is skipped and replaces nothing, and a torn end is cut off before anything is written after it. The peer rewrites the log with only what checked out once it has more than twice as many entries as the peer holds announcements, and a thousand more, at most once a minute, and at start only when that is so. A rewrite copies, for each peer, the entry with the highest number, as reading does, whatever order the saves came in. When the rewrite at start fails, the peer starts with what it read and rewrites at a later save. It writes the new file beside the old one and opens it before putting it in the old one's place, and from that moment writes only to it, so a failure after the swap never sends a later change to a file that is no longer the log.
-- **How large it can get.** The largest honest announcement is about 1,060 bytes, with eight of the longest IPv6 addresses and the largest offer, or about 1,210 with four line holders of two addresses each, so an announcement may be at most 1,280 bytes. A real one is about half a kilobyte. At 100,000 announcements of the largest size, a peer holds about 300 MB in memory, each announcement both as it came and as read, and the log comes to at most about 280 MB before it is rewritten, plus what changes in a minute: at most what other peers may push, 1,638 announcements a second, about 140 MB. Of half a kilobyte each, it comes to about 130 MB in memory and 130 MB on disk.
-- **The fingerprint.** The announcements fall into 1,024 buckets by the first bits of their peer id. Each bucket has a fingerprint of the peer ids and numbers in it, worked out again only when something in it changed, and the fingerprint of the announcements is one fingerprint over the 1,024 fingerprints of the buckets. Unlike a sum of one fingerprint for each announcement, no set of announcements a member makes can be chosen to give another set's fingerprint. At 100,000 announcements a bucket holds about a hundred, so after a change the fingerprint costs working out a fingerprint of a few kilobytes and one of 32 KB, at most once for each question, since it is kept until the next change. Peer ids a member chooses can crowd one bucket, and then a change in it costs a fingerprint of that bucket, up to a few megabytes.
-- **The number.** An announcement's number is the time on its peer's clock when it was signed, in milliseconds, or one more than the peer's last number when that is higher. A peer refuses an announcement whose number is more than a day ahead of its own clock. So a peer whose clock went back keeps counting up from its last number, and its announcements still win. One whose last number is more than a day ahead of its clock starts again from its clock; peers that hold its higher number keep that one until their clocks pass it. A peer whose clock is more than a day ahead has its announcements refused until its clock is put right.
-- **Lines of a peer that is not open.** It makes its open lines first with open peers it is already connected to, then with its starting peers, and then with open peers picked at random from the announcements it holds. So a peer behind a home router comes to hold lines with open peers it was not given.
-- **An admin answers for an approved member.** When a peer passes on the access request of a newcomer whose member an admin has already approved, the admin sends the approval back to that peer, so the newcomer is let in by whichever peer it reached, even one that was not anyone's neighbour when the approval was made.
-- **Passing on.** As soon as a peer keeps a newer announcement, network record, removal or approval, it pushes it to every neighbour but the one it came from. One that is not newer than what it holds, or that fails its checks, is dropped and goes no further, so nothing goes round for ever. An access request still goes to every admin's peer this peer is connected to.
-- **What one peer can make another do.** A push carries at most 64 things of each kind. A peer answers at most 32 questions about the shared state from one peer in 10 seconds, and 256 in all, and refuses the rest at once. A let-go is not counted.
+The following neighbour and shared-state mechanics are **Proposed**.
 
-**What always holds of neighbours.** Whatever happens, in whatever order: asks that cross, answers that come late or never, peers letting go, a peer's reach changing, announcements replaced, forgotten or replaced by a lower number after a fork, calls that fail and members removed. *(Proposed)*
+### Asking
+
+Peers request a neighbour relationship over `/owc/state/3.0.0`. The response depends on the recipient’s reach:
+
+| Recipient | Response | Caller action |
+|---|---|---|
+| Open with fewer than 32 accepted neighbours | Accept | Count it as picked if a slot remains; otherwise let go immediately |
+| Full or not open | Full | Skip it for one swap interval and pick another |
+| Reach unknown | Not yet known | Retry after 2 seconds |
+
+### One neighbour relationship per pair
+
+A pair uses one slot per side, picked on one side and accepted on the other. Never pick an accepted neighbour. A return request does not reclassify a picked neighbour. If requests cross, the smaller peer id counts as the picker.
+
+Letting go ends the relationship. Both sides wait one swap interval before picking each other again. Delivery is not guaranteed.
+
+### Confirming neighbour relationships
+
+Every shared-state request reports whether the sender counts the recipient as a neighbour. Replies do the same, including rate refusals and paginated replies, except replies to requests that change the relationship (pick or let go).
+
+Compare state with picked neighbours every 15 seconds. End a relationship after four rounds without confirmation, or immediately on a negative report. Always accept a let-go, even if delayed or over the rate limit.
+
+### Who is picked
+
+Neighbours, open lines and calls by peer id all require a public IPv4 or IPv6 address with a UDP port and QUIC. Reject host names, private addresses and TCP addresses.
+
+Maintain a pool of eligible open peers as announcements change. An open peer picks randomly without scanning all announcements. While reach is unknown, keep existing neighbours without picking more. A peer found not to be open drops both picked and accepted neighbours and uses its open-line holders instead.
+
+### Swapping
+
+An open peer whose places are all full lets one neighbour it picked go every 3 minutes, give or take a tenth, and picks another, as long as there is another to pick. The one let go is not picked again for that time. With a free place it lets nobody go: it just picks.
+
+### Losing one
+
+A lost neighbour is replaced at once, from the peers that are not resting. A peer that cannot be connected to within 10 seconds counts as not reached. Once the ask is sent, the asker waits for the answer as long as an answer can take, 10 seconds from sending. When the answer does not come, or comes after the asker stopped waiting for it, the other peer may have said yes, so the asker lets it go, whatever else ties them.
+
+When the answer failed to come on a connection that is still open, the asker leaves that peer alone only for the rest of a failed call, 2 seconds and up to as long again at random, so two peers whose asks crossed are not without a neighbour for the time between swaps, and do not ask each other at the same moment again.
+
+### Failed addresses
+
+A peer calls an announced address once. When the call fails, it leaves that announcement alone until it holds another one of that peer, or for 30 seconds, then a minute, twice as long with each failure, up to 6 hours. It counts a failure against the announcement the call was made for, and only while it still holds that one, so a call to an old address does not rest a newer announcement that was never tried.
+
+It counts the failures only of an announcement that says the peer is open at an address it may call, and keeps counting them until it holds another announcement of that peer, a call to it succeeds or its announcement is dropped, so it keeps one count for each announcement it holds at most. Every rest ends, whether this peer is open or not. And it calls any one network address at most 8 times a minute, whichever announcements name it.
+
+The rest and the limit hold for every call made because of an announcement: to pick a neighbour, to make an open line, and to reach a peer by its peer id. The limit also holds for the addresses of the open peers that hold a line, when a peer reaches a peer that is not open by its peer id, and is counted when the call is made: looking a peer up calls nobody and counts nothing.
+
+So two halves of a mended network find each other again when a rest ends or a newer announcement crosses: within about a minute after a short split, where peers have free places. Where every place is full, a pick across the old split waits for a swap, about three minutes, and lands across by chance. After a long split the rests have grown, and it can take hours.
+
+### Starting
+
+The first peer a peer reaches after it starts hands it every announcement it holds, before the newcomer is anyone's neighbour (decision 72). While a peer has no neighbour, it asks the starting peers it is connected to, whatever calls to announced peers are still under way, as long as its picked neighbours and the asks it has sent leave a place, and every 2 seconds calls the starting peers it is not connected to. A peer that keeps no neighbours does neither.
+
+### Comparing
+
+Every 15 seconds a peer compares a summary of what it holds with each neighbour it picked and each open peer that holds one of its lines, and at once with a neighbour it has just picked. The summary has the newest network record, a fingerprint of the removed list, a fingerprint of the member list, and fingerprints of access requests, announcements and watcher notes. It also includes the last fixed list of reliable peers and when it was worked out, the restart list and the retained fixed lists (see [peers](peers.md#list-of-reliable-peers)).
+
+The asking peer puts its own summary in the question, so when the two differ the other peer compares back, and news crosses both ways: also when the member lists differ and the other peer holds one, or the access requests differ and both peers are admins'. Only admins' peers ask each other for access requests. A pull of announcements under way does not stop a peer comparing with that neighbour.
+
+The comparing is also what keeps a neighbour's connection open, so it is shorter than the idle time of a minute.
+
+### Catching up
+
+Where the fingerprints of the announcements differ, the peer asks for the peer id and number of every announcement the other holds, 1,024 at a time, and then for the ones that are newer than its own, 64 at a time. It asks for at most as many pages as 100,000 announcements fill, and pulls from one peer at a time only once. When the other peer answers that it is asked too often, the peer waits a second and asks again from where it was, so any number of announcements up to the limit is pulled to the end: 100,000 take about 9 minutes from one peer, at 32 questions in 10 seconds.
+
+When it is told that more than 10 times in a row, or the pull fails in any other way, the pull ends, and the peer leaves that peer's announcements alone for 2 seconds, then twice as long with each failure, up to 10 minutes. A peer that has just joined counts itself caught up only once its first pull has ended; if it fails before that, it pulls again from another peer it is connected to, or from the same one once its rest ends.
+
+### Lines of a peer that is not open
+
+It makes its open lines first with open peers it is already connected to, then with its starting peers, and then with open peers picked at random from the announcements it holds. So a peer behind a home router comes to hold lines with open peers it was not given.
+
+### An admin answers for an approved member
+
+When a peer passes on the access request of a newcomer whose member an admin has already approved, the admin sends the approval back to that peer, so the newcomer is let in by whichever peer it reached, even one that was not anyone's neighbour when the approval was made.
+
+### Passing on
+
+As soon as a peer keeps a newer announcement, network record, removal or approval, it pushes it to every neighbour but the one it came from. One that is not newer than what it holds, or that fails its checks, is dropped and goes no further, so nothing goes round for ever. An access request still goes to every admin's peer this peer is connected to.
+
+### What one peer can make another do
+
+A push carries at most 64 things of each kind. A peer answers at most 32 questions about the shared state from one peer in 10 seconds, and 256 in all, and refuses the rest at once. A let-go is not counted.
+
+## Neighbour invariants
+
+Whatever happens, in whatever order: asks that cross, answers that come late or never, peers letting go, a peer's reach changing, announcements replaced, forgotten or replaced by a lower number after a fork, calls that fail and members removed. *(Proposed)*
 
 - Two peers are neighbours on both sides or on neither once the messages between them have arrived. Where a message was lost, a tie that only one side holds ends within four rounds of comparing after the last message between them that said otherwise arrived: a minute, and as long again as a message can take on its way.
 - A peer never has more picked neighbours than its number, nor more accepted ones than it accepts, and no peer is both.
@@ -83,36 +158,85 @@ How neighbours are built: *(Proposed)*
 - Every rest ends.
 - A failure count belongs to the announcement this peer holds, and nothing a peer keeps for picking refers to a peer whose announcement it no longer holds.
 
-A test runs several peers in one process through a long random run of these things, from a seed, and checks each of them after every step. In it, messages arrive in any order, and an ask, an answer, a let-go or a comparing can be lost.
+The neighbour model tests these invariants after each step of a seeded random run, including reordered and lost asks, answers, let-go messages and comparisons.
 
-**Reaching a peer by its peer id.** A peer that needs another looks up the other's announcement. If it is open, the peer calls one of its addresses. If it is not, the peer goes through one of the open peers that hold its lines: it asks for a call-back when it is open itself, and for a simultaneous dial when it is not. A peer whose address changed signs a new announcement as soon as it sees its new address, so it is reached there once the announcement has been passed on. It sees the new address when a neighbour next tells it, at the next comparing, within 15 seconds. The first push of the new announcement can be lost on a connection the router has just dropped without a word, and then the next comparing brings it across, so in the test world others hold it within about 30 seconds. *(Proposed: the times.)*
+## Reaching a named peer
+
+A peer that needs another looks up the other's announcement. If the target is open, the caller tries its announced addresses. Otherwise the caller contacts one of the target’s line holders. An open caller asks the target to call back; a caller that is not open asks for simultaneous dial. A peer whose address changed signs a new announcement as soon as it sees its new address, so it is reached there once the announcement has been passed on.
+
+It sees the new address when a neighbour next tells it, at the next comparing, within 15 seconds. The first push of the new announcement can be lost on a connection the router has just dropped without a word, and then the next comparing brings it across, so in the test world others hold it within about 30 seconds. *(Proposed: the times.)*
 
 **When two peers cannot connect,** whoever wanted the data gets it from another holder. *(Decided)* For that to work, one copy of every part sits on an open peer, where one is willing to hold it. A reliable peer is not always open, so this is a rule of its own for where copies go (see [storage](storage.md)). *(Decided: see decision 42.)*
 
-**How a peer can be reached.** Each peer finds out its [reach](../glossary.md#reach) soon after it starts, re-checks it periodically, and announces it so the network knows which pairs are worth trying. *(Decided: finding it out and announcing it. Proposed: the kinds below, the two-observer and probe mechanics, and how they are announced.)*
+## Reach classification
 
-| Kind | What it means | Connects directly with |
+Each peer finds out its [reach](../glossary.md#reach) soon after it starts, re-checks it periodically, and announces it so the network knows which pairs are worth trying. *(Decided: finding it out and announcing it. Proposed: the kinds below, the two-observer and probe mechanics, and how they are announced.)*
+
+| Kind | What it means | Direct connections to try |
 |---|---|---|
 | Open | Others can call it on at least one verified external network address (IPv4 or IPv6). | Every peer |
 | Easy | Not open. Two or more observers on distinct network addresses see the same outside network address for it. Most home routers are this kind. | Open peers, and most easy ones |
 | Hard | Not open. Two or more observers on distinct network addresses see different outside network addresses (different ports or IPs) for it. Mobile networks, and providers that share addresses dynamically across destinations, are this kind. | Open peers |
 | Closed | Not open, and not yet classified as `easy` or `hard` (for example, fewer than two distinct-address observers are connected, or a family has more than one listening socket). Shown locally by `owc status` and used as the conservative wire default when an open-line registration omits or sends an unknown reach; a line lookup with no holders defaults to `unknown`. | Open peers |
 
-**Finding out and re-checking.**
+## Checking reach
 
-- **Inbound verification.** A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, for a [dial-back](../glossary.md#dial-back) carrying a random nonce. The observer makes it under a key made for that one dial-back, from a fresh ephemeral UDP port, sends the nonce on `/owc/probe-dialback/1.0.0`, waits for the answer and drops the key. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and matches it by its nonce, not by the peer id it comes from. Under the observer's own peer id the dial-back would be a second connection between the two peers, and requests between them could go over it and be lost when it closes (decision 77). A dial-back's peer id never shows a membership pass, so it is refused everything but delivering its nonce, and never counts as a peer, an open line, a call-back or an observer for NAT classification.
-- **Same-IP reflection mitigation.** A verifier refuses any probe whose target IP does not match the requester's own connection IP (without sending a single UDP packet), enforces per-caller and global probe rate limits plus a cap on pending probes, and keeps the public-address dial gate as defense in depth.
-- **Two-observer classification.** When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections in the same observation generation, deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
-- **Address-restricted filtering caveat.** Dialing back from a fresh ephemeral port defeats port-restricted NAT conntrack entries, but does not defeat an address-restricted firewall that allows unsolicited packets from any port on an observer IP the peer already contacted. Stronger verification would require a third-party verifier IP the peer has never contacted, which is deferred until seen in real networks. Likewise, distinct observer IPs provide measurement diversity rather than protection against a dishonest operator.
-- **Telling neighbours what they look like.** Every time a peer compares with its neighbours, it also tells each neighbour and each peer whose line it holds which network address it sees that peer at. A connection can live through a change of the router's address, and without this the peer would never see its new outside address on it. Only those connections are told, because they stay open anyway: a message on a connection made for a piece of work would keep it from closing. For the same reason, a re-check of an address already checked asks only a neighbour or a peer holding or keeping a line on that kind of address, and when this peer has none it waits until it has one; only the first check of a new address asks whichever peer it is connected to. What a peer this peer chose says about its address, a neighbour it picked or an open peer it keeps a line with, counts on a connection either of them made, as what any peer says on a connection this peer made: a changed address starts a new observation generation, as below, and the address it was told is checked, so a new port alone is found too. What a peer that chose this one says, a neighbour that picked it or a peer whose line it holds, on a connection that peer made, only adds the address to those to check, at most once a minute from any one such peer, and only into a free place among the eight kept from what others see. It never withdraws an address, cancels a check, starts a new generation, asks the router again or pushes out another address, and the address is announced only once it passes the check. A peer keeps what each peer last said only for the peers it called or chose, so a peer it chose that connects again after the router changed its address is still compared with what it said before; for a peer that chose it, it keeps only when it last added an address, and only while connected. What the peers it called or chose last said is kept as one entry for each such peer and each kind of address, from when this peer started, and nothing is ever taken out of it, so it grows with every peer this peer calls or chooses; it grew the same way before announcements and neighbours, when it was kept for every peer that said anything. What is left: a peer that both says a false address and is the one asked to check it can still get it announced, the weakness of a dishonest operator named in the bullet above. *(Proposed)*
-- **Periodic re-checks and silent router reboot recovery.** Verified addresses are re-checked periodically across rotating observers. A single unreachable result triggers a fast confirmation retry; two consecutive unreachable results withdraw the external address (while inconclusive outcomes such as observer disconnect, path mismatch or overload never demote `open`). When an open peer loses `open`, it notifies any peer whose line it held so those peers fail over at once. If a router reboots silently and drops its UPnP mapping, withdrawing the mapped IPv4 candidate triggers serialized, generation-tagged UPnP rediscovery and remapping (even if IPv6 remains `open`), and `owc peer stop` removes the recovered mapping cleanly. Failed candidates are also re-checked periodically so manual port forwarding or a newly opened firewall promotes a peer to `open`.
-- **Announcing reach.** A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Every peer also puts how to reach it in its announcement, which every peer holds (decision 66): its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach.
+These probe and re-check mechanics are **Proposed**. They measure reachability; observer diversity does not prove an operator honest.
 
-**A changed address.** Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
+### Inbound verification
 
-**Starting.** A new peer needs the address of at least one open peer. The program ships with a list, and every peer remembers many others it has seen, so the list matters only the first time a peer starts. *(Proposed)* Once a peer has its membership pass, the first peer it reaches hands it what every peer holds, or says where to get it: the admins' ids and the removed list, the announcements, the list of reliable peers and the ranking in force, the watchers' notes and the fixed lists of the last few shifts, and the map of shelves. A peer that comes back after a long time is handed the same. It picks its neighbours from those announcements. *(Decided: see decisions 61, 69 and 72.)*
+A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, for a [dial-back](../glossary.md#dial-back) carrying a random nonce. The observer makes it under a key made for that one dial-back, from a fresh ephemeral UDP port, sends the nonce on `/owc/probe-dialback/1.0.0`, waits for the answer and drops the key. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and matches it by its nonce, not by the peer id it comes from. Under the observer's own peer id the dial-back would be a second connection between the two peers, and requests between them could go over it and be lost when it closes (decision 77). A dial-back's peer id never shows a membership pass, so it is refused everything but delivering its nonce, and never counts as a peer, an open line, a call-back or an observer for NAT classification.
 
-**Nothing should depend on machines the project runs.** A member who leaves a machine on at home, behind a router that opens a port, runs an open peer on a home connection. Enough of those can carry a network. A small network may have too few, so at first some open peers are the project's own. *(Proposed)*
+### Same-IP reflection mitigation
+
+A verifier refuses any probe whose target IP does not match the requester's own connection IP (without sending a single UDP packet), enforces per-caller and global probe rate limits plus a cap on pending probes, and keeps the public-address dial gate as an additional check.
+
+### Two-observer classification
+
+When inbound checks fail for an IP family with one listening socket, the peer compares the outside network addresses reported by normal outbound connections in the same observation generation, deduplicated by peer id and observer IP. Two or more distinct observer IPs reporting the same outside socket address classify that family as `easy`; any disagreement classifies it as `hard`.
+
+### Address-restricted filtering caveat
+
+Dialling back from a fresh ephemeral port defeats port-restricted NAT conntrack entries, but does not defeat an address-restricted firewall that allows unsolicited packets from any port on an observer IP the peer already contacted. Stronger verification would require a third-party verifier IP the peer has never contacted, which is deferred until seen in real networks. Likewise, distinct observer IPs provide measurement diversity rather than protection against a dishonest operator.
+
+### Reporting observed addresses
+
+During each shared-state comparison, a peer reports the network address it sees for each neighbour and each peer whose line it holds. These connections already stay open. Reporting on a work connection would keep it alive beyond its idle timeout.
+
+To re-check an existing address, the peer asks only a neighbour or a peer holding or keeping a line in that address family. If none is connected, it waits. For the first check of a new address it can ask any connected peer.
+
+The receiving peer handles reports according to who chose the connection:
+
+| Reporter and connection | What the receiving peer does |
+|---|---|
+| A peer the receiver called, or a neighbour or line holder the receiver chose, on a connection either side made | Compares the report with that reporter’s previous report. A changed address starts a new observation generation and is checked, including when only the port changed. |
+| A peer that chose the receiver, on a connection that reporter made | Adds a candidate at most once a minute per reporter, and only if one of the eight places for observed addresses is free. The report cannot withdraw an address, cancel a check, start a generation, trigger router discovery or displace another candidate. The candidate is announced only after verification. |
+
+The receiver keeps the last report for each peer it called or chose, separately for each address family, even across reconnections. These entries remain until the receiver stops, so memory grows with the number of peers it calls or chooses. For a reporter that chose the receiver, it keeps only the time of the last candidate addition, and only while connected.
+
+A dishonest reporter that supplies a false address and then verifies it can still cause that address to be announced. Distinct observer addresses do not prevent this. The mechanics above are **Proposed**; stronger verification remains a possible future remedy.
+
+### Periodic re-checks and silent router reboot recovery
+
+Verified addresses are re-checked periodically across rotating observers. A single unreachable result triggers a fast confirmation retry; two consecutive unreachable results withdraw the external address (while inconclusive outcomes such as observer disconnect, path mismatch or overload never demote `open`). When an open peer loses `open`, it notifies any peer whose line it held so those peers fail over at once. If a router reboots silently and drops its UPnP mapping, withdrawing the mapped IPv4 candidate triggers serialized, generation-tagged UPnP rediscovery and remapping (even if IPv6 remains `open`), and `owc peer stop` removes the recovered mapping cleanly. Failed candidates are also re-checked periodically so manual port forwarding or a newly opened firewall promotes a peer to `open`.
+
+### Announcing reach
+
+A peer that is not open carries its current reach on its open-line registrations, and its open peers return that reach on line lookups. Every peer also puts how to reach it in its announcement, which every peer holds (decision 66): its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach.
+
+## Address changes
+
+Many home connections get a new network address now and then. When the same observer reports a changed outside IP, the peer starts a new observation generation (so old and new addresses are never mixed, unlike pooled-IP carrier NAT where different observers see different IPs), re-checks its candidates at once, triggers UPnP rediscovery when enabled, and re-establishes any dropped open lines under the same peer id and membership pass.
+
+## Starting and returning
+
+A joining peer needs an open peer’s address. A bundled list would help on first use; returning peers remember previous contacts. *(Proposed)*
+
+After checking the membership pass, the first contact supplies the [state every peer needs](peers.md#state-held-by-each-peer) or identifies sources for it. A peer returning after a long absence follows the same procedure. Announcements supply the initial neighbour pool. *(Decided: see decisions 61, 69 and 72.)*
+
+## Open peers in a small network
+
+A member who leaves a machine on at home, behind a router that opens a port, runs an open peer on a home connection. Enough of those can carry a network. A small network may have too few, so at first some open peers are the project's own. *(Proposed)*
 
 The transport uses libp2p over QUIC (with identify and ping) together with OWC's own router port-mapping, connection-aware reachability probe, open-line and work protocols.
 
@@ -129,15 +253,15 @@ The first is in the `peers` table, because peers announce how they can be reache
 
 The lab can say what each mix of open, easy and hard peers costs. It cannot say what the mix will be among real members.
 
-## Weaknesses accepted on purpose
+## Limitations and possible remedies
 
-Named, and not built against until they are seen. *(Decided)*
+These limitations are accepted (**Decided**). The second column names possible future remedies; none is a protection today.
 
-| Weakness | What we would do if it is misused |
+| Limitation | Possible future remedy |
 |---|---|
 | A member can learn the network address behind any member id: from the announcement of a peer that is open, or by having their peer connect to one that is not. | Give peers an id of their own that nobody can tie to the member id, and pass what a member does through other peers. An earlier version of the design did this (decisions 37 and 39). |
 | An open peer on a home connection has a public address that others depend on. Someone with a grudge can flood it, and take the household's connection down with it. | Say so before a peer becomes open, and let a member keep theirs closed. |
 | One member can make as many peers with valid passes as they like, and so fill the 100,000 announcements a peer holds, after which a new peer's announcement is refused. | Count announcements per member as well, and give each member a share. |
-| A member can announce many peers as open at someone else's address, and honest peers call that address when they pick neighbours. Each peer tries each such announcement once, then again after 30 seconds, a minute and so on, and calls any one address at most 8 times a minute. | Pick only peers the list of reliable peers counts as open, and peers no watcher has seen yet only after those: a watcher counts a peer as open only when it is connected to it at an address the peer's own announcement names. |
+| A member can announce many peers as open at someone else's address, and honest peers call that address when they pick neighbours. Each peer tries each such announcement once, then again after 30 seconds, a minute and so on, and calls any one address at most 8 times a minute. | Prefer peers the reliable peer list counts as open, then peers no watcher has seen. A watcher must connect at an address in the peer’s announcement to count it as open. |
 | One member with 32 peers can hold every place an open peer has for accepted neighbours for ever, since a peer changes only the neighbours it picked. In a lab one member runs every peer, so a limit per member would get in the way there (decision 72). | Let an open peer let an accepted neighbour go now and then too, as it does a picked one. |
 | One member with many peers can take every place for waiting work on a peer: 32 peers with 8 work requests each fill the 256, and every other peer is answered busy. In a lab one member runs every peer, so a limit per member would get in the way there. | Count waiting work requests per member as well as per peer, and give each member an equal share of the 256. |

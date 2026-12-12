@@ -1,13 +1,13 @@
 # Open Web Corpus: Decisions
 
-*The choices that are settled, one small file each. The [architecture](../architecture/README.md) marks them as Decided where they apply. Open questions are in the project's discussions.*
+The settled design choices and their reasoning, one file per decision. The [architecture](../architecture/README.md) shows where each applies. These are living specifications: `decided` means the choice is settled, not that it is implemented. Proposed details and open questions remain labelled within the files; implementation progress belongs in GitHub issues and milestones.
 
 Decisions are grouped by the same topics as the architecture. Find the ones that matter to your task below and open only those. Each file starts with front matter: its number, title, status, topics and a one-line summary. A decision is listed under its first topic.
 
 **[project](../architecture/project.md)**: the rules the whole design follows, and what is left out
 
 - [1. What Open Web Corpus is](001-what-it-is.md)
-- [2. Scope: the public web, as text](002-scope.md)
+- [2. Public web data and network crawling policies](002-scope.md)
 - [18. Accepted weaknesses](018-accepted-weaknesses.md)
 - [21. Success is adoption](021-success-is-adoption.md)
 - [22. The project](022-the-project.md)
@@ -41,9 +41,9 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38)
 - [38. Peers connect directly](038-direct-connections.md)
+- [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
 - [69. A peer keeps a few neighbours](069-a-peer-keeps-a-few-neighbours.md)
 - [77. A dial-back comes under a one-off key](077-a-dial-back-comes-under-a-one-off-key.md)
-- [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
 
 **[crawling](../architecture/crawling.md)**: crawl requests, crawls, librarians and rate limits
 
@@ -52,20 +52,20 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [9. A crawl request is the one way in](009-requests.md)
 - [10. Two rate limits](010-two-rate-limits.md)
 - [26. Librarians need a quorum](026-librarian-quorum.md)
-- [63. A standby has it first](063-a-standby-has-it-first.md)
-- [64. Work is posted on boards, and peers come to it](064-work-is-posted-on-boards.md)
-- [65. What is written down as work happens](065-what-is-written-down.md)
-- [67. Sites share a shelf](067-sites-share-a-shelf.md)
-- [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
-- [73. Only the list changes a shelf's librarians](073-only-the-list-changes-a-shelfs-librarians.md)
 - [30. Every address has one normal form](030-normal-form.md)
 - [32. How a fetch is made](032-how-a-fetch-is-made.md)
 - [35. A crawl, asked for by a crawl request](035-crawl-and-crawl-request.md)
 - [36. How a crawl runs on one peer](036-how-a-crawl-runs.md)
 - [40. Protecting the connection a peer runs on](040-protecting-the-connection.md)
 - [41. Each peer says which sites it works on](041-site-minimums.md)
-- [53. Bot blockers are not got past](053-bot-blockers-are-not-got-past.md)
+- [53. OWC does not bypass bot blockers](053-bot-blockers-are-not-got-past.md)
 - [60. A rendered page counts once](060-a-rendered-page-counts-once.md)
+- [63. A standby has it first](063-a-standby-has-it-first.md)
+- [64. Work is posted on boards, and peers come to it](064-work-is-posted-on-boards.md)
+- [65. What is written down as work happens](065-what-is-written-down.md)
+- [67. Sites share a shelf](067-sites-share-a-shelf.md)
+- [68. A shelf's librarians agree by Raft](068-librarians-agree-by-raft.md)
+- [73. Only the list changes a shelf's librarians](073-only-the-list-changes-a-shelfs-librarians.md)
 
 **[storage](../architecture/storage.md)**: what is kept, and how
 
@@ -77,8 +77,8 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [42. Three copies is the aim, and fewer are allowed](042-copies.md)
 - [44. How a document becomes characters](044-how-a-document-becomes-characters.md)
 - [46. One parser version](046-one-parser-version.md)
-- [47. What dom holds](047-what-dom-holds.md)
-- [48. What links holds](048-what-links-holds.md)
+- [47. What `dom` holds](047-what-dom-holds.md)
+- [48. What `links` holds](048-what-links-holds.md)
 - [49. JSON rows, from documents and from scripts in pages](049-json-rows.md)
 - [50. CSV and TSV are read strictly](050-csv-and-tsv.md)
 - [57. Rows are kept beside each segment](057-rows-beside-segments.md)
@@ -87,9 +87,9 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 **[queries](../architecture/queries.md)**: the tables and how a query runs
 
 - [13. SQL in, results out](013-sql-in-results-out.md)
-- [19. No judgment of use](019-no-judgment-of-use.md)
+- [19. No judgement of use](019-no-judgment-of-use.md)
 - [27. Eight corpus tables](027-corpus-tables.md)
-- [45. The whole text of every kept capture is in documents](045-the-whole-text-is-always-there.md)
+- [45. The whole text of every kept capture is in `documents`](045-the-whole-text-is-always-there.md)
 - [56. `hosts` is worked out when asked](056-hosts-is-worked-out-when-asked.md)
 - [58. Three limits on a query](058-query-limits.md)
 - [59. Flags, and the flagger](059-the-flagger.md)
@@ -117,4 +117,4 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - **A changed decision** is edited in place.
 - **A reversed decision** keeps its file. Its status becomes `reversed`, with a sentence saying what replaced it, so the trace is not lost.
 
-A decision can be changed, but it takes a strong case. Raise it in the project's discussions before changing a document.
+Wording and references can be corrected in place while preserving the choice and its reasoning. A substantive change needs discussion and a settled answer before the decision is updated. Preserve rejected alternatives and reversals that explain the design. If code and a settled decision disagree, report the conflict rather than changing the decision to match the code.

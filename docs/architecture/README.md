@@ -1,6 +1,6 @@
 # Open Web Corpus: Architecture
 
-*Status: design stage. Most of what is described here is not built yet. Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
+*This is the design reference, including planned features. For working features, see the [README](../../README.md) and [getting started](../getting-started.md). For operation, see [running a peer](../running-a-peer.md). Read the [overview](../overview.md) first. Terms are defined in the [glossary](../glossary.md), the settled choices are in [decisions](../decisions/README.md), and the tables are in the [schema](../schema.md).*
 
 The design is split by area of work. Each file starts with a one-line summary and the decisions it rests on, so you can open only the areas your task touches.
 
@@ -25,11 +25,15 @@ The same topic names group the [decisions](../decisions/README.md) and label the
 - **Proposed**: our current design choice. Change it if testing finds something better.
 - **Open**: not yet solved. Open questions are in the project's [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a), and each stage's "scope and exit test" issue lists the ones it needs settled.
 
+These marks describe whether a design choice is settled, not whether it is implemented.
+
 Named technologies are proposed starting points, not commitments, unless a decision names one.
 
 ## Parts list
 
-What has to be built, in the order it is first needed. "Reuse" means an existing open-source component. "Build" means OWC-specific work. Stage names are the project's [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones).
+The numbers identify design components so issues can refer to them. They are not issue numbers, a completion checklist or a current implementation inventory. “Reuse” means an existing open-source component; “Build” means OWC-specific work. “First needed” places a component in the design’s stages.
+
+The current roadmap and implementation progress live in GitHub [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) and issues. Each stage’s “scope and exit test” issue defines what finishes it; work may bring a component forward from the stage shown here.
 
 | # | Part | Topic | Reuse or build | First needed |
 |---:|---|---|---|---|
