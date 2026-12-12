@@ -1,27 +1,24 @@
-import { Link, useMatches } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { StateDot } from "@/components/state-dot";
-import { useStatus } from "@/features/peers/queries";
+import { useStatus } from "@/features/peer/queries";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
 import { lastActionError } from "./session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
-  const sampleData = useMatches({ select: (matches) => matches.some((match) => match.staticData.sampleData) });
   const actionError = useStore(lastActionError);
   const peer = data?.peer;
 
   const items = [
     data?.network,
-    peer && (peer.connectedPeers === null ? "Connected peers unknown" : `${count(peer.connectedPeers, "peer")} connected`),
     peer && `${count(peer.activeCrawls, "crawl")} running`,
-    peer && `Reach: ${peer.reach ?? "unknown"}`,
   ].filter((item): item is string => Boolean(item));
 
   return (
     <footer className="flex h-6 shrink-0 items-center gap-2.5 border-t px-3 text-[11px] text-muted-foreground tabular-nums">
-      <Link to="/peers" className="flex cursor-default items-center gap-1.5 hover:text-foreground">
+      <Link to="/peer" className="flex cursor-default items-center gap-1.5 hover:text-foreground">
         <StateDot tone={peer ? "success" : isError ? "error" : "idle"} />
         {isPending ? "Asking the peer…" : isError ? "Peer unreachable" : peer ? "Peer running" : "No peer running"}
       </Link>
@@ -44,12 +41,6 @@ export function StatusBar() {
             >
               <X className="size-3" />
             </button>
-          </span>
-        )}
-        {sampleData && (
-          <span className="flex shrink-0 items-center gap-1.5" title="This screen shows made-up data until its control command exists">
-            <StateDot tone="warning" />
-            Sample data
           </span>
         )}
       </span>
