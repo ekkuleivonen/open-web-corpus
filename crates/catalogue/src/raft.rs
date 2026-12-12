@@ -643,6 +643,16 @@ impl<D: Disk> Raft<D> {
                 .match_term(message.index, message.log_term)
     }
 
+    pub fn writes(&self, message: &Message, index: u64) -> bool {
+        self.raw.as_ref().is_some_and(|raw| {
+            message
+                .entries
+                .iter()
+                .take_while(|entry| entry.index <= index)
+                .any(|entry| !raw.raft.raft_log.match_term(entry.index, entry.term))
+        })
+    }
+
     pub fn holds_entry(&self, index: u64, term: u64) -> bool {
         self.raw
             .as_ref()

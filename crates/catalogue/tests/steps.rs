@@ -1164,7 +1164,7 @@ fn an_append_that_opens_a_log_with_no_first_change_is_refused() {
         bytes,
     });
     assert_eq!(desk.librarians[&3].last_index(), 0);
-    assert_eq!(desk.refused(3, "a log opened with no first change"), 1);
+    assert_eq!(desk.refused(3, "an opening Raft does not make"), 1);
 }
 
 fn saved_copy_matches_its_first_change(desk: &Desk, name: ListName) {
@@ -1631,31 +1631,24 @@ fn four_voted_in(hand: Hand3) -> (Desk, ListName, CopyKey) {
     (desk, later.name, key)
 }
 
-fn forged_first(
+fn started(copy: Option<CopyKey>) -> Option<owc_catalogue::Change> {
+    Some(owc_catalogue::Change::Started { copy })
+}
+
+fn rate_set() -> Option<owc_catalogue::Change> {
+    Some(owc_catalogue::Change::RateSet {
+        site: "site.test".to_owned(),
+        pace: owc_catalogue::Pace(10),
+    })
+}
+
+fn forged(
     from: usize,
     to: usize,
     list: ListName,
     (term, index, log_term, commit): (u64, u64, u64, u64),
-    copy: Option<CopyKey>,
+    entries: &[(u64, Option<owc_catalogue::Change>)],
 ) -> Mail {
-    let first = owc_catalogue::Entry {
-        at: 0,
-        change: owc_catalogue::Change::Started { copy },
-    };
-    let mut entries = Vec::new();
-    if index == 0 {
-        entries.push(raft::eraftpb::Entry {
-            index: 1,
-            term,
-            ..Default::default()
-        });
-    }
-    entries.push(raft::eraftpb::Entry {
-        index: index.max(1) + 1,
-        term,
-        data: minicbor::to_vec(&first).expect("encodes"),
-        ..Default::default()
-    });
     let mut append = raft::eraftpb::Message::default();
     append.set_msg_type(raft::eraftpb::MessageType::MsgAppend);
     append.from = from as u64 - 2;
@@ -1664,12 +1657,47 @@ fn forged_first(
     append.index = index;
     append.log_term = log_term;
     append.commit = commit;
-    append.entries = entries;
+    append.entries = entries
+        .iter()
+        .zip(index + 1..)
+        .map(|((term, change), index)| raft::eraftpb::Entry {
+            index,
+            term: *term,
+            data: change.clone().map_or_else(Vec::new, |change| {
+                minicbor::to_vec(owc_catalogue::Entry { at: 0, change }).expect("encodes")
+            }),
+            ..Default::default()
+        })
+        .collect();
     Mail {
         from,
         to,
         bytes: raft_talk(from, to, list, &append),
     }
+}
+
+fn forged_first(
+    from: usize,
+    to: usize,
+    list: ListName,
+    (term, index, log_term, commit): (u64, u64, u64, u64),
+    copy: Option<CopyKey>,
+) -> Mail {
+    let mut entries = Vec::new();
+    if index == 0 {
+        entries.push((term, None));
+    }
+    entries.push((term, started(copy)));
+    forged(from, to, list, (term, index, log_term, commit), &entries)
+}
+
+fn copy_of(desk: &Desk, index: usize) -> CopyKey {
+    desk.librarians[&index]
+        .disk()
+        .load()
+        .copy
+        .expect("a saved copy")
+        .key
 }
 
 #[test]
@@ -1795,4 +1823,77 @@ fn a_new_librarian_whose_peer_keeps_only_the_last_list_is_not_held_up() {
             .forget_lists_before(one.name);
     }
     elected(&mut desk, one.name);
+}
+
+#[test]
+fn an_opening_append_whose_first_change_the_log_already_holds_pulls_no_copy() {
+    for later_term in [false, true] {
+        let (mut desk, later, key) = four_voted_in(Hand3::Uncommitted);
+        let term = desk.librarians[&4].term();
+        let held = copy_of(&desk, 3);
+        let mut entries = vec![(term, None), (term, started(Some(key)))];
+        if later_term {
+            entries.push((term + 1, rate_set()));
+        }
+        let sent = term + u64::from(later_term);
+        desk.hand(forged(5, 3, later, (sent, 0, 0, 0), &entries));
+        assert_eq!(desk.librarians[&3].pulling_from(), None);
+        desk.pass(5_000);
+        assert_eq!(copy_of(&desk, 3), held);
+        saved_copy_matches_its_first_change(&desk, later);
+    }
+}
+
+#[test]
+fn an_opening_append_is_taken_only_in_the_shape_raft_opens_a_log() {
+    let (mut desk, later, key) = four_voted_in(Hand3::Uncommitted);
+    let term = desk.librarians[&4].term();
+    let held = copy_of(&desk, 3);
+    let openings = [
+        (
+            3,
+            vec![
+                (term, None),
+                (term, started(Some(held))),
+                (term + 1, started(Some(key))),
+            ],
+        ),
+        (
+            3,
+            vec![(term, None), (term, rate_set()), (term + 1, started(None))],
+        ),
+        (0, vec![(term + 1, None), (term + 1, rate_set())]),
+        (0, vec![(term, None), (term + 1, started(Some(key)))]),
+        (
+            0,
+            vec![(term + 1, rate_set()), (term + 1, started(Some(held)))],
+        ),
+        (1, vec![(term, None), (term, started(Some(held)))]),
+    ];
+    for (commit, entries) in &openings {
+        desk.hand(forged(5, 3, later, (term + 1, 0, 0, *commit), entries));
+    }
+    let three = &desk.librarians[&3];
+    assert_eq!(three.applied(), 0);
+    assert_eq!(three.last_index(), 2);
+    assert!(three.holds_first());
+    assert_eq!(three.pulling_from(), None);
+    assert_eq!(desk.refused(3, "an opening Raft does not make"), 6);
+}
+
+#[test]
+fn an_append_after_the_opening_never_replaces_the_first_change() {
+    let (mut desk, later, _) = four_voted_in(Hand3::Uncommitted);
+    let term = desk.librarians[&4].term();
+    desk.hand(forged(
+        5,
+        3,
+        later,
+        (term + 1, 1, term, 2),
+        &[(term + 1, rate_set())],
+    ));
+    let three = &desk.librarians[&3];
+    assert_eq!(three.applied(), 0);
+    assert!(three.holds_first());
+    assert_eq!(desk.refused(3, "a first change replaced"), 1);
 }

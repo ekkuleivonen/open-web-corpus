@@ -668,6 +668,12 @@ impl<D: Disk> Running<D> {
     pub fn takes_first(&self, from: &PeerId, message: &Message) -> bool {
         !self.held.catalogue.started
             && message.index == 0
+            && !self.opens_unlike_raft(message)
+            && message
+                .entries
+                .iter()
+                .find(|entry| is_first_change(&entry.data))
+                .is_some_and(|first| self.raft.writes(message, first.index))
             && self
                 .raft_id(from)
                 .is_some_and(|id| self.raft.takes_append(id, message, &self.held))
@@ -994,12 +1000,33 @@ impl<D: Disk> Running<D> {
         self.guard(|me, outs| me.talked(now, from, bytes, Some(copy), outs))
     }
 
-    fn opens_without_first(&self, message: &Message) -> bool {
+    fn opens_unlike_raft(&self, message: &Message) -> bool {
+        if message.msg_type() != MessageType::MsgAppend
+            || self.held.catalogue.started
+            || message.index != 0
+            || message.entries.is_empty()
+        {
+            return false;
+        }
+        let [empty, first, rest @ ..] = message.entries.as_slice() else {
+            return true;
+        };
+        let opens = empty.data.is_empty()
+            && first.term == empty.term
+            && is_first_change(&first.data)
+            && !rest.iter().any(|entry| is_first_change(&entry.data))
+            && message.commit != 1;
+        !opens
+    }
+
+    fn replaces_the_first_change(&self, message: &Message) -> bool {
         message.msg_type() == MessageType::MsgAppend
             && !self.held.catalogue.started
-            && message.index == 0
-            && !message.entries.is_empty()
-            && first_of(message).is_none()
+            && message.index == 1
+            && message
+                .entries
+                .first()
+                .is_some_and(|entry| !is_first_change(&entry.data))
     }
 
     fn carries_first_past_the_opening(&self, message: &Message) -> bool {
@@ -1078,8 +1105,12 @@ impl<D: Disk> Running<D> {
             self.refuse_count("Unreadable");
             return;
         };
-        if self.opens_without_first(&message) {
-            self.refuse_count("a log opened with no first change");
+        if self.opens_unlike_raft(&message) {
+            self.refuse_count("an opening Raft does not make");
+            return;
+        }
+        if self.replaces_the_first_change(&message) {
+            self.refuse_count("a first change replaced");
             return;
         }
         if self.carries_first_past_the_opening(&message) {
