@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use libp2p::PeerId;
 use libp2p::swarm::Swarm;
+use libp2p::{Multiaddr, PeerId};
 use minicbor::bytes::ByteArray;
 use owc_diary::Line;
 use owc_membership::{
@@ -17,6 +17,7 @@ use futures::{StreamExt, stream};
 use super::watching::check;
 use super::{
     Behaviour, Command, LoopState, NetClient, NetConfig, push_state_to_peers, send_state_request,
+    strip_p2p,
 };
 use crate::membership::{PendingStateOp, PersistHandle};
 use crate::state_proto::{
@@ -31,7 +32,7 @@ pub(super) struct Keeper {
     shown: Option<(ListMark, bool)>,
     unsaved: bool,
     next_waiter: u64,
-    there: HashMap<u64, oneshot::Sender<bool>>,
+    there: HashMap<u64, (PeerId, [u8; 32], oneshot::Sender<There>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,8 +51,13 @@ pub struct ListView {
 pub(crate) struct PlanPeer {
     pub(crate) peer: [u8; 32],
     pub(crate) member: [u8; 32],
-    pub(crate) open: bool,
     pub(crate) bandwidth: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct There {
+    pub(crate) answered: bool,
+    pub(crate) open: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +115,10 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
     let settings = settings(state);
     let now = settings.shift_at(unix_millis());
     state.reliable.lists.advance(now, &settings);
-    state.reliable.there.retain(|_, reply| !reply.is_closed());
+    state
+        .reliable
+        .there
+        .retain(|_, (_, _, reply)| !reply.is_closed());
     let shown = state
         .reliable
         .lists
@@ -177,7 +186,6 @@ pub(super) fn plan(state: &LoopState) -> Option<WatchPlan> {
         .map(|announcement| PlanPeer {
             peer: announcement.peer_id(),
             member: announcement.member_id(),
-            open: announcement.payload().reach == "open",
             bandwidth: announcement
                 .payload()
                 .offer
@@ -601,11 +609,12 @@ pub(super) fn ask_there(
     swarm: &mut Swarm<Behaviour>,
     state: &mut LoopState,
     peer: PeerId,
-    reply: oneshot::Sender<bool>,
+    target: [u8; 32],
+    reply: oneshot::Sender<There>,
 ) {
     let waiter = state.reliable.next_waiter;
     state.reliable.next_waiter += 1;
-    state.reliable.there.insert(waiter, reply);
+    state.reliable.there.insert(waiter, (peer, target, reply));
     send_state_request(
         swarm,
         state,
@@ -616,9 +625,22 @@ pub(super) fn ask_there(
     );
 }
 
-pub(super) fn answered_there(state: &mut LoopState, waiter: u64, there: bool) {
-    if let Some(reply) = state.reliable.there.remove(&waiter) {
-        let _ = reply.send(there);
+fn seen_open(state: &LoopState, peer: &PeerId, target: &[u8; 32]) -> bool {
+    let announced: Vec<Multiaddr> = state.announced_open(target).iter().map(strip_p2p).collect();
+    state.peer_addrs.get(peer).is_some_and(|connections| {
+        connections
+            .values()
+            .any(|addr| announced.contains(&strip_p2p(addr)))
+    })
+}
+
+pub(super) fn answered_there(state: &mut LoopState, waiter: u64) {
+    if let Some((peer, target, reply)) = state.reliable.there.remove(&waiter) {
+        let open = seen_open(state, &peer, &target);
+        let _ = reply.send(There {
+            answered: true,
+            open,
+        });
     }
 }
 
@@ -645,10 +667,10 @@ impl NetClient {
         self.ask_loop(|reply| Command::WatchPlan { reply }).await
     }
 
-    pub(crate) async fn ask_there(&self, target: [u8; 32]) -> bool {
+    pub(crate) async fn ask_there(&self, target: [u8; 32]) -> There {
         self.ask_loop(|reply| Command::AskThere { target, reply })
             .await
-            .unwrap_or(false)
+            .unwrap_or_default()
     }
 
     pub(crate) async fn publish_note(
@@ -679,7 +701,7 @@ impl NetClient {
         let answered: Vec<[u8; 32]> = stream::iter(plan.peers)
             .map(|peer| async move { (peer.peer, check(self, peer.peer).await) })
             .buffer_unordered(MOST_RESTART_CHECKS_AT_ONCE)
-            .filter_map(|(peer, there)| async move { there.then_some(peer) })
+            .filter_map(|(peer, there)| async move { there.answered.then_some(peer) })
             .collect()
             .await;
         self.ask_loop(|reply| Command::SignRestart { answered, reply })

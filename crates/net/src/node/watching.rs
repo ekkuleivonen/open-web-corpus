@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use super::NetClient;
-use super::reliable::WatchPlan;
+use super::reliable::{There, WatchPlan};
 
 const CHECKS_PER_SHIFT: f64 = 12.0;
 const MOST_CHECKS_AT_ONCE: usize = 32;
@@ -28,16 +28,18 @@ struct Tally {
 struct Checked {
     shift: u64,
     peer: [u8; 32],
-    there: bool,
-    open: bool,
+    there: There,
 }
 
-pub(super) async fn check(client: &NetClient, peer: [u8; 32]) -> bool {
+pub(super) async fn check(client: &NetClient, peer: [u8; 32]) -> There {
     timeout(CHECK_TIMEOUT, async {
-        client.reach_by_announcement(peer).await.is_ok() && client.ask_there(peer).await
+        if client.reach_by_announcement(peer).await.is_err() {
+            return There::default();
+        }
+        client.ask_there(peer).await
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or_default()
 }
 
 fn note_of(tallies: &HashMap<[u8; 32], Tally>) -> Vec<Seen> {
@@ -73,9 +75,9 @@ pub(super) async fn run(client: NetClient) {
                 if counting.as_ref().is_some_and(|plan| plan.shift == checked.shift) {
                     let tally = tallies.entry(checked.peer).or_default();
                     tally.asked += 1;
-                    if checked.there {
+                    if checked.there.answered {
                         tally.answered += 1;
-                        tally.open += u32::from(checked.open);
+                        tally.open += u32::from(checked.there.open);
                     }
                 }
                 continue;
@@ -106,14 +108,13 @@ pub(super) async fn run(client: NetClient) {
                 in_flight += 1;
                 let client = client.clone();
                 let checked_tx = checked_tx.clone();
-                let (shift, target, open) = (plan.shift, peer.peer, peer.open);
+                let (shift, target) = (plan.shift, peer.peer);
                 tokio::spawn(async move {
                     let there = check(&client, target).await;
                     let _ = checked_tx.send(Checked {
                         shift,
                         peer: target,
                         there,
-                        open,
                     });
                 });
             }

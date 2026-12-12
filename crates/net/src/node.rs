@@ -603,7 +603,7 @@ enum Command {
     },
     AskThere {
         target: [u8; 32],
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<reliable::There>,
     },
     PublishNote {
         shift: u64,
@@ -3570,10 +3570,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     Some(Command::AskThere { target, reply }) => {
                         match wire_peer_id(target) {
                             Ok(peer) if state.membership.authenticated_peers.contains_key(&peer) => {
-                                reliable::ask_there(&mut swarm, &mut state, peer, reply);
+                                reliable::ask_there(&mut swarm, &mut state, peer, target, reply);
                             }
                             _ => {
-                                let _ = reply.send(false);
+                                let _ = reply.send(reliable::There::default());
                             }
                         }
                     }
@@ -7469,7 +7469,7 @@ fn on_the_lists_answer(
     answered: impl Fn(Option<String>),
 ) {
     if let PendingStateOp::There { waiter } = op {
-        reliable::answered_there(state, waiter, true);
+        reliable::answered_there(state, waiter);
         return;
     }
     if response.version != STATE_VERSION || response.kind == STATE_RESP_ERROR {

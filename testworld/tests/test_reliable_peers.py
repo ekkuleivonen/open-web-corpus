@@ -1,7 +1,7 @@
 import time
 
 from testworld.tests.test_open_lines import parse_status, start_open_cluster
-from testworld.world import World, WorldTest
+from testworld.world import CommandFailed, World, WorldTest
 
 SHIFT_SECS = 60
 OPENS = [f"open-{number}" for number in range(1, 9)]
@@ -24,8 +24,16 @@ def parse_list(printed):
     return parsed
 
 
+def held_list(world, peer):
+    try:
+        return parse_list(world.owc(peer, "network", "reliable"))
+    except CommandFailed as failed:
+        return {"problem": failed.output.strip(), "shift": None, "fingerprint": None, "librarians": [],
+                "ranked": "0", "reliable": "0", "reliable_peers": []}
+
+
 def lists(world, peers):
-    return {peer: parse_list(world.owc(peer, "network", "reliable")) for peer in peers}
+    return {peer: held_list(world, peer) for peer in peers}
 
 
 def wait_for_lists(world, peers, predicate, label, timeout):
