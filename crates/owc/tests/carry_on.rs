@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "../../test_server.rs"]
 mod test_server;
+#[allow(dead_code)]
+mod wait;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -89,25 +91,8 @@ fn paced_fetcher(server: &TestServer) -> Fetcher<TestLookup, OnlyThis> {
     )
 }
 
-async fn wait_ready(data: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(client) = Client::connect(data).await
-            && client.status().await.is_ok()
-        {
-            return;
-        }
-        assert!(Instant::now() < deadline, "daemon never became ready");
-        sleep(Duration::from_millis(10)).await;
-    }
-}
-
 async fn wait_for_file(path: &Path, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait::until(label, || async { path.exists().then_some(()) }).await
 }
 
 fn pause_html(arm: &Path, entered: &Path, release: &Path) -> Vec<u8> {
@@ -178,7 +163,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_within_a_secon
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let first_data = dir.path().to_path_buf();
     let first = tokio::spawn(async move {
@@ -298,7 +283,7 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     fs::write(&arm, b"armed").unwrap();
     let first_data = dir.path().to_path_buf();
@@ -334,18 +319,12 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
     .unwrap();
     assert_eq!(second.captured, 2);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let part_dir = loop {
+    let part_dir = wait::until("the rows of the sealed segment", || async {
         let segments = sealed_segments(dir.path()).unwrap();
-        if segments.len() >= 2 && segments.iter().all(|(_, path)| rows_folder(path).is_some()) {
-            break segments[0].1.parent().unwrap().to_path_buf();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "rows builder never finished building the sealed segment"
-        );
-        sleep(Duration::from_millis(20)).await;
-    };
+        (segments.len() >= 2 && segments.iter().all(|(_, path)| rows_folder(path).is_some()))
+            .then(|| segments[0].1.parent().unwrap().to_path_buf())
+    })
+    .await;
     sleep(Duration::from_millis(100)).await;
     assert!(
         !open_files_in(&part_dir).is_empty(),
@@ -353,9 +332,8 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
     );
 
     fs::write(&release, b"go").unwrap();
-    let report = timeout(Duration::from_secs(5), first)
+    let report = wait::finished("the carried-on crawl to end", first)
         .await
-        .expect("carry-on did not finish after release")
         .unwrap()
         .unwrap();
     assert!(report.carried_on);

@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "../../test_server.rs"]
 mod test_server;
+#[allow(dead_code)]
+mod wait;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,7 +21,7 @@ use owc_store::{Part, Store};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
 fn parse_program() -> ParseProgram {
     ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default())
@@ -49,17 +51,14 @@ fn paced_fetcher(server: &TestServer, interval: Duration) -> Fetcher<TestLookup,
     )
 }
 
-async fn wait_ready(data: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(client) = Client::connect(data).await
-            && client.status().await.is_ok()
-        {
-            return;
-        }
-        assert!(Instant::now() < deadline, "daemon never became ready");
-        sleep(Duration::from_millis(10)).await;
-    }
+async fn wait_capped(data: &Path) {
+    wait::until("the crawl to end capped", || async {
+        let status = Client::connect(data).await.unwrap().status().await.unwrap();
+        let files = CrawlFile::all(data).unwrap();
+        (status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped)
+            .then_some(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -75,7 +74,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let first_pattern = pattern_for(&server, "*.small.co.uk/*");
     let second_pattern = pattern_for(&server, "big.test/*");
@@ -108,21 +107,17 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         (reports, events)
     });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saw_two_active = false;
-    while Instant::now() < deadline {
+    let saw_two_active = wait::until("both crawls to be active or over", || async {
         let status = Client::connect(dir.path())
             .await
             .unwrap()
             .status()
             .await
             .unwrap();
-        if status.active_crawls == 2 {
-            saw_two_active = true;
-            break;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
+        let both_active = status.active_crawls == 2;
+        (both_active || crawling.is_finished()).then_some(both_active)
+    })
+    .await;
     assert!(
         saw_two_active,
         "status never saw both crawls active at once"
@@ -186,7 +181,7 @@ async fn same_pattern_concurrent_crawl_does_not_resume_active_crawl() {
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let pattern = pattern_for(&server, "big.test/*");
     let data_a = dir.path().to_path_buf();
@@ -253,7 +248,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let mut raw = UnixStream::connect(socket_path(dir.path())).await.unwrap();
     write_frame(
@@ -270,21 +265,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     assert!(first.capture.is_some());
     drop(raw);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let status = Client::connect(dir.path())
-            .await
-            .unwrap()
-            .status()
-            .await
-            .unwrap();
-        let files = CrawlFile::all(dir.path()).unwrap();
-        if status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped {
-            break;
-        }
-        assert!(Instant::now() < deadline, "detached crawl did not finish");
-        sleep(Duration::from_millis(20)).await;
-    }
+    wait_capped(dir.path()).await;
 
     Client::connect(dir.path())
         .await
@@ -314,7 +295,7 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let pattern = pattern_for(&server, "big.test/*");
     let (captured_tx, mut captured_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -368,7 +349,7 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon2).await;
 
     let resumed = Client::connect(dir.path())
         .await
@@ -418,7 +399,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let mut wrong_version = UnixStream::connect(socket_path(dir.path())).await.unwrap();
     write_frame(
@@ -522,7 +503,7 @@ async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     fs::write(dir.path().join("parts"), b"blocks directory creation").unwrap();
 
@@ -571,7 +552,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
         )
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let mut stalled = UnixStream::connect(socket_path(dir.path())).await.unwrap();
     write_frame(
@@ -585,21 +566,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     .await
     .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let status = Client::connect(dir.path())
-            .await
-            .unwrap()
-            .status()
-            .await
-            .unwrap();
-        let files = CrawlFile::all(dir.path()).unwrap();
-        if status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped {
-            break;
-        }
-        assert!(Instant::now() < deadline, "crawl did not finish");
-        sleep(Duration::from_millis(20)).await;
-    }
+    wait_capped(dir.path()).await;
 
     let mut saw_eof = false;
     let read_deadline = Instant::now() + Duration::from_secs(2);
@@ -655,7 +622,7 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
         )
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let mut rows = 0;
     Client::connect(dir.path())
@@ -691,7 +658,7 @@ async fn a_query_may_use_half_of_the_memory_the_peer_offers() {
         })
         .await
     });
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
     let sort = || async {
         Client::connect(dir.path())
             .await
@@ -783,12 +750,11 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
         let daemon = tokio::spawn(async move {
             serve(data, Fetcher::new(), program, std::future::pending()).await
         });
-        wait_ready(dir.path()).await;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while links_counted(dir.path()).await != links {
-            assert!(Instant::now() < deadline, "links never reached {links}");
-            sleep(Duration::from_millis(20)).await;
-        }
+        wait::peer_answers(dir.path(), &daemon).await;
+        wait::until("the links to be counted", || async {
+            (links_counted(dir.path()).await == links).then_some(())
+        })
+        .await;
         let stopping = Instant::now();
         Client::connect(dir.path())
             .await
@@ -811,7 +777,7 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         tokio::spawn(
             async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
         );
-    wait_ready(dir.path()).await;
+    wait::peer_answers(dir.path(), &daemon).await;
 
     let mut reports = Vec::new();
     Client::connect(dir.path())
