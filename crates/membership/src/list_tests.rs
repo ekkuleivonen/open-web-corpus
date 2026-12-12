@@ -1441,3 +1441,25 @@ fn at_a_tie_a_peer_that_was_away_takes_a_list_worked_out_after_its_own_whatever_
     );
     assert_eq!(slept.list_to_take([(id(0xB0), Some((stayed, 9)))]), None);
 }
+
+#[test]
+fn a_member_that_names_nothing_does_not_hold_back_when_a_list_was_worked_out() {
+    let world = world(3);
+    let mut slept = world.lists(10);
+    world.advance(&mut slept, 20);
+    let named = slept.last_fixed().unwrap();
+    let stayed = ListMark {
+        fingerprint: ByteArray::from([0x55; 32]),
+        ..named
+    };
+    let (b, c, d) = (id(0xB0), id(0xC0), id(0xD0));
+    assert_eq!(
+        slept.list_to_take([
+            (b, Some((stayed, 15))),
+            (c, Some((stayed, 15))),
+            (d, Some((stayed, 0))),
+            (d, None),
+        ]),
+        Some(stayed)
+    );
+}

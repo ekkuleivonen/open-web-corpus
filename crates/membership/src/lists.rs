@@ -453,20 +453,35 @@ impl Lists {
             .chain(&self.chain)
             .map(|link| link.fingerprint)
             .collect();
+        let mut said_by: BTreeMap<[u8; 32], Vec<Option<(ListMark, u64)>>> = BTreeMap::new();
+        for (member, said) in voices {
+            said_by.entry(member).or_default().push(said);
+        }
         let mut made_of: BTreeMap<ListMark, u64> = BTreeMap::new();
-        let named = one_voice_each(voices.into_iter().map(|(member, said)| {
-            if let Some((mark, made)) = said {
-                let made = made.min(mark.shift);
+        let named: Vec<Option<ListMark>> = said_by
+            .into_values()
+            .map(|said| {
+                let (mark, _) = said[0]?;
+                let made = said
+                    .iter()
+                    .map(|one| {
+                        one.filter(|(named, _)| *named == mark)
+                            .map(|(_, made)| made)
+                    })
+                    .collect::<Option<Vec<u64>>>()?
+                    .into_iter()
+                    .min()?
+                    .min(mark.shift);
                 made_of
                     .entry(mark)
                     .and_modify(|least| *least = (*least).min(made))
                     .or_insert(made);
-            }
-            (member, said.map(|(mark, _)| mark))
-        }));
+                Some(mark)
+            })
+            .collect();
         let counting = named.len() + 1;
         let mut counts: BTreeMap<ListMark, usize> = BTreeMap::new();
-        for mark in named.into_iter().flatten().flatten() {
+        for mark in named.into_iter().flatten() {
             if mark.restart == self.restart_number()
                 && self.agrees(&mark) != Some(true)
                 && !held.contains(&*mark.fingerprint)
