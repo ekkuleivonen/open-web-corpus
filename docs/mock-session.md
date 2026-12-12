@@ -14,11 +14,12 @@ Three words used throughout:
 $ owc peer join
 Open Web Corpus 0.1
 
-Network to join [owc-main, the main network]:
+Network to join [example-net, a fictional network]:
   (press Enter to accept, or paste another network's address)
 >
 
-owc-main does not honour robots.txt. Your computer will fetch public web pages for the network.
+This network honours robots.txt.
+Your computer will fetch public web pages for the network.
   - The sites it fetches, and other members' computers, will see this computer's network address.
   - A site may block that address, or show it more "prove you are human" checks. Everyone who
     shares this connection would get them too.
@@ -29,7 +30,7 @@ What will this computer offer? Press Enter to accept each default.
   bandwidth  [50 GB per day]:
   cores      [4]:
   memory     [8 GB]: 2
-      owc-main needs at least 4 GB of memory.
+      example-net needs at least 4 GB of memory.
   memory     [8 GB]: 8
 
 With these, this computer will fetch from about 5 sites at once.
@@ -41,12 +42,12 @@ This computer will work on every site. Your own crawl requests always run on you
 A note for the admins, who you are or why you want to join (optional, up to 280 characters):
 > Ana from the data journalism course at Tampere. I want to track how cities word their AI policies.
 
-Created your member key in ~/.local/share/owc/networks/owc-main/member.key. Keep a copy somewhere safe:
+Created your member key in ~/.local/share/owc/networks/example-net/member.key. Keep a copy somewhere safe:
 whoever holds it is you, and it cannot be replaced.
   your member id            member-4be2…91c0
   this computer's peer id   peer-7f3a…c21e
 Other peers can call this computer: your router opened a port when asked.
-Access request sent to owc-main. Run `owc status` to see when it is approved.
+Access request sent to example-net. Run `owc status` to see when it is approved.
 ```
 
 *Guesses: the risks are said before anything is sent. Setup asks for hardware and bandwidth, and for the site minimum, and works out the rest. The defaults and the resource minimums both come from the network you connect to. Only the defaults are shown. A resource minimum appears only when you go below it. A cautious member raises the site minimum here. The member key is made with the first peer, and the member id is made from it. The access request carries the member id and the request's note, if given, and nothing else (decision 55). There is no email: `owc status` is how you hear back.*
@@ -55,7 +56,7 @@ Access request sent to owc-main. Run `owc status` to see when it is approved.
 
 ```
 $ owc status
-network     owc-main (413 members, 1,120 peers)
+network     example-net (413 members, 1,120 peers)
 member      member-4be2…91c0, approved
 peers       1
 this peer   peer-7f3a…c21e, open
@@ -259,13 +260,13 @@ It holds parts of 4 sites that no longer qualify. It gives up each one once anot
 
 ```
 $ owc peer leave
-You are leaving owc-main.
+You are leaving example-net.
   - This computer holds parts of 41 sites. 3 of them have too few copies elsewhere, and are copied to another peer first.
   - No other peer is willing to hold small-forum.example. It leaves the network with this computer.
   - The port your router opened for OWC will be closed.
-  - The network's data stays on this computer in ~/.local/share/owc/networks/owc-main/ and is no longer shared or updated.
+  - The network's data stays on this computer in ~/.local/share/owc/networks/example-net/ and is no longer shared or updated.
 Leave? [y/N] y
-Copied 3 parts. Closed the port. Left owc-main.
+Copied 3 parts. Closed the port. Left example-net.
 
 $ owc network create my-lab
 Started a network of one. You are its first owner.
@@ -313,7 +314,7 @@ member-a11c…90de           1
 (3 rows, 0.2 s)
 
 $ owc member remove member-5c1d…e7a2
-Removed from owc-main, with their 2 peers.
+Removed from example-net, with their 2 peers.
 ```
 
 Clearing out members who are gone:
@@ -325,7 +326,7 @@ member-0d55…b3f1   2026-08-14 07:20
 (1 row, 0.1 s)
 
 $ owc member remove member-0d55…b3f1
-Removed from owc-main, with their 1 peer.
+Removed from example-net, with their 1 peer.
 ```
 
 Making a reliable member an admin, after reading what they have done:
@@ -337,7 +338,7 @@ crawl_requests  first
 (1 row, 0.2 s)
 
 $ owc member make-admin member-a11c…90de
-member-a11c…90de is now an admin of owc-main.
+member-a11c…90de is now an admin of example-net.
 ```
 
 *Guesses: an admin sees a newcomer's member id and the request's note, if they left one (decision 55). Whether to believe it, and whose member id it is, an admin judges from outside the program. A removal is public under the admin's member id, with their note. `removed_captures` has one row per removed capture and crawl request, and the query counts removals, not captures, because one removal of a whole host deletes thousands of captures. Removing a member removes all their peers. Nothing removes a member who is gone: an admin does it by hand.*
@@ -346,13 +347,13 @@ member-a11c…90de is now an admin of owc-main.
 
 ```
 $ owc member remove-admin member-83aa…10f4
-member-83aa…10f4 is no longer an admin of owc-main.
+member-83aa…10f4 is no longer an admin of example-net.
 
 $ owc member make-owner member-a11c…90de
-member-a11c…90de is now an owner of owc-main. Nobody can take that away.
+member-a11c…90de is now an owner of example-net. Nobody can take that away.
 
 $ owc member step-down
-You are no longer an owner of owc-main. You are still an admin.
+You are no longer an owner of example-net. You are still an admin.
 ```
 
 *Guesses: whoever starts a network is its first owner. Only an owner takes the admin role away or makes another owner. An owner cannot be removed, and can only step down, so the first owner can hand the network on and leave.*
@@ -382,7 +383,7 @@ Back on the first:
 
 ```
 $ owc status
-network     owc-main (413 members, 1,121 peers)
+network     example-net (413 members, 1,121 peers)
 member      member-4be2…91c0, approved
 peers       2
               peer-7f3a…c21e   this one   online   open       200 GB   crawling 3 sites

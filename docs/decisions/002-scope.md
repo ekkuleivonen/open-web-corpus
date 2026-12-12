@@ -1,11 +1,15 @@
 ---
 id: 2
-title: "Scope: the public web, as text"
+title: "Public web data and network crawling policies"
 status: decided
 topics: [project, crawling]
-summary: "Whatever a person can see without logging in or paying may be fetched. Text only. A site owner's request to stop has no effect."
+summary: "OWC collects text from public pages. Each network’s owners decide whether to honour robots.txt."
 ---
 
-# 2. Scope: the public web, as text
+# 2. Public web data and network crawling policies
 
-The public web is whatever a person can see without logging in or paying. What a person may open in a browser, their code may open. Text only. A site owner's request to stop has no effect.
+OWC collects text from pages people can read without logging in or paying. This defines the scope of the software, not permission to crawl a particular site.
+
+People differ on how public pages should be collected. Each network’s owners decide whether to honour `robots.txt` (decision 4). Members can choose a network whose rules they agree with or start their own.
+
+A request from a site owner does not itself stop the crawler. Rate limits apply to every network.

@@ -125,7 +125,7 @@ No setting turns the limits off. Separate networks do not know about each other,
 
 **How the program introduces itself.** Every request sends `User-Agent: OWCBot/<version> (https://github.com/ekkuleivonen/open-web-corpus)`, in the form the Wikimedia User-Agent Policy asks for, and `Accept-Encoding: gzip`. It never pretends to be a browser. *(Decided)*
 
-**What a network decides.** Whether robots.txt is honoured. The main network will not honour it: the public web is whatever a person can see without logging in or paying, and what a person may open in a browser, their code may open too. *(Decided)*
+**Crawling policy.** The owners choose whether the network honours `robots.txt`. The setting applies to every peer in that network. *(Decided: see decisions 2 and 4.)*
 
 **Later capability.** Rendering pages in a browser becomes a capability in the network record (stage SX). When a network turns it on, it is on for the whole network. A peer says whether it has a browser it can use, as it says how much memory it has, and work that needs one goes to the peers that have one (decision 40). Every capture names how it was fetched, so they can be told apart. Only the finished page is kept, as text. A rendered page counts as one request against the rate limits, however many files the browser loads for it; the browser loads no images, video or fonts, and the slowdown a peer makes by itself watches every answer the browser gets from the site (decision 60).
 

@@ -29,9 +29,50 @@ Today the maintainer has the final say. That is meant to fade as contributors jo
 
 ## How the documents are written
 
-In plain words, for a reader meeting the project for the first time. Short sentences, defined terms, no jargon where an ordinary word will do. Each thing has one word, the heading it has in the [glossary](docs/glossary.md). New terms go there first.
+Start with what the reader wants to understand or do. Someone trying their first query should not have to learn how peers divide the work. Someone implementing that division needs to know exactly what happens when a peer stops answering.
 
-One habit worth knowing: a mechanism that guards against a misuse nobody has seen yet is named in the documents and not built. Proposals that remove or simplify something are valued over ones that add.
+Write for people. Use a conversational, inclusive voice on the website and in introductions. In the overview, say what we believe is worth building and why. In technical references, describe behaviour precisely. A networking document can assume familiarity with networking, but not with OWC’s design.
+
+Use natural British English in prose. Keep the spelling of names, commands, code and quoted output. Name who does what. Prefer a familiar technical term to a roundabout explanation, and explain it the first time a newcomer needs it. Use the [glossary](docs/glossary.md) heading for each concept. Add new terms there first.
+
+Use short, descriptive headings without trailing full stops. Break up long passages where the subject changes. Use numbered steps when order matters and tables when readers need to compare cases. Cut slogans and introductions or conclusions that repeat the text. If a sentence relies on a clever contrast, heavy emphasis or words like “powerful” or “seamless”, say what happens instead.
+
+### What works and what is planned
+
+The README says what people can use today. Getting started covers only working features. Check its instructions against the version people install. If something works only on `main`, say so. Label sample data and illustrative commands before readers encounter them.
+
+The overview and architecture describe the design. They can use the present tense once that scope is clear. Track implementation progress in GitHub issues and milestones rather than throughout the design. **Decided**, **Proposed** and **Open** describe whether a choice is settled, not whether it works yet. Where a reference mixes available and planned features, mark the difference where readers make a choice.
+
+### Limits and tradeoffs
+
+State what happens, who it affects and what they can do about it. Put consequences people need to know before acting beside the action. Say what protections exist and what they do not cover. A remedy we might build later is not a protection today.
+
+When a problem has not occurred, we name a possible remedy rather than build it. We welcome proposals that simplify the design or remove work.
+
+Distinguish what the software requires from what a network’s owners choose. Explain the choice and its consequences so readers can decide whether a network suits them. Do not present a personal view or a particular network’s policy as a rule of the project.
+
+### Where information belongs
+
+Give each explanation one home. Summarise it elsewhere when the reader needs the context, and link to the details. If a rule changes, update its explanation and check the summaries.
+
+| Reader’s question | Where to answer it |
+|---|---|
+| Why share web data? | Project website |
+| What can I use today, and where do I start? | Root README |
+| What is OWC trying to achieve, and what tradeoffs does that involve? | Overview |
+| How do I install it and run my first query? | Getting started |
+| What does running a peer involve? | Running a peer |
+| What would using the planned network look like? | Mock session |
+| What does a term mean? | Glossary |
+| What does a table or column contain? | Schema |
+| How do the parts work together? | Architecture |
+| What was decided and why? | Decisions |
+| How do I contribute and choose the right checks? | This guide |
+| How do I use a particular test tool? | Its own README |
+| Where should a coding agent look, and what rules apply? | `AGENTS.md` |
+| What work is planned or complete? | GitHub milestones and issues |
+
+Edit decisions for clarity as the design evolves. Preserve their substance and reasoning, including failed approaches that explain the choice. Keep reversed decisions and identify what replaced them. Keep measurements with the conditions under which they were made. Remove obsolete progress notes and inventories that repeat the code. If the implementation and a settled decision disagree, report the difference rather than silently changing the design.
 
 ## Code
 

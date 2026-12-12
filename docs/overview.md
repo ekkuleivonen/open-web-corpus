@@ -22,7 +22,7 @@ The aim is that by 2036, large-scale web data is something anyone can investigat
 
 OWC is the evidence layer of that future. It never tells you what to conclude.
 
-There is a second reason, and it is an attitude. If a person may open a page in a browser, their code may open it too. The early internet worked that way, and OWC is built to feel like it.
+Pages change and disappear. Much of what we’ll want to know about the world in ten years is on the web today. We just don’t know yet which questions we’ll ask.
 
 ## 3. How it works
 
@@ -84,7 +84,7 @@ A network is worth joining for what it holds, and filling it is the job of whoev
 
 **1. Evidence for everyone.** Being able to investigate the world with large-scale data should not depend on wealth or connections. Within a network, everything captured is shared and every member can query all of it.
 
-**2. If a person can see it, code can fetch it.** The public web is whatever a person can see without logging in or paying. OWC never logs in and never pays. A site owner's request to stop has no effect. Whether robots.txt is honoured is each network's choice, and the main network does not honour it. The one duty to a site is not to overload it, and no setting turns the rate limits off.
+**2. The public web.** OWC collects text from pages people can read without logging in or paying. People differ on how those pages should be collected. Each network’s owners decide whether to honour `robots.txt`. You can join a network whose rules you agree with or start your own. A site owner’s request to stop does not itself halt crawling. Rate limits apply to every network.
 
 **3. Only the web, as it was.** The only way into a corpus is observing the web. Nobody can add outside datasets, AI-generated claims or annotations, and nothing is stored back from query results. A capture is never rewritten, and a page vanishing from the web removes nothing. Tables are made by fixed rules, never by AI.
 

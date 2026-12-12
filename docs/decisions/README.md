@@ -7,7 +7,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 **[project](../architecture/project.md)**: the rules the whole design follows, and what is left out
 
 - [1. What Open Web Corpus is](001-what-it-is.md)
-- [2. Scope: the public web, as text](002-scope.md)
+- [2. Public web data and network crawling policies](002-scope.md)
 - [18. Accepted weaknesses](018-accepted-weaknesses.md)
 - [21. Success is adoption](021-success-is-adoption.md)
 - [22. The project](022-the-project.md)
