@@ -2169,8 +2169,15 @@ mod tests {
 
     impl One {
         fn new() -> One {
-            let mut librarian =
-                Running::start(place(&[ME]), PretendDisk::new(), 0, None).expect("starts");
+            One::under(ListName::default())
+        }
+
+        fn under(name: ListName) -> One {
+            let place = Place {
+                name,
+                ..place(&[ME])
+            };
+            let mut librarian = Running::start(place, PretendDisk::new(), 0, None).expect("starts");
             let mut now = 0;
             while !librarian.is_active() {
                 now += 100;
@@ -2572,5 +2579,28 @@ mod tests {
             vec![crate::librarian::first_list(&[ME])],
         );
         assert!(started.is_err());
+    }
+
+    #[test]
+    fn a_return_of_a_lease_of_an_older_list_whose_number_is_used_again_is_refused() {
+        let later = ListName {
+            restarts: 0,
+            shift: 1,
+        };
+        let mut one = One::under(later);
+        one.request("a", 7, |_| {});
+        let given = lease(&one.ask(30, 1, 0));
+        assert_eq!(given.lease.list, later);
+        let older = LeaseGiven {
+            lease: LeaseId {
+                list: ListName::default(),
+                number: given.lease.number,
+            },
+            ..given.clone()
+        };
+        let refused = one.give_back(30, &older, 0);
+        assert_eq!(why(&refused[0]), Some(&Why::UnknownLease));
+        let site = &one.librarian.catalogue().expect("running").sites["example.com"];
+        assert!(site.out.contains_key(&given.lease));
     }
 }

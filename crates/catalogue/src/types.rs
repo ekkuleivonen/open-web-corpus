@@ -646,3 +646,29 @@ pub enum Out {
     Talk { to: PeerId, bytes: Vec<u8> },
     Answer { to: PeerId, answer: Answer },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_started_after_an_owners_restart_is_newer_than_any_before_it() {
+        let before = CopyOrder {
+            list: ListName {
+                restarts: 0,
+                shift: 9,
+            },
+            term: 9,
+            index: 99,
+        };
+        let after = CopyOrder {
+            list: ListName {
+                restarts: 1,
+                shift: 0,
+            },
+            term: 1,
+            index: 1,
+        };
+        assert!(after > before);
+    }
+}

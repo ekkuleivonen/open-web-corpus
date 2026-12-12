@@ -1081,11 +1081,6 @@ impl<D: Disk> Librarian<D> {
         }
         pull.from.remove(pull.at);
         pull.at %= pull.from.len().max(1);
-        if let Some(taking) = self.taking.as_mut()
-            && taking.answers.get(&from) == Some(&Some(copy))
-        {
-            taking.answers.remove(&from);
-        }
         self.ask_piece(now, outs);
     }
 
