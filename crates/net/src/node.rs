@@ -18,7 +18,7 @@ use libp2p::{PeerId, identify, ping, quic};
 use rand::RngExt;
 use rand::rngs::StdRng;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, interval_at, timeout};
 
 use owc_diary::{Diary, Line};
@@ -1420,7 +1420,7 @@ pub async fn start(config: NetConfig) -> Result<NetHandle, String> {
     start_with_policy(config, PublicOnly).await
 }
 
-pub(crate) async fn start_with_policy<P: DialPolicy + Unpin>(
+pub(crate) async fn start_with_policy<P: DialPolicy>(
     config: NetConfig,
     policy: P,
 ) -> Result<NetHandle, String> {
@@ -1752,8 +1752,6 @@ struct LoopState {
     observer_reports: BTreeMap<ConnectionId, ObserverReport>,
     probe_capable_conns: BTreeMap<ConnectionId, ProbeConnInfo>,
     pending_probes: HashMap<Multiaddr, PendingProbe>,
-    active_verifier_probes: HashMap<u64, Option<oneshot::Sender<ProbeWireResponse>>>,
-    next_verifier_probe: u64,
     caller_probe_rates: HashMap<PeerId, RateWindow>,
     global_probe_rate: RateWindow,
     port_map: PortMapState,
@@ -2704,7 +2702,7 @@ async fn open_announcement_log(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_loop<P: DialPolicy + Unpin>(
+async fn run_loop<P: DialPolicy>(
     mut swarm: Swarm<Behaviour>,
     local_owc_id: [u8; 32],
     config: NetConfig,
@@ -2768,8 +2766,6 @@ async fn run_loop<P: DialPolicy + Unpin>(
         observer_reports: BTreeMap::new(),
         probe_capable_conns: BTreeMap::new(),
         pending_probes: HashMap::new(),
-        active_verifier_probes: HashMap::new(),
-        next_verifier_probe: 0,
         caller_probe_rates: HashMap::new(),
         global_probe_rate: RateWindow::new(PROBE_RATE_WINDOW, MAX_GLOBAL_PROBES),
         port_map: PortMapState::NotAttempted,
@@ -2850,8 +2846,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
         }
     }
 
-    let (verifier_done_tx, mut verifier_done_rx) =
-        mpsc::unbounded_channel::<(u64, Result<(), String>)>();
+    let mut dial_backs = JoinSet::new();
 
     let renew_period = Duration::from_secs(u64::from(config.igd_lease_seconds.max(60)) / 2);
     let mut renew_tick = interval_at(Instant::now() + renew_period, renew_period);
@@ -2975,14 +2970,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                 }
                 start_due_probes(&mut swarm, &mut state, &config, now);
             }
-            Some((dial_back, outcome)) = verifier_done_rx.recv() => {
-                if let Some(Some(responder)) = state.active_verifier_probes.remove(&dial_back) {
-                    let _ = responder.send(match outcome {
-                        Ok(()) => ProbeWireResponse::ok(),
-                        Err(message) => ProbeWireResponse::error(PROBE_UNREACHABLE, message),
-                    });
-                }
-            }
+            Some(_) = dial_backs.join_next() => {}
             _ = join_poll_tick.tick(), if state.membership.pass.is_none() && !state.membership.self_removed && !state.open_peer_candidates.is_empty() => {
                 dial_addrs_list(&mut swarm, &state.open_peer_candidates);
             }
@@ -3707,7 +3695,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     &policy,
                     &mut igd,
                     &persist,
-                    &verifier_done_tx,
+                    &mut dial_backs,
                     &status_tx,
                     event,
                 );
@@ -3761,7 +3749,7 @@ async fn run_loop<P: DialPolicy + Unpin>(
     }
     state.pending_forwards.clear();
     state.work.stop();
-    state.active_verifier_probes.clear();
+    dial_backs.shutdown().await;
     drop(swarm);
 
     let unmap_result = igd.shutdown(config.unmap_timeout).await;
@@ -3802,7 +3790,7 @@ fn handle_swarm_event<P: DialPolicy>(
     policy: &P,
     igd: &mut IgdSlot,
     persist: &PersistHandle,
-    verifier_done_tx: &mpsc::UnboundedSender<(u64, Result<(), String>)>,
+    dial_backs: &mut JoinSet<()>,
     status_tx: &watch::Sender<NetStatus>,
     event: SwarmEvent<BehaviourEvent>,
 ) {
@@ -4160,14 +4148,7 @@ fn handle_swarm_event<P: DialPolicy>(
         }
         SwarmEvent::Behaviour(BehaviourEvent::Probe(event)) => {
             handle_probe_event(
-                swarm,
-                state,
-                config,
-                policy,
-                igd,
-                verifier_done_tx,
-                status_tx,
-                event,
+                swarm, state, config, policy, igd, dial_backs, status_tx, event,
             );
         }
         SwarmEvent::Behaviour(BehaviourEvent::Line(event)) => {
@@ -4193,7 +4174,7 @@ fn handle_probe_event<P: DialPolicy>(
     config: &NetConfig,
     policy: &P,
     igd: &mut IgdSlot,
-    verifier_done_tx: &mpsc::UnboundedSender<(u64, Result<(), String>)>,
+    dial_backs: &mut JoinSet<()>,
     status_tx: &watch::Sender<NetStatus>,
     event: ProbeEvent,
 ) {
@@ -4241,7 +4222,7 @@ fn handle_probe_event<P: DialPolicy>(
                 ));
                 return;
             }
-            if state.active_verifier_probes.len() >= MAX_PENDING_PROBES {
+            if dial_backs.len() >= MAX_PENDING_PROBES {
                 let _ = responder.send(ProbeWireResponse::error(
                     PROBE_OVERLOADED,
                     "too many pending probes",
@@ -4302,10 +4283,6 @@ fn handle_probe_event<P: DialPolicy>(
             };
             #[cfg(not(test))]
             let responder = Some(responder);
-            let number = state.next_verifier_probe;
-            state.next_verifier_probe += 1;
-            state.active_verifier_probes.insert(number, responder);
-            let done_tx = verifier_done_tx.clone();
             let limit = config.verifier_probe_timeout;
             let checking = dial_back(
                 policy.clone(),
@@ -4314,11 +4291,16 @@ fn handle_probe_event<P: DialPolicy>(
                 addr,
                 request.nonce,
             );
-            tokio::spawn(async move {
+            dial_backs.spawn(async move {
                 let outcome = timeout(limit, checking)
                     .await
                     .unwrap_or_else(|_| Err("verifier dialback timed out".to_owned()));
-                let _ = done_tx.send((number, outcome));
+                if let Some(responder) = responder {
+                    let _ = responder.send(match outcome {
+                        Ok(()) => ProbeWireResponse::ok(),
+                        Err(message) => ProbeWireResponse::error(PROBE_UNREACHABLE, message),
+                    });
+                }
             });
         }
         ProbeEvent::IncomingDialBack {

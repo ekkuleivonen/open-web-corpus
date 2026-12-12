@@ -1,7 +1,7 @@
 ---
 topic: networking
 summary: "How peers connect, and what others can see of you."
-decisions: [37, 38, 42, 61, 64, 65, 66, 69, 72]
+decisions: [37, 38, 42, 61, 64, 65, 66, 69, 72, 77]
 ---
 
 # Networking
@@ -185,7 +185,7 @@ These probe and re-check mechanics are **Proposed**. They measure reachability; 
 
 ### Inbound verification
 
-A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, for a [dial-back](../glossary.md#dial-back) carrying a random nonce. The observer makes it under a key made for that one dial-back, from a fresh ephemeral UDP port, sends the nonce on `/owc/probe-dialback/1.0.0`, waits for the answer and drops the key. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and matches it by its nonce, not by the peer id it comes from. Under the observer's own peer id the dial-back would be a second connection between the two peers, and requests between them could go over it and be lost when it closes (decision 77). A dial-back's peer id never shows a membership pass, so it is refused everything but delivering its nonce, and never counts as a peer, an open line, a call-back or an observer for NAT classification.
+A peer asks connected observers over `/owc/probe/1.0.0`, pinned to a connection of the candidate's IP family, for a [dial-back](../glossary.md#dial-back) carrying a random nonce. The observer makes it under a key made for that one dial-back, from a fresh ephemeral UDP port, sends the nonce on `/owc/probe-dialback/1.0.0`, waits for the answer and drops the key. The probed peer accepts the check only on a fresh inbound connection established after the probe began, and matches it by its nonce, not by the peer id it comes from. Under the observer's own peer id the dial-back would be a second connection between the two peers, and requests between them could go over it and be lost when it closes (decision 77). A dial-back's peer id never shows a membership pass, so it is refused everything but delivering its nonce, and never counts as a peer, an open line, a call-back or an observer for NAT classification. A connection carries one nonce at most: further dial-back streams on it are refused, and a nonce no check waits for closes the connection at once. An observer that stops ends its dial-backs before it has stopped.
 
 ### Same-IP reflection mitigation
 

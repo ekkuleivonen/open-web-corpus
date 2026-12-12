@@ -219,6 +219,7 @@ pub(crate) struct ProbeHandler {
     in_flight_outbound: FuturesUnordered<BoxFuture<'static, HandlerOut>>,
     in_flight_closers: FuturesUnordered<BoxFuture<'static, HandlerOut>>,
     queued_events: VecDeque<HandlerOut>,
+    dial_back_heard: bool,
 }
 
 impl ProbeHandler {
@@ -234,6 +235,7 @@ impl ProbeHandler {
             in_flight_outbound: FuturesUnordered::new(),
             in_flight_closers: FuturesUnordered::new(),
             queued_events: VecDeque::new(),
+            dial_back_heard: false,
         }
     }
 
@@ -249,6 +251,7 @@ impl ProbeHandler {
             in_flight_outbound: FuturesUnordered::new(),
             in_flight_closers: FuturesUnordered::new(),
             queued_events: VecDeque::new(),
+            dial_back_heard: false,
         }
     }
 
@@ -264,6 +267,7 @@ impl ProbeHandler {
             in_flight_outbound: FuturesUnordered::new(),
             in_flight_closers: FuturesUnordered::new(),
             queued_events: VecDeque::new(),
+            dial_back_heard: false,
         }
     }
 
@@ -355,6 +359,10 @@ impl ConnectionHandler for ProbeHandler {
                             .push(handle_inbound_probe_stream(stream).boxed());
                     }
                     NegotiatedInbound::DialBack(stream) => {
+                        if self.dial_back_heard {
+                            return;
+                        }
+                        self.dial_back_heard = true;
                         let (done_tx, done_rx) = oneshot::channel();
                         self.in_flight_inbound
                             .push(handle_inbound_dialback_stream(stream, done_tx).boxed());
@@ -865,8 +873,10 @@ async fn handle_inbound_dialback_stream(
         let _ = timeout(DIALBACK_IO_TIMEOUT, stream.write_all(&[byte])).await;
         let _ = timeout(DIALBACK_IO_TIMEOUT, stream.flush()).await;
         let _ = stream.close().await;
-        let mut eof = [0u8; 1];
-        let _ = timeout(DIALBACK_EOF_WAIT, stream.read(&mut eof)).await;
+        if accepted {
+            let mut eof = [0u8; 1];
+            let _ = timeout(DIALBACK_EOF_WAIT, stream.read(&mut eof)).await;
+        }
         let _ = done.send(());
     });
     Some(HandlerOut::IncomingDialBack {
