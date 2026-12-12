@@ -797,6 +797,59 @@ fn a_handed_fixed_list_that_the_notes_held_show_was_not_fixed_is_refused() {
 }
 
 #[test]
+fn two_different_notes_of_one_watcher_held_do_not_count_against_a_handed_fixed_list() {
+    let world = world(3);
+    let mut giver = world.lists(10);
+    fix_shifts(&world, &mut giver, 10..15);
+    let base = giver.last_fixed().unwrap();
+    let mut own = world.ranking();
+    own.peers[0].long -= 1;
+    let mut taker = Lists::default();
+    taker.advance(base.shift, &settings());
+    taker
+        .take_base(
+            &mark_at(&own, base.shift - 2),
+            base.shift - 2,
+            base.shift - 2,
+            own,
+            &settings(),
+        )
+        .unwrap();
+    let shift = base.shift - 1;
+    let named = giver
+        .fixed_lists()
+        .into_iter()
+        .find(|mark| mark.shift == shift)
+        .unwrap();
+    let mut handed = giver.fixed_ranking(&named).unwrap().clone();
+    for ranked in &mut handed.peers {
+        ranked.long = ranked.long.saturating_sub(1);
+    }
+    let watchers = watchers(shift, &handed.reliable(&settings()), settings().watchers);
+    assert_eq!(watchers.len(), 3);
+    let note = |watcher: [u8; 32], online: u32| {
+        let mut payload = world.payload(&taker, shift, watcher, online);
+        payload.list = named.fingerprint;
+        SignedNote::sign(payload, world.key_of(&watcher)).unwrap()
+    };
+    let notes = [
+        note(watchers[0], WHOLE),
+        note(watchers[0], WHOLE / 3),
+        note(watchers[1], WHOLE),
+    ];
+    for one in notes {
+        world.take(&mut taker, one);
+    }
+    let ranking = giver.fixed_ranking(&base).unwrap().clone();
+    taker
+        .take_base(&base, base.shift, base.shift, ranking, &settings())
+        .unwrap();
+    taker
+        .take_fixed(&mark_at(&handed, shift), handed, &settings())
+        .unwrap();
+}
+
+#[test]
 fn a_handed_list_or_fixed_list_from_before_the_restart_list_held_is_refused() {
     let world = world(3);
     let mut lists = world.lists(9);

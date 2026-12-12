@@ -336,7 +336,9 @@ impl Lists {
             .filter(|watcher| {
                 self.notes
                     .get(&(self.restart_number(), shift, **watcher))
-                    .is_some_and(|held| held.iter().all(|note| *note.payload().list != fingerprint))
+                    .is_some_and(|held| {
+                        matches!(held.as_slice(), [note] if *note.payload().list != fingerprint)
+                    })
             })
             .count();
         if !two_thirds(watchers.len() - against, watchers.len()) {
