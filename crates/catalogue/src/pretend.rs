@@ -1610,7 +1610,11 @@ impl World {
         self.gone_counts.add(&librarian.counts());
         let mut disk = librarian.into_disk();
         let keep = self.setup.crash_keeps_some && self.dice.chance(500);
-        disk.crash(keep);
+        if keep && disk.unsynced() > 0 && self.dice.chance(500) {
+            disk.crash_after(self.dice.below(disk.unsynced() as u64) as usize);
+        } else {
+            disk.crash(keep);
+        }
         self.librarians[index].disk = Some(disk);
     }
 

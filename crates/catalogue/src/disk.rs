@@ -1,5 +1,7 @@
 mod codec;
+mod pretend;
 mod real;
+pub use pretend::{PretendDisk, PretendFiles};
 mod record;
 
 pub use real::RealFiles;
@@ -278,66 +280,6 @@ impl<F: Files> Disk for Folder<F> {
             self.rewrite()?;
         }
         self.failed = false;
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct PretendDisk {
-    durable: Saved,
-    in_doubt: Option<Vec<Write>>,
-    fails_after: Option<u64>,
-    breaks_next: bool,
-    pub saves: u64,
-}
-
-impl PretendDisk {
-    pub fn new() -> PretendDisk {
-        PretendDisk::default()
-    }
-
-    pub fn fail_after(&mut self, units: u64) {
-        self.fails_after = Some(units);
-    }
-
-    pub fn break_next_save(&mut self) {
-        self.breaks_next = true;
-    }
-
-    pub fn crash(&mut self, keep_in_doubt: bool) {
-        if let Some(unit) = self.in_doubt.take()
-            && keep_in_doubt
-        {
-            for write in unit {
-                self.durable.write(write);
-            }
-        }
-        self.fails_after = None;
-        self.breaks_next = false;
-    }
-}
-
-impl Disk for PretendDisk {
-    fn load(&self) -> Saved {
-        self.durable.clone()
-    }
-
-    fn save_whole(&mut self, unit: Vec<Write>) -> Result<(), DiskFailed> {
-        assert!(!self.breaks_next, "the disk broke");
-        match self.fails_after {
-            Some(0) => {
-                if self.in_doubt.is_none() {
-                    self.in_doubt = Some(unit);
-                }
-                return Err(DiskFailed);
-            }
-            Some(left) => self.fails_after = Some(left - 1),
-            None => {}
-        }
-        self.saves += 1;
-        for write in unit {
-            self.durable.write(write);
-        }
         Ok(())
     }
 }
