@@ -141,23 +141,19 @@ pub(super) fn on_event(
     match event {
         Event::Message {
             peer,
-            connection_id,
             message:
                 Message::Request {
                     request_id,
                     request,
                     channel,
                 },
+            ..
         } => {
-            let from = if swarm.behaviour().probe.is_probe_connection(&connection_id) {
-                None
-            } else {
-                state
-                    .membership
-                    .authenticated_peers
-                    .get(&peer)
-                    .map(|auth| (auth.owc_peer_id, auth.member_id))
-            };
+            let from = state
+                .membership
+                .authenticated_peers
+                .get(&peer)
+                .map(|auth| (auth.owc_peer_id, auth.member_id));
             take(swarm, state, peer, from, request_id, request.frame, channel);
         }
         Event::Message {
