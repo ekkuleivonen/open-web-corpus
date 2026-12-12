@@ -248,7 +248,7 @@ impl World {
             .iter()
             .map(|key| ranked(key.public(), key.public(), WHOLE / 2, true, 0))
             .collect();
-        peers.sort_by(|a, b| a.peer.cmp(&b.peer));
+        peers.sort_by_key(|ranked| ranked.peer);
         Ranking { restart: 0, peers }
     }
 
@@ -263,7 +263,7 @@ impl World {
             .filter(|key| key.public() != watcher)
             .map(|key| seen(key.public(), online, true))
             .collect();
-        seen_peers.sort_by(|a, b| a.peer.cmp(&b.peer));
+        seen_peers.sort_by_key(|ranked| ranked.peer);
         let payload = NotePayload {
             network_id: ByteArray::from(self.state.network_id()),
             shift,
@@ -479,7 +479,7 @@ fn a_shelfs_librarians_are_open_peers_of_three_members_where_there_are_such() {
 
 #[test]
 fn a_shelf_takes_peers_that_are_not_open_and_then_one_members_peers_when_it_must() {
-    let peers = vec![
+    let peers = [
         ranked(id(1), id(0xAA), WHOLE, true, 0),
         ranked(id(2), id(0xAA), WHOLE, true, 0),
         ranked(id(3), id(0xBB), WHOLE, false, 0),
@@ -492,7 +492,7 @@ fn a_shelf_takes_peers_that_are_not_open_and_then_one_members_peers_when_it_must
         assert!(three.contains(&id(3)));
         assert!(three.contains(&id(1)) || three.contains(&id(2)));
     }
-    let two = vec![peers[0].clone(), peers[2].clone()];
+    let two = [peers[0].clone(), peers[2].clone()];
     let reliable: Vec<&Ranked> = two.iter().collect();
     assert_eq!(librarians("", &reliable, 10).len(), 2);
 }

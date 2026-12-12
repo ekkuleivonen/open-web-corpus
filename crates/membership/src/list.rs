@@ -177,7 +177,7 @@ impl Ranking {
             peers.sort_by(|a, b| b.sum().cmp(&a.sum()).then_with(|| a.peer.cmp(&b.peer)));
             peers.truncate(MAX_LIST_PEERS);
         }
-        peers.sort_by(|a, b| a.peer.cmp(&b.peer));
+        peers.sort_by_key(|ranked| ranked.peer);
         peers.dedup_by(|a, b| a.peer == b.peer);
         Ranking {
             restart: self.restart,

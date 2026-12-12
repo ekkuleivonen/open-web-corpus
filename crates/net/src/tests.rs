@@ -6592,7 +6592,7 @@ fn hold_list(config: &mut NetConfig, folder: &std::path::Path, peers: &[u8]) -> 
             open: true,
         })
         .collect();
-    ranked.sort_by(|a, b| a.peer.cmp(&b.peer));
+    ranked.sort_by_key(|ranked| ranked.peer);
     let ranking = owc_membership::Ranking {
         restart: 0,
         peers: ranked,

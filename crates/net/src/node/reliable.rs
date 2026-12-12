@@ -287,7 +287,7 @@ pub(super) fn publish_note(
     if state.reliable.lists.holds_note_from(shift, &me) {
         return Err("this peer already published its note for that shift".to_owned());
     }
-    seen.sort_by(|a, b| a.peer.cmp(&b.peer));
+    seen.sort_by_key(|ranked| ranked.peer);
     seen.dedup_by(|a, b| a.peer == b.peer);
     let count = seen.len();
     let payload = NotePayload {
@@ -357,7 +357,7 @@ pub(super) fn sign_restart(
             open: announcement.payload().reach == "open",
         });
     }
-    peers.sort_by(|a, b| a.peer.cmp(&b.peer));
+    peers.sort_by_key(|ranked| ranked.peer);
     let ranking = Ranking {
         restart: state.reliable.lists.restart_number() + 1,
         peers,
