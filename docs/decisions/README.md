@@ -105,6 +105,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 **[gui](../architecture/gui.md)**: the desktop app
 
 - [54. The desktop app is a control client](054-the-desktop-app-is-a-control-client.md)
+- [73. The macOS app links its owc onto PATH when asked](073-the-macos-app-links-owc-onto-path.md)
 
 ## Changing the list
 

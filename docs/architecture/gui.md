@@ -1,7 +1,7 @@
 ---
 topic: gui
 summary: "The desktop app, and how it talks to a peer."
-decisions: [51, 54, 55]
+decisions: [51, 54, 55, 73]
 ---
 
 # Desktop app
@@ -27,7 +27,7 @@ Admins and owners also see an **Admin** group of four screens:
 - **Members**: an admin removes a member or makes one an admin. An owner also makes an admin an owner, takes the admin role away, and steps down.
 - **Network record**: an owner edits the network record as text and publishes it as a new version after seeing the change, like `owc network edit`. Admins can read it. *(Open: the network record's file format is not settled. The sample is TOML.)*
 
-That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
+That makes seven screens. The menu bar has Go, with ⌘1 to ⌘7 for the screens and ⌘R to refresh, and File, with New Crawl Request (⌘N). On macOS the app's own menu also has **Install owc Command…**. On Windows and Linux, Ctrl takes the place of ⌘. Rows have right-click menus, such as copying a peer id. The sidebar and the details panel can be dragged wider or narrower, the SQL editor taller or shorter, and every list's columns wider or narrower. Each keeps its size. On macOS the window has no title bar: the window buttons sit in the top of the sidebar.
 
 The peer's status and the Query screen are real. Every other screen shows sample data, marked "Sample data" in the status bar, until its control command exists. *(Proposed)*
 
@@ -57,20 +57,19 @@ Every installer carries the `owc` built in the same run as the app, with the sam
 |---|---|---|
 | Linux `.deb` | `/usr/bin/owc`, beside `/usr/bin/owc-desktop` | Yes |
 | Linux AppImage | Inside the one AppImage file | No. The AppImage is run, not installed. Use the `.deb` or `install.sh` for `owc` on `PATH`. |
-| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | Not yet. *(Open: see below.)* |
+| macOS `.dmg` | `Open Web Corpus.app/Contents/MacOS/owc` | When the member chooses **Install owc Command…** in the app's menu |
 
 There is no updater. Updating means installing a newer installer, which replaces the app and its `owc` together: a newer `.deb` replaces both files, and a newer app on macOS or a newer AppImage carries its own `owc`. Nothing updates one without the other. *(Proposed)*
 
 Two copies can still drift apart when a member also runs `install.sh`, which puts its own `owc` in `~/.local/bin`, usually ahead of `/usr/bin` on `PATH`. `owc --version` shows which one runs. This is named, not solved.
 
-How macOS puts `owc` on `PATH` is the maintainer's to choose, since every way either needs admin rights or a change to the member's shell set-up. *(Open)*
+On macOS, **Install owc Command…** in the app's own menu links `/usr/local/bin/owc` to the `owc` inside the app, after the macOS admin password prompt. Because it is a link, updating the app updates the command. Running it again replaces the app's own link; anything else at that path is replaced only after the member agrees. It refuses while the app runs from its disk image. It is not shown on Linux, where the `.deb` does the same. *(Decided: see [decision 73](../decisions/073-the-macos-app-links-owc-onto-path.md).)*
 
 ## Later
 
 Each screen becomes real once its control command exists. Planned, each with an issue:
 
 - A Start button when no peer is running, which runs `owc peer start` (#136).
-- Putting the `owc` inside the macOS app on `PATH` (#137).
 - Changing what this computer's peer offers (#138).
 - A view of the network itself (#139).
 - Windows, which needs the local control transport (#84).

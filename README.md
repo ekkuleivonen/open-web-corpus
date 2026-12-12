@@ -55,7 +55,7 @@ Nothing is ready to use yet, but the first parts can be installed on macOS and L
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or the desktop app, from the [latest release](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). It carries `owc` from the same build. The Linux `.deb` puts `owc` on `PATH` at `/usr/bin/owc`. The AppImage and the macOS app do not yet; see [installing the desktop app](docs/architecture/gui.md#installing-it).
+Or the desktop app, from the [latest release](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). It carries `owc` from the same build. The Linux `.deb` puts `owc` on `PATH` at `/usr/bin/owc`. On macOS, choose **Install owc Command…** in the app's menu. The AppImage does not put `owc` on `PATH`; see [installing the desktop app](docs/architecture/gui.md#installing-it).
 
 ## Documents
 
