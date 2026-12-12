@@ -6549,24 +6549,49 @@ async fn a_peer_compares_with_a_neighbour_it_is_pulling_from() {
         Duration::from_secs(20),
     )
     .await;
-    let compared_before = summaries_from(&diary, folders[1].path(), 0x5D);
-    sleep(Duration::from_secs(2)).await;
-    let compared = summaries_from(&diary, folders[1].path(), 0x5D) - compared_before;
+    let holder_id = format_peer_id(&owc_id_for_byte(0x5D));
+    let is_page = |line: &serde_json::Value| {
+        line["what"] == "state_fetched"
+            && line["peer"] == holder_id
+            && (line["part"] == "announcements" || line["part"] == "announcement_numbers")
+    };
+    let ends_the_pull = |line: &serde_json::Value| {
+        line["peer"] == holder_id
+            && (line["what"] == "disconnected"
+                || line["what"] == "state_sync_failed"
+                    && (line["part"] == "announcements" || line["part"] == "announcement_numbers")
+                    && line["problem"] != "asked too often, so asking again in a second")
+    };
+    let newest_mark =
+        |lines: &[serde_json::Value]| lines.iter().rposition(|line| line["what"] == "test_mark");
+    let holder_peer = wire_id_for_byte(0x5D);
+    let before_compare = diary_written(&diary, folders[1].path());
+    let compared_before = puller.compares_answered(holder_peer).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while puller.compares_answered(holder_peer).await == compared_before {
+        assert!(Instant::now() < deadline, "no compare was answered");
+        sleep(Duration::from_millis(20)).await;
+    }
+    let mark_after = newest_mark(&diary_written(&diary, folders[1].path())).unwrap();
+    let mut lines = diary_written(&diary, folders[1].path());
+    while !lines[mark_after..].iter().any(&is_page) {
+        assert!(Instant::now() < deadline, "no page came after the compare");
+        sleep(Duration::from_millis(20)).await;
+        lines = diary_written(&diary, folders[1].path());
+    }
     let still_pulling = puller.status().announcements < 5_001;
     for handle in [puller, holder] {
         handle.shutdown().await.unwrap();
     }
+    let mark_before = newest_mark(&before_compare).unwrap();
+    let page_before = lines[..mark_before].iter().rposition(&is_page).unwrap();
+    let page_after = mark_after + lines[mark_after..].iter().position(&is_page).unwrap();
     assert!(still_pulling);
-    assert!(compared > 0);
-}
-
-fn summaries_from(diary: &owc_diary::Diary, folder: &std::path::Path, from: u8) -> usize {
-    diary_written(diary, folder)
-        .iter()
-        .filter(|line| {
-            line["part"] == "summary" && line["peer"] == format_peer_id(&owc_id_for_byte(from))
-        })
-        .count()
+    assert!(
+        !lines[page_before..page_after].iter().any(ends_the_pull),
+        "{:?}",
+        &lines[page_before..page_after]
+    );
 }
 
 #[tokio::test]

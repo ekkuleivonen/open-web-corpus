@@ -546,6 +546,11 @@ enum Command {
         peer: PeerId,
         reply: oneshot::Sender<bool>,
     },
+    #[cfg(test)]
+    ComparesAnswered {
+        peer: PeerId,
+        reply: oneshot::Sender<usize>,
+    },
     FindLines {
         via: Multiaddr,
         target: [u8; 32],
@@ -1340,6 +1345,16 @@ impl NetHandle {
     }
 
     #[cfg(test)]
+    pub(crate) async fn compares_answered(&self, peer: PeerId) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::ComparesAnswered { peer, reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn release_held_register_responses(&self) -> usize {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -1817,6 +1832,8 @@ struct LoopState {
     held_list_answers: Vec<(ResponseChannel<StateResponse>, StateResponse)>,
     #[cfg(test)]
     held_dial_back_acks: Vec<oneshot::Sender<bool>>,
+    #[cfg(test)]
+    compares_answered: HashMap<PeerId, usize>,
     membership: MembershipRuntime,
     work: work::WorkDesk,
     neighbours: neighbours::Neighbours,
@@ -2830,6 +2847,8 @@ async fn run_loop<P: DialPolicy>(
         held_list_answers: Vec::new(),
         #[cfg(test)]
         held_dial_back_acks: Vec::new(),
+        #[cfg(test)]
+        compares_answered: HashMap::new(),
         membership,
         work: work_desk,
         neighbours: neighbours::Neighbours::new({
@@ -3227,6 +3246,10 @@ async fn run_loop<P: DialPolicy>(
                     #[cfg(test)]
                     Some(Command::AskingSomethingOf { peer, reply }) => {
                         let _ = reply.send(state.is_asking_something_of(&peer));
+                    }
+                    #[cfg(test)]
+                    Some(Command::ComparesAnswered { peer, reply }) => {
+                        let _ = reply.send(state.compares_answered.get(&peer).copied().unwrap_or(0));
                     }
                     Some(Command::FindLines { via, target, reply }) => {
                         send_via_addr(
@@ -7675,6 +7698,10 @@ fn handle_outbound_state_response(
                 state.membership.resolve_sync_waiters();
                 return;
             };
+            #[cfg(test)]
+            {
+                *state.compares_answered.entry(peer).or_default() += 1;
+            }
             if summary.announcement_fingerprint[..] != state.membership.announcements.fingerprint()
             {
                 announce::start_pull(swarm, state, peer);
