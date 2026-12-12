@@ -7229,10 +7229,16 @@ async fn held_alike(first: (&NetHandle, u8), second: (&NetHandle, u8)) -> StateS
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let open = announced_open(first.0, bytes).await && announced_open(second.0, bytes).await;
-        let one = summary_of(second.0, wire_id_for_byte(first.1)).await;
-        let other = summary_of(first.0, wire_id_for_byte(second.1)).await;
+        let (one, other) = if open {
+            (
+                summary_of(second.0, wire_id_for_byte(first.1)).await,
+                summary_of(first.0, wire_id_for_byte(second.1)).await,
+            )
+        } else {
+            (None, None)
+        };
         match (one, other) {
-            (Some(one), Some(other)) if open && one == other => return one,
+            (Some(one), Some(other)) if one == other => return one,
             (one, other) if tokio::time::Instant::now() >= deadline => {
                 panic!("the two never held the same: {one:?} {other:?}")
             }
@@ -7250,6 +7256,7 @@ async fn a_peer_counts_what_a_voice_said_when_it_asked_and_moves_back_once_anoth
     let mut config = member_config(0x8A, 0xB0, Vec::new());
     config.neighbours = 0;
     config.compare_interval = Duration::from_secs(3600);
+    config.hold_list_answers = true;
     let first = hold_list_at(&mut config, folders[0].path(), &[0x8A, 0x8B], shift);
     let watched = start_with_policy(config, policy.clone()).await.unwrap();
     let seed: Multiaddr = watched.status().listen_addresses[0].parse().unwrap();
@@ -7258,6 +7265,16 @@ async fn a_peer_counts_what_a_voice_said_when_it_asked_and_moves_back_once_anoth
     config.accepted_neighbours = 0;
     config.compare_interval = Duration::from_secs(3600);
     let quiet = start_with_policy(config, policy.clone()).await.unwrap();
+    first_to_hold_a_list_answer(&[&watched]).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while watched.asking_something_of(wire_id_for_byte(0x8B)).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the quiet peer answers what the peer asked back"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(watched.release_held_list_answers().await, 1);
     wait_for_list(&quiet, first, "the quiet peer is handed the list").await;
     for handle in [&watched, &quiet] {
         wait_status(

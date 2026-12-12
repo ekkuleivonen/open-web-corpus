@@ -535,6 +535,11 @@ enum Command {
     ReleaseHeldListAnswers { reply: oneshot::Sender<usize> },
     #[cfg(test)]
     HeldListAnswers { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    AskingSomethingOf {
+        peer: PeerId,
+        reply: oneshot::Sender<bool>,
+    },
     FindLines {
         via: Multiaddr,
         target: [u8; 32],
@@ -1316,6 +1321,16 @@ impl NetHandle {
             .commands
             .send(Command::HeldListAnswers { reply: tx });
         rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn asking_something_of(&self, peer: PeerId) -> bool {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::AskingSomethingOf { peer, reply: tx });
+        rx.await.unwrap_or(true)
     }
 
     #[cfg(test)]
@@ -3223,6 +3238,10 @@ async fn run_loop<P: DialPolicy + Unpin>(
                     #[cfg(test)]
                     Some(Command::HeldListAnswers { reply }) => {
                         let _ = reply.send(state.held_list_answers.len());
+                    }
+                    #[cfg(test)]
+                    Some(Command::AskingSomethingOf { peer, reply }) => {
+                        let _ = reply.send(state.is_asking_something_of(&peer));
                     }
                     Some(Command::FindLines { via, target, reply }) => {
                         send_via_addr(
