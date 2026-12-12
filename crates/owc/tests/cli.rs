@@ -9,8 +9,11 @@ use owc_control::{
 };
 use owc_store::{CaptureRecord, Part, Store};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::time::sleep;
+
+#[allow(dead_code)]
+mod wait;
 
 fn owc_bin() -> &'static str {
     env!("CARGO_BIN_EXE_owc")
@@ -27,22 +30,38 @@ async fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(owc_bin()).args(args).output().await.unwrap()
 }
 
-async fn wait_for_status(data: &Path, network: Option<&str>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let data_arg = data.to_str().unwrap();
-    loop {
-        let mut args = vec!["--data", data_arg];
-        if let Some(network) = network {
-            args.extend(["--network", network]);
-        }
-        args.push("status");
-        let output = run_cli(&args).await;
-        if output.status.success() {
-            return String::from_utf8(output.stdout).unwrap();
-        }
-        assert!(Instant::now() < deadline, "owc peer run never became ready");
-        sleep(Duration::from_millis(20)).await;
+async fn wait_for_status(peer: &mut Child, data: &Path, network: Option<&str>) -> String {
+    wait_for_status_match(peer, data, network, |_| true).await
+}
+
+async fn wait_for_status_match<F>(
+    peer: &mut Child,
+    data: &Path,
+    network: Option<&str>,
+    check: F,
+) -> String
+where
+    F: Fn(&str) -> bool,
+{
+    let mut args = vec!["--data", data.to_str().unwrap()];
+    if let Some(network) = network {
+        args.extend(["--network", network]);
     }
+    args.push("status");
+    wait::until("the status of the peer", || {
+        let exited = peer.try_wait().unwrap();
+        let (args, check) = (&args, &check);
+        async move {
+            assert_eq!(
+                exited, None,
+                "owc peer run stopped before its status was as awaited"
+            );
+            let output = run_cli(args).await;
+            let status = String::from_utf8(output.stdout).unwrap();
+            (output.status.success() && check(&status)).then_some(status)
+        }
+    })
+    .await
 }
 
 #[tokio::test]
@@ -65,7 +84,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
         .spawn()
         .unwrap();
 
-    let status = wait_for_status(dir.path(), None).await;
+    let status = wait_for_status(&mut first, dir.path(), None).await;
     assert!(status.contains("network owc-main"));
     assert!(status.contains("status running"));
     assert!(status.contains("active crawls 0"));
@@ -118,7 +137,7 @@ async fn cli_sql_answers_from_the_running_peers_store() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_status(dir.path(), None).await;
+    wait_for_status(&mut peer, dir.path(), None).await;
 
     let failed = run_cli(&[
         "--data",
@@ -190,7 +209,7 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_status(dir.path(), None).await;
+    wait_for_status(&mut crashed, dir.path(), None).await;
 
     crashed.kill().await.unwrap();
     let _ = crashed.wait().await.unwrap();
@@ -206,7 +225,7 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_status(dir.path(), None).await;
+    wait_for_status(&mut recovered, dir.path(), None).await;
 
     let pid = recovered.id().unwrap().to_string();
     let kill = Command::new("kill")
@@ -245,8 +264,8 @@ async fn cli_runs_two_networks_side_by_side_and_switches_selected() {
         .spawn()
         .unwrap();
 
-    let main_status = wait_for_status(dir.path(), Some("owc-main")).await;
-    let work_status = wait_for_status(dir.path(), Some("work")).await;
+    let main_status = wait_for_status(&mut main_peer, dir.path(), Some("owc-main")).await;
+    let work_status = wait_for_status(&mut work_peer, dir.path(), Some("work")).await;
     assert!(main_status.contains("network owc-main"));
     assert!(work_status.contains("network work"));
     let peer_line = |text: &str| {
@@ -510,29 +529,6 @@ fn line_value<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
-async fn wait_for_status_match<F>(data: &Path, network: &str, check: F) -> String
-where
-    F: Fn(&str) -> bool,
-{
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let data_arg = data.to_str().unwrap();
-    let mut last = String::new();
-    loop {
-        let output = run_cli(&["--data", data_arg, "-n", network, "status"]).await;
-        if output.status.success() {
-            last = String::from_utf8(output.stdout).unwrap();
-            if check(&last) {
-                return last;
-            }
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for status match; last:\n{last}"
-        );
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-
 #[tokio::test]
 async fn cli_membership_commands_and_restart_persistence() {
     let dir_a = short_dir();
@@ -566,7 +562,7 @@ async fn cli_membership_commands_and_restart_persistence() {
         .spawn()
         .unwrap();
 
-    let status_a = wait_for_status_match(dir_a.path(), "lab", |text| {
+    let status_a = wait_for_status_match(&mut peer_a, dir_a.path(), Some("lab"), |text| {
         line_value(text, "listen ").is_some()
     })
     .await;
@@ -641,7 +637,7 @@ async fn cli_membership_commands_and_restart_persistence() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let status_b = wait_for_status(dir_b.path(), Some("lab")).await;
+    let status_b = wait_for_status(&mut peer_b, dir_b.path(), Some("lab")).await;
     assert!(status_b.contains("role pending"), "{status_b}");
     assert!(
         run_cli(&["--data", data_b, "-n", "lab", "peer", "stop"])
@@ -766,7 +762,7 @@ async fn cli_membership_commands_and_restart_persistence() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let status_after = wait_for_status(dir_a.path(), Some("lab")).await;
+    let status_after = wait_for_status(&mut restarted_a, dir_a.path(), Some("lab")).await;
     assert!(status_after.contains("role admin"), "{status_after}");
     let shown_after = run_cli(&["--data", data_a, "-n", "lab", "network", "show"]).await;
     assert!(shown_after.status.success(), "{shown_after:?}");
