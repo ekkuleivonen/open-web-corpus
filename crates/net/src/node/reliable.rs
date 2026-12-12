@@ -127,6 +127,17 @@ pub(super) fn open(state: &mut LoopState, config: &NetConfig) {
 }
 
 impl Keeper {
+    fn count_for(&mut self, shift: Option<u64>) {
+        if self
+            .marks_shift
+            .is_some_and(|counted| Some(counted) != shift)
+        {
+            self.marks.clear();
+            self.failed.clear();
+        }
+        self.marks_shift = shift;
+    }
+
     pub(super) fn fill(&self, summary: &mut StateSummary) {
         summary.notes_fingerprint = ByteArray::from(self.lists.notes_fingerprint());
         summary.list = self.lists.last_fixed();
@@ -174,11 +185,7 @@ pub(super) fn tick(state: &mut LoopState, config: &NetConfig, persist: &PersistH
         .lists
         .in_force()
         .map(|in_force| (in_force.mark, in_force.fixed));
-    if shown.map(|(mark, _)| mark.shift) != state.reliable.marks_shift {
-        state.reliable.marks.clear();
-        state.reliable.failed.clear();
-        state.reliable.marks_shift = shown.map(|(mark, _)| mark.shift);
-    }
+    state.reliable.count_for(shown.map(|(mark, _)| mark.shift));
     if shown != state.reliable.shown {
         if let Some(in_force) = state.reliable.lists.in_force() {
             config.diary.write(
@@ -587,7 +594,54 @@ pub(super) fn sign_restart(
     }
 }
 
-fn ask_base(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, mark: ListMark) {
+fn list_wanted(state: &LoopState) -> Option<ListMark> {
+    let named: Vec<_> = voices(state)
+        .into_iter()
+        .map(|(held, member)| {
+            (
+                member,
+                state.reliable.marks.get(&held).and_then(|named| named.list),
+            )
+        })
+        .collect();
+    state.reliable.lists.list_to_take(named)
+}
+
+fn ask_list(
+    swarm: &mut Swarm<Behaviour>,
+    state: &mut LoopState,
+    offered: Option<(PeerId, ListMark)>,
+) {
+    let asking = state
+        .membership
+        .pending_state_ops
+        .values()
+        .any(|pending| matches!(pending.op, PendingStateOp::Base { .. }));
+    if asking {
+        return;
+    }
+    let asked = if state.reliable.lists.has_base() {
+        list_wanted(state).and_then(|mark| {
+            voices(state)
+                .into_iter()
+                .map(|(peer, _)| peer)
+                .find(|peer| {
+                    !state.reliable.failed.contains(&(*peer, mark))
+                        && state
+                            .reliable
+                            .marks
+                            .get(peer)
+                            .and_then(|named| named.list)
+                            .is_some_and(|(named, _)| named == mark)
+                })
+                .map(|peer| (peer, mark))
+        })
+    } else {
+        offered
+    };
+    let Some((peer, mark)) = asked else {
+        return;
+    };
     send_state_request(
         swarm,
         state,
@@ -653,21 +707,12 @@ pub(super) fn on_summary(
         return;
     }
     let to_take = if state.reliable.lists.has_base() {
-        let named: Vec<_> = voices(state)
-            .into_iter()
-            .map(|(held, member)| {
-                (
-                    member,
-                    state.reliable.marks.get(&held).and_then(|named| named.list),
-                )
-            })
-            .collect();
-        state.reliable.lists.list_to_take(named)
+        list_wanted(state)
     } else {
         Some(mark)
     };
     if to_take == Some(mark) {
-        ask_base(swarm, state, peer, mark);
+        ask_list(swarm, state, Some((peer, mark)));
         return;
     }
     ask_next_fixed(swarm, state);
@@ -825,14 +870,22 @@ fn take_fixed(state: &mut LoopState, mark: ListMark, fixed: Option<HandedBase>) 
     None
 }
 
-pub(super) fn fixed_failed(
-    swarm: &mut Swarm<Behaviour>,
-    state: &mut LoopState,
-    peer: PeerId,
-    mark: ListMark,
-) {
-    state.reliable.failed.insert((peer, mark));
-    ask_next_fixed(swarm, state);
+pub(super) fn ask_failed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, op: &PendingStateOp) {
+    match *op {
+        PendingStateOp::Fixed { peer, mark } => {
+            state.reliable.failed.insert((peer, mark));
+            ask_next_fixed(swarm, state);
+        }
+        PendingStateOp::Base { peer, mark } => list_failed(swarm, state, peer, mark),
+        _ => {}
+    }
+}
+
+fn list_failed(swarm: &mut Swarm<Behaviour>, state: &mut LoopState, peer: PeerId, mark: ListMark) {
+    if state.reliable.lists.has_base() {
+        state.reliable.failed.insert((peer, mark));
+    }
+    ask_list(swarm, state, None);
 }
 
 pub(super) fn on_note_ids(
@@ -886,16 +939,22 @@ pub(super) fn on_base(
     wanted: ListMark,
     base: Option<HandedBase>,
 ) -> Option<String> {
+    let settings = advance(state);
+    if state.reliable.lists.has_base() && list_wanted(state) != Some(wanted) {
+        ask_list(swarm, state, None);
+        return None;
+    }
     let Some(base) = base else {
+        list_failed(swarm, state, peer, wanted);
         return Some("no list was handed".to_owned());
     };
-    let settings = advance(state);
     if let Err(error) =
         state
             .reliable
             .lists
             .take_base(&wanted, base.shift, base.made, base.ranking, &settings)
     {
+        list_failed(swarm, state, peer, wanted);
         return Some(error.to_string());
     }
     state.reliable.unsaved = true;
@@ -1017,5 +1076,32 @@ impl NetClient {
             .await;
         self.ask_loop(|reply| Command::SignRestart { answered, reply })
             .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_voices_said_is_kept_until_the_list_in_force_moves_from_one_shift_to_another() {
+        let mut keeper = Keeper::default();
+        let said = |keeper: &mut Keeper| {
+            keeper.marks.insert(
+                PeerId::random(),
+                Named {
+                    list: None,
+                    fixed: Vec::new(),
+                },
+            );
+        };
+        said(&mut keeper);
+        keeper.count_for(Some(7));
+        assert_eq!(keeper.marks.len(), 1);
+        said(&mut keeper);
+        keeper.count_for(Some(7));
+        assert_eq!(keeper.marks.len(), 2);
+        keeper.count_for(Some(8));
+        assert!(keeper.marks.is_empty());
     }
 }

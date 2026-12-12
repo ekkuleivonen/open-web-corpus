@@ -7319,6 +7319,144 @@ async fn an_answer_that_hands_no_list_is_written_to_the_diary_as_failed() {
     assert_eq!(fetched, 0);
 }
 
+struct ThreeNameAnother {
+    watched: NetHandle,
+    own: [u8; 32],
+    theirs: [u8; 32],
+    others: Vec<(u8, NetHandle)>,
+    diary: tempfile::TempDir,
+    _folders: Vec<tempfile::TempDir>,
+}
+
+async fn three_name_another_list(
+    bytes: [u8; 4],
+    holds: impl Fn(u8) -> bool,
+    compare_interval: Option<Duration>,
+) -> ThreeNameAnother {
+    let policy = AllowIps::of(&["127.0.0.1"]);
+    let folders: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let diary = tempfile::tempdir().unwrap();
+    let mut config = member_config(bytes[0], 0xB0, Vec::new());
+    config.neighbours = 0;
+    config.diary = owc_diary::Diary::open(diary.path());
+    if let Some(interval) = compare_interval {
+        config.compare_interval = interval;
+    }
+    let own = hold_list(&mut config, folders[0].path(), &bytes[..1]);
+    let watched = start_with_policy(config, policy.clone()).await.unwrap();
+    let seed: Multiaddr = watched.status().listen_addresses[0].parse().unwrap();
+    let mut others = Vec::new();
+    let mut theirs = [0u8; 32];
+    for (index, byte) in bytes[1..].iter().copied().enumerate() {
+        let mut config = member_config(byte, 0xB1 + index as u8, vec![seed.clone()]);
+        config.hold_list_answers = holds(byte);
+        if let Some(interval) = compare_interval {
+            config.compare_interval = interval;
+        }
+        theirs = hold_list(&mut config, folders[1 + index].path(), &bytes[1..]);
+        others.push((
+            byte,
+            start_with_policy(config, policy.clone()).await.unwrap(),
+        ));
+    }
+    assert_ne!(own, theirs);
+    wait_status(
+        &watched,
+        |status| status.neighbours.len() == 3,
+        "the three are neighbours",
+        Duration::from_secs(15),
+    )
+    .await;
+    others.sort_by_key(|(byte, _)| wire_id_for_byte(*byte));
+    ThreeNameAnother {
+        watched,
+        own,
+        theirs,
+        others,
+        diary,
+        _folders: folders,
+    }
+}
+
+fn diary_lines_kept(folder: &std::path::Path, keep: impl Fn(&serde_json::Value) -> bool) -> usize {
+    std::fs::read_to_string(folder.join(owc_diary::NEWEST))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| keep(line))
+        .count()
+}
+
+#[tokio::test]
+async fn several_voices_naming_one_list_lead_to_one_ask_and_one_list_handed() {
+    let world = three_name_another_list([0xC4, 0xC5, 0xC6, 0xC7], |_| false, None).await;
+    wait_for_list(
+        &world.watched,
+        world.theirs,
+        "the peer takes the list of the three",
+    )
+    .await;
+    sleep(Duration::from_secs(1)).await;
+    let asks = diary_lines_kept(world.diary.path(), |line| line["part"] == "list");
+    let handed = diary_lines_kept(world.diary.path(), |line| line["what"] == "list_handed");
+    for (_, handle) in world.others {
+        handle.shutdown().await.unwrap();
+    }
+    world.watched.shutdown().await.unwrap();
+    assert_eq!((asks, handed), (1, 1));
+}
+
+#[tokio::test]
+async fn a_late_answer_for_a_list_no_longer_wanted_changes_nothing() {
+    let mut world = three_name_another_list([0xC8, 0xC9, 0xCA, 0xCB], |_| true, None).await;
+    sleep(Duration::from_secs(1)).await;
+    let asked = world.others.remove(0).1;
+    for (_, handle) in world.others {
+        handle.shutdown().await.unwrap();
+    }
+    wait_status(
+        &world.watched,
+        |status| status.neighbours.len() == 1,
+        "only the asked voice is left",
+        Duration::from_secs(15),
+    )
+    .await;
+    let released = asked.release_held_list_answers().await;
+    sleep(Duration::from_secs(1)).await;
+    let held = list_held(&world.watched).await;
+    asked.shutdown().await.unwrap();
+    world.watched.shutdown().await.unwrap();
+    assert_eq!(released, 1);
+    assert_eq!(held, Some(world.own));
+}
+
+#[tokio::test]
+async fn a_voice_that_does_not_answer_an_ask_for_the_list_is_passed_over_for_another() {
+    let bytes = [0xCC, 0xCD, 0xCE, 0xCF];
+    let silent = *bytes[1..]
+        .iter()
+        .min_by_key(|byte| wire_id_for_byte(**byte))
+        .unwrap();
+    let world = three_name_another_list(
+        bytes,
+        |byte| byte == silent,
+        Some(Duration::from_secs(3600)),
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while list_held(&world.watched).await != Some(world.theirs)
+        && tokio::time::Instant::now() < deadline
+    {
+        sleep(Duration::from_millis(100)).await;
+    }
+    let held = list_held(&world.watched).await;
+    for (_, handle) in world.others {
+        handle.shutdown().await.unwrap();
+    }
+    world.watched.shutdown().await.unwrap();
+    assert_eq!(held, Some(world.theirs));
+}
+
 #[tokio::test]
 async fn an_owners_restart_list_names_the_peers_that_answered_and_reaches_the_others() {
     let policy = AllowIps::of(&["127.0.0.1"]);

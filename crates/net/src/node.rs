@@ -293,6 +293,8 @@ pub struct NetConfig {
     #[cfg(test)]
     pub(crate) hand_no_list_for: Option<u64>,
     #[cfg(test)]
+    pub(crate) hold_list_answers: bool,
+    #[cfg(test)]
     pub(crate) delay_dialback_after_ok: bool,
     #[cfg(test)]
     pub(crate) dialback_on_existing: bool,
@@ -359,6 +361,8 @@ impl NetConfig {
             hand_no_list: false,
             #[cfg(test)]
             hand_no_list_for: None,
+            #[cfg(test)]
+            hold_list_answers: false,
             #[cfg(test)]
             delay_dialback_after_ok: false,
             #[cfg(test)]
@@ -527,6 +531,8 @@ enum Command {
     },
     #[cfg(test)]
     ReleaseHeldRegisterResponses { reply: oneshot::Sender<usize> },
+    #[cfg(test)]
+    ReleaseHeldListAnswers { reply: oneshot::Sender<usize> },
     FindLines {
         via: Multiaddr,
         target: [u8; 32],
@@ -1291,6 +1297,16 @@ impl NetHandle {
     }
 
     #[cfg(test)]
+    pub(crate) async fn release_held_list_answers(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .client
+            .commands
+            .send(Command::ReleaseHeldListAnswers { reply: tx });
+        rx.await.unwrap_or(0)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn release_held_register_responses(&self) -> usize {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -1760,6 +1776,8 @@ struct LoopState {
     announcements_heard: usize,
     #[cfg(test)]
     held_register_responses: Vec<(ResponseChannel<WireResponse>, WireResponse)>,
+    #[cfg(test)]
+    held_list_answers: Vec<(ResponseChannel<StateResponse>, StateResponse)>,
     membership: MembershipRuntime,
     work: work::WorkDesk,
     neighbours: neighbours::Neighbours,
@@ -2779,6 +2797,8 @@ async fn run_loop<P: DialPolicy + Unpin>(
         announcements_heard: 0,
         #[cfg(test)]
         held_register_responses: Vec::new(),
+        #[cfg(test)]
+        held_list_answers: Vec::new(),
         membership,
         work: work_desk,
         neighbours: neighbours::Neighbours::new({
@@ -3176,6 +3196,15 @@ async fn run_loop<P: DialPolicy + Unpin>(
                         let count = drained.len();
                         for (channel, response) in drained {
                             let _ = swarm.behaviour_mut().line.send_response(channel, response);
+                        }
+                        let _ = reply.send(count);
+                    }
+                    #[cfg(test)]
+                    Some(Command::ReleaseHeldListAnswers { reply }) => {
+                        let drained = std::mem::take(&mut state.held_list_answers);
+                        let count = drained.len();
+                        for (channel, response) in drained {
+                            let _ = swarm.behaviour_mut().state.send_response(channel, response);
                         }
                         let _ = reply.send(count);
                     }
@@ -7107,9 +7136,7 @@ fn handle_state_event(
                     if let PendingStateOp::There { waiter } = pending.op {
                         reliable::failed_there(state, waiter);
                     }
-                    if let PendingStateOp::Fixed { peer, mark } = pending.op {
-                        reliable::fixed_failed(swarm, state, peer, mark);
-                    }
+                    reliable::ask_failed(swarm, state, &pending.op);
                     if let Some((part, peer)) = diary::state_part(&pending.op) {
                         config.diary.write(diary::state_answer(
                             &peer,
@@ -7266,6 +7293,17 @@ fn handle_inbound_state_request(
             } else {
                 answer
             };
+            #[cfg(test)]
+            if config.hold_list_answers {
+                state.held_list_answers.push((
+                    channel,
+                    StateResponse {
+                        neighbour: counts,
+                        ..answer
+                    },
+                ));
+                return;
+            }
             answer_state(swarm, channel, counts, answer);
         }
         STATE_REQ_THERE => {
@@ -7528,9 +7566,7 @@ fn on_the_lists_answer(
                 .error_message
                 .unwrap_or_else(|| "state request rejected".to_owned()),
         ));
-        if let PendingStateOp::Fixed { peer, mark } = op {
-            reliable::fixed_failed(swarm, state, peer, mark);
-        }
+        reliable::ask_failed(swarm, state, &op);
         return;
     }
     match op {
@@ -7563,6 +7599,7 @@ fn on_the_lists_answer(
         PendingStateOp::Base { peer, mark } => {
             if response.kind != STATE_RESP_BASE {
                 answered(Some("the answer was not the kind asked for".to_owned()));
+                reliable::ask_failed(swarm, state, &op);
                 return;
             }
             answered(reliable::on_base(
@@ -7577,7 +7614,7 @@ fn on_the_lists_answer(
         PendingStateOp::Fixed { peer, mark } => {
             if response.kind != STATE_RESP_BASE {
                 answered(Some("the answer was not the kind asked for".to_owned()));
-                reliable::fixed_failed(swarm, state, peer, mark);
+                reliable::ask_failed(swarm, state, &op);
                 return;
             }
             answered(reliable::on_fixed(swarm, state, peer, mark, response.base));
