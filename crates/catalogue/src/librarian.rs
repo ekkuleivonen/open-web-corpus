@@ -48,6 +48,7 @@ pub struct Librarian<D: Disk> {
     seed: u64,
     lists: BTreeMap<ListName, FixedList>,
     complete_from: Option<ListName>,
+    kept_from: ListName,
     acts_from: Option<ListName>,
     running: Option<Running<D>>,
     idle: Option<D>,
@@ -64,6 +65,7 @@ pub struct Librarian<D: Disk> {
 pub struct Lists {
     pub fixed: Vec<FixedList>,
     pub complete_from: Option<ListName>,
+    pub kept_from: ListName,
 }
 
 pub fn quorum(count: usize) -> usize {
@@ -95,6 +97,7 @@ impl<D: Disk> Librarian<D> {
                 .map(|list| (list.name, list))
                 .collect(),
             complete_from: lists.complete_from,
+            kept_from: lists.kept_from,
             acts_from: saved.acts_from,
             running: None,
             idle: None,
@@ -331,6 +334,7 @@ impl<D: Disk> Librarian<D> {
     }
 
     pub fn forget_lists_before(&mut self, name: ListName) {
+        self.kept_from = self.kept_from.max(name);
         let last = self.last_list();
         let kept = self
             .running
@@ -548,8 +552,7 @@ impl<D: Disk> Librarian<D> {
         let mine = running.copy_order();
         let waited = now.saturating_sub(taking.since) >= self.settings.old_ones_wait;
         let reliable = &self.lists.values().next_back()?.reliable;
-        let oldest = *self.lists.keys().next()?;
-        let needed = mine.map_or(oldest, |mine| mine.list.max(oldest));
+        let needed = mine.map_or(self.kept_from, |mine| mine.list.max(self.kept_from));
         if self.complete_from.is_none_or(|from| from > needed) {
             return None;
         }

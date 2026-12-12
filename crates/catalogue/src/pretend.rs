@@ -8,7 +8,7 @@ use raft::eraftpb::{Message, MessageType};
 use crate::catalogue::{Catalogue, How};
 use crate::dice::Dice;
 use crate::disk::{Disk, PretendDisk};
-use crate::librarian::{Librarian, Lists, Shelf};
+use crate::librarian::{Librarian, Lists, Shelf, quorum};
 use crate::rules::{Picker, pick};
 use crate::types::{
     Answer, Ask, Change, CopyKey, CrawlRequest, Entry, FixedList, GiveBack, Input, LeaseGiven,
@@ -373,6 +373,7 @@ pub struct Report {
     pub set_back: u64,
     pub two_catalogues: u64,
     pub two_first_changes: u64,
+    pub lost_unexcused: u64,
     pub copies_taken: u64,
     pub stops: u64,
     pub lists: u64,
@@ -386,6 +387,13 @@ impl Report {
                 problems.push(what);
             }
         };
+        check(
+            self.lost_unexcused > 0,
+            format!(
+                "{} catalogues started without a change committed before, while a quorum of its old librarians was still named",
+                self.lost_unexcused
+            ),
+        );
         check(
             self.two_first_changes > 0,
             format!(
@@ -534,7 +542,7 @@ pub struct World {
     blocked: BTreeSet<(Who, Who)>,
     cut_peers_from: BTreeSet<usize>,
     requests: Vec<CrawlRequest>,
-    receipts: BTreeMap<String, Time>,
+    receipts: BTreeMap<String, ListName>,
     running: BTreeMap<LeaseId, (Running, Time)>,
     acted: Vec<Answer>,
     acted_under: Vec<ListName>,
@@ -606,7 +614,12 @@ impl World {
             reliable: pool.iter().copied().collect(),
         };
         let mut librarians = Vec::new();
-        for _ in 0..pool_size {
+        for index in 0..pool_size {
+            let held = if index < setup.librarians {
+                BTreeSet::from([first.name])
+            } else {
+                BTreeSet::new()
+            };
             librarians.push(PretendLibrarian {
                 running: None,
                 disk: Some(PretendDisk::new()),
@@ -614,7 +627,7 @@ impl World {
                 stuck: false,
                 starts: 0,
                 down_until: 0,
-                held: BTreeSet::from([first.name]),
+                held,
             });
         }
         let mut peers = Vec::new();
@@ -727,6 +740,7 @@ impl World {
             Lists {
                 fixed: lists,
                 complete_from: complete,
+                kept_from: ListName::default(),
             },
         );
         match started {
@@ -988,7 +1002,7 @@ impl World {
             .count()
     }
 
-    fn lacks_a_change(&self, list: ListName, copy: Option<CopyKey>) -> bool {
+    fn lacking(&self, list: ListName, copy: Option<CopyKey>) -> BTreeSet<ListName> {
         let holds = |older: ListName, index: u64| {
             copy.is_some_and(|key| {
                 older < key.order.list || (older == key.order.list && index <= key.order.index)
@@ -996,7 +1010,7 @@ impl World {
         };
         self.committed
             .range(..(list, 0))
-            .any(|((older, index), (_, entry))| {
+            .filter(|((older, index), (_, entry))| {
                 let carries = match entry.as_ref().map(|entry| &entry.change) {
                     None => false,
                     Some(Change::Started { copy: started }) => copy.is_none() && started.is_some(),
@@ -1004,6 +1018,22 @@ impl World {
                 };
                 carries && !holds(*older, *index)
             })
+            .map(|((older, _), _)| *older)
+            .collect()
+    }
+
+    fn left_out_by(&self, list: ListName, older: ListName) -> bool {
+        let Some(old) = self.fixed.get(&older) else {
+            return false;
+        };
+        self.fixed.range(list..).any(|(_, later)| {
+            let named = old
+                .librarians
+                .iter()
+                .filter(|peer| later.reliable.contains(*peer))
+                .count();
+            named < quorum(old.librarians.len())
+        })
     }
 
     fn lost_by_a_set_back(&self, older: ListName, later: ListName) -> bool {
@@ -1315,11 +1345,17 @@ impl World {
                     change: Change::Started { copy },
                     ..
                 }) = &entry
-                    && self.lacks_a_change(list, *copy)
                 {
-                    self.set_back.entry(list).or_insert(self.now);
-                    let at = self.now + 2_000;
-                    self.schedule(at, Event::Member);
+                    let lacking = self.lacking(list, *copy);
+                    if lacking.iter().all(|older| self.left_out_by(list, *older)) {
+                        if !lacking.is_empty() {
+                            self.set_back.entry(list).or_insert(self.now);
+                            let at = self.now + 2_000;
+                            self.schedule(at, Event::Member);
+                        }
+                    } else {
+                        self.report.lost_unexcused += 1;
+                    }
                 }
                 if let Some(crate::types::Entry {
                     change: crate::types::Change::RateSet { site, .. },
@@ -1422,9 +1458,11 @@ impl World {
                 if !self.cut(Who::Librarian(from), who) {
                     match who {
                         Who::Member => {
-                            if let Answer::Receipt { crawl_request, .. } = answer {
-                                let now = self.now;
-                                self.receipts.entry(crawl_request).or_insert(now);
+                            if let Answer::Receipt { crawl_request, .. } = answer
+                                && let Some(list) = self.librarian(from).and_then(Librarian::name)
+                            {
+                                let held = self.receipts.entry(crawl_request).or_insert(list);
+                                *held = (*held).max(list);
                             }
                         }
                         Who::Peer(peer) => self.peer_answer(peer, from, answer),
@@ -1447,8 +1485,8 @@ impl World {
                     .iter()
                     .filter(|request| {
                         let receipt = self.receipts.get(&request.id);
-                        let set_back_since = receipt.is_some_and(|at| {
-                            self.set_back.values().any(|set_back| set_back >= at)
+                        let set_back_since = receipt.is_some_and(|list| {
+                            self.set_back.keys().any(|set_back| set_back > list)
                         });
                         let lost = set_back_since
                             && active.is_some_and(|catalogue| {
@@ -2508,6 +2546,7 @@ pub fn copy_handed_over(pages: u64, round_trip: Time) -> CopyTaken {
             Lists {
                 fixed: lists.clone(),
                 complete_from: Some(first_name),
+                kept_from: first_name,
             },
         )
         .map_err(|(stopped, _)| stopped)

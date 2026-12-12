@@ -58,6 +58,7 @@ impl Hand {
                     Lists {
                         fixed: vec![first_list(&line)],
                         complete_from: Some(ListName::default()),
+                        kept_from: ListName::default(),
                     },
                 )
                 .expect("starts")

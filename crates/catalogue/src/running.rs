@@ -2568,6 +2568,7 @@ mod tests {
             crate::librarian::Lists {
                 fixed: vec![crate::librarian::first_list(&[ME])],
                 complete_from: Some(ListName::default()),
+                kept_from: ListName::default(),
             },
         );
         assert!(started.is_err());

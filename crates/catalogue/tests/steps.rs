@@ -110,6 +110,7 @@ impl Desk {
             Lists {
                 fixed: lists,
                 complete_from: complete,
+                kept_from: ListName::default(),
             },
         )
         .expect("starts");
@@ -1446,7 +1447,7 @@ fn a_librarian_forgets_only_lists_older_than_both_the_one_named_and_its_catalogu
 }
 
 #[test]
-fn a_new_librarian_missing_a_list_in_between_waits_for_it_before_it_is_ready() {
+fn a_new_librarian_holding_only_the_last_list_waits_for_every_kept_list_before_it_is_ready() {
     let mut desk = Desk::new(&[0, 1, 2]);
     let old = elected(&mut desk, ListName::default());
     desk.request(old, "a");
@@ -1464,19 +1465,22 @@ fn a_new_librarian_missing_a_list_in_between_waits_for_it_before_it_is_ready() {
     assert!(desk.holds_request(active, "b"));
     let two = desk.list(&[6, 7, 8], &[]);
     for index in [6, 7, 8] {
-        desk.start(index, &[ListName::default(), two.name]);
+        desk.start(index, &[two.name]);
     }
     for index in [0, 1, 2, 3, 4, 5] {
         desk.learn(index, &two);
     }
-    desk.pass(20_000);
-    assert!(
-        [6, 7, 8]
-            .iter()
-            .all(|index| !desk.librarians[index].is_ready(desk.now))
-    );
-    for index in [6, 7, 8] {
-        desk.learn(index, &one);
+    let first = desk.lists[0].clone();
+    for missing in [&first, &one] {
+        desk.pass(20_000);
+        assert!(
+            [6, 7, 8]
+                .iter()
+                .all(|index| !desk.librarians[index].is_ready(desk.now))
+        );
+        for index in [6, 7, 8] {
+            desk.learn(index, missing);
+        }
     }
     let active = elected(&mut desk, two.name);
     assert!(desk.holds_request(active, "a") && desk.holds_request(active, "b"));
@@ -1744,4 +1748,19 @@ fn a_whole_copy_named_by_two_active_librarians_is_taken_with_the_message_it_keep
         desk.hand(mail);
     }
     assert!(desk.librarians[&behind].applied() >= applied);
+}
+
+#[test]
+fn a_new_librarian_whose_peer_keeps_only_the_last_list_is_not_held_up() {
+    let mut desk = Desk::new(&[0, 1, 2]);
+    elected(&mut desk, ListName::default());
+    let one = desk.list(&[3, 4, 5], &[]);
+    for index in [3, 4, 5] {
+        desk.start(index, &[one.name]);
+        desk.librarians
+            .get_mut(&index)
+            .expect("running")
+            .forget_lists_before(one.name);
+    }
+    elected(&mut desk, one.name);
 }

@@ -57,18 +57,29 @@ fn sweep(setup: Setup, plan: &Plan, from: Time, every: u64, what: &str) -> (u64,
     let first = probe.steps;
     let last = report.steps;
     let pool = probe.pool();
-    let mut swept = 0;
-    let mut mid_copy = 0;
-    for step in (first..last).step_by(every as usize) {
-        let mut world = world_of(&setup, plan);
-        world.run_until(step);
-        let victim = step as usize % pool;
-        let id = owc_catalogue::pretend::librarian_id(victim);
-        if (0..pool).any(|index| {
+    let pulled_from = |world: &World, step: u64| {
+        let id = owc_catalogue::pretend::librarian_id(step as usize % pool);
+        (0..pool).any(|index| {
             world
                 .librarian(index)
                 .is_some_and(|librarian| librarian.pulling_from() == Some(id))
-        }) {
+        })
+    };
+    let mut steps: std::collections::BTreeSet<u64> =
+        (first..last).step_by(every as usize).collect();
+    for step in first..last {
+        probe.run_until(step);
+        if pulled_from(&probe, step) {
+            steps.insert(step);
+        }
+    }
+    let mut swept = 0;
+    let mut mid_copy = 0;
+    for step in steps {
+        let mut world = world_of(&setup, plan);
+        world.run_until(step);
+        let victim = step as usize % pool;
+        if pulled_from(&world, step) {
             mid_copy += 1;
         }
         world.crash_librarian(victim);
