@@ -6,7 +6,11 @@ decisions: [3, 6, 24, 25, 26, 34, 37, 40, 41, 43, 46, 51, 61, 62, 64, 65, 66, 67
 
 # Peers
 
-A peer is one running copy of OWC. It is a single program with these parts.
+A peer is one running copy of OWC, belonging to one member in one network. This document describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is.
+
+## Parts of a peer
+
+A peer is a single program with these parts.
 
 | Part | Job |
 |---|---|
@@ -14,43 +18,97 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Store | Keeps sealed batches called segments: capture records and their raw text, for part of one site, each with a rows folder beside it that holds what the parsers made of it. |
 | Parsers | Turn each kept document into rows: HTML, XML, JSON, CSV and TSV. Fixed, with one version for all of them. |
 | Tables | Rebuildable rows, in Parquet (a standard columnar file format). |
-| Query engine | Runs SQL over local tables and asks other peers for the rest. Proposed: Apache DataFusion. |
-| Network module | Finds peers, moves data and notes, takes and hands out work. Proposed: libp2p, an existing peer-to-peer library that also connects machines behind home routers. |
+| Query engine | Runs SQL over local tables and asks other peers for the rest. Uses Apache DataFusion; see [queries](queries.md). |
+| Network module | Finds peers, moves data and notes, takes and hands out work. Uses libp2p over QUIC; see [networking](networking.md). |
 | Command line | SQL and every other action. |
-| Local database | A small embedded database (SQLite) for settings, work in progress and notes. |
-| Diary | A file of a fixed size where the peer writes what happened to it and how long it took. |
+| Local database | SQLite for settings, work in progress and notes. *(Proposed)* |
+| Diary | Two files of a fixed size recording what happened to the peer and how long it took. |
 
-**Identity.** Every peer creates an Ed25519 key pair on first run. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**, the peer's identity. Captures and the peer's other work are signed with the peer key, each under a label that says what is signed. *(Decided: see decision 34.)*
+## Peer identity
 
-**A peer belongs to a member.** A member is a person, with one **member key** that they keep. One public id is made from it, the **member id**. A member runs one peer or many, and each peer's membership pass names the member id. So anyone can see which peers are whose, and a peer that connects to another sees its member id beside its network address. *(Decided: see decision 37.)*
+Every peer creates an Ed25519 key pair on first run. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**, the peer's identity. Captures and the peer's other work are signed with the peer key, each under a label that says what is signed. *(Decided: see decision 34.)*
 
-- **The first peer.** It creates the member key, and with it the member id. [Admin](admin.md) says how it is approved.
-- **Another peer.** It is added with a one-time code from a peer the member already runs. The new peer makes its own peer key, receives a copy of the member key protected by the code, and gets its pass. No admin is involved. *(Decided)*
-- **Every peer holds the member key.** So a member can ask for a crawl and query from any of their machines, and each one is a backup of the key. Keeping the machines safe is the member's own responsibility: whoever holds one of them is that member. *(Decided)*
-- **One member's peers are one person's.** They are not treated as independent of each other. Where other members have peers that can do it, one member's peers do not hold every copy of a part, keep the same shelf's catalogue together or fill a shift's watchers, and a peer whose work is checked is checked by another member's peer. Where they are the only ones, as in a lab where one person runs every machine, they do: one member's peers hold every copy of a site that nobody else is willing to hold (see [storage](storage.md)), and fill the places that are left among a site's librarians and a shift's watchers. *(Proposed)*
+## Members and their peers
 
-**A peer belongs to one network.** A machine can run separate peers for different networks at the same time, each in its own folder under `<data>/networks/<name>/` with its own peer key, member key and process. Leaving a network keeps that network's data behind in its own folder. *(Decided: see decisions 3, 37 and 51.)*
+The first peer creates the member key. Every additional peer in that network receives a copy and has its own peer key. Membership passes identify peers belonging to the same member. See [keys and identity](admin.md#keys-and-identity) for approval, transfer and exposure. *(Decided)*
 
-**Two kinds of peer, and no more.** Laptops that sleep and machines that never do must both work. Each peer's time online is measured and published, and a peer is either reliable or not. There are no other tiers. A librarian is not a third kind: keeping catalogues is one of the chores of reliable peers, and the open ones come first for it. The chores that need staying power go to reliable peers: keeping catalogues, watching which peers are online, holding the shared state, and holding the copies that must always be reachable. A peer that stops being reliable loses them automatically. Reliable is about being online, not about being called: a reliable peer that is not an open peer does its chores over its open lines (see [networking](networking.md)). A laptop crawls, computes and holds extra copies while it is awake. *(Decided: all kinds must work, two kinds only, and the chores of reliable peers; see decisions 25, 61 and 62. Proposed: the rest.)*
+Where possible, spread copies of a part, librarians for a shelf and watchers for a shift across members. Have a different member’s peer check work. If there are too few willing members, one member’s peers may fill the remaining roles or hold every copy. *(Proposed)*
 
-**Which peers are reliable.** The top of a ranking, not the peers that pass a fixed bar. A bar such as "online 95% of the time" fails where a whole network is unreliable: nobody passes it, and the network has no librarians. *(Decided: see decision 43.)*
+## One network per peer
 
-- **The score.** For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. The score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly.
-- **The line.** A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top third are the reliable peers: never fewer than three where there are three, and all of them where there are fewer.
-- **Who measures.** Time is cut into numbered **shifts** of 6 hours, numbered from the clock, so the numbers keep rising whatever happens to the network. How long a shift lasts is set when a network is created. Each shift has up to seven **watchers**, reliable peers, no more than two of them from one member where there are enough members. Each of them asks every peer whether it is there, twelve times a shift at random moments, and at the end of the shift signs one note of what it saw and publishes it: for each peer, the share of checks it answered, what its announcement offered, and whether the watcher reached it at an address its announcement names. The note says nothing about the watcher itself. For each peer it names the member the peer belongs to, which the watcher copies from the signed records it holds, leaving out a peer whose member it cannot establish or whose member is removed. A peer is ranked only where more than half of the counted notes other than its own name it with the same member, so no peer looks at the records it holds to work out a list. A peer's time online in a shift is the middle value of what the counted notes other than its own say, a note that does not speak of it, or names another member for it, saying it was not seen, so where three or more notes count, one watcher that lies can neither move a peer past what the honest ones saw nor put on the list a peer they did not see. A peer never reports its own time online.
-- **The list.** The reliable peers are named in a numbered **list of reliable peers**, each with its score, what it offers and whether it is open. Nobody writes it and nobody signs it. Every peer holds the ranking in force and the watchers' notes, and works out the new ranking from the two by the same fixed rule, so peers that hold the same ranking and the same notes get the same list. A list is named by its restart number, its shift number and its fingerprint, and whatever names it says whether it is fixed: a list is fixed once two-thirds of the notes of its own shift name it, or once it is older than the four shifts of notes a peer keeps, and until then a late note can change it. A peer keeps the fixed lists of those four shifts. Every message about a shelf's catalogue names the list it was worked out from. Two peers whose lists differ swap the notes they hold, which brings them to one list as long as both worked from the same ranking before and still keep those notes, and where not, the rule of voices, below, does. So two peers never work from different lists without noticing. A ranking that would name no peer is not taken: the list in force stays.
-- **Two-thirds of the notes.** A new list is worked out only when notes from at least two-thirds of the shift's watchers are there: two of three, five of seven. At most one side of a split network has that many, so only one side makes a new list and the other keeps the list it had. Without the rule each side would find the other offline, make its own list and pick its own librarians, and every site would be fetched at twice its rate.
-- **When too few notes come,** the list in force stays for another shift. In a network with more reliable peers than watchers, spread over enough members, the next shift has other watchers, so it recovers by itself when it loses some of its reliable peers. Meanwhile every site with two of its three librarians carries on.
-- **A restart.** If so many reliable peers are lost at once that no shift can gather notes from two-thirds of its watchers, the list never changes again: most of them in a large network whose reliable peers are spread over many members, and more than a third in one so small that every reliable peer is a watcher. The peers that are left cannot tell that from being cut off themselves. An owner then signs a new first list, from the peers that answer, with a restart number one higher, so that it is newer than every list before it (see [admin](admin.md)). The catalogues and the data stay as they are.
-- **Day 0.** The peer that creates a network is its only reliable peer, its only watcher and every site's librarian. While a shift has one watcher, nobody can check it, and it stays on the list. From the second watcher on, each is checked by the others. As peers arrive, the same rules spread the roles out. A lab where one person runs every machine starts the same way.
-- **A peer that has just joined, or was away for long,** is handed the last fixed list and the notes by the first peer it reaches, and works out each new list from there on. As it picks its neighbours it checks what it was handed against what they hold, by its **voices**: itself, and each member among its neighbours, its own member too. Its neighbours here are those it picked and those it accepted, and for a peer that is not open the open peers it keeps a line with. A neighbour's member is the one its membership pass names. All of one member's peers count as one voice, and where they name different lists, or one has not said yet what it holds, as one voice that names nothing. A lab where one member runs every machine works by the same rule. It takes another list when more than half of its voices name it. At exactly half it keeps its own, unless the last list it worked out or was handed is older than the shifts a peer keeps, so that no note it could still be given reaches it, and the list named was worked out later: then it was away, and takes it. So in a network of two the peer that was away takes the later list, whichever of the two picked the other, and one dishonest neighbour cannot move a peer that worked out a list within the kept shifts. An earlier fixed list it takes only for the shifts before a list it was handed that it holds no fixed list for, and only when more than half of its other voices name it, asking those voices in turn, one message each, and going on to the shift before when none of them hands it over. It refuses one that the notes it holds for its shift show was not fixed. When it takes a list, it keeps the fixed lists it holds from before that list's shift and gives up those from that shift on, since they were worked out from the list it has just been told was wrong; their shifts are then open like any other it holds no fixed list for.
-- The two periods, the share, how long a shift lasts and how many watchers it has are settings in the network record. `owc stats` shows where the line falls, so a network's members can see when its reliable peers are weak.
+A machine can run separate peers for different networks at the same time, each in its own folder under `<data>/networks/<name>/` with its own peer key, member key and process. Leaving a network keeps that network's data behind in its own folder. *(Decided: see decisions 3, 37 and 51.)*
+
+## Reliable peers
+
+Laptops that sleep and machines that never do must both work. Each peer's time online is measured and published, and a peer is either reliable or not. There are no other tiers. A librarian is not a third kind: keeping catalogues is one of the chores of reliable peers, and the open ones come first for it. The chores that need staying power go to reliable peers: keeping catalogues, watching which peers are online, holding the shared state, and holding the copies that must always be reachable.
+
+A peer that stops being reliable loses these chores through the role rules; a shelf changes librarians only when the new list is fixed. Reliable is about being online, not about being called: a reliable peer that is not an open peer does its chores over its open lines (see [networking](networking.md#open-lines)). A laptop crawls, computes and holds extra copies while it is awake. *(Decided: all kinds must work, two kinds only, and the chores of reliable peers; see decisions 25, 61 and 62. Proposed: the rest.)*
+
+## Ranking and measurement
+
+Reliable peers are the top of a ranking by measured availability. A fixed threshold such as “online 95% of the time” could leave a weak network with no librarians. [Decisions 43](../decisions/043-reliable-peers-ranking.md) and [61](../decisions/061-watchers-and-the-list.md) settle the ranking and measurement rules.
+
+### Availability score
+
+For each peer, the share of time it was online over the last 30 days, and the same over the last 7 days. The score is the average of the two. A new peer starts at the bottom and climbs, and a peer that was good for weeks and poor last week drops quickly.
+
+### Reliable share
+
+A peer that answered no check since the last list is not ranked, so a dead peer does not keep a place. Of the peers that are ranked, the top third are the reliable peers: never fewer than three where there are three, and all of them where there are fewer.
+
+### Watchers
+
+Time is cut into numbered **shifts** of 6 hours, numbered from the clock, so the numbers keep rising whatever happens to the network. How long a shift lasts is set when a network is created. Each shift has up to seven **watchers**, reliable peers, no more than two of them from one member where there are enough members. Each of them asks every peer whether it is there, twelve times a shift at random moments, and at the end of the shift signs one note of what it saw and publishes it: for each peer, the share of checks it answered, what its announcement offered, and whether the watcher reached it at an address its announcement names.
+
+The note says nothing about the watcher itself. For each peer it names the member the peer belongs to, which the watcher copies from the signed records it holds, leaving out a peer whose member it cannot establish or whose member is removed.
+
+A peer is ranked only where more than half of the counted notes other than its own name it with the same member, so no peer looks at the records it holds to work out a list. A peer's time online in a shift is the middle value of what the counted notes other than its own say, a note that does not speak of it, or names another member for it, saying it was not seen, so where three or more notes count, one watcher that lies can neither move a peer past what the honest ones saw nor put on the list a peer they did not see. A peer never reports its own time online.
+
+### List of reliable peers
+
+The **list of reliable peers** gives each reliable peer’s score, offer and open status. Peers derive the same list from the same ranking and signed watcher notes. An empty ranking leaves the previous list in force.
+
+Each catalogue message identifies its list by restart number, shift number and fingerprint, and says whether it is fixed. Peers with different lists exchange notes. If their starting rankings differ or they no longer hold the relevant notes, they compare lists using the [rule of voices](#joining-and-returning).
+
+### Updating the list
+
+A new list is worked out only when notes from at least two-thirds of the shift's watchers are there: two of three, five of seven. At most one side of a split network has that many, so only one side makes a new list and the other keeps the list it had. Without the rule each side would find the other offline, make its own list and pick its own librarians, and every site would be fetched at twice its rate.
+
+### Missing notes
+
+When too few notes arrive, the list in force stays for another shift. In a network with more reliable peers than watchers, spread over enough members, the next shift has other watchers, so it recovers by itself when it loses some of its reliable peers. Meanwhile every site with two of its three librarians carries on.
+
+### Restart after a disaster
+
+If so many reliable peers are lost at once that no shift can gather notes from two-thirds of its watchers, the list never changes again: most of them in a large network whose reliable peers are spread over many members, and more than a third in one so small that every reliable peer is a watcher. The peers that are left cannot tell that from being cut off themselves. An owner then signs a new first list, from the peers that answer, with a restart number one higher, so that it is newer than every list before it (see [admin](admin.md)). The catalogues and the data stay as they are.
+
+### The first peer
+
+The peer that creates a network is its only reliable peer, its only watcher and every site's librarian. While a shift has one watcher, nobody can check it, and it stays on the list. From the second watcher on, each is checked by the others. As peers arrive, the same rules spread the roles out. A lab where one person runs every machine starts the same way.
+
+### Joining and returning
+
+A new peer or one returning after a long absence starts from the ranking, list and notes supplied by its first contact. It checks that list against its neighbours’ summaries. Each peer counts itself as one [voice](../glossary.md#voice) and each member among its neighbours as one more, including its own member. Conflicting or missing reports from a member’s peers count as one voice naming nothing.
+
+The peer takes another list if more than half its voices name it. At exactly half it keeps its own, unless its list predates the retained shifts and the other list was worked out later. This lets a returning peer catch up even in a two-peer network.
+
+Taking a list discards fixed lists from that shift onwards. For missing earlier fixed lists, a majority of the other voices must agree. The peer asks those voices in turn, once each, and moves back a shift if none supplies the list. It rejects a list if its notes show it was not fixed. [Decision 61](../decisions/061-watchers-and-the-list.md) describes how peers check replies and handle silence.
+
+The two periods, the share, how long a shift lasts and how many watchers it has are settings in the network record. The planned `owc stats` command shows where the line falls, so a network's members can see when its reliable peers are weak.
 
 *(Decided: see decisions 61 and 72, including the rule of voices: who has a voice, more than half, the tie and being away, earlier fixed lists by the same rule and the fixed lists a peer gives up when it takes a list, and the three weaknesses of that rule named below. Proposed, and built: how the watchers are drawn and how often they check, what a note and a list carry, when a list is fixed, how a list is named, the restart list, how a handed-over list is asked for and checked, and the size limits. Open: how many shifts of notes a peer keeps; four for now.)*
 
-**Every role is worked out.** Who holds a role is never chosen by a person. Any peer works it out from the role, what it is for, and the list in force: a shelf's librarians from the shelf's name, a shift's watchers from the shift's number. Every peer with the same list gets the same answer. For librarians it is the last fixed list that counts: only a new fixed list changes which three they are, and which of them is active is voted among them. A role added later is one more rule of the same kind, and the list still names only the reliable peers. Which peers hold which part of a site is not a role: it depends on who is willing and has room, so a site's librarians write it in their catalogue. *(Decided: see decisions 62 and 73.)*
+## Assigning roles
 
-**Who holds what.** Nothing large is copied to everyone: it is fetched when needed. The small things a peer needs to find the others are on every peer. Everything shared is signed, by an admin or by the member or the peer it belongs to, so it can be fetched from any peer and checked. The list of reliable peers is the exception: nobody signs it, and a peer checks it by working it out from the ranking it holds and the watchers' signed notes. A peer that has just joined, or was away for a long time, starts from the ranking the first peer it reaches hands it. *(Decided: see decisions 24, 61, 66 and 72. Proposed: the rest of the split.)*
+Peers work out who holds a role from the list. An owner can sign a restart list after a disaster, as described above. Any peer works it out from the role, what it is for, and the list in force: a shelf's librarians from the shelf's name, a shift's watchers from the shift's number. Every peer with the same list gets the same answer. For librarians it is the last fixed list that counts: only a new fixed list changes which three they are, and which of them is active is voted among them.
+
+A role added later is one more rule of the same kind, and the list still names only the reliable peers. Which peers hold which part of a site is not a role: it depends on who is willing and has room, so a site's librarians write it in their catalogue. *(Decided: see decisions 62 and 73.)*
+
+**Proposed:** a list becomes fixed when two-thirds of the watchers for the shift in which it is in force name its fingerprint in their notes, or when it ages beyond the retained shifts. Peers keep four past shifts of notes and fixed lists, plus the next shift. Late notes for the preceding shift then stop changing it. A first or restart list is fixed immediately. [Decision 61](../decisions/061-watchers-and-the-list.md) specifies the rule and restart ordering.
+
+## State held by each peer
+
+Signatures allow peers to check shared records regardless of their source. Peers derive ordinary lists of reliable peers from the previous ranking and signed watcher notes. An owner signs a restart list. New or long-absent peers bootstrap from the ranking supplied by their first contact. *(Decided: see decisions 24, 61, 66 and 72. Proposed: the rest of the split.)*
 
 | Who | Holds |
 |---|---|
@@ -58,11 +116,23 @@ A peer is one running copy of OWC. It is a single program with these parts.
 | Reliable peers | Also the rest of the shared state: the network record, the member list and the removals. And the catalogues of the shelves they keep (see [crawling](crawling.md)). |
 | Fetched when needed, and cached | The rules, the settings, and anything else in the rows above that a peer does not hold. |
 
-**A peer's diary.** A peer writes one line for each thing that happened to it and each thing that took time: watching a board, asking for a lease, trying to connect to another peer. Each line has the time, what happened, how long it took, and the ids it concerns, such as the crawl and the lease. The diary is a file of a fixed size in the peer's data folder, and when it is full the oldest lines go. Only the peer's own member reads it, it never leaves the machine by itself, and no query is written in it. In the test world, where every peer is ours, the diaries of all peers are collected and joined, to follow one crawl request across every peer it touched. No diary is collected from a network's peers. *(Decided: see decision 65.)*
+## The peer’s diary
 
-**Where the diary is, and what a line looks like.** The diary is two files in the network's folder of the data folder: `diary.jsonl` and `diary.older.jsonl`. Each holds at most 16 MiB. When `diary.jsonl` is full it becomes `diary.older.jsonl`, the lines that were there go, and a new `diary.jsonl` starts, so a peer's diary never takes more than 32 MiB. Each line is one JSON object: `time`, when the line was written, in UTC to the microsecond; `what` happened; `took_ms`, for a thing that took time, which ended at `time`; and the ids it concerns, such as `crawl`, `site` and `peer`. A text in a line is cut to its first 4 KiB, so a line stays short however long an address or another peer's error is. Lines are written to the file by a thread of the peer's own. A line is dropped when 4,096 lines are already waiting for it, or when the file cannot be written, so the diary never holds up or fails the work it describes. A line left half written, by a write that failed or a peer that stopped, is ended where it was cut, so the next line starts on a line of its own. *(Proposed)*
+A peer writes one line for each thing that happened to it and each thing that took time: watching a board, asking for a lease, trying to connect to another peer. Each line has the time, what happened, how long it took, and the ids it concerns, such as the crawl and the lease. The diary is a file of a fixed size in the peer's data folder, and when it is full the oldest lines go.
 
-What a peer writes today: *(Proposed)*
+Only the peer's own member reads it, it never leaves the machine by itself, and no query is written in it. In the test world, where every peer is ours, the diaries of all peers are collected and joined, to follow one crawl request across every peer it touched. No diary is collected from a network's peers. *(Decided: see decision 65.)*
+
+### Diary files and lines
+
+The diary is two files in the network's folder of the data folder: `diary.jsonl` and `diary.older.jsonl`. Each holds at most 16 MiB. When `diary.jsonl` is full it becomes `diary.older.jsonl`, the lines that were there go, and a new `diary.jsonl` starts, so a peer's diary never takes more than 32 MiB. Each line is one JSON object: `time`, when the line was written, in UTC to the microsecond; `what` happened; `took_ms`, for a thing that took time, which ended at `time`; and the ids it concerns, such as `crawl`, `site` and `peer`.
+
+A text in a line is cut to its first 4 KiB, so a line stays short however long an address or another peer's error is. Lines are written to the file by a thread of the peer's own. A line is dropped when 4,096 lines are already waiting for it, or when the file cannot be written, so the diary never holds up or fails the work it describes.
+
+A line left half written, by a write that failed or a peer that stopped, is ended where it was cut, so the next line starts on a line of its own. *(Proposed)*
+
+### Diary event reference
+
+The event names and fields below are **Proposed**. The diary records events without request or answer bodies.
 
 | `what` | When | Besides the time |
 |---|---|---|
@@ -86,31 +156,65 @@ What a peer writes today: *(Proposed)*
 | `note_published` | This peer, a watcher, saved and sent its note for a shift | the `shift`, and how many `peers` it speaks of |
 | `restart_signed` | This peer's owner signed a restart list, and it was saved and sent | the `restart` number, the `shift`, and how many `peers` it names |
 
-**Every peer announces itself.** A peer signs a short **announcement** with its peer key: its peer id and member id, how to reach it (its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach), what it offers and how much storage it is using, and a number that goes up so the newest one wins. It signs a new one at once when any of this changes. A peer passes announcements on to its neighbours (see [networking](networking.md)), and every peer keeps the newest one of every peer. So a peer looks up how to reach another without asking, and a changed network address is known across the network within about half a minute *(Proposed)*. An announcement is about half a kilobyte, so ten thousand peers come to about 5 MB on each peer. *(Decided: see decision 66.)*
+## Announcements
 
-How it is built: *(Proposed)*
+A peer signs a short **announcement** with its peer key: its peer id and member id, how to reach it (its network addresses if it is open, or the open peers that hold its lines if it is not, and its reach), what it offers and how much storage it is using, and a number that goes up so the newest one wins. Publication timing is specified [below](#validation-and-publication).
 
-- An announcement carries the peer's membership pass, so any peer can check it without holding the member list. A peer keeps one only if it is signed by the peer it names, the pass is valid for that peer and names the same member, that member is not removed, and it is at most 1,280 bytes, with at most 8 addresses, or 4 open peers that hold its lines with at most 2 addresses each (see [networking](networking.md) for the largest honest one). When a member is removed, the announcements of its peers go.
-- The number is the time of signing in milliseconds, or one more than the peer's last number if that is higher, so it goes up across a restart and the newest one wins. A peer refuses a number more than a day ahead of its own clock (see [networking](networking.md)).
+A peer passes announcements on to its neighbours (see [networking](networking.md)), and every peer keeps the newest one of every peer. A peer can therefore look up how to reach another without asking. The proposed propagation time for a changed address is about half a minute; it is not a delivery guarantee. See [size and cost](#announcement-size-and-cost) for the memory and disk estimates. *(Decided: see decision 66.)*
+
+### Validation and publication
+
+The following mechanics are **Proposed**.
+
+- An announcement carries the peer's membership pass, so any peer can check it without holding the member list. A peer keeps one only if it is signed by the peer it names, the pass is valid for that peer and names the same member, that member is not removed, and it is at most 1,280 bytes, with at most 8 addresses, or 4 open peers that hold its lines with at most 2 addresses each (see [size and cost](#announcement-size-and-cost)). When a member is removed, the announcements of its peers go.
+- Announcement numbers increase across restarts, subject to the [clock rules below](#announcement-numbers).
 - A peer checks every quarter of a second whether how to reach it or what it offers has changed, and signs a new announcement at once if so. A peer started again keeps how to reach it as the announcement it holds says until it has found out its reach for the first time, so it never announces that its reach is unknown in the meantime. In the same way it keeps the storage the announcement it holds says until it has measured its storage for the first time, and announces that first measurement at once. After that, for the storage it uses alone, it signs one no more than once a shift. The program measures the storage of the peer's folder once an hour, and reads what the member offers every 5 seconds, so a change made with `owc peer offer` is announced while the peer runs.
-- A peer holds at most 100,000 announcements. One for a peer it does not hold yet is refused when it holds that many.
-- The announcements a peer holds are kept in `shared/announcements.log` in its folder, one change at a time, and checked again when it starts: one that no longer passes is dropped, and the log says so. What is read back, and when the log is rewritten, is in [networking](networking.md). An announcement whose member is removed, or whose pass was given by an admin who no longer is one, as when a fork of the network record is settled, is dropped at once.
+- A peer holds at most 100,000 announcements. At that limit it refuses announcements for peers it does not already hold.
+- The announcements a peer holds are kept in `shared/announcements.log` in its folder, one change at a time, and checked again when it starts: one that no longer passes is dropped, and the log says so. A peer drops an announcement at once if its member is removed or its pass no longer validates against the accepted network record chain, for example after resolving a fork. Losing the admin role alone does not invalidate an approval: former admins remain in the network record, and their signatures still validate passes. See [admin](admin.md) and the [former admin](../glossary.md#former-admin) definition.
 
-**What a member states.** Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer signs a new announcement. *(Decided: see decisions 40 and 41.)*
+### Announcement log
 
-**No query without the minimum.** A peer answers queries only from a member who has a peer offering the network's minimum. The `peers` table names each peer's member, so any peer can check. Nothing checks, at first, that a peer delivers what it offers. *(Decided)*
+A peer writes each announcement it keeps, and each it drops, at the end of a log file, so one change costs one short write however many announcements a peer holds. It saves on a worker of its own, at most once a second, the newest change of each peer since the last save, so saving the network record, the member list and the pass never waits behind announcements, and a slow disk holds at most one waiting change for each peer.
 
-## Weaknesses accepted on purpose
+Reading the log back, for each peer the announcement with the highest number wins among the entries that decode, carry a valid signature and are filed under the peer inside them, whatever their order; a drop clears what came before it. An entry that does not check out is skipped and replaces nothing, and a torn end is cut off before anything is written after it.
 
-Named, and not built against until they are seen. *(Decided)*
+The peer rewrites the log when its entry count exceeds twice the number of held announcements plus 1,000. It rewrites at most once a minute, and at startup only if that threshold is exceeded. A rewrite copies, for each peer, the entry with the highest number, as reading does, whatever order the saves came in. When the rewrite at start fails, the peer starts with what it read and rewrites at a later save.
 
-| Weakness | What we would do if it is misused |
+It writes the new file beside the old one and opens it before putting it in the old one's place, and from that moment writes only to it, so a failure after the swap never sends a later change to a file that is no longer the log.
+
+### Announcement size and cost
+
+The largest honest announcement is about 1,060 bytes, with eight of the longest IPv6 addresses and the largest offer, or about 1,210 with four line holders of two addresses each, so an announcement may be at most 1,280 bytes. A real one is about half a kilobyte. At 100,000 announcements of the largest size, a peer holds about 300 MB in memory, each announcement both as it came and as read, and the log comes to at most about 280 MB before it is rewritten, plus what changes in a minute: at most what other peers may push, 1,638 announcements a second, about 140 MB. Of half a kilobyte each, it comes to about 130 MB in memory and 130 MB on disk.
+
+### Announcement fingerprints
+
+The announcements fall into 1,024 buckets by the first bits of their peer id. Each bucket has a fingerprint of the peer ids and numbers in it, worked out again only when something in it changed, and the fingerprint of the announcements is one fingerprint over the 1,024 fingerprints of the buckets. Hashing the buckets avoids the deliberate cancellation possible with a sum of individual announcement fingerprints.
+
+At 100,000 announcements a bucket holds about a hundred, so after a change the fingerprint costs working out a fingerprint of a few kilobytes and one of 32 KB, at most once for each question, since it is kept until the next change. Peer ids a member chooses can crowd one bucket, and then a change in it costs a fingerprint of that bucket, up to a few megabytes.
+
+### Announcement numbers
+
+An announcement's number is the time on its peer's clock when it was signed, in milliseconds, or one more than the peer's last number when that is higher. A peer refuses an announcement whose number is more than a day ahead of its own clock. So a peer whose clock went back keeps counting up from its last number, and its announcements still win. One whose last number is more than a day ahead of its clock starts again from its clock; peers that hold its higher number keep that one until their clocks pass it. A peer whose clock is more than a day ahead has its announcements refused until its clock is put right.
+
+## Resources a member offers
+
+Hardware and bandwidth: storage, cores, memory, how much bandwidth a peer may use, and whether it has a browser it can use. And which sites the peer works on, as a site minimum (see [crawling](crawling.md)). The program works out the rest, such as how many sites the peer fetches at once. Time online is measured, not asked. A member can change any of it at any time, and the peer signs a new announcement. *(Decided: see decisions 40 and 41.)*
+
+## Minimum contribution for queries
+
+A peer answers queries only from a member who has a peer offering the network's minimum. The `peers` table names each peer's member, so any peer can check. Nothing checks, at first, that a peer delivers what it offers. *(Decided)*
+
+## Limitations and possible remedies
+
+These limitations are accepted (**Decided**). Remedies in the second column are possible future changes, not protections the network provides.
+
+| Limitation | Existing response or possible remedy |
 |---|---|
-| In a network of machines that come and go, the reliable peers are only the best of those. Librarians vanish more often and crawls pause more. | None. `owc stats` shows where the line falls, and the admins bring in better machines. |
+| In a network of machines that come and go, the reliable peers are only the best of those. Librarians vanish more often and crawls pause more. | None. The planned `owc stats` command shows where the line falls, and the admins bring in better machines. |
 | More than a third of a shift's watchers can keep the list from changing, by publishing nothing. Doing it for longer than the kept shifts puts every peer in the place of one that was away, where half of its voices decide which later list it takes. | None. The list in force stays, and in a network with more reliable peers than watchers the next shift has other watchers, which they cannot choose. A peer cannot tell a long silence from being on the smaller side of a long cut, where taking the later list is right. |
 | A network that stays split for days: the larger side's list comes to leave out the smaller side's peers and it picks new librarians, while the smaller side keeps its old list and, where it holds two of a site's three old librarians, goes on fetching that site. | A list that has not changed for a stated time stops counting, so the smaller side's librarians stop. |
 | The first peer that a peer reaches after joining can hand it a false list of reliable peers and false earlier fixed lists, or leave announcements out. A peer that was away for longer than the kept shifts takes a later list that half of its voices name, so its first voices decide for it too. | None. It works from what it was handed until more than half of its voices name another list. |
 | Two peers alone whose lists differ and are of the same age, both current or both older than the kept shifts, each count one voice for either list. So do the peers of a network of any size run by one member, as a lab is: for each, all the other machines are one voice against its own. | None. They stay apart until a peer of another member joins them or an owner restarts the list. |
 | Every peer holds every peer's announcement. At a million peers that is about 500 MB on each. | Reliable peers hold all of them, and the others ask for the ones they need. |
-| One member with many machines that are always on can take many of the places among the reliable peers. | None. A site's librarians and a part's copies belong to different members. |
+| One member with many machines that are always on can take many of the places among the reliable peers. | Use different members for librarians and copies where enough are available; one member fills the remaining places in a small network. |
 | Whoever gets hold of one of a member's machines has the member key, and is that member: crawl requests and queries in their name, and for an admin, approvals and removals. That includes a company the member rents a server from. | None. The member asks an admin to remove the old member id and approve a new one. For an admin, an owner takes the admin role away first. A stolen owner's key cannot be undone (see [admin](admin.md)). |

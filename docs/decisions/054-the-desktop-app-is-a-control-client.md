@@ -14,6 +14,6 @@ The [desktop app](../glossary.md#desktop-app) is one more client of a peer's [co
 
 **Where it lives.** In `desktop/`, outside the Cargo workspace, so `make test` and `make lint` need no window, browser or Node toolchain. `make desktop-dev` runs it with hot reload, `make desktop-build` builds an installer, and `make desktop-lint` checks it. CI checks it on macOS when `desktop/` or `crates/control` changes.
 
-**The rules for finding a network live in `crates/control`.** Where the data folder is, which network is selected, and where its folder is are shared by `owc` and the desktop app, so the two can never look at different networks.
+**The rules for finding a network live in `crates/control`.** Where the data folder is, which network is selected, and where its folder is are shared by `owc` and the desktop app, so both resolve the same selection in the same data folder.
 
-**Not yet.** It runs only where the control socket does, on macOS and Linux, until Windows has one (issue #84). Every installer carries the `owc` of the same build: the Linux `.deb` puts it on `PATH`, and the macOS app does when the member asks ([decision 76](076-the-macos-app-links-owc-onto-path.md)); the app does not yet control another machine's peer. A mobile app would be a control client too, and needs remote control first.
+**Platform and control scope.** Local control uses Unix sockets on macOS and Linux. Windows transport remains open (issue #84). Every installer carries the `owc` of the same build: the Linux `.deb` puts it on `PATH`, and the macOS app does when the member asks ([decision 76](076-the-macos-app-links-owc-onto-path.md)); the app does not yet control another machine's peer. A mobile app would be a control client too, and needs remote control first.
