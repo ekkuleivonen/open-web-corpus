@@ -68,10 +68,11 @@ impl<D: Disk> PeerShelf<D> {
     pub fn update(
         &mut self,
         now: Time,
-        lists: Lists,
+        mut lists: Lists,
         has_folder: bool,
         open: impl FnOnce() -> Result<D, DiskFailed>,
     ) -> Result<Vec<Request>, Stopped> {
+        lists.fixed.retain(|list| list.name >= lists.kept_from);
         self.lists = lists;
         if self.librarian.is_none()
             && !has_folder
@@ -222,3 +223,6 @@ impl Calls {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

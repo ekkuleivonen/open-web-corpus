@@ -262,6 +262,16 @@ mod tests {
     fn an_ask_can_reach_a_peer_without_a_librarian_only_from_a_known_librarian() {
         let mut lists = shelf();
         lists.lists.get_mut(&NAME).unwrap().librarians = &[OTHER];
+        for (shift, fixed) in [(NAME.shift - 1, true), (NAME.shift + 1, false)] {
+            lists.lists.insert(
+                ListName { shift, ..NAME },
+                Held {
+                    fingerprint: [9; 32],
+                    librarians: &[FROM],
+                    fixed,
+                },
+            );
+        }
         assert_eq!(receive(&body(), lists), Err(Answer::NoLibrarian));
         assert_eq!(receive(&body(), shelf()).unwrap().from, FROM);
     }
