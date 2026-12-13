@@ -189,6 +189,50 @@ async fn a_document_of_exactly_24_mebibytes_is_kept_and_one_a_byte_larger_is_not
 }
 
 #[tokio::test]
+async fn compressed_bytes_are_bounded_even_without_a_stated_length() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fetcher = Fetcher::with(
+        TestLookup::new(),
+        OnlyThis(address),
+        Limits {
+            max_document_bytes: 16,
+            ..Limits::default()
+        },
+        fast_pace(),
+    );
+    let url = format!("http://size.test:{}/terms", address.port())
+        .parse()
+        .unwrap();
+    let reply = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = BufReader::new(&mut socket).lines();
+        while !request.next_line().await.unwrap().unwrap().is_empty() {}
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        socket
+            .write_all(&[
+                31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ])
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+    };
+    let (_, capture) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(reply, fetcher.fetch(&url))
+    })
+    .await
+    .unwrap();
+    assert_eq!(capture.flag, Some(Flag::DocumentTooLarge));
+    assert!(capture.body.is_none());
+    assert!(capture.document.is_none());
+}
+
+#[tokio::test]
 async fn a_smaller_limit_is_kept_too() {
     let server = TestServer::start().await;
     let fetcher = server.fetcher_with(Limits {
