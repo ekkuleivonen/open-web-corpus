@@ -15,6 +15,7 @@ arrow-array = "60.2"
 arrow-buffer = "60.2"
 arrow-ipc = "60.2"
 arrow-schema = "60.2"
+iroh-base = { version = "1.7.0", features = ["key"] }
 minicbor = { version = "2", features = ["alloc", "derive"] }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }

@@ -240,16 +240,6 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
     lines.join("\n")
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        text.push(DIGITS[(byte >> 4) as usize] as char);
-        text.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

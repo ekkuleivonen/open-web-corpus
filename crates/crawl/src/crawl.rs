@@ -443,10 +443,6 @@ impl CrawlStore {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    pub fn peer(&self) -> [u8; 32] {
-        self.lock().store.peer()
-    }
-
     pub fn is_broken(&self) -> bool {
         self.lock().store.is_broken()
     }

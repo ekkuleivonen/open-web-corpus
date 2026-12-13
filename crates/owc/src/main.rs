@@ -11,7 +11,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::serve;
 use owc::format::{
-    answer_table, crawl_file, crawl_summary, hex, log_line, parse_crawl_request, start_command_hint,
+    answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
 };
 use owc_control::{
     Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, list_networks, network_dir,
@@ -19,7 +19,6 @@ use owc_control::{
     validate_network_name,
 };
 use owc_fetcher::Fetcher;
-use owc_keys::PeerKey;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
 use tokio::time::{Instant, sleep, timeout};
@@ -450,12 +449,10 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 if peer_dir.exists() {
                     return Err(format!("network {name} already exists on this machine"));
                 }
-                let key = PeerKey::load_or_create(&peer_dir)
+                fs::create_dir_all(&peer_dir).map_err(|e| e.to_string())?;
+                let key = owc_keys::create(&peer_dir)
                     .map_err(|error| format!("{}: {error}", peer_dir.display()))?;
-                let mut lines = vec![
-                    format!("network {name}"),
-                    format!("peer {}", hex(&key.public())),
-                ];
+                let mut lines = vec![format!("network {name}"), format!("peer {}", key.public())];
                 if !no_start && let Some(started) = run_peer_start(&data, &name).await? {
                     lines.push(started);
                 }

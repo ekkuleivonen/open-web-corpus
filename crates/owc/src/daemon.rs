@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::format::{capture_event, crawl_requests, hex};
+use crate::format::{capture_event, crawl_requests};
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,7 +109,7 @@ where
         write_timeout,
     } = options;
     let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-    let peer_id = Arc::new(hex(&store.peer()));
+    let peer_id = Arc::new(store.peer().to_string());
     let diary = Diary::open(&data);
     let started = tokio::time::Instant::now();
     diary.write(Line::new("peer_started").text("peer", &peer_id));

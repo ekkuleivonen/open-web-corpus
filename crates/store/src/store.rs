@@ -18,7 +18,7 @@ use crate::segment::{
     SegmentName, default_compression, hex, read_segment, segment_reader, segments_in, write_segment,
 };
 use crate::snapshot::OpenRecords;
-use owc_keys::{PeerKey, signature_holds};
+use iroh_base::{EndpointId, SecretKey, Signature};
 
 pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -153,7 +153,7 @@ struct PartState {
 
 pub struct Store {
     dir: PathBuf,
-    key: PeerKey,
+    key: SecretKey,
     lock: File,
     run: String,
     segment_bytes: u64,
@@ -208,7 +208,13 @@ pub(crate) fn check_row_ref(
 ) -> Result<CaptureRecord, String> {
     let at = format!("{part} capture {}", row.sequence);
     let record = check_record_ref(row, part, sequence)?;
-    if !signature_holds(&record.peer, &signed_message(row.record), row.signature) {
+    if !EndpointId::from_bytes(&record.peer).is_ok_and(|peer| {
+        peer.verify(
+            &signed_message(row.record),
+            &Signature::from_bytes(row.signature),
+        )
+        .is_ok()
+    }) {
         return Err(format!("{at} has a signature that does not hold"));
     }
     if with_document {
@@ -359,6 +365,7 @@ impl Store {
 
     pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
         make_dirs(dir)?;
+        let existing = dir.join("lock").try_exists()?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -370,7 +377,12 @@ impl Store {
                 "another program is using this store",
             )
         })?;
-        let key = PeerKey::load_or_create(dir)?;
+        let key = match owc_keys::load(dir) {
+            Err(error) if !existing && error.kind() == io::ErrorKind::NotFound => {
+                owc_keys::create(dir)?
+            }
+            result => result?,
+        };
         let started = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -391,7 +403,7 @@ impl Store {
         Ok(store)
     }
 
-    pub fn peer(&self) -> [u8; 32] {
+    pub fn peer(&self) -> EndpointId {
         self.key.public()
     }
 
@@ -622,14 +634,14 @@ impl Store {
             self.try_seal(part)?;
         }
         record.version = 1;
-        record.peer = ByteArray::from(self.key.public());
+        record.peer = ByteArray::from(*self.key.public().as_bytes());
         record.fingerprint = document.map(|document| ByteArray::from(sha256(document)));
         if document.is_some() {
             record.byte_length = Some(size);
         }
         let encoded = record.encode();
         let dir = self.part_dir(part);
-        let signature = self.key.sign(&signed_message(&encoded));
+        let signature = self.key.sign(&signed_message(&encoded)).to_bytes();
         let run = self.run.clone();
         let state = self.parts.get_mut(part).expect("the part was added above");
         let row = Row {
@@ -779,23 +791,17 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn key() -> (tempfile::TempDir, PeerKey) {
-        let dir = tempfile::tempdir().unwrap();
-        let key = PeerKey::load_or_create(dir.path()).unwrap();
-        (dir, key)
-    }
-
-    fn signed(key: &PeerKey, record: &CaptureRecord) -> (Vec<u8>, [u8; 64]) {
+    fn signed(key: &SecretKey, record: &CaptureRecord) -> (Vec<u8>, [u8; 64]) {
         let encoded = record.encode();
-        let signature = key.sign(&signed_message(&encoded));
+        let signature = key.sign(&signed_message(&encoded)).to_bytes();
         (encoded, signature)
     }
 
-    fn good_row(key: &PeerKey) -> (Part, Row) {
+    fn good_row(key: &SecretKey) -> (Part, Row) {
         let part = Part::whole_site("example.com");
         let document = b"<p>hello</p>".to_vec();
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
-        record.peer = ByteArray::from(key.public());
+        record.peer = ByteArray::from(*key.public().as_bytes());
         record.fingerprint = Some(ByteArray::from(sha256(&document)));
         let (encoded, signature) = signed(key, &record);
         let row = Row {
@@ -811,8 +817,8 @@ mod tests {
 
     #[test]
     fn every_kind_of_damage_is_caught() {
-        let (_dir, key) = key();
-        let (_other_dir, other) = self::key();
+        let key = SecretKey::generate();
+        let other = SecretKey::generate();
         let (part, good) = good_row(&key);
         let mut changed_document = good.clone();
         changed_document.document = Some(b"<p>jello</p>".to_vec());
@@ -823,7 +829,7 @@ mod tests {
         let mut changed_signature = good.clone();
         changed_signature.signature[0] ^= 1;
         let mut signed_by_another = good.clone();
-        signed_by_another.signature = other.sign(&signed_message(&good.record));
+        signed_by_another.signature = other.sign(&signed_message(&good.record)).to_bytes();
         let mut lost_document = good.clone();
         lost_document.document = None;
         let mut empty_for_absent = good.clone();
@@ -844,7 +850,7 @@ mod tests {
         let mut padded = good.clone();
         padded.record.push(0);
         padded.capture_id = sha256(&padded.record);
-        padded.signature = key.sign(&signed_message(&padded.record));
+        padded.signature = key.sign(&signed_message(&padded.record)).to_bytes();
         let mut wrong_part = good.clone();
         wrong_part.part = "example.org/".to_owned();
         for (name, row, sequence) in [

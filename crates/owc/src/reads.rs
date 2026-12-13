@@ -5,14 +5,13 @@ use std::path::Path;
 
 use owc_control::{list_networks, network_dir};
 use owc_diary::{NEWEST, OLDER};
-use owc_keys::PeerKey;
 use serde_json::{Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
 fn identity(folder: &Path) -> Result<String, String> {
-    let peer = PeerKey::load(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    Ok(owc::format::hex(&peer.public()))
+    let peer = owc_keys::load(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    Ok(peer.public().to_string())
 }
 
 pub async fn networks(data: &Path) -> Result<String, String> {
