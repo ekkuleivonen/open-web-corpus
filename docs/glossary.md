@@ -170,6 +170,10 @@ The peers that share one corpus and all the work of keeping it, under the config
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.
 
+## Network record
+
+What the network has decided: who its members, admins and owners are, and the settings its owners have chosen. Measurements of peers belong on their factsheets instead.
+
 ## Node
 
 One row of the `dom` table: the document itself, an element, a piece of text, a comment or one of four other kinds in a parsed page, with its place in the page's tree.
@@ -227,6 +231,10 @@ One running copy of OWC. It always belongs to exactly one network, which may hav
 
 - **It is not** a person. That is a member. It is not a server with special standing either: every peer runs the same program.
 - **Use instead of:** node, client, instance, machine, worker.
+
+## Peer factsheet
+
+What the network knows about one peer, available to every peer in that network. It distinguishes what the member or peer says from what others have measured. See [what the network knows about each peer](network/requirements.md#what-the-network-knows-about-each-peer).
 
 ## Peer id
 
