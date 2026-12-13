@@ -316,3 +316,35 @@ async fn only_the_shortfall_goes_to_willing_peers_even_with_three_to_choose_from
     assert_ne!(c.service.used() == 0, d.service.used() == 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> Result<()> {
+    let net = Network::create(
+        None,
+        Protection {
+            copies: 3.try_into()?,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let invited = Network::join(&net.invite(&a.service.endpoint)).unwrap();
+    let b = Peer::new(&invited, &lookup).await;
+    let c = Peer::new(&invited, &lookup).await;
+    let segment = a.original(b"one visit");
+    let mut offers = BTreeMap::from([a.offer(&[INDEX, ARCHIVE]), b.offer(&[INDEX, ARCHIVE])]);
+    assert_eq!(a.service.maintain(&offers, 0).await?.under_replicated, 1);
+    assert_eq!(b.service.maintain(&offers, 1).await?.under_replicated, 1);
+    let (id, offer) = c.offer(&[ARCHIVE]);
+    offers.insert(id, offer);
+    assert_eq!(b.service.maintain(&offers, 2).await?.protected, 1);
+    assert_eq!(a.service.maintain(&offers, 3).await?.protected, 1);
+    assert_eq!(
+        disk::read::<Holders>(&segment.index(a.dir.path()))?.len(),
+        3
+    );
+    assert_eq!(verify_archives(b.dir.path())?, 1);
+    assert_eq!(verify_archives(c.dir.path())?, 1);
+    Ok(())
+}
