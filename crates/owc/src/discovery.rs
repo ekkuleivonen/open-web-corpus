@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::StreamExt;
 use iroh::{
-    Endpoint, EndpointId, SecretKey, Watcher, address_lookup::memory::MemoryLookup,
-    endpoint::presets, protocol::Router,
+    Endpoint, EndpointId, SecretKey, Watcher,
+    address_lookup::memory::MemoryLookup,
+    endpoint::{BindError, Builder, presets},
+    protocol::Router,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
 use owc_control::{Offer, PROTOCOL_VERSION, StatusInfo};
@@ -62,18 +66,67 @@ fn next_refresh() -> Instant {
     Instant::now() + Duration::from_secs(rand::random_range(55..=65))
 }
 
+async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, String> {
+    let path = dir.join("iroh-ports.json");
+    let saved = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<[u16; 2]>(&bytes).ok());
+    let [v4, v6] = saved.unwrap_or_default();
+    let mut preferred = [[v4, v6], [0, v6], [v4, 0]].into_iter();
+    let endpoint = loop {
+        let [v4, v6] = preferred.next().unwrap_or_default();
+        let mut builder = builder();
+        if v4 != 0 {
+            builder = builder
+                .bind_addr((Ipv4Addr::UNSPECIFIED, v4))
+                .map_err(|e| e.to_string())?;
+        }
+        if v6 != 0 {
+            builder = builder
+                .bind_addr((Ipv6Addr::UNSPECIFIED, v6))
+                .map_err(|e| e.to_string())?;
+        }
+        match builder.bind().await {
+            Ok(endpoint) if saved.is_some() => {
+                if saved != Some([v4, v6]) {
+                    eprintln!(
+                        "owc: the previous UDP ports were unavailable; offline neighbours may not reconnect"
+                    );
+                }
+                return Ok(endpoint);
+            }
+            Ok(endpoint) => break endpoint,
+            Err(BindError::Sockets { .. }) if v4 != 0 || v6 != 0 => continue,
+            Err(error) => return Err(format!("binding peer endpoint: {error}")),
+        }
+    };
+    let mut ports = [0; 2];
+    for socket in endpoint.bound_sockets() {
+        ports[usize::from(socket.is_ipv6())] = socket.port();
+    }
+    if let Err(error) = tempfile::NamedTempFile::new_in(dir).and_then(|file| {
+        serde_json::to_writer(&file, &ports)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path)?;
+        Ok(())
+    }) {
+        eprintln!("owc: cannot save UDP ports for offline reconnection: {error}");
+    }
+    Ok(endpoint)
+}
+
 impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
         let lookup = MemoryLookup::new();
         if let Some(inviter) = &network.bootstrap {
             lookup.add_endpoint_info(inviter.endpoint_addr().clone());
         }
-        let endpoint = Endpoint::builder(presets::N0)
-            .secret_key(key)
-            .address_lookup(lookup)
-            .bind()
-            .await
-            .map_err(|e| format!("binding peer endpoint: {e}"))?;
+        let endpoint = bind(dir, || {
+            Endpoint::builder(presets::N0)
+                .secret_key(key.clone())
+                .address_lookup(lookup.clone())
+        })
+        .await?;
         Self::with_endpoint(dir, network, endpoint)
     }
 

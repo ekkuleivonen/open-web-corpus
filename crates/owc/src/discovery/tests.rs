@@ -35,6 +35,32 @@ fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
     assert_eq!(peers.current(at(361))[&id], Some(offer));
 }
 
+#[tokio::test]
+async fn a_busy_udp_port_does_not_block_startup_or_replace_the_saved_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let busy = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let path = dir.path().join("iroh-ports.json");
+    fs::write(&path, format!("[{port},0]")).unwrap();
+    let start = || bind(dir.path(), || Endpoint::builder(presets::Minimal));
+    let fallback = start().await.unwrap();
+    assert!(
+        fallback
+            .bound_sockets()
+            .iter()
+            .any(|s| s.is_ipv4() && s.port() != port)
+    );
+    fallback.close().await;
+    drop(busy);
+    let restored = start().await.unwrap();
+    assert!(
+        restored
+            .bound_sockets()
+            .iter()
+            .any(|s| s.is_ipv4() && s.port() == port)
+    );
+}
+
 #[derive(Debug)]
 struct Only(EndpointId);
 

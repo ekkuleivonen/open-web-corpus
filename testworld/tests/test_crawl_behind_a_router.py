@@ -31,13 +31,21 @@ class InviteBehindARouter(WorldTest):
         self.world.owc("laptop-1", "network", "join", ticket)
         for peer in self.world.peers:
             self.assertFalse(ticket in self.world.logs(peer), "invitation leaked into a peer log")
-        deadline = time.monotonic() + 30
+        before = self.wait_for_offers(30)
+        self.world.owc("open-1", "peer", "stop")
+        self.world.owc("open-1", "peer", "start")
+        self.assertEqual(self.wait_for_offers(85), before)
+
+    def wait_for_offers(self, timeout):
+        deadline = time.monotonic() + timeout
         while True:
             a, b = [json.loads(self.world.owc(peer, "status", "--json"))["peer"] for peer in self.world.peers]
             self.assertEqual(a["networkId"], b["networkId"])
             self.assertNotEqual(a["peerId"], b["peerId"])
             if a["neighbours"].get(b["peerId"]) and b["neighbours"].get(a["peerId"]):
-                break
+                self.assertEqual(a["neighbourCount"], 1)
+                self.assertEqual(b["neighbourCount"], 1)
+                return a["networkId"], a["peerId"], b["peerId"]
             if time.monotonic() > deadline:
                 self.fail(f"Offers did not arrive: {a} {b}")
-            time.sleep(0.1)
+            time.sleep(0.5)

@@ -41,6 +41,8 @@ unset ticket
 
 Paste the ticket at `read` and press Return. The argument may briefly be visible in process listings. A malformed ticket is rejected without initialising a peer. Joining doesn’t wait for a connection. Keep the inviter running and compare `owc status` on both computers. They should show the same network ID, distinct peer IDs and, once connected, each other’s offers. If there are no neighbours yet, check the network IDs and connectivity. Don’t repeat `join`; `owc peer start` resumes a stopped peer.
 
+The joining peer saves the inviter’s contact details and retries about once a minute while alone. After a restart, the inviter tries to use its original UDP ports. Without internet access, reconnection depends on the inviter still being reachable at an address in the ticket. If a port is busy, the peer starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart the inviter to try that port again.
+
 ### What others learn
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. Joining doesn’t grant access to the control socket, diary, crawls or SQL.
