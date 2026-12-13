@@ -39,3 +39,44 @@ Remote control doesn’t copy pages home. Queries run on the selected computer. 
 Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. A lost key cannot be recreated.
 
 A signature identifies the signer. It doesn’t prove the fetch happened as recorded or that the page still says the same thing. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions.
+
+## Read a saved response offline
+
+In builds from `main`, look under `networks/<name>/parts` in the data folder. The `.warc.gz` files are the archive, not exports. Each can hold many visits. Sealing renames an `open-` file to `segment-` without rewriting it. Keep the whole folder, including `head`, which marks the last confirmed write in each part. The Parquet files hold parsed tables.
+
+A complete fetch has linked WARC 1.1 metadata, request and response records, each compressed separately. The response body is what the HTTP client received **before** decoding `Content-Encoding`, even for binary files. This is not a packet recording. OWC represents the exchange as HTTP/1.1, reconstructs the host and status line and leaves out transfer framing already removed by the client. The signed visit includes the client’s headers, including repeated values, and a separate hash of the original body. OWC doesn’t infer the fetching country from the site’s address.
+
+For example, on a stopped copy, use Python with `warcio` installed. Replace the file name and address with your own. `raw_stream` reads the body without undoing the site’s gzip compression:
+
+```python
+from pathlib import Path
+from warcio.archiveiterator import ArchiveIterator
+
+with open('segment-example.warc.gz', 'rb') as archive:
+    for record in ArchiveIterator(archive):
+        if record.rec_type == 'response' and record.rec_headers.get_header('WARC-Target-URI') == 'https://example.com/terms':
+            print(record.http_headers)
+            Path('terms.body').write_bytes(record.raw_stream.read())
+            break
+    else:
+        raise SystemExit('No complete response for this address in this file')
+```
+
+The default limit is 24 MiB both before and after gzip decompression. A refused, interrupted or over-limit fetch has metadata but no complete response. Check `captures.flags` in the [SQL reference](schema.md#captures). A complete HTTP error response, such as a 404, can still have a body. Keeping binary files uses extra disk space.
+
+With the peer stopped, `owc -n my-web peer verify` recovers an interrupted append, then checks the visits, signatures and bodies. An unconfirmed tail can be discarded on recovery. If verification reports damage, keep the affected folder and check your backup. Listing captures alone doesn’t read every response body.
+
+## Copy an older collection
+
+Stop the old peer and back up the data folder first. If your archive contains `open-*.arrows` or `segment-*.parquet`, use a build from `main` to make a separate WARC collection. Allow room for both copies. Choose a new name that doesn’t already exist:
+
+```sh
+owc -n my-web peer convert my-web-warc
+owc -n my-web-warc peer verify
+owc -n my-web-warc peer start
+owc -n my-web-warc sql 'SELECT count(*) FROM captures'
+```
+
+Compare your usual queries before switching with `owc network use my-web-warc`. Conversion checks the signed visits and documents, preserves capture ids and signatures, and uses matching parsed rows where available. It copies the private key too: protect both copies and don’t run them as separate peers. Conversion leaves the original in place. If the archive can’t be verified, the command stops rather than publishing a partial collection.
+
+The old archive didn’t keep original compressed or binary bodies. Text it did keep is a WARC `resource` marked `OWC-Content-Decoded: true`, not an HTTP `response`. Its signed headers may still say `gzip`.
