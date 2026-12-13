@@ -664,7 +664,17 @@ async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available
 async fn invitation_links_distinct_identities_and_exchanges_only_current_offers() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
-    a.run(&["network", "create"]).await;
+    a.run(&[
+        "network",
+        "create",
+        "--copies",
+        "3",
+        "--max-age-seconds",
+        "60",
+        "--offline-grace-seconds",
+        "1800",
+    ])
+    .await;
     let first = a.status().await;
     let alice = first["peerId"].as_str().unwrap();
     assert_ne!(first["networkId"], alice);
@@ -688,6 +698,11 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
     b.run(&["network", "join", ticket]).await;
     let second = b.status().await;
     let bob = second["peerId"].as_str().unwrap();
+    assert_eq!(
+        first["protection"],
+        serde_json::json!({"copies":3,"max_age_seconds":60,"offline_grace_seconds":1800})
+    );
+    assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);
     assert_eq!(first["networkId"], second["networkId"]);
     assert!(

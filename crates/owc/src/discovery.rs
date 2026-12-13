@@ -176,6 +176,7 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
+            archives: None,
             neighbours: self.neighbours.lock().unwrap().current(Instant::now()),
         }
     }

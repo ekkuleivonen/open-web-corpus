@@ -13,7 +13,7 @@ use owc::daemon::serve;
 use owc::format::{
     answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
 };
-use owc::network::{Membership, Network};
+use owc::network::{Membership, Network, Protection};
 use owc_control::{
     Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, peer_dir, prepare_run_dir,
     resolve_data_dir,
@@ -116,6 +116,8 @@ enum PeerCommand {
 enum NetworkCommand {
     /// Create a network of one and start this peer.
     Create {
+        #[command(flatten)]
+        protection: Protection,
         /// Optional display label, not an invitation or folder name.
         #[arg(long)]
         name: Option<String>,
@@ -423,9 +425,11 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
         },
         Command::Network { command } => match command {
-            NetworkCommand::Create { name, no_start } => {
-                initialise(&data, Network::new(name)?, no_start).await
-            }
+            NetworkCommand::Create {
+                name,
+                no_start,
+                protection,
+            } => initialise(&data, Network::create(name, protection)?, no_start).await,
             NetworkCommand::Join { ticket } => {
                 initialise(&data, Network::join(&ticket)?, false).await
             }

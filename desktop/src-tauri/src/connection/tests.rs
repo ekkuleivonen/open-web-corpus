@@ -17,6 +17,7 @@ fn status(peer: &str) -> Response {
         network_id: "abcd".repeat(16),
         name: None,
         offer: Default::default(),
+        archives: None,
         neighbours: Default::default(),
     })
 }
