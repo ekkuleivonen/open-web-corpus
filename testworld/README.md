@@ -65,7 +65,7 @@ Good to know:
 
 - **Every command prints what it ran underneath,** each line starting with `$`. `world-owc` and `world-requests` also print the line a test would use for the same thing.
 - **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
-- **Crawls are slow on purpose.** The real program fetches one page a second from a site (decision 32), so 20 pages take 20 seconds.
+- **Crawls are slow on purpose.** The real program fetches one page a second from a site, so 20 pages take 20 seconds.
 - **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
 - **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
 
@@ -130,7 +130,7 @@ What a test can use:
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
 | `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
 | `requests()` | The test server's request log, one entry per request |
-| `diaries()` | Every line of every peer's [diary](../docs/architecture/peers.md), joined in time order, each with `on` set to the peer that wrote it |
+| `diaries()` | Every line of every peer's diary, joined in time order, each with `on` set to the peer that wrote it |
 | `hosts()` | The test server's `GET /hosts`: its names, and the private addresses it knows |
 | `canary_visits()` | The visits each canary logged, by peer and router |
 | `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |

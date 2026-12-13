@@ -13,7 +13,7 @@ labels: bug
 The commands or app actions, in order, and the smallest example that reproduces it.
 
 **Where**
-OWC version, operating system, and whether this was one peer or a network.
+OWC version, operating system and how many peers took part.
 
 **Output**
 Any error message or relevant log lines, pasted as text. Remove keys and other private information before posting.

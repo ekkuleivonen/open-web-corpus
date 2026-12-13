@@ -67,7 +67,7 @@ Every page is worked out from the seed and its own address, so nothing is stored
 
 ### The right answer
 
-Because the generator knows every link it serves, it runs a crawl of its own in memory and says which addresses a crawl of a pattern must capture. It follows the rules in [crawling](../docs/architecture/crawling.md): where a crawl starts, that a starting page outside the pattern is read for links and not kept, and that only matching links are followed.
+Because the generator knows every link it serves, it runs a crawl of its own in memory and says which addresses a crawl of a pattern must capture. It starts at the requested address. A starting page outside the pattern is read for links and not kept. Only matching links are followed.
 
 ```sh
 curl 'http://127.0.0.1:8081/expected?pattern=*.big.test/*'
@@ -180,7 +180,7 @@ Both serve 2,000 small pages at `/p/<number>`, linked from `/`.
 - **`load.rate.test`** counts the requests it got from everyone in the last second. Up to ten, it answers in 20 ms. Each one above that adds 50 ms, up to three seconds.
 - **`strict.rate.test`** counts the pages it gave one client address in the last second. When that is already five, it answers 429 with `Retry-After: 1`. A refusal is not counted, so a client that keeps hammering still gets five pages a second.
 
-The exact numbers are in `GET /hosts`, under `rates`. Peers on one machine share a client address, and are not told apart: each keeps its own pace (decision 40).
+The exact numbers are in `GET /hosts`, under `rates`. Peers on one machine share a client address, and are not told apart: each keeps its own pace.
 
 ### `replay.test`
 

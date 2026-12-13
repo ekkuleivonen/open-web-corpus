@@ -12,7 +12,7 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/architecture/gui.md) can also request crawls, show the diary and control a standalone peer locally or over SSH.
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also request crawls, show the diary and control a standalone peer locally or over SSH.
 
 Follow [Getting started](docs/getting-started.md) to create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
@@ -24,31 +24,23 @@ ORDER BY pages DESC;
 
 OWC keeps text such as HTML, JSON and CSV. It follows links but does not run JavaScript, log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`.
 
-Crawl the same pages again to build a history. Use the [schema](docs/schema.md) to compare versions or inspect the text, links and flags for each capture. Queries are read-only and subject to [memory, time and answer limits](docs/architecture/queries.md#limits-and-failures).
+Crawl the same pages again to build a history. Use the [schema](docs/schema.md) to compare versions or inspect the text, links and flags for each capture. Queries are read-only and subject to [memory, time and answer limits](docs/schema.md#query-limits).
 
 ## Why share the work?
 
-Suppose you collect the terms of 5,000 companies to find out what they say about AI training. A year later, someone wants to know how easy it was to cancel a subscription. You may already have the pages they need, including versions the companies have since replaced.
+Suppose you collect the terms of 5,000 companies to find out what they say about AI training. A year later, someone asks which companies made it harder to cancel a subscription. You may already have last year’s terms, even if the companies have replaced them.
 
-We want that person to be able to start with a query. Members’ computers would collect pages in parallel, keep copies of earlier versions and do calculations where the data lives. You could investigate a collection too large to keep on your laptop, without one organisation having to preserve it for everyone.
+Today you can compare versions you’ve saved yourself. [We want people to be able to work together](docs/overview.md). One other peer might have a version you missed. A few could each check a different set of companies. A hundred could search years of history that wouldn’t fit on your computer and send back just the changes.
 
-Our [first step](https://github.com/ekkuleivonen/open-web-corpus/issues/7) is smaller: ask your home computer to crawl, close your laptop, then bring back a copy you can check and query with the home computer switched off.
-
-Sharing has costs. A peer would also fetch pages for other members using your connection. Sites would see your network address. Read about the [tradeoffs](docs/overview.md#the-tradeoffs-behind-the-design), the [design](docs/architecture/README.md) and [what we’re building next](https://github.com/ekkuleivonen/open-web-corpus/milestones).
+However many peers help, you need to know which companies they couldn’t check. “We couldn’t find last year’s terms” isn’t the same as “nothing changed”.
 
 ## Find your way around
 
-| If you want to… | Read… |
-|---|---|
-| Install OWC and try a query | [Getting started](docs/getting-started.md) |
-| Understand the work and risks of a peer | [Running a peer](docs/running-a-peer.md) |
-| Understand the ambition and tradeoffs | [Overview](docs/overview.md) |
-| Find a table or column | [Schema](docs/schema.md) |
-| Understand how the parts fit together | [Architecture](docs/architecture/README.md) |
-| Look up a settled choice and its reasoning | [Decisions](docs/decisions/README.md) |
-| Look up a term | [Glossary](docs/glossary.md) |
-| Contribute or build from source | [Contributing](CONTRIBUTING.md) |
+- [Getting started](docs/getting-started.md): install OWC, collect a few pages and ask a question.
+- [Running a peer](docs/running-a-peer.md): use the command line or desktop app, understand what sites see and protect your collection.
+- [SQL reference](docs/schema.md): find a table, compare versions and check what’s missing.
+- [Contributing](CONTRIBUTING.md): how we choose one thing to build, decide what to reuse and check the result.
 
-We would like to hear what you want to find out from the web, what collecting your own data has involved, and where this design falls short. [Suggest an investigation](https://github.com/ekkuleivonen/open-web-corpus/discussions/254) or bring questions to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). Work that can be built or fixed belongs in an issue.
+[Suggest an investigation](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas) or [ask a question](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a). We’d like to know what collecting your own data has involved and what you couldn’t do.
 
 OWC is released under the [MIT licence](LICENSE).

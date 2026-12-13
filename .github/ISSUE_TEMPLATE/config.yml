@@ -1,8 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: An idea
+  - name: Something I want to do
     url: https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas
-    about: Ideas and proposals start as a discussion. One that is ready to be built becomes a task.
+    about: Share one real example of what you want to do and what got in the way.
   - name: A question
     url: https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a
-    about: Ask how something works, or weigh in on an open question about the design.
+    about: Ask how something works or what to try next.

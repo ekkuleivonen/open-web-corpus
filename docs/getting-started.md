@@ -16,9 +16,9 @@ export PATH="$HOME/.local/bin:$PATH"
 owc --version
 ```
 
-The installer downloads the latest release for your operating system and processor, checks its SHA-256 checksum and puts `owc` in `~/.local/bin`. It needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. Set `OWC_VERSION=0.1.0` when running it to select that release. Linux and macOS releases support x86-64 and ARM64. Windows support is planned.
+The installer downloads the latest release for your operating system and processor, checks its SHA-256 checksum and puts `owc` in `~/.local/bin`. It needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. Set `OWC_VERSION=0.1.0` when running it to select that release. Linux and macOS releases support x86-64 and ARM64. There is no Windows release.
 
-The [desktop installers](architecture/gui.md#installing-it) also carry `owc`. On macOS with v0.1.0, use `install.sh` above for the command line. The **Install owc Command…** menu item is only in builds from `main`. The Linux `.deb` installs the command on `PATH`. Check `owc --version` if you have installed both ways: your shell may find a different copy.
+The [desktop installers](https://github.com/ekkuleivonen/open-web-corpus/releases/latest) also carry `owc`. On macOS with v0.1.0, use `install.sh` above for the command line. The **Install owc Command…** menu item is only in builds from `main`. The Linux `.deb` installs the command on `PATH`. Check `owc --version` if you have installed both ways: your shell may find a different copy.
 
 ## Create a network and start its peer
 
@@ -66,7 +66,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. The [command reference](architecture/cli.md) lists every command.
+The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 
 ## Stop the peer
 
