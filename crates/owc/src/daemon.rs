@@ -160,10 +160,12 @@ where
     };
 
     let exchange = discovery.exchange(&data);
-    tokio::pin!(exchange, shutdown);
+    let replicate = discovery.replicate();
+    tokio::pin!(exchange, shutdown, replicate);
 
     loop {
         tokio::select! {
+            _ = &mut replicate => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {
                     Err(error) => format!("offer exchange stopped: {error}"),

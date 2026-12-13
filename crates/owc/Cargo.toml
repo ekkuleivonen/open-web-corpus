@@ -12,9 +12,13 @@ workspace = true
 
 [dependencies]
 tempfile = "3.27.0"
+anyhow = "1"
 blake3 = "1"
 futures = "0.3"
 iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
+bao-tree = { version = "0.17", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
 iroh-gossip = { version = "0.103.0", default-features = false, features = ["net"] }
 iroh-tickets = "1.0.0"
 isocountry = "0.3.2"
@@ -34,13 +38,13 @@ owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 owc-query = { path = "../query" }
 owc-store = { path = "../store" }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-util", "net", "signal", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "signal", "sync", "time"] }
 url = "2.5.9"
 
 [dev-dependencies]
 libtest-mimic = "0.8.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "signal", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "fs", "io-util", "signal", "sync", "time"] }
 
 [[test]]
 name = "carry_on"

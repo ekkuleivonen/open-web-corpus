@@ -1,0 +1,203 @@
+use super::*;
+use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
+use owc_control::Offer;
+use std::{fs, sync::Arc, time::Duration};
+use tempfile::TempDir;
+use tokio::time::timeout;
+
+struct Peer {
+    service: Arc<Replication>,
+    router: Router,
+    dir: TempDir,
+}
+
+impl Peer {
+    async fn new(network: &Network, lookup: &MemoryLookup) -> Self {
+        Self::open(
+            network,
+            lookup,
+            tempfile::tempdir().unwrap(),
+            SecretKey::generate(),
+        )
+        .await
+    }
+
+    async fn open(network: &Network, lookup: &MemoryLookup, dir: TempDir, key: SecretKey) -> Self {
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .address_lookup(lookup.clone())
+            .bind()
+            .await
+            .unwrap();
+        lookup.add_endpoint_info(endpoint.addr());
+        let service = Arc::new(Replication::open(dir.path(), network, endpoint.clone()).unwrap());
+        let router = Router::builder(endpoint)
+            .accept(ALPN, service.clone())
+            .spawn();
+        Self {
+            service,
+            router,
+            dir,
+        }
+    }
+
+    fn id(&self) -> EndpointId {
+        self.service.endpoint.id()
+    }
+
+    fn offer(&self, roles: &[&str]) -> (EndpointId, Offer) {
+        (
+            self.id(),
+            Offer {
+                offered_roles: roles.iter().map(|s| s.to_string()).collect(),
+                disk_bytes: Some(1 << 30),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn original(&self, bytes: &[u8]) -> Segment {
+        let segment = Segment {
+            day: "2026-11-09".parse().unwrap(),
+            hash: Hash::new(bytes),
+        };
+        let path = segment.path(self.dir.path(), "archive");
+        disk::make_dir(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        segment
+    }
+
+    async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
+        let key = self.service.endpoint.secret_key().clone();
+        self.router.shutdown().await.unwrap();
+        Self::open(network, lookup, self.dir, key).await
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let bytes = vec![14; 128 * 1024 + 1];
+    let segment = a.original(&bytes);
+    let original = segment.path(a.dir.path(), "archive");
+    let replica = segment.path(b.dir.path(), "replicas");
+    let index = segment.index(c.dir.path());
+    let offers = [a.offer(&[ARCHIVE]), b.offer(&[ARCHIVE]), c.offer(&[INDEX])].into();
+    let limits = b.dir.path().join("offer.json");
+    fs::write(&limits, r#"{"disk_bytes":1}"#)?;
+    let status = a.service.maintain(&offers, 0).await?;
+    assert_eq!(status.under_replicated, 1);
+    assert!(!replica.exists());
+    assert_eq!(disk::read::<Holders>(&index)?.len(), 1);
+    fs::write(&limits, r#"{"offered_roles":["storage:index"]}"#)?;
+    assert_eq!(a.service.maintain(&offers, 1).await?.under_replicated, 1);
+    assert!(!replica.exists());
+    fs::remove_file(&limits)?;
+    let outsider = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    assert!(
+        outsider
+            .service
+            .ask(c.id().into(), Request::Routes)
+            .await
+            .is_err()
+    );
+    let wrong = Segment {
+        day: segment.day.succ_opt().unwrap(),
+        ..segment
+    };
+    let claims = [(a.id(), a.service.receipt(segment))].into();
+    assert!(c.service.index(wrong, claims).is_err());
+    let keep = || {
+        Request::Keep(
+            segment,
+            bytes.len() as u64,
+            [(a.id(), a.service.receipt(segment))].into(),
+        )
+    };
+    let cache = transfer::cache(a.dir.path(), Duration::from_millis(100)).await?;
+    a.service.cache.set(cache).unwrap();
+    a.service.ask(b.id().into(), keep()).await?;
+    assert_eq!(fs::read(&replica)?, bytes);
+    let before = disk::Stamp::read(&replica)?;
+    assert_eq!(disk::read::<Holders>(&index)?.len(), 1);
+    assert_eq!(a.service.maintain(&offers, 2).await?.protected, 1);
+    assert_eq!(before, disk::Stamp::read(&replica)?);
+    assert_eq!(disk::read::<Holders>(&index)?.len(), 2);
+    println!(
+        "{} blob bytes, {} replica bytes, {} daily index bytes",
+        bytes.len(),
+        replica.metadata()?.len(),
+        index.metadata()?.len()
+    );
+    assert!(!segment.path(c.dir.path(), "replicas").exists());
+    timeout(Duration::from_secs(5), async {
+        while a
+            .service
+            .cache
+            .get()
+            .unwrap()
+            .has(segment.hash)
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(fs::read(original)?, bytes);
+    fs::write(c.dir.path().join("offer.json"), r#"{"offered_roles":[]}"#)?;
+    assert_eq!(a.service.maintain(&offers, 3).await?.unknown, 1);
+    let b = b.restart(&net, &lookup).await;
+    assert!(b.service.local(segment).await.is_ok());
+    fs::write(replica, vec![0; bytes.len()])?;
+    assert!(b.service.local(segment).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_starter() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let segment = a.original(b"original bytes");
+    let spare = segment.path(c.dir.path(), "replicas");
+    let offered = |a: &Peer| [a.offer(&[INDEX, ARCHIVE]), b.offer(&[INDEX, ARCHIVE])].into();
+    assert_eq!(a.service.maintain(&offered(&a), 0).await?.protected, 1);
+    for peer in [&a, &b] {
+        assert_eq!(
+            disk::read::<Holders>(&segment.index(peer.dir.path()))?.len(),
+            2
+        );
+    }
+    let remaining = [b.offer(&[INDEX, ARCHIVE]), c.offer(&[INDEX, ARCHIVE])].into();
+    a.router.shutdown().await.unwrap();
+    let status = b.service.maintain(&remaining, 1).await?;
+    assert_eq!(status.offline_copies, 1);
+    assert_eq!(status.under_replicated, 1);
+    assert!(!spare.exists());
+    let a = a.restart(&net, &lookup).await;
+    let status = b.service.maintain(&offered(&a), 86400).await?;
+    assert_eq!(status.offline_copies, 0);
+    assert_eq!(status.protected, 1);
+    a.router.shutdown().await.unwrap();
+    b.service.maintain(&remaining, 86401).await?;
+    let b = b.restart(&net, &lookup).await;
+    assert_eq!(
+        b.service
+            .maintain(&remaining, 172800)
+            .await?
+            .under_replicated,
+        1
+    );
+    assert!(!spare.exists());
+    assert_eq!(b.service.maintain(&remaining, 172801).await?.protected, 1);
+    assert_eq!(fs::read(spare)?, b"original bytes");
+    Ok(())
+}

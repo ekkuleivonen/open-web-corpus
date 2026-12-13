@@ -39,6 +39,21 @@ fn valid_roles(roles: &[String]) -> bool {
 }
 
 impl Limits {
+    pub fn after_storing(mut self, bytes: u64) -> Self {
+        self.disk_bytes = self.disk_bytes.map(|cap| cap.saturating_sub(bytes));
+        self
+    }
+
+    pub fn allows(&self, role: &str) -> bool {
+        self.offered_roles
+            .as_ref()
+            .is_none_or(|roles| roles.iter().any(|s| s == role))
+    }
+
+    pub fn space(&self, dir: &Path) -> Option<u64> {
+        disk(dir).map(|bytes| (bytes / 2).min(self.disk_bytes.unwrap_or(u64::MAX)))
+    }
+
     pub fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("offer.json");
         let invalid = || format!("cannot read valid offer limits from {}", path.display());
@@ -91,14 +106,18 @@ fn memory() -> Option<u64> {
     Some(available)
 }
 
+fn disk(dir: &Path) -> Option<u64> {
+    rustix::fs::statvfs(dir)
+        .ok()
+        .map(|v| v.f_bavail.saturating_mul(v.f_frsize))
+}
+
 impl Capacity {
     pub fn measure(dir: &Path) -> Self {
         Self {
             cpu: available_parallelism().ok().map(|n| n.get() as u64 * 1000),
             memory: memory(),
-            disk: rustix::fs::statvfs(dir)
-                .ok()
-                .map(|v| v.f_bavail.saturating_mul(v.f_frsize)),
+            disk: disk(dir),
         }
     }
 
