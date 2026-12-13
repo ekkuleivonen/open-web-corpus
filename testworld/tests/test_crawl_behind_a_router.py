@@ -1,7 +1,7 @@
 import json
 import time
 
-from testworld.world import World, WorldTest, run
+from testworld.world import World, WorldTest
 
 
 class CrawlBehindARouter(WorldTest):
@@ -27,9 +27,10 @@ class InviteBehindARouter(WorldTest):
 
     def test_a_home_peer_joins_an_open_peer_without_an_internet_relay(self):
         self.world.owc("open-1", "network", "create")
-        ticket = run("docker", "exec", self.world.container("open-1"), "owc", "network", "invite")
-        run("docker", "exec", "--interactive", self.world.container("laptop-1"), "sh", "-c",
-            'read -r ticket && exec owc network join "$ticket"', input=ticket)
+        ticket = self.world.owc("open-1", "network", "invite").strip()
+        self.world.owc("laptop-1", "network", "join", ticket)
+        for peer in self.world.peers:
+            self.assertFalse(ticket in self.world.logs(peer), "invitation leaked into a peer log")
         deadline = time.monotonic() + 30
         while True:
             a, b = [json.loads(self.world.owc(peer, "status", "--json"))["peer"] for peer in self.world.peers]

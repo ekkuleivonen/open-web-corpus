@@ -5,7 +5,7 @@ import shlex
 import sys
 import unittest
 
-from .world import ROOT, CommandFailed, Missing, World
+from .world import ROOT, CommandFailed, Missing, World, shown_arguments
 
 
 def setting(name, otherwise=""):
@@ -42,8 +42,8 @@ def status():
 def owc():
     peer = setting("PEER", "laptop-1")
     words = shlex.split(setting("ARGS"))
-    code, _ = the_world().must_be_up().run_owc(peer, words)
-    print(f"in a test: self.world.owc({as_arguments([peer, *words])})", file=sys.stderr)
+    code, _ = the_world().must_be_up().run_owc(peer, words, show_invitation=True)
+    print(f"in a test: self.world.owc({as_arguments([peer, *shown_arguments(words)])})", file=sys.stderr)
     sys.exit(code)
 
 

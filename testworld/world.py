@@ -49,6 +49,12 @@ class CommandFailed(Exception):
         self.output = output or ""
 
 
+def shown_arguments(arguments):
+    if "network" in arguments and "join" in arguments:
+        return ["network", "join", "<ticket>"]
+    return arguments
+
+
 def say(text):
     print(text, file=sys.stderr, flush=True)
 
@@ -488,25 +494,31 @@ class World:
     def expected(self, pattern):
         return set(json.loads(self.control("/expected?pattern=" + quote(pattern, safe="")))["addresses"])
 
-    def run_owc(self, peer, arguments):
+    def run_owc(self, peer, arguments, show_invitation=False):
         self.known(peer)
-        command = ["docker", "exec", self.container(peer), "owc", *arguments]
-        say("$ " + shlex.join(command))
+        prefix = ["docker", "exec", self.container(peer), "owc"]
+        command = [*prefix, *arguments]
+        shown = shown_arguments(arguments)
+        invitation = "network" in arguments and "invite" in arguments
+        say("$ " + shlex.join([*prefix, *shown]))
         printed = ""
         with subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             for line in process.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                if not invitation or show_invitation:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
                 printed += line
+        if invitation:
+            return process.returncode, printed
         code = process.returncode
         with open(self.folder / f"{peer}.log", "a") as log:
-            log.write(f"$ owc {shlex.join(arguments)}\n{printed}")
+            log.write(f"$ owc {shlex.join(shown)}\n{printed}")
         return code, printed
 
     def owc(self, peer, *arguments):
         code, printed = self.run_owc(peer, arguments)
         if code != 0:
-            raise CommandFailed(["owc", *arguments], printed)
+            raise CommandFailed(["owc", *shown_arguments(arguments)], printed)
         return printed
 
     @staticmethod

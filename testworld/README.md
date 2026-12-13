@@ -14,7 +14,7 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 - **`server`** is the test server, on port 80. Every test name leads to it.
 - **`router-1`** is a home router. It passes its peers' traffic on to the fake internet under its own address, and drops what nobody inside asked for.
-- **`laptop-1`** is a peer. It holds `owc` as built from your working tree, runs `owc peer run` as soon as the world is up, and reaches the fake internet only through its router.
+- **`laptop-1`** is a peer. It holds `owc` as built from your working tree, creates a network of one with `owc network create --no-start` on first start, runs `owc peer run`, and reaches the fake internet only through its router.
 
 The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies.
 
@@ -44,6 +44,7 @@ make world-mend                               # take every cut away
 make world-down
 make world-test                               # every world test, each in a world of its own
 make world-test TEST=crawl_behind_a_router KEEP=1
+make world-test TEST=joins_an_open_peer         # invitation and offers without an internet relay
 ```
 
 | Setting | What it does | Default |
@@ -63,7 +64,7 @@ make world-test TEST=crawl_behind_a_router KEEP=1
 
 Good to know:
 
-- **Every command prints what it ran underneath,** each line starting with `$`. `world-owc` and `world-requests` also print the line a test would use for the same thing.
+- **Commands print what they ran underneath,** each line starting with `$`. Invitations are omitted from the logs. `world-owc` and `world-requests` also print the line a test would use for the same thing.
 - **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
 - **Crawls are slow on purpose.** The real program fetches one page a second from a site, so 20 pages take 20 seconds.
 - **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
