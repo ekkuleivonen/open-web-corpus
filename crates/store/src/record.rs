@@ -45,6 +45,10 @@ pub struct CaptureRecord {
     pub peer: ByteArray<32>,
     #[n(17)]
     pub response_time: Option<u64>,
+    #[n(18)]
+    pub body_sha256: Option<ByteArray<32>>,
+    #[n(19)]
+    pub fetch_country: Option<(String, String)>,
 }
 
 impl CaptureRecord {
@@ -68,6 +72,8 @@ impl CaptureRecord {
             fingerprint: None,
             peer: ByteArray::from([0; 32]),
             response_time: None,
+            body_sha256: None,
+            fetch_country: None,
         }
     }
 

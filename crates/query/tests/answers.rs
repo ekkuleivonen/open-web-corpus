@@ -556,10 +556,7 @@ async fn a_segment_in_another_sites_part_is_refused() {
     let segment = fs::read_dir(parts.join("-example.org/-"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "parquet")
-        })
+        .find(|path| path.extension().is_some_and(|extension| extension == "gz"))
         .unwrap();
     fs::rename(
         &segment,

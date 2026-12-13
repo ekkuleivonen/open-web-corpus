@@ -18,18 +18,18 @@ use owc_parse::{
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::arrow_writer::ArrowWriter;
+use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use url::Url;
 
+use crate::archive::{Cursor, Records};
 use crate::disk::sync_dir;
 use crate::part::Part;
 use crate::readers::Readers;
 use crate::record::CaptureRecord;
-use crate::segment::{SegmentName, default_compression, hex, read_segment, segments_in};
-use crate::snapshot::{OpenRecords, Piece, piece_name, pieces_in, run_from};
-use crate::store::{
-    check_row, live_open_files, open_file_first, open_files_in, parts_on_disk, sealed_segments,
-};
+use crate::segment::{Archive, SegmentName, archives_in, hex, segment_name, segments_in};
+use crate::snapshot::{Piece, piece_name, pieces_in, run_from};
+use crate::store::{parts_on_disk, sealed_segments};
 
 pub(crate) const FORMATS: [Format; 5] = [
     Format::Html,
@@ -327,7 +327,9 @@ struct Tables {
 
 fn writer(folder: &Path, table: &str, schema: &SchemaRef) -> io::Result<ArrowWriter<File>> {
     let properties = WriterProperties::builder()
-        .set_compression(default_compression())
+        .set_compression(Compression::ZSTD(
+            ZstdLevel::try_new(3).expect("3 is a valid zstd level"),
+        ))
         .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
         .build();
     let file = File::create(folder.join(format!("{table}.parquet")))?;
@@ -403,13 +405,8 @@ const PIECE_CAPTURES: usize = 64;
 const BUILD_BATCH: usize = 1024;
 const ROW_GROUP_ROWS: usize = 64 * 1024;
 
-fn stem(segment: &SegmentName) -> String {
-    let name = segment.file_name();
-    name["segment-".len()..name.len() - ".parquet".len()].to_owned()
-}
-
 fn rows_folder_name(segment: &SegmentName) -> String {
-    format!("rows-v{PARSER_VERSION}-{}", stem(segment))
+    format!("rows-v{PARSER_VERSION}-{}", segment.stem())
 }
 
 pub(crate) fn damage(what: String) -> io::Error {
@@ -418,14 +415,6 @@ pub(crate) fn damage(what: String) -> io::Error {
 
 fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
-}
-
-pub(crate) fn segment_name(segment: &Path) -> io::Result<SegmentName> {
-    segment
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(SegmentName::parse)
-        .ok_or_else(|| damage(format!("{} is not a segment", segment.display())))
 }
 
 pub(crate) fn is_complete(folder: &Path) -> bool {
@@ -561,16 +550,10 @@ pub fn build_rows_folder(
     if unfinished.exists() {
         fs::remove_dir_all(&unfinished)?;
     }
-    let rows = read_segment(segment, true)?;
-    if SegmentName::of(&rows).as_ref() != Some(&name) {
-        return Err(damage(format!(
-            "{} does not hold the captures its name says",
-            segment.display()
-        )));
-    }
-    let mut records = Vec::with_capacity(rows.len());
-    for (row, sequence) in rows.iter().zip(name.first..) {
-        records.push(check_row(row, part, sequence, true).map_err(damage)?);
+    let mut records = Records::open(part, &Archive::sealed(segment)?, true)?;
+    let mut rows = Vec::new();
+    while let Some(row) = records.read()? {
+        rows.push(row);
     }
     let index = |sequence: u64| (sequence - name.first) as usize;
     let run = run_from(&pieces_in(dir)?, name.first, name.last + 1);
@@ -603,13 +586,13 @@ pub fn build_rows_folder(
     let parsed_from = run[..usable]
         .last()
         .map_or(0, |piece| index(piece.last) + 1);
-    for (row, record) in rows.iter().zip(&records).skip(parsed_from) {
+    for row in rows.iter().skip(parsed_from) {
         parse_into(
             &mut tables,
             program,
             stop,
             row.capture_id,
-            record,
+            &row.record,
             row.document.as_deref(),
         )?;
     }
@@ -626,7 +609,7 @@ pub fn build_rows_folder(
 fn remove_other_versions(segment: &Path) -> io::Result<()> {
     let name = segment_name(segment)?;
     let current = rows_folder_name(&name);
-    let ending = format!("-{}", stem(&name));
+    let ending = format!("-{}", name.stem());
     let dir = segment
         .parent()
         .ok_or_else(|| io::Error::other("a segment is in a folder"))?;
@@ -670,11 +653,6 @@ pub fn build_missing_rows(
     failed.map_or(Ok(built), Err)
 }
 
-struct Cursor {
-    offset: u64,
-    next: u64,
-}
-
 struct Builder {
     dir: PathBuf,
     program: ParseProgram,
@@ -691,19 +669,20 @@ impl Builder {
         let mut live = HashSet::new();
         for part in parts_on_disk(&self.dir)? {
             let part_dir = self.dir.join("parts").join(part.dir());
-            let sealed_through = segments_in(&part_dir)?
-                .last()
-                .map_or(0, |(name, _)| name.last);
-            for open in live_open_files(&part_dir, sealed_through)? {
+            for archive in archives_in(&part_dir)?
+                .into_iter()
+                .filter(|archive| archive.length.is_some())
+            {
+                let open = &archive.path;
                 live.insert(open.clone());
-                if self.failed.contains(&open) {
+                if self.failed.contains(open) {
                     continue;
                 }
-                match self.piece(&part, &part_dir, &open, stop) {
+                match self.piece(&part, &part_dir, &archive, stop) {
                     Ok(made) => worked |= made,
                     Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                     Err(error) => {
-                        self.failed.insert(open);
+                        self.failed.insert(open.clone());
                         report(error);
                     }
                 }
@@ -750,36 +729,17 @@ impl Builder {
         &mut self,
         part: &Part,
         part_dir: &Path,
-        open: &Path,
+        archive: &Archive,
         stop: &AtomicBool,
     ) -> io::Result<bool> {
-        let mut records = OpenRecords::open(part, open, None, true)?;
-        let cursor = match self.cursors.get(open) {
-            Some(cursor) => Cursor {
-                offset: cursor.offset,
-                next: cursor.next,
-            },
-            None => {
-                let first = open_file_first(open).unwrap_or(1);
-                let next = run_from(&pieces_in(part_dir)?, first, u64::MAX)
-                    .last()
-                    .map_or(first, |piece| piece.last + 1);
-                Cursor { offset: 0, next }
-            }
-        };
-        if cursor.offset > 0 {
-            records.resume_at(cursor.offset, cursor.next);
+        let mut records = Records::open(part, archive, true)?;
+        if let Some(cursor) = self.cursors.get(&archive.path) {
+            records.resume(cursor)?;
         }
         let mut taken = Vec::new();
         while taken.len() < PIECE_CAPTURES {
-            let Some(message) = records.next_message()? else {
-                break;
-            };
-            taken.extend(
-                message
-                    .into_iter()
-                    .filter(|stored| stored.sequence >= cursor.next),
-            );
+            let Some(stored) = records.read()? else { break };
+            taken.push(stored);
         }
         let (Some(first), Some(last)) = (taken.first(), taken.last()) else {
             return Ok(false);
@@ -809,13 +769,7 @@ impl Builder {
             let _ = fs::remove_dir_all(&unfinished);
             return Err(error);
         }
-        self.cursors.insert(
-            open.to_owned(),
-            Cursor {
-                offset: records.offset(),
-                next: last.sequence + 1,
-            },
-        );
+        self.cursors.insert(archive.path.clone(), records.cursor);
         Ok(true)
     }
 
@@ -823,7 +777,6 @@ impl Builder {
         for part in parts_on_disk(&self.dir)? {
             let part_dir = self.dir.join("parts").join(part.dir());
             let pieces = pieces_in(&part_dir)?;
-            let open_files = open_files_in(&part_dir)?;
             for (name, segment) in segments_in(&part_dir)? {
                 if rows_folder(&segment).is_none() {
                     continue;
@@ -832,13 +785,7 @@ impl Builder {
                 let covered = pieces
                     .iter()
                     .filter(|piece| within(piece.first))
-                    .map(|piece| piece.folder.clone())
-                    .chain(
-                        open_files
-                            .iter()
-                            .filter(|path| open_file_first(path).is_some_and(within))
-                            .cloned(),
-                    );
+                    .map(|piece| piece.folder.clone());
                 for path in covered {
                     let entered = self.readers.last_entered();
                     self.superseded.entry(path).or_insert(entered);
@@ -853,16 +800,11 @@ impl Builder {
             .map(|(path, _)| path.clone())
             .collect();
         for path in ready {
-            let removed = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
+            let removed = fs::remove_dir_all(&path);
             match removed {
                 Ok(()) => {
                     deleted = true;
                     self.superseded.remove(&path);
-                    self.cursors.remove(&path);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     self.superseded.remove(&path);

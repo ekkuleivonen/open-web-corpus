@@ -1,0 +1,481 @@
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+
+use chrono::{DateTime, SecondsFormat};
+use flate2::{Compression, bufread::GzDecoder, read::MultiGzDecoder, write::GzEncoder};
+use minicbor::{Decode, Encode};
+use owc_keys::signature_holds;
+use owc_parse::format::{ContentEncoding, content_encoding};
+use sha2::{Digest, Sha256};
+use url::{Position, Url};
+use warc::{RawRecordHeader, WarcHeader as H, WarcWriter};
+
+use crate::Part;
+use crate::record::{CaptureRecord, Header, sha256, signed_message};
+use crate::segment::{Archive, hex};
+use crate::store::{Stored, corrupt};
+
+const MAX_METADATA: u64 = 4 << 20;
+const MAX_BODY: u64 = 24 << 20;
+
+#[derive(Clone, Debug, Encode, Decode)]
+pub(crate) struct Metadata {
+    #[n(0)]
+    pub part: String,
+    #[n(1)]
+    pub sequence: u64,
+    #[cbor(n(2), with = "minicbor::bytes")]
+    pub capture_id: [u8; 32],
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub record: Vec<u8>,
+    #[cbor(n(4), with = "minicbor::bytes")]
+    pub signature: [u8; 64],
+    #[n(5)]
+    pub following: u64,
+}
+
+impl Metadata {
+    pub fn check(&self, part: &Part, sequence: u64) -> io::Result<CaptureRecord> {
+        let at = format!("{part} capture {sequence}");
+        if self.part != part.to_string() || self.sequence != sequence {
+            return Err(corrupt(format!("{at} is in the wrong place")));
+        }
+        if sha256(&self.record) != self.capture_id {
+            return Err(corrupt(format!("{at} does not match its capture id")));
+        }
+        let record = CaptureRecord::decode(&self.record)
+            .ok_or_else(|| corrupt(format!("{at} cannot be read")))?;
+        if record.version != 1 || record.encode() != self.record {
+            return Err(corrupt(format!("{at} has an unsupported encoding")));
+        }
+        if !signature_holds(&record.peer, &signed_message(&self.record), &self.signature) {
+            return Err(corrupt(format!("{at} has a signature that does not hold")));
+        }
+        Ok(record)
+    }
+
+    fn id(&self, kind: &str) -> Vec<u8> {
+        let hash = sha256(&[self.capture_id.as_slice(), kind.as_bytes()].concat());
+        let uuid = uuid::Builder::from_custom_bytes(hash[..16].try_into().unwrap()).into_uuid();
+        format!("<urn:uuid:{uuid}>").into_bytes()
+    }
+
+    fn header(&self, record: &CaptureRecord, kind: &str, length: usize) -> RawRecordHeader {
+        let date = DateTime::from_timestamp_nanos(record.observed_at)
+            .to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let content_type = match kind {
+            "request" => "application/http; msgtype=request",
+            "response" => "application/http; msgtype=response",
+            "resource" => "application/octet-stream",
+            _ => "application/cbor",
+        };
+        let mut header = RawRecordHeader {
+            version: "1.1".into(),
+            headers: [
+                (H::WarcType, kind.as_bytes().to_vec()),
+                (H::RecordID, self.id(kind)),
+                (H::Date, date.into_bytes()),
+                (H::TargetURI, record.url.as_bytes().to_vec()),
+                (H::ContentType, content_type.as_bytes().to_vec()),
+                (H::ContentLength, length.to_string().into_bytes()),
+            ]
+            .into(),
+        };
+        match kind {
+            "metadata" if record.body_sha256.is_some() => {
+                header.headers.insert(H::RefersTo, self.id("response"));
+            }
+            "metadata" if record.fingerprint.is_some() => {
+                header.headers.insert(H::RefersTo, self.id("resource"));
+            }
+            "request" => {
+                header.headers.insert(H::ConcurrentTo, self.id("response"));
+            }
+            "resource" => {
+                header.headers.insert(
+                    H::TargetURI,
+                    format!("urn:owc:decoded:{}", hex(&self.capture_id)).into_bytes(),
+                );
+                header
+                    .headers
+                    .insert(H::from("OWC-Content-Decoded"), b"true".to_vec());
+            }
+            _ => {}
+        }
+        header
+    }
+
+    fn member(
+        &self,
+        out: &mut Vec<u8>,
+        record: &CaptureRecord,
+        kind: &str,
+        block: &[u8],
+    ) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        WarcWriter::new(&mut bytes).write_raw(self.header(record, kind, block.len()), &block)?;
+        if bytes.len() as u64 > member_limit(kind) {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let mut gzip = GzEncoder::new(out, Compression::fast());
+        gzip.write_all(&bytes)?;
+        gzip.finish()?;
+        Ok(())
+    }
+
+    pub fn write(
+        &mut self,
+        file: &mut impl Write,
+        record: &CaptureRecord,
+        payload: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let mut following = Vec::new();
+        if let Some(body) = payload {
+            if body.len() as u64 > MAX_BODY {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            if record.body_sha256.is_some() {
+                self.member(&mut following, record, "request", &request(record)?)?;
+                let mut response = response_head(record)?;
+                response.extend_from_slice(body);
+                self.member(&mut following, record, "response", &response)?;
+            } else {
+                self.member(&mut following, record, "resource", body)?;
+            }
+        }
+        self.following = following.len() as u64;
+        let mut metadata = Vec::new();
+        self.member(
+            &mut metadata,
+            record,
+            "metadata",
+            &minicbor::to_vec(&*self).map_err(io::Error::other)?,
+        )?;
+        file.write_all(&metadata)?;
+        file.write_all(&following)
+    }
+}
+
+fn http_headers(mut start: Vec<u8>, headers: &[Header]) -> Vec<u8> {
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            continue;
+        }
+        start.extend_from_slice(name);
+        start.extend_from_slice(b": ");
+        start.extend_from_slice(value);
+        start.extend_from_slice(b"\r\n");
+    }
+    start.extend_from_slice(b"\r\n");
+    start
+}
+
+fn request(record: &CaptureRecord) -> io::Result<Vec<u8>> {
+    let url = Url::parse(&record.url).map_err(io::Error::other)?;
+    let path = &url[Position::BeforePath..Position::AfterQuery];
+    let host = &url[Position::BeforeHost..Position::AfterPort];
+    Ok(http_headers(
+        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n").into_bytes(),
+        &record.request_headers,
+    ))
+}
+
+fn response_head(record: &CaptureRecord) -> io::Result<Vec<u8>> {
+    let status = record
+        .http_status
+        .and_then(|code| http::StatusCode::from_u16(code).ok())
+        .ok_or_else(|| corrupt("a response needs an HTTP status".into()))?;
+    Ok(http_headers(
+        format!("HTTP/1.1 {status}\r\n").into_bytes(),
+        &record.response_headers,
+    ))
+}
+
+fn limited(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(corrupt("archive record exceeds its limit".into()));
+    }
+    Ok(bytes)
+}
+
+fn member_limit(kind: &str) -> u64 {
+    match kind {
+        "response" | "resource" => MAX_METADATA + MAX_BODY,
+        _ => MAX_METADATA,
+    }
+}
+
+struct Member {
+    header: RawRecordHeader,
+    block: Vec<u8>,
+}
+
+impl Member {
+    fn read(file: &mut BufReader<File>, kind: &str) -> io::Result<Self> {
+        let bytes = limited(GzDecoder::new(file), member_limit(kind))?;
+        let Ok(([], ("1.1", fields, block))) = warc::parser::record(&bytes) else {
+            return Err(corrupt(format!("invalid WARC {kind} member")));
+        };
+        let mut header = RawRecordHeader {
+            version: "1.1".into(),
+            headers: Default::default(),
+        };
+        for (name, value) in fields {
+            if header
+                .headers
+                .insert(H::from(name), value.to_vec())
+                .is_some()
+            {
+                return Err(corrupt(format!("duplicate WARC {name}")));
+            }
+        }
+        Ok(Self {
+            header,
+            block: block.to_vec(),
+        })
+    }
+
+    fn check(self, metadata: &Metadata, record: &CaptureRecord, kind: &str) -> io::Result<Vec<u8>> {
+        if self.header != metadata.header(record, kind, self.block.len()) {
+            return Err(corrupt(format!(
+                "WARC {kind} does not match its signed visit"
+            )));
+        }
+        Ok(self.block)
+    }
+}
+
+fn document(
+    file: &mut BufReader<File>,
+    metadata: &Metadata,
+    record: &CaptureRecord,
+) -> io::Result<Option<Vec<u8>>> {
+    let bytes = if let Some(hash) = &record.body_sha256 {
+        let sent = Member::read(file, "request")?.check(metadata, record, "request")?;
+        if sent != request(record)? {
+            return Err(corrupt("request does not match its signed visit".into()));
+        }
+        let response = Member::read(file, "response")?.check(metadata, record, "response")?;
+        let head = response_head(record)?;
+        let body = response
+            .strip_prefix(head.as_slice())
+            .ok_or_else(|| corrupt("response does not match its signed headers".into()))?;
+        if sha256(body) != **hash {
+            return Err(corrupt(
+                "response body does not match its signed hash".into(),
+            ));
+        }
+        if record.fingerprint.is_none() {
+            return Ok(None);
+        }
+        let coding = content_encoding(
+            record
+                .response_headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(b"content-encoding"))
+                .map(|(_, value)| value.as_slice()),
+        );
+        if coding == ContentEncoding::Gzip && !body.is_empty() {
+            limited(MultiGzDecoder::new(body), MAX_BODY)?
+        } else {
+            body.to_vec()
+        }
+    } else if record.fingerprint.is_some() {
+        Member::read(file, "resource")?.check(metadata, record, "resource")?
+    } else {
+        return Ok(None);
+    };
+    if record.fingerprint.as_deref() != Some(&sha256(&bytes)) {
+        return Err(corrupt("document does not match its fingerprint".into()));
+    }
+    Ok(Some(bytes))
+}
+
+#[derive(Clone)]
+pub(crate) struct Cursor {
+    pub offset: u64,
+    pub next: u64,
+    pub hash: Sha256,
+}
+
+pub struct Records {
+    part: Part,
+    archive: Archive,
+    reader: BufReader<File>,
+    end: u64,
+    pub(crate) cursor: Cursor,
+    with_documents: bool,
+}
+
+impl Records {
+    pub fn open(part: &Part, archive: &Archive, with_documents: bool) -> io::Result<Self> {
+        let file = archive.file()?;
+        let size = file.metadata()?.len();
+        let end = archive.length.unwrap_or(size);
+        if size < end {
+            return Err(corrupt(format!(
+                "{} is shorter than its checkpoint",
+                archive.path.display()
+            )));
+        }
+        Ok(Self {
+            part: part.clone(),
+            archive: archive.clone(),
+            reader: BufReader::new(file),
+            end,
+            cursor: Cursor {
+                next: archive.name.first,
+                offset: 0,
+                hash: Sha256::new(),
+            },
+            with_documents,
+        })
+    }
+
+    pub(crate) fn resume(&mut self, cursor: &Cursor) -> io::Result<()> {
+        self.reader.seek(SeekFrom::Start(cursor.offset))?;
+        self.cursor = cursor.clone();
+        Ok(())
+    }
+
+    pub fn read(&mut self) -> io::Result<Option<Stored>> {
+        self.read_visit().map_err(|error| {
+            corrupt(format!(
+                "{} at byte {}: {error}",
+                self.archive.path.display(),
+                self.cursor.offset
+            ))
+        })
+    }
+
+    fn read_visit(&mut self) -> io::Result<Option<Stored>> {
+        let name = &self.archive.name;
+        if self.cursor.next > name.last {
+            if self.cursor.offset != self.end
+                || self.cursor.hash.clone().finalize().as_slice() != name.id
+            {
+                return Err(corrupt(
+                    "archive does not hold the captures it promises".into(),
+                ));
+            }
+            return Ok(None);
+        }
+        let member = Member::read(&mut self.reader, "metadata")?;
+        let meta: Metadata = minicbor::decode(&member.block).map_err(io::Error::other)?;
+        if minicbor::to_vec(&meta).map_err(io::Error::other)? != member.block {
+            return Err(corrupt("malformed visit metadata".into()));
+        }
+        let record = meta.check(&self.part, self.cursor.next)?;
+        member.check(&meta, &record, "metadata")?;
+        let end = self
+            .reader
+            .stream_position()?
+            .checked_add(meta.following)
+            .filter(|&end| end <= self.end)
+            .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
+        let document = if self.with_documents {
+            let document = document(&mut self.reader, &meta, &record)?;
+            if self.reader.stream_position()? != end {
+                return Err(corrupt("wrong compressed visit length".into()));
+            }
+            document
+        } else {
+            self.reader.seek(SeekFrom::Start(end))?;
+            None
+        };
+        self.cursor.offset = end;
+        self.cursor.next += 1;
+        self.cursor.hash.update(meta.capture_id);
+        Ok(Some(Stored {
+            sequence: meta.sequence,
+            capture_id: meta.capture_id,
+            signature: meta.signature,
+            record,
+            document,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+    use owc_keys::PeerKey;
+
+    #[test]
+    fn signed_visits_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let key = PeerKey::load_or_create(dir.path()).unwrap();
+        let other = PeerKey::load_or_create(other.path()).unwrap();
+        let part = Part::whole_site("example.com");
+        let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
+        record.peer = key.public().into();
+        let sign = |record: Vec<u8>| Metadata {
+            part: part.to_string(),
+            sequence: 1,
+            capture_id: sha256(&record),
+            signature: key.sign(&signed_message(&record)),
+            record,
+            following: 0,
+        };
+        let good = sign(record.encode());
+        assert_eq!(good.check(&part, 1).unwrap(), record);
+        assert!(good.check(&Part::whole_site("example.org"), 1).is_err());
+        assert!(good.check(&part, 2).is_err());
+        let mut changed = good.clone();
+        changed.capture_id[0] ^= 1;
+        assert!(changed.check(&part, 1).is_err());
+        changed = good.clone();
+        changed.signature = other.sign(&signed_message(&good.record));
+        assert!(changed.check(&part, 1).is_err());
+        record.fetch_country = Some(("FI".into(), "operator".into()));
+        let mut changed = sign(record.encode());
+        changed.signature = good.signature;
+        assert!(changed.check(&part, 1).is_err());
+        let mut padded = good.record;
+        padded.push(0);
+        assert!(sign(padded).check(&part, 1).is_err());
+        record.version = 7;
+        assert!(sign(record.encode()).check(&part, 1).is_err());
+    }
+
+    #[test]
+    fn valid_gzip_is_not_enough_to_replace_the_http_headers_or_the_original_binary_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let part = Part::whole_site("example.com");
+        let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
+        record.flag = Some("not_text".into());
+        record.http_status = Some(200);
+        record
+            .response_headers
+            .push(crate::header(b"x-name", b"first"));
+        store
+            .record_response(&part, record, Some(b"\0original"), None)
+            .unwrap();
+        let name = store.seal(&part).unwrap().unwrap();
+        let path = dir.path().join("parts").join(part.dir()).join(name);
+        let captured = store.captures(&part).unwrap().pop().unwrap();
+        assert!(captured.document.is_none());
+        assert_eq!(
+            captured.record.body_sha256.as_deref(),
+            Some(&sha256(b"\0original"))
+        );
+        let mut file = BufReader::new(File::open(&path).unwrap());
+        let metadata = Member::read(&mut file, "metadata").unwrap();
+        let mut meta: Metadata = minicbor::decode(&metadata.block).unwrap();
+        let mut changed = captured.record.clone();
+        changed.response_headers[0] = crate::header(b"x-name", b"other");
+        for (record, payload, error) in [
+            (&changed, b"\0original", "signed headers"),
+            (&captured.record, b"\0replaced", "signed hash"),
+        ] {
+            meta.write(&mut File::create(&path).unwrap(), record, Some(payload))
+                .unwrap();
+            assert!(store.verify().unwrap_err().to_string().contains(error));
+        }
+    }
+}

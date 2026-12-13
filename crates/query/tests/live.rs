@@ -253,7 +253,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_kept_open_file_is_read_once_and_a_newer_one_is_still_read() {
+async fn a_sealed_archive_and_its_open_successor_are_each_read_once() {
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let mut store = open_store(dir.path());
@@ -266,7 +266,7 @@ async fn a_kept_open_file_is_read_once_and_a_newer_one_is_still_read() {
     for (at, page) in newer.iter().enumerate() {
         keep(&mut store, sealed.len() + at, *page);
     }
-    assert_eq!(files_named(dir.path(), "open-").len(), 2);
+    assert_eq!(files_named(dir.path(), ".warc.gz").len(), 2);
     let count = |question: &'static str| {
         let readers = Arc::clone(&readers);
         let dir = dir.path().to_owned();
@@ -321,11 +321,11 @@ async fn pieced_and_sealed(
 }
 
 fn superseded_left(dir: &Path) -> bool {
-    !files_named(dir, "open-").is_empty() && !files_named(dir, "-piece-").is_empty()
+    !files_named(dir, "-piece-").is_empty()
 }
 
 fn superseded_gone(dir: &Path) -> bool {
-    files_named(dir, "open-").is_empty() && files_named(dir, "-piece-").is_empty()
+    files_named(dir, "-piece-").is_empty()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -378,4 +378,71 @@ async fn a_cancelled_query_still_keeps_what_its_workers_have_yet_to_read() {
         superseded_gone(dir.path())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terms_heading_has_one_signed_visit_while_open_after_sealing_and_offline() {
+    use owc_store::header;
+    use owc_store::record::sha256;
+    let dir = tempfile::tempdir().unwrap();
+    let readers = Readers::new();
+    let mut store = open_store(dir.path());
+    let running = builder(dir.path(), &readers);
+    store.tell_when_changed(running.waker());
+    let gzip = [
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 179, 201, 48, 178, 115, 78, 204, 75, 78, 205, 201, 73,
+        44, 201, 204, 207, 179, 209, 7, 10, 0, 0, 38, 208, 147, 116, 21, 0, 0, 0,
+    ];
+    let text = b"<h2>Cancellation</h2>";
+    let mut record = CaptureRecord::new(
+        "https://example.com/terms",
+        1_780_000_000_000_000_000,
+        "crawl-1",
+    );
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    record.requested_url = "https://example.com/terms#policy".into();
+    record.fetch_country = Some(("FI".into(), "operator".into()));
+    record.response_headers = vec![
+        header(b"content-encoding", b"gzip"),
+        header(b"set-cookie", b"a=1"),
+        header(b"set-cookie", b"b=2"),
+    ];
+    let kept = store
+        .record_response(&part(), record.clone(), Some(&gzip), Some(text))
+        .unwrap();
+    keep(&mut store, 1, ("/other", "html", Some("<p>other</p>")));
+    wait_until("the terms rows", || pieced_through(dir.path()) == 2).await;
+    let original = store.captures(&part()).unwrap();
+    let saved = &original[0].record;
+    assert_eq!(saved.fetch_country, record.fetch_country);
+    assert_eq!(saved.requested_url, record.requested_url);
+    assert_eq!(saved.response_headers, record.response_headers);
+    assert_eq!(saved.body_sha256.as_deref(), Some(&sha256(&gzip)));
+    assert_eq!(saved.fingerprint.as_deref(), Some(&sha256(text)));
+    let id: String = kept
+        .capture_id
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let check = async || {
+        let query = "SELECT c.capture_id, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'";
+        let answer = ask(dir.path(), query, limits(), &readers).await.unwrap();
+        assert_eq!(
+            rows_of(answer).await,
+            [vec![
+                Value::Text(id.clone()),
+                Value::Text("Cancellation".into())
+            ]]
+        );
+    };
+    check().await;
+    drop(running);
+    store.seal(&part()).unwrap();
+    check().await;
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(store.captures(&part()).unwrap(), original);
+    check().await;
 }

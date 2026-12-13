@@ -717,7 +717,12 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         let found = found(&record, &page, rows);
         let capture_id = if item.keep {
             let kept = store.with_state(|store, _, _| {
-                store.record(&part, record, capture.document.as_deref())
+                store.record_response(
+                    &part,
+                    record,
+                    capture.body.as_deref(),
+                    capture.document.as_deref(),
+                )
             })?;
             crawl.kept += 1;
             ended.captured = crawl.kept;
