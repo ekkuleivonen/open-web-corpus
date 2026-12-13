@@ -15,7 +15,7 @@ use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path, segments_in};
 
-use crate::writer::{ArchivePolicy, Writer};
+use crate::writer::{ArchivePolicy, Commit, Writer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept {
@@ -90,7 +90,7 @@ struct Index {
 struct PartState {
     next: u64,
     open: Option<Index>,
-    latest: Option<(u64, u64)>,
+    latest: Option<Commit>,
 }
 
 pub struct Store {
@@ -209,17 +209,19 @@ impl Store {
             parts: BTreeMap::new(),
             broken: false,
         };
+        let mut latest: Option<Commit> = None;
         for part in parts {
             let state = store.recover(&part)?;
-            if let Some(writer) = store.writer.as_mut()
-                && let Some((id, end)) = state.latest
-                && id == writer.id
+            if let Some(commit) = state.latest
+                && store.writer.as_ref().is_some_and(|w| w.id == commit.id)
+                && latest.is_none_or(|last| last.end < commit.end)
             {
-                writer.length = writer.length.max(end);
+                latest = Some(commit);
             }
             store.parts.insert(part, state);
         }
         if let Some(writer) = store.writer.as_mut() {
+            writer.resume(latest)?;
             if writer.length == 0 {
                 fs::remove_file(
                     dir.join("archive")
@@ -227,7 +229,6 @@ impl Store {
                 )?;
                 store.writer = None;
             } else {
-                writer.resume()?;
                 store.seal_due()?;
             }
         }
@@ -417,17 +418,15 @@ impl Store {
         };
         let open = state.open.as_mut().unwrap();
         if self.writer.is_none() {
-            let writer = Writer::start(&self.dir, &self.policy)?;
+            let writer = Writer::start(&self.dir, &self.policy, part)?;
             if let Some(tell) = &self.deadline {
                 tell(Some(writer.deadline));
             }
             self.writer = Some(writer);
         }
-        let position = self
-            .writer
-            .as_mut()
-            .unwrap()
-            .append(&mut meta, record, body)?;
+        let writer = self.writer.as_mut().unwrap();
+        writer.select(&self.dir, part)?;
+        let position = writer.append(&mut meta, record, body)?;
         position.write(&mut open.file)?;
         open.file.sync_data()?;
         open.hash.update(meta.capture_id);
@@ -436,7 +435,7 @@ impl Store {
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
-        state.latest = Some((position.id, position.end));
+        state.latest = Some(writer.commit());
         Checkpoint {
             name,
             latest: state.latest,

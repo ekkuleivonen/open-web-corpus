@@ -179,7 +179,7 @@ fn copy_index(dir: &Path, dest: &Path) -> PathBuf {
     fs::create_dir_all(dest.join("archive")).unwrap();
     for path in [
         dir.join("peer.key"),
-        dir.join("archive/target"),
+        dir.join("archive/writer"),
         part_dir(dir).join("head"),
         files(dir, "open-").pop().unwrap(),
     ] {
@@ -263,6 +263,33 @@ fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
     record_pages(&mut store, &[("/b", 1000)]);
     assert!(open_warc(dir.path()).is_none());
     assert_eq!(store.verify().unwrap(), 2);
+}
+
+#[test]
+fn a_lost_site_index_must_not_truncate_the_shared_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let other = Part::whole_site("another.test");
+    store
+        .record_response(
+            &other,
+            CaptureRecord::new("https://another.test/", 2, "r2"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.finish_index(&other).unwrap();
+    drop(store);
+    let file = open_warc(dir.path()).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    fs::rename(
+        dir.path().join("parts/-another.test"),
+        dir.path().join("missing"),
+    )
+    .unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
 #[test]

@@ -320,7 +320,6 @@ pub(crate) struct Cursor {
     pub offset: u64,
     pub next: u64,
     pub hash: Sha256,
-    pub last: Option<Location>,
 }
 
 pub struct Records {
@@ -354,7 +353,6 @@ impl Records {
                 next: archive.name.first,
                 offset: 0,
                 hash: Sha256::new(),
-                last: None,
             },
             with_documents,
         })
@@ -426,7 +424,6 @@ impl Records {
         }
         self.cursor.offset += Location::SIZE;
         self.cursor.next += 1;
-        self.cursor.last = Some(position);
         self.cursor.hash.update(stored.capture_id);
         if stored.sequence == self.archive.name.last {
             self.check_end()?;
