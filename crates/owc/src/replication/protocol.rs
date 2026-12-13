@@ -9,7 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{Book, Holders, Receipt, Replication, Segment};
+use super::{Book, Holders, Receipt, Replication, Segment, Servers};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 const MAX_METADATA: usize = 512 << 10;
@@ -21,7 +21,7 @@ pub(super) enum Request {
     Routes,
     Index(Segment, Holders),
     Check(Segment),
-    Keep(Segment, u64, Holders),
+    Keep(Segment, u64, Holders, Servers),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,13 +77,16 @@ impl Replication {
         .await??;
         let read = rx.read_to_end(MAX_METADATA);
         tokio::pin!(read);
-        if let Request::Keep(segment, ..) = request {
+        let wait = if let Request::Keep(segment, ..) = request {
             tokio::select! {
                 result = timeout(TRANSFER, self.provide(&conn, segment)) => result??,
                 bytes = &mut read => return Ok(serde_json::from_slice(&bytes?)?),
             }
-        }
-        Ok(serde_json::from_slice(&timeout(HANDSHAKE, read).await??)?)
+            TRANSFER
+        } else {
+            HANDSHAKE
+        };
+        Ok(serde_json::from_slice(&timeout(wait, read).await??)?)
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
@@ -107,14 +110,21 @@ impl Replication {
                     Reply::Missing
                 }
             }
-            Request::Keep(segment, size, holders) => {
+            Request::Keep(segment, size, holders, servers) => {
+                ensure!(
+                    servers.len() <= super::INDEX_COPIES
+                        && servers.iter().all(|(id, addr)| *id == addr.id)
+                );
                 ensure!(holders.contains_key(&conn.remote_id()));
                 self.verify(segment, &holders)?;
                 if self.local(segment).await.is_ok() {
                     Reply::Held(self.receipt(segment))
                 } else {
-                    match timeout(TRANSFER, self.receive(conn.clone(), segment, size, holders))
-                        .await?
+                    match timeout(
+                        TRANSFER,
+                        self.receive(conn.clone(), segment, size, holders, servers),
+                    )
+                    .await?
                     {
                         Ok(()) => Reply::Held(self.receipt(segment)),
                         Err(_) => Reply::Refused,

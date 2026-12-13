@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{Hash, Segment};
+use super::{BTreeSet, Hash, Segment};
 
 pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match fs::read(path) {
@@ -19,7 +19,10 @@ pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
 
 pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_dir() {
-        let parent = dir.parent().unwrap();
+        let parent = dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         make_dir(parent)?;
         fs::create_dir_all(dir)?;
         File::open(parent)?.sync_all()?;
@@ -60,15 +63,37 @@ pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
+    let mut segments = BTreeSet::new();
+    for area in ["archive", "replicas", "replication"] {
+        for path in files(&dir.join(area))? {
+            let name = path.file_name().unwrap().to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = if area == "replication" {
+                path.with_extension("warc.gz")
+            } else {
+                path
+            };
+            let segment = Segment::parse(&path)
+                .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
+            segments.insert(segment);
+        }
+    }
+    Ok(segments)
+}
+
 pub(super) fn stored(dir: &Path) -> Result<u64> {
     let mut total = 0;
     for area in ["replicas", "index/archive"] {
         for file in files(&dir.join(area))? {
-            if file
-                .file_name()
-                .unwrap()
-                .as_encoded_bytes()
-                .starts_with(b".partial-")
+            if area == "replicas"
+                && file
+                    .file_name()
+                    .unwrap()
+                    .as_encoded_bytes()
+                    .starts_with(b".partial-")
             {
                 fs::remove_file(file)?;
             } else {

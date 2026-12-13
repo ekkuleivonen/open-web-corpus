@@ -126,6 +126,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
             segment,
             bytes.len() as u64,
             [(a.id(), a.service.receipt(segment))].into(),
+            [(c.id(), c.service.endpoint.addr())].into(),
         )
     };
     let cache = transfer::cache(a.dir.path(), Duration::from_millis(100)).await?;
@@ -160,7 +161,9 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     .await?;
     assert_eq!(fs::read(original)?, bytes);
     fs::write(c.dir.path().join("offer.json"), r#"{"offered_roles":[]}"#)?;
-    assert_eq!(a.service.maintain(&offers, 3).await?.unknown, 1);
+    let replacement = [a.offer(&[ARCHIVE, INDEX]), b.offer(&[ARCHIVE])].into();
+    assert_eq!(a.service.maintain(&replacement, 3).await?.unknown, 1);
+    assert!(!segment.index(a.dir.path()).exists());
     let b = b.restart(&net, &lookup).await;
     assert!(b.service.local(segment).await.is_ok());
     fs::write(replica, vec![0; bytes.len()])?;
@@ -212,5 +215,84 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
         fs::read(spare)?,
         fs::read(segment.path(a.dir.path(), "archive"))?
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn disconnecting_mid_blob_leaves_no_holder_and_the_same_file_can_be_retried() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let mut bytes = vec![0; 4 << 20];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
+    let segment = a.original(&bytes);
+    let replica = segment.path(b.dir.path(), "replicas");
+    let staging = b.dir.path().join("replicas");
+    let offers = [a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])].into();
+    let source = Arc::clone(&a.service);
+    let transfer = tokio::spawn(async move { source.maintain(&offers, 0).await });
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if disk::files(&staging)
+                .unwrap()
+                .iter()
+                .any(|file| file != &replica && file.metadata().is_ok_and(|m| m.len() > 0))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    a.service.endpoint.close().await;
+    assert_eq!(transfer.await??.protected, 0);
+    let permit = timeout(Duration::from_secs(5), b.service.write.lock()).await?;
+    assert!(disk::files(&staging)?.is_empty());
+    assert_eq!(b.service.used(), 0);
+    assert_eq!(
+        disk::read::<Holders>(&segment.index(a.dir.path()))?.len(),
+        1
+    );
+    drop(permit);
+    let a = a.restart(&net, &lookup).await;
+    let offers = [a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])].into();
+    assert_eq!(a.service.maintain(&offers, 1).await?.protected, 1);
+    let mut visits = Vec::new();
+    owc_store::read_warc(&replica, |stored| {
+        visits.push(stored);
+        Ok(())
+    })?;
+    assert_eq!(
+        visits,
+        owc_store::Store::open(a.dir.path())?
+            .captures(&owc_store::Part::whole_site("example.com"))?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_shortfall_goes_to_willing_peers_even_with_three_to_choose_from() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let d = Peer::new(&net, &lookup).await;
+    a.original(b"first visit");
+    let mut offers = BTreeMap::from([a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])]);
+    assert_eq!(a.service.maintain(&offers, 0).await?.protected, 1);
+    offers.get_mut(&b.id()).unwrap().disk_bytes = Some(1 << 20);
+    offers.extend([c.offer(&[ARCHIVE]), d.offer(&[ARCHIVE])]);
+    let next = a.original(b"next visit");
+    assert_eq!(a.service.maintain(&offers, 1).await?.protected, 2);
+    let copy = next.path(b.dir.path(), "replicas");
+    assert!(copy.exists());
+    assert_eq!(c.service.used() + d.service.used(), 0);
+    fs::remove_file(copy)?;
+    assert_eq!(b.service.maintain(&offers, 2).await?.unknown, 1);
+    assert!(verify_archives(b.dir.path()).is_err());
+    assert_eq!(a.service.maintain(&offers, 3).await?.protected, 2);
+    assert_ne!(c.service.used() == 0, d.service.used() == 0);
     Ok(())
 }

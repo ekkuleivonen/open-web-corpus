@@ -3,7 +3,7 @@ mod maintain;
 mod protocol;
 mod transfer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -49,6 +49,7 @@ struct Receipt {
 #[derive(Default, Serialize, Deserialize)]
 struct History {
     holders: Holders,
+    indexes: BTreeSet<EndpointId>,
     offline: BTreeMap<EndpointId, u64>,
 }
 
@@ -59,6 +60,7 @@ pub(crate) struct Replication {
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
     book: Mutex<Book>,
+    reliable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
     write: tokio::sync::Mutex<()>,
     used: AtomicU64,
@@ -87,6 +89,7 @@ impl Replication {
                 .as_bytes(),
             cache: OnceCell::new(),
             book: Mutex::new(disk::read(&dir.join("archive-days.json"))?),
+            reliable: Mutex::default(),
             checked: Mutex::default(),
             write: tokio::sync::Mutex::new(()),
             used: AtomicU64::new(disk::stored(dir)?),
@@ -147,6 +150,7 @@ impl Replication {
             let file = path.clone();
             let checked = tokio::task::spawn_blocking(move || segment.check(&file)).await??;
             ensure!(stamp == checked);
+            std::fs::File::open(path.parent().unwrap())?.sync_all()?;
             self.checked.lock().unwrap().insert(segment, checked);
         }
         Ok((path, stamp.size()))
@@ -232,24 +236,26 @@ impl Replication {
             .join(segment.hash.to_hex())
     }
 
-    fn remember(&self, segment: Segment, holders: Holders) -> Result<()> {
+    fn remember(&self, segment: Segment, holders: Holders, servers: Servers) -> Result<()> {
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
         history.holders.extend(holders);
+        history.indexes.extend(servers.keys());
+        self.routes([(segment.day, servers)].into())?;
         disk::save(&path, &history)
     }
 }
 
 pub fn verify_archives(dir: &Path) -> Result<u64> {
     let mut replicas = 0;
-    for area in ["archive", "replicas"] {
-        for path in disk::files(&dir.join(area))? {
-            if path.to_string_lossy().ends_with(".warc.gz") {
-                let segment = Segment::parse(&path)
-                    .ok_or_else(|| anyhow::anyhow!("invalid archive name: {}", path.display()))?;
-                segment.check(&path)?;
-                replicas += u64::from(area == "replicas");
-            }
+    for segment in disk::inventory(dir)? {
+        let original = segment.path(dir, "archive");
+        let replica = segment.path(dir, "replicas");
+        if original.try_exists()? {
+            segment.check(&original)?;
+        } else {
+            segment.check(&replica)?;
+            replicas += 1;
         }
     }
     Ok(replicas)

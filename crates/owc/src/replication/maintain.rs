@@ -30,6 +30,10 @@ impl Replication {
                 .unwrap_or_default()
                 .as_secs();
             let generation = self.generation.load(Ordering::Relaxed);
+            if let Some(status) = self.status.lock().unwrap().as_mut() {
+                status.unknown += status.protected;
+                status.protected = 0;
+            }
             let offers = offers();
             let checked = self
                 .maintain(&offers, now)
@@ -44,14 +48,11 @@ impl Replication {
 
     pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
         let mut status = ArchiveStatus::default();
-        let mut segments = BTreeSet::new();
-        for area in ["archive", "replicas"] {
-            for path in disk::files(&self.dir.join(area))? {
-                if let Some(segment) = Segment::parse(&path) {
-                    segments.insert(segment);
-                }
-            }
-        }
+        let segments = disk::inventory(&self.dir)?;
+        self.reliable
+            .lock()
+            .unwrap()
+            .retain(|id| offers.contains_key(id));
         for &peer in offers
             .keys()
             .filter(|id| **id != self.endpoint.id())
@@ -70,7 +71,13 @@ impl Replication {
         Ok(status)
     }
 
-    async fn sync(&self, segment: Segment, offers: &Offers, holders: &mut Holders) -> Result<()> {
+    async fn sync(
+        &self,
+        segment: Segment,
+        offers: &Offers,
+        holders: &mut Holders,
+        indexes: &mut BTreeSet<EndpointId>,
+    ) -> Result<Servers> {
         let mut candidates = self
             .book
             .lock()
@@ -86,6 +93,7 @@ impl Replication {
         let mut candidates: Vec<_> = candidates.into_values().collect();
         candidates.sort_by_key(|addr| {
             (
+                !indexes.contains(&addr.id),
                 !offers.contains_key(&addr.id),
                 Hash::new(format!("{}:{}", segment.day, addr.id)),
             )
@@ -93,6 +101,9 @@ impl Replication {
         let mut servers = Servers::new();
         for addr in candidates.into_iter().take(4) {
             let peer = addr.id;
+            if !indexes.is_empty() && servers.is_empty() && !indexes.contains(&peer) {
+                break;
+            }
             let (server, found) = if peer == self.endpoint.id() {
                 let Ok(found) = self.index(segment, holders.clone()) else {
                     continue;
@@ -122,7 +133,9 @@ impl Replication {
             }
         }
         ensure!(!servers.is_empty(), "no daily archive index reachable");
-        self.routes([(segment.day, servers)].into())
+        self.routes([(segment.day, servers.clone())].into())?;
+        *indexes = servers.keys().copied().collect();
+        Ok(servers)
     }
 
     async fn repair(
@@ -139,7 +152,9 @@ impl Replication {
         let holders = &mut history.holders;
         self.verify(segment, holders)?;
         holders.insert(own, self.receipt(segment));
-        self.sync(segment, offers, holders).await?;
+        let servers = self
+            .sync(segment, offers, holders, &mut history.indexes)
+            .await?;
         let mut live = BTreeSet::from([own]);
         let mut waiting = 0;
         let mut refresh = false;
@@ -151,10 +166,12 @@ impl Replication {
             .buffer_unordered(4);
         tokio::pin!(probes);
         while let Some((id, reply)) = probes.next().await {
+            self.reliable.lock().unwrap().remove(&id);
             match reply {
                 Ok(Reply::Held(receipt)) if self.valid(segment, id, &receipt) => {
                     history.offline.remove(&id);
                     live.insert(id);
+                    self.reliable.lock().unwrap().insert(id);
                     refresh |= holders[&id] != receipt;
                     holders.insert(id, receipt);
                 }
@@ -179,16 +196,24 @@ impl Replication {
                         && willing(offer, ARCHIVE, size)
                 })
                 .collect();
-            available.sort_by_key(|(id, offer)| {
-                (
-                    Reverse(holders.contains_key(*id)),
-                    Reverse(offer.disk_bytes),
-                    **id,
-                )
-            });
+            {
+                let reliable = self.reliable.lock().unwrap();
+                available.sort_by_key(|(id, offer)| {
+                    (
+                        !reliable.contains(*id),
+                        holders.contains_key(*id),
+                        Reverse(offer.disk_bytes),
+                        **id,
+                    )
+                });
+            }
             for (&id, _) in available {
+                self.reliable.lock().unwrap().remove(&id);
                 let result = self
-                    .ask(id.into(), Request::Keep(segment, size, holders.clone()))
+                    .ask(
+                        id.into(),
+                        Request::Keep(segment, size, holders.clone(), servers.clone()),
+                    )
                     .await;
                 let reply = match result {
                     Ok(reply) => reply,
@@ -201,6 +226,7 @@ impl Replication {
                     && self.valid(segment, id, &receipt)
                 {
                     live.insert(id);
+                    self.reliable.lock().unwrap().insert(id);
                     holders.insert(id, receipt);
                     refresh = true;
                     if live.len() + waiting >= goal {
@@ -211,7 +237,8 @@ impl Replication {
         }
         disk::save(&path, &history)?;
         if refresh {
-            self.sync(segment, offers, &mut history.holders).await?;
+            self.sync(segment, offers, &mut history.holders, &mut history.indexes)
+                .await?;
         }
         status.offline_copies += history.offline.len() as u64;
         if live.len() >= goal {
