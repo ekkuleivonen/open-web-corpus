@@ -1,12 +1,12 @@
 ---
 topic: storage
-summary: "Capture records and documents, open files and segments, rows, recovery, and running full, on one peer."
-decisions: [8, 11, 12, 29, 31, 33, 34, 44, 45, 46, 47, 48, 49, 50, 57, 59]
+summary: "How one peer stores evidence and builds rows, and how another can keep a verifiable copy."
+decisions: [8, 11, 12, 29, 31, 33, 34, 44, 45, 46, 47, 48, 49, 50, 57, 59, 81, 82]
 ---
 
 # Storage
 
-Storage keeps the evidence of each fetch and builds queryable rows from it, on one peer. Keeping copies on several peers is a [requirement of the network](../network/requirements.md#keeping-captures) still to be designed. This page describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is, not whether it is implemented.
+Ask for a page again and compare it with the version kept last year. On one peer, query [`captures` and `documents`](../schema.md#how-the-corpus-tables-fit-together) for the history. Losing that disk can lose the only evidence of what the page used to say. [Copies and repair](#keeping-copies) are planned.
 
 ## Evidence and derived data
 
@@ -87,4 +87,38 @@ Sealing retains the open file and its pieces. Once the segment's rows folder is 
 
 Nothing is dropped to make room. When storage is full, crawling stops and the peer says which resource it lacks, so its member can add capacity. *(Decided: [decision 12](../decisions/012-when-full-stop.md).)*
 
-Removing content is a [requirement of the network](../network/requirements.md#removal), not yet built.
+## Where to keep history
+
+**Planned.** Putting different sites on different disks increases capacity. Putting the same evidence on more than one disk protects it. Placing copies on computers that sleep at different times can keep it readable. Three copies in one house might all become unreachable at once.
+
+Keeping an address’s history together lets a holder compare versions without sending all of them to the person asking. Other copies can serve simultaneous readers or supply a repair. A placement that saves five minutes per query may cost hours of copying. A sole surviving copy may justify a [relayed transfer](../network/iroh.md#keep-a-large-transfer-off-a-relay) that an optional extra copy would not.
+
+**Open — [which placement helps?](https://github.com/ekkuleivonen/open-web-corpus/discussions/256)** At a fixed copy target, compare the distinct history that fits as disks are added. Include rows, temporary files and time spent short of the target. Then hold the input and disk budgets fixed and vary placement. Compare availability during overlapping absences, repair bytes and delay, and bytes moved to answer the same history query. Preserve the ability to read [split histories](queries.md#one-answer-from-many-peers).
+
+## Keeping copies
+
+**Planned.** The laptop wakes and asks the home computer for the [crawl it accepted](crawling.md#let-the-laptop-sleep). First prove the laptop can read a copy with the home computer switched off. Then protect [old and new captures](../network/requirements.md#keeping-captures) even as peers come and go.
+
+**Proposed.** Start with one store per peer. Ask for the capture ids for that crawl, including any still in open files. Request missing evidence on a bounded Iroh stream. Distinguish progress from a complete list: require an explicit end for the named crawl and verify every expected id before reporting a complete copy.
+
+1. Check [permission](networking.md#permission-to-do-work), the signed crawl request, its link to the capture, the site and [available space](peers.md#sharing-capacity). A third peer may supply the bytes. Its identity is not the original signer’s. Between members, check grants and site minimums. Admission of **new** evidence must not depend on a fetch time a revoked peer can backdate.
+2. Reuse the [store’s checks](../../crates/store/src/store.rs) on the original record, signature and document, if any. Check one encoding, the SHA-256 capture id, the labelled signature and the presence and fingerprint of the document. Do not use the local fetch write path unchanged: it replaces the peer id and signs again.
+3. Reject removed data. File the verified evidence once, flush before confirming and build rows locally. After a lost reply, check what the recipient actually holds. A restart must not turn a partial transfer into a copy. Track by capture id, not by document fingerprint, local sequence number or Parquet bytes.
+
+**Where Blobs might help.** A cut near the end of a large document can cost another whole transfer. Compare restarting that capture with [Blobs’ verified range requests](../network/iroh.md#move-evidence) before writing any range protocol. A segment alone misses open files, and two holders can encode the same records differently. Try a stable transfer of the signed record and document before changing the local format. Resume from another holder only for identical bytes. Include the cost of serving those bytes or storing an extra copy, and apply the same limits and removals. Measure bytes resent, peak and retained space, time and whether a forbidden read is possible. A verified blob is not a verified capture.
+
+**Experiment, not run.** Copy a kept document and a capture without one. Try changed bytes, the wrong signature, an interrupted transfer and a lost confirmation. Restart, retry and disconnect the fetching peer. Check the original signatures offline and compare the ids and locally queried text with the original. No altered, missing or duplicate evidence may pass.
+
+### What the network can account for
+
+The [inventory](../glossary.md#inventory) says which captures exist. Holdings say which peers have verified copies. Reachability says which of those peers can serve them now. Never rebuild the first list from the peers that happened to answer.
+
+**Proposed.** Keep the inventory independently of the copies. Try immutable signed batches of capture ids by fetching peer and site, each naming the previous batch. This lets two peers publish for the same site without assigning a shared sequence number to every fetch. Use local sequence numbers only for filing. Compare [Docs reconciliation](../network/iroh.md#tell-interested-peers-or-catch-up-later) with asking each peer for just the batches missing since last contact. Check missed updates, conflicting histories, disk and traffic. Neither the largest sequence number nor a completed sync proves everyone’s latest publication was seen.
+
+Ask eligible peers to keep copies. Prefer keeping an address’s history together and using different members’ computers. Compare asking available peers directly with choosing from [evidence of availability](networking.md#what-a-peer-can-observe). Report the target (initially three), confirmed copies, shortfall and readability separately. With two willing peers, one copy is not safe. Three sleeping holders can mean three copies and none readable.
+
+Recheck holdings against verified files after restart. Repair from surviving copies when a holder is lost, capacity returns or the target rises. A lower target can release surplus copies only after confirming what remains. Warn before leaving with the only copy. Report total loss: fetching again would observe a different moment. Only [removal](removal.md) deliberately takes captures out of the inventory.
+
+**Open.** What establishes a complete revision for [SQL](queries.md#one-answer-from-many-peers), including a new publisher or site, without a permanent publisher? Distinguish local, pending publication from shared evidence. A peer can see batches 1 to 4 and have no hint that batch 5 introduced a site while it was away. A writer restored from an older disk can sign two different continuations of the same history. Do not silently choose the longer one. Settle how to detect gaps, reconcile divergent histories, apply removals and confirm continuing holdings before relying on this design.
+
+**Experiment, not run.** Give a third peer the inventory but no documents. Take the fetcher offline and remove the last segment from the other holder, a loss the [local store can miss](#recovery-and-its-limits). The third peer must still name the unreadable captures. Reconnect the fetcher and repair exactly once. Repeat with a conflicting publication after rollback: exposing an incomplete revision as complete fails the test.

@@ -4,7 +4,7 @@
 
 Everything a member can ask is asked in SQL against these tables. They are read-only. A query returns the rows it asked for and nothing else.
 
-The eight corpus tables hold what was captured from the web. They work on one peer, and their columns are decided.
+The eight corpus tables hold what was captured from the web. They work on one peer, and their columns are decided. The [distributed query design](architecture/queries.md#one-answer-from-many-peers) uses the same tables. Membership, peer factsheets and removals are not available as SQL tables today.
 
 Query limits and failure behaviour are described in [queries](architecture/queries.md#limits-and-failures).
 
@@ -150,7 +150,7 @@ One row per fetch.
 | `byte_length` | integer | Size in bytes of the fully read response body after decompression, before character decoding. Includes bodies rejected as `not_text` even though `has_body` is false. Null if the body was not fully read. |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `crawl` | text | The crawl the fetch was part of |
-| `peer` | text | The id of the peer that made the fetch |
+| `peer` | text | The [peer id](glossary.md#peer-id) that signed the capture, not a member id or a holder’s address |
 
 ### `documents`
 

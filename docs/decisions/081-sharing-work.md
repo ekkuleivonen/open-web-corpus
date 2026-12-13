@@ -1,19 +1,23 @@
 ---
 id: 81
-title: "Choose peers when there is work to share"
+title: "Design from the feature people use"
 status: decided
 topics: [project, networking, peers, admin, storage, crawling, queries]
-summary: "Measure peers before assigning work. Choose holders first, then decide how to share crawls and queries. Work on one peer can continue independently."
+summary: "Start with the feature on one peer. Identify what sharing work or storage improves. Then use Iroh for the exchanges that improvement needs."
 ---
 
-# 81. Choose peers when there is work to share
+# 81. Design from the feature people use
 
-**Measure first.** A network starts with a [network record](../glossary.md#network-record) for membership and settings. Each peer has a [peer factsheet](../glossary.md#peer-factsheet) with evidence that others can use later. Two laptops might be online for twelve hours a day, one at night and the other in short spells. A single percentage hides the difference. Test that peers can tell them apart before using those measurements to assign work.
+**1. What do we want people to be able to do?** Start at the [command line](../architecture/cli.md), [desktop app](../architecture/gui.md) or [tables](../schema.md). Follow a real request, result and failure through one peer. For a missing feature, describe what a person should see first. One peer is a useful product. Its interface shows what the work means, not how several peers must divide it.
 
-**Start with storage.** One peer can already collect captures. Using those captures, test how the network chooses holders, keeps copies and recovers from loss. None of this needs a shared crawl. Check that the network can account for each capture exactly once and identify anything it cannot read. Otherwise a query could silently miss data or count copies twice.
+**2. How would sharing the work or storage help?** Identify the constraint on one computer. Decide what another peer could do, keep or reuse. Compare the [benefit and cost](../architecture/README.md#what-should-improve-with-more-peers) on the same workload. Keep the [guarantees](../network/requirements.md). A faster crawl that sends too many requests or a faster count that omits a site is a failure. If one peer already does the work well, it can stay there.
 
-**Then share crawls, then queries.** More peers should improve crawl throughput where capacity allows, within both site rate limits. Queries need to give the same answers as on one peer. Both depend on shared storage. A distributed query can be tested on captures collected by one peer, independently of how crawls are shared.
+**3. What has to travel over Iroh?** Name the peers, the information each needs and what must still be true if a reply is lost. Use [Iroh for transport](082-iroh-transport.md). Check its existing tools against those exchanges. Build only the missing behaviour. Let common mechanisms emerge from working features. Do not narrow SQL, retention or crawl coverage to fit the first experiment.
 
-Design the rules for choosing peers when each task needs them, rather than building a general ranking in advance. Extend the factsheet when a task needs more evidence. Record which existing algorithms and libraries were considered and why the chosen approach fits, or why none does. The [network requirements](../network/requirements.md) apply throughout.
+## First demonstration
 
-Work on one peer, the command line and the desktop app can continue independently of the network stages.
+Ask a home computer to crawl from a laptop. Close the laptop, reconnect and keep a verifiable copy. Query it with the home computer switched off. This improves on [controlling a single remote peer](../architecture/gui.md#remote-control): the laptop can now use the evidence without that peer. It does not demonstrate distributed SQL.
+
+[Decision 78](078-the-network-starts-again.md) originally put peer measurements before useful work. That order was wrong. A peer can accept a copy now without predicting its availability next week. Test whether availability evidence improves placement when we have copies to place. Agree pass marks before building an estimator.
+
+Start on computers explicitly trusted by one person. Check the peer, permission and local resources from the first operation. Establish [human authority](../architecture/admin.md) where the work needs it and test membership and removal before inviting others. Neither a registration service nor a survey of all peers comes first. Use the [same rules as the network grows](072-a-network-grows-from-one-peer.md).

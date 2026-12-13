@@ -18,7 +18,7 @@ summary: "One owc binary plays two roles: owc peer run keeps one peer running pe
 **The command surface.** Daily corpus commands stay short at the top level (`owc status`, `owc sql`, `owc crawl`). Lifecycle and management commands live under singular noun groups:
 
 - **`owc peer`** (`start`, `stop`, `run`, `diary`): `owc peer start` starts the peer in the background and waits until its control socket is ready (`owc network create` starts it automatically unless `--no-start` is passed), while `owc peer run` stays in the foreground for service managers, containers and debugging.
-- **`owc network`**: `list`, `use`, `create`. A network's name names a local data folder until the network is designed again ([decision 78](078-the-network-starts-again.md)).
+- **`owc network`**: `list`, `use`, `create`. The name selects a local folder. It is not the planned [network id](../glossary.md#network-id).
 
 Commands for members and admins come with the network.
 

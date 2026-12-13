@@ -10,7 +10,7 @@ summary: "The risks are said at joining, a member states hardware and bandwidth,
 
 A peer fetches over its member's own connection. A block or a "prove you are human" check lands on everyone who shares that connection, and a complaint goes to whoever provides it. The design supports home and university connections, but rate limits and slowdowns cannot guarantee that a site will not block an address or send a complaint.
 
-**Say it plainly at joining.** Setup states the risks, and what the member's choices will use, before the access request is sent.
+**Say it plainly at joining.** Setup states the risks, and what the member's choices will use, before the application is sent.
 
 **A member states hardware and bandwidth.** The program works out the rest, such as how many sites a peer fetches at once and how many pages it renders at once. There is no setting for which kinds of work, so in or out still holds (decision 4). Which sites a peer works on is the one other thing a member sets (decision 41).
 

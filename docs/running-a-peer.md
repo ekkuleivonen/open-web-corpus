@@ -1,6 +1,6 @@
 # Running a peer
 
-A peer runs on your computer and uses your internet connection. Today a peer [crawls and queries on its own](getting-started.md). Networks in which peers share crawling, storage and queries do not work yet; they are being designed again from the [network requirements](network/requirements.md). This guide explains what running a peer involves now.
+A peer runs on your computer and uses your internet connection. Today a peer [crawls and queries on its own](getting-started.md). The [planned network](overview.md#how-two-computers-meet) does not work yet. Creating a peer neither joins a group nor publishes an Iroh endpoint. This guide explains what running a peer involves now.
 
 ## Your connection is visible to the sites you crawl
 

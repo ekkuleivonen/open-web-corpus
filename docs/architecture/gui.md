@@ -10,7 +10,7 @@ The desktop app uses the same [control socket](../decisions/054-the-desktop-app-
 
 ## What it does
 
-In builds from `main`, choose **This computer** or **Remote computer via SSH**. A saved connection identifies one standalone peer. The folder name is what the command line calls a network. Two peers with the same folder name on different computers do not share data. The [network redesign](../decisions/078-the-network-starts-again.md) is separate.
+In builds from `main`, choose **This computer** or **Remote computer via SSH**. A saved connection identifies one standalone peer. The folder name is what the command line calls a network. Two peers with the same folder name on different computers do not share data. For example, closing the connection to a remote peer does not bring its captures home. The planned [exchange between peers](networking.md) would let you keep a copy and query it on your own computer. Iroh connects the peers, not the app to a peer.
 
 ## Start page and workspace
 

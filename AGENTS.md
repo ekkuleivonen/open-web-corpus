@@ -2,12 +2,20 @@
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for contributor paths, documentation conventions and checks. Start with the [overview](docs/overview.md), then open only the architecture topics and decisions your task touches.
 
+## Designing a feature
+
+Follow [decision 81](docs/decisions/081-sharing-work.md) in this order:
+
+1. **What should a person be able to do?** Trace a request, result and failure through the [working peer](docs/getting-started.md). Start at the command line, desktop app or SQL tables. If the interface is missing, describe the intended behaviour and mark it as planned.
+2. **How would distributing work or storage improve it?** Name the constraint, the [gain to test](docs/architecture/README.md#what-should-improve-with-more-peers), the cost and what must stay correct. Keep local work local when sharing would not help. Existing proposals are alternatives to test, not constraints on the answer.
+3. **How should the peers communicate?** For each necessary exchange, check [Iroh’s tools](docs/network/iroh.md) and [our integration](docs/architecture/networking.md). Use [Iroh for transport](docs/decisions/082-iroh-transport.md). OWC chooses where work goes, who can do it and what counts as complete.
+
 ## Where to look
 
 - [README.md](README.md): what works today; [getting started](docs/getting-started.md): installation and a first query; [running a peer](docs/running-a-peer.md): operating it.
 - [Architecture](docs/architecture/README.md): design by topic and numbered component reference. [Decisions](docs/decisions/README.md): settled choices, grouped by the same topics. Read the index before proposing a change.
 - [Schema](docs/schema.md): tables and columns. [Glossary](docs/glossary.md): terms to use.
-- [Network requirements](docs/network/requirements.md) and [facts](docs/network/facts.md): where all network design starts ([decision 78](docs/decisions/078-the-network-starts-again.md)).
+- [Network requirements](docs/network/requirements.md): outcomes and guarantees. [Facts](docs/network/facts.md): constraints on connections and tests. Read both before designing shared work.
 - GitHub milestones and issues: roadmap and implementation progress. Discussions: ideas and unresolved questions.
 
 ## Code map
@@ -31,7 +39,9 @@ The Rust program is one Cargo workspace in `crates/`. The desktop app has its ow
 
 ## Constraints worth finding first
 
-- Network work starts from the [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) only. Do not read the git tag `network-v1`, the withdrawn decisions or the history of the old network code to design or build the new network, and do not give them to reviewers ([decision 78](docs/decisions/078-the-network-starts-again.md)).
+- The [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) are the only starting material from the first network. Do not read the git tag `network-v1`, the withdrawn decisions or the history of the old network code to design or build the new network, and do not give them to reviewers ([decision 78](docs/decisions/078-the-network-starts-again.md)).
+- One peer works today. Sharing is planned. Check release sources and defaults; distinguish source evidence from runtime tests. Do not use superseded discussions as design input. Check identity, permission for the operation and capacity from the first exchange. Human membership and availability estimates are not prerequisites for useful work on explicitly trusted computers.
+- [Test our integration](docs/architecture/networking.md#what-to-test), not Iroh’s internals. Replay supplied times and outcomes for OWC logic. Reserve Docker for what needs the shipped program. Agree error and cost bounds before implementing availability estimates.
 - Parsing runs in a separate process under memory and time limits. Tests use `owc-parse`; the running program starts itself as that process.
 - Row building runs outside the store lock. Queries hold one snapshot and reader guards across tables and workers; delete sealed open files and pieces only after readers that could see them finish.
 - `crates/parse/fingerprints.txt` records saved-response parser fingerprints, including the parser version and dependencies. For an intentional change, raise `PARSER_VERSION` in `crates/parse/src/lib.rs` and run `make fingerprints`. Review changes to `crates/flagger/flags.txt`, raise `FLAGGER_VERSION` in `crates/flagger/src/lib.rs`, then run `make flags`. Every flagging rule must flag a saved response. After intentional query-column changes, run `make query-answers`.
@@ -42,7 +52,7 @@ Choose checks from [CONTRIBUTING.md](CONTRIBUTING.md#choose-checks). Useful comm
 
 - **Decisions come first.** Check the decision index before proposing a change. When the maintainer settles or reverses something with you, add or edit that decision's file and its line in the index, and bring the other documents in step. Otherwise, raise it in a discussion.
 - **A question becomes work when it can be built.** Ideas and open questions start as discussions. Once one is settled, its answer goes into the documents, and anything to build becomes an issue.
-- **Close the loop.** When a task is done, close its issue and tick the line it passes in the stage's exit test. When a question is settled, say so in its discussion. When a pull request is merged, switch to `main`, pull, and delete the branch locally, and its worktree too if you made one. GitHub deletes the branch on its side.
+- **Close the loop.** When a task is done, close its issue and tick the line it passes in the stage's exit test. When a question is settled, say so in its discussion. Link replacements when closing superseded work; do not tick unbuilt outcomes. When a pull request is merged, switch to `main`, pull, and delete the branch locally, and its worktree too if you made one. GitHub deletes the branch on its side.
 - **Simpler wins.** We would sooner remove or narrow something than add to it. A problem nobody has seen yet gets named, not solved.
 - **Greenfield.** Nobody is running OWC yet. Change on-disk layouts, wire formats and schemas directly instead of carrying backward-compatibility layers or migration code, and keep the documents in step.
 - **The documents are one design.** A change in one usually means a change in the others, and in the glossary. A change to a table belongs in the schema.

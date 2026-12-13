@@ -74,6 +74,18 @@ Give each explanation one home. Summarise it elsewhere when the reader needs the
 
 Edit decisions for clarity as the design evolves. Preserve their substance and reasoning, including failed approaches that explain the choice. Keep reversed decisions and identify what replaced them. Keep measurements with the conditions under which they were made. Remove obsolete progress notes and inventories that repeat the code. If the implementation and a settled decision disagree, report the difference rather than silently changing the design.
 
+## Working on the network
+
+[Design from the feature people use](docs/decisions/081-sharing-work.md). In a proposal or pull request, answer these questions in order:
+
+1. **What is someone trying to do?** Walk through the command, screen or SQL on one peer. What can the person tell from the result or error? If the interface is missing, show what you propose.
+2. **How could sharing work or storage help?** Identify the [improvement](docs/architecture/README.md#what-should-improve-with-more-peers). Compare the same workload under the same rules. Name the cost, including coordination, and a case where more peers would not help. A small task can point to the feature it enables instead of running a benchmark.
+3. **What must the peers exchange?** Say who sends what, what survives a restart and what a lost reply means. Check [Iroh’s tools](docs/network/iroh.md), release sources, examples and service defaults. Test the smallest choice that could change the design. Report source evidence separately from what you ran.
+
+Read the [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) before designing shared work. [Decision 78](docs/decisions/078-the-network-starts-again.md) excludes `network-v1`, withdrawn decisions and old network code and history, including from review material. Do not use superseded discussions. Challenge proposals when a better way to serve the feature emerges. Keep the full requirements even if the first experiment is small.
+
+Check permission and resource limits even on your own computers. Establish human authority before relying on it, not before trying a copy. Keep [open choices](docs/architecture/README.md#how-choices-are-marked) in discussions. File work with a demonstrable outcome for the current stage. Replacing a task does not pass an exit test.
+
 ## Code
 
 Choose an issue with a checkable outcome. If you are unsure where to begin, describe your interest in a discussion. Read the relevant architecture topic and settled decisions before implementing it. In your pull request, explain the resulting behaviour, the checks you ran and any limits you could not verify.
@@ -95,6 +107,7 @@ Run checks that exercise the behaviour you changed. Explain any check you could 
 | Parser or parser dependencies | `make fingerprint-test`; review changed rows, raise `PARSER_VERSION`, then `make fingerprints` for intentional changes ([decision 46](docs/decisions/046-one-parser-version.md)) |
 | Flagger | Review saved-response flag changes, raise `FLAGGER_VERSION`, then `make flags`; every rule must flag a saved response |
 | Query columns or answers | `make query-answers` after intentional changes; review the saved answers |
+| Membership, recovery or peer evidence | Check the [OWC behaviour](docs/architecture/networking.md#what-to-test) locally. Supply time and events for repeatable histories; leave transport internals to Iroh. |
 | Behaviour of the shipped program behind a router | `make world-test`; [testworld/README.md](testworld/README.md) also explains `make world-up` for manual work |
 | Desktop or its control integration | `make desktop-lint`; `make desktop-dev` for interactive work and `make desktop-build` for an installer |
 | Homepage download links or installer | `python3 -m unittest scripts.tests.test_install` |
