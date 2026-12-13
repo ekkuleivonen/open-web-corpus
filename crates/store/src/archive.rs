@@ -3,10 +3,10 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 
 use bytes::{Buf, Bytes};
 use chrono::{DateTime, SecondsFormat};
-use flate2::{Compression, bufread::GzDecoder, read::MultiGzDecoder, write::GzEncoder};
+use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use minicbor::{Decode, Encode};
+use owc_body::{Gzip, MAX_BODY, is_gzip};
 use owc_keys::signature_holds;
-use owc_parse::format::{ContentEncoding, content_encoding};
 use sha2::{Digest, Sha256};
 use url::{Position, Url};
 use warc::{RawRecordHeader, WarcHeader as H, WarcWriter};
@@ -17,7 +17,6 @@ use crate::segment::{Archive, hex};
 use crate::store::{Stored, corrupt};
 
 const MAX_METADATA: u64 = 4 << 20;
-const MAX_BODY: u64 = 24 << 20;
 
 #[derive(Clone, Debug, Encode, Decode)]
 pub(crate) struct Metadata {
@@ -199,7 +198,12 @@ fn response_head(record: &CaptureRecord) -> io::Result<Vec<u8>> {
         .and_then(|code| http::StatusCode::from_u16(code).ok())
         .ok_or_else(|| corrupt("a response needs an HTTP status".into()))?;
     Ok(http_headers(
-        format!("HTTP/1.1 {status}\r\n").into_bytes(),
+        format!(
+            "HTTP/1.1 {} {}\r\n",
+            status.as_str(),
+            status.canonical_reason().unwrap_or_default()
+        )
+        .into_bytes(),
         &record.response_headers,
     ))
 }
@@ -260,6 +264,20 @@ impl Member {
     }
 }
 
+pub(crate) fn decompress(record: &CaptureRecord, body: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    let codings = record
+        .response_headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(b"content-encoding"))
+        .map(|(_, value)| value.as_slice());
+    if body.is_empty() || !is_gzip(codings) {
+        return Ok(None);
+    }
+    let mut decoder = Gzip::new(MAX_BODY);
+    decoder.push(body)?;
+    decoder.finish().map(Some)
+}
+
 fn document(
     file: &mut BufReader<File>,
     metadata: &Metadata,
@@ -285,15 +303,8 @@ fn document(
         if record.fingerprint.is_none() {
             return Ok((None, size));
         }
-        let coding = content_encoding(
-            record
-                .response_headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case(b"content-encoding"))
-                .map(|(_, value)| value.as_slice()),
-        );
-        if coding == ContentEncoding::Gzip && !body.is_empty() {
-            limited(MultiGzDecoder::new(body), MAX_BODY)?
+        if let Some(bytes) = decompress(record, body)? {
+            bytes
         } else {
             response.advance(head.len());
             response.into()
@@ -468,6 +479,13 @@ mod tests {
         assert!(sign(padded).check(&part, 1).is_err());
         record.version = 7;
         assert!(sign(record.encode()).check(&part, 1).is_err());
+    }
+
+    #[test]
+    fn a_status_without_a_reason_has_no_invented_message() {
+        let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
+        record.http_status = Some(599);
+        assert_eq!(response_head(&record).unwrap(), b"HTTP/1.1 599 \r\n\r\n");
     }
 
     #[test]

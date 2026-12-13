@@ -19,6 +19,7 @@ chrono = { version = "0.4.45", default-features = false }
 flate2 = "1.1.11"
 http = "1.6"
 minicbor = { version = "2", features = ["alloc", "derive"] }
+owc-body = { path = "../body" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }

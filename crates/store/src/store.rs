@@ -8,7 +8,7 @@ use minicbor::bytes::ByteArray;
 use owc_keys::PeerKey;
 use sha2::{Digest, Sha256};
 
-use crate::archive::{Metadata, Records};
+use crate::archive::{Metadata, Records, decompress};
 use crate::disk::{make_dirs, sync_dir};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
@@ -305,6 +305,14 @@ impl Store {
         if self.broken {
             return Err(io::Error::other(
                 "an earlier write failed: the store must be opened again",
+            ));
+        }
+        if let (Some(body), Some(document)) = (body, document)
+            && decompress(&record, body)?.as_deref().unwrap_or(body) != document
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the response body does not yield the supplied document",
             ));
         }
         record.version = 1;

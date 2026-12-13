@@ -56,6 +56,51 @@ fn urls(store: &Store) -> Vec<String> {
 }
 
 #[test]
+fn an_unrecoverable_document_is_rejected_before_confirming_any_bytes() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/before", 1)]);
+    let mut record = CaptureRecord::new("https://example.com/terms", 2, "r1");
+    record.http_status = Some(200);
+    record
+        .response_headers
+        .push(owc_store::header(b"content-encoding", b"gzip"));
+    let text = b"<h2>Cancellation</h2>";
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip.write_all(text).unwrap();
+    let mut body = gzip.finish().unwrap();
+    body[3] |= 0x80;
+    assert!(
+        store
+            .record_response(&part(), record.clone(), Some(&body), Some(text))
+            .is_err()
+    );
+    body[3] = 0;
+    assert!(
+        store
+            .record_response(&part(), record.clone(), Some(&body), Some(b"different"))
+            .is_err()
+    );
+    record.response_headers.clear();
+    assert!(
+        store
+            .record_response(&part(), record, Some(b"raw"), Some(text))
+            .is_err()
+    );
+    assert!(!store.is_broken());
+    record_pages(&mut store, &[("/after", 1)]);
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.verify().unwrap(), 2);
+    assert_eq!(
+        urls(&store),
+        ["https://example.com/before", "https://example.com/after"]
+    );
+}
+
+#[test]
 fn a_second_store_on_the_same_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let _first = Store::open(dir.path()).unwrap();

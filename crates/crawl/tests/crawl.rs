@@ -396,6 +396,31 @@ async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted
 }
 
 #[tokio::test]
+async fn invalid_gzip_leaves_a_failed_visit_and_the_next_text_can_still_be_read_offline() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    for path in ["size.test/gzip-reserved", "size.test/unknown-encoding"] {
+        server.crawl(&mut peer, path, None, 1).await.unwrap();
+    }
+    drop(peer.store);
+    let store = owc_store::Store::open(peer.data.path()).unwrap();
+    assert_eq!(store.verify().unwrap(), 2);
+    let visits = store
+        .captures(&owc_store::Part::whole_site("size.test"))
+        .unwrap();
+    assert_eq!(visits[0].record.flag.as_deref(), Some("network_error"));
+    assert!(visits[0].record.body_sha256.is_none());
+    assert!(visits[0].document.is_none());
+    assert_eq!(visits[1].record.flag, None);
+    assert_eq!(visits[1].record.format.as_deref(), Some("html"));
+    assert_eq!(visits[1].record.byte_length, Some(21));
+    assert_eq!(
+        visits[1].document.as_deref(),
+        Some(b"<h2>Cancellation</h2>".as_slice())
+    );
+}
+
+#[tokio::test]
 async fn a_capture_says_how_long_its_whole_answer_took() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();

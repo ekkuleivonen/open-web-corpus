@@ -147,7 +147,7 @@ One row per fetch. On `main` the [WARC archive](running-a-peer.md#read-a-saved-r
 | `has_body` | boolean | True when text was kept, not a test for an archived HTTP body |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` |
-| `byte_length` | integer | Size in bytes of the fully read response body after decompression, before character decoding. Includes bodies rejected as `not_text` even though `has_body` is false. Null if the body was not fully read or its content coding was unsupported. |
+| `byte_length` | integer | Size in bytes after undoing gzip, before character decoding. For an unrecognised content coding, OWC checks the received bytes for text as they are. Includes bodies rejected as `not_text` even though `has_body` is false. Null if reading or decompressing the body failed. |
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
 | `crawl` | text | The crawl the fetch was part of |
 | `peer` | text | The id of the peer that signed the capture |

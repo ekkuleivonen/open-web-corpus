@@ -167,6 +167,8 @@ The endless bodies stop after ten minutes, as a safety, also for a client that h
 | `/over-limit/stated` | 50 MiB with a `Content-Length`. `?bytes=` changes the size |
 | `/over-limit/unstated` | 50 MiB in chunks, with no stated length |
 | `/gzip` | A page compressed with gzip, labelled correctly |
+| `/gzip-reserved` | A compressed page with a reserved flag set in its gzip header |
+| `/unknown-encoding` | Plain HTML with `Content-Encoding: utf-8` |
 | `/gzip-lie` | A page labelled gzip that is not compressed |
 | `/gzip-empty` | A redirect labelled gzip, with no body at all |
 | `/wrong-length/more` | A `Content-Length` 500 bytes longer than the body |
