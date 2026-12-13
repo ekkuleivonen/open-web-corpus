@@ -15,7 +15,7 @@ run-test-server:
 	$(PYTHON) -m testserver
 
 test:
-	cargo nextest run --workspace
+	OWC_DIRECT_ONLY=1 cargo nextest run --workspace
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
 	$(PYTHON) -m unittest discover -s scripts/tests -t .
 
@@ -27,7 +27,7 @@ lint: version-check
 	cargo clippy --workspace --all-targets -- -D warnings
 
 slow-test:
-	CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
+	OWC_DIRECT_ONLY=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
 
 fingerprint-test:
 	cargo test -p owc-parse --test fingerprints --test process --test misbehaving
@@ -70,4 +70,4 @@ desktop-lint: desktop/node_modules version-check desktop-sidecar-dev
 	cd desktop && npm test
 	cargo fmt $(DESKTOP_CARGO) --check
 	cargo clippy $(DESKTOP_CARGO) --all-targets -- -D warnings
-	cargo test $(DESKTOP_CARGO)
+	OWC_DIRECT_ONLY=1 cargo test $(DESKTOP_CARGO)

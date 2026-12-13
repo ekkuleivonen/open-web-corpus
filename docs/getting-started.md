@@ -1,24 +1,18 @@
 # Your first query
 
-This guide runs one peer, crawls a small amount of public web text and queries what it keeps. Crawling and querying are local. There is no network to join yet.
+This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. Inviting someone lets you compare offers, not share work or data.
 
-## Install owc
+## Build owc
 
-On Linux or macOS, download and inspect the installer, then run it:
+From the repository root with [Rust installed](../CONTRIBUTING.md#choose-checks):
 
 ```sh
-installer=$(mktemp)
-curl -fsSL https://openwebcorpus.org/install.sh -o "$installer"
-less "$installer"
-sh "$installer"
-rm "$installer"
-export PATH="$HOME/.local/bin:$PATH"
-owc --version
+cargo build -p owc
+export PATH="$PWD/target/debug:$PATH"
+owc network --help
 ```
 
-The installer downloads the latest release for your operating system and processor, checks its SHA-256 checksum and puts `owc` in `~/.local/bin`. It needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. Set `OWC_VERSION=0.1.0` when running it to select that release. Linux and macOS releases support x86-64 and ARM64. There is no Windows release.
-
-The [desktop installers](https://github.com/ekkuleivonen/open-web-corpus/releases/latest) also carry `owc`. On macOS with v0.1.0, use `install.sh` above for the command line. The **Install owc Command…** menu item is only in builds from `main`. The Linux `.deb` installs the command on `PATH`. Check `owc --version` if you have installed both ways: your shell may find a different copy.
+Check that the help lists `create`, `invite` and `join`. The [v0.1.0 release](https://github.com/ekkuleivonen/open-web-corpus/releases/tag/v0.1.0) has different commands and a different data layout. It cannot join this network. Keep older data with the version that wrote it. This build won’t convert it or choose one of your old collections for you.
 
 ## Create a network and start its peer
 
@@ -26,15 +20,13 @@ Use a separate temporary data folder for this first run. Keep the same terminal 
 
 ```sh
 owc_data=$(mktemp -d /tmp/owc-first-XXXXXX)
-owc --data "$owc_data" network create first-query --no-start
-owc --data "$owc_data" network use first-query
-owc --data "$owc_data" peer start
+owc --data "$owc_data" network create
 owc --data "$owc_data" status
 ```
 
-Creating a network makes a folder for its peer and the peer's key. For now the name only names that local folder. `--no-start` lets you start the peer separately here; without it, creation starts the peer automatically. The peer runs in the background and continues after the terminal closes.
+Look for two different IDs, `status running`, `neighbours 0` and an offer with five roles. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
 
-Every command for this temporary peer needs `--data "$owc_data"`. Without it, v0.1.0 uses `$XDG_DATA_HOME/owc` if `XDG_DATA_HOME` is non-empty, otherwise `~/.local/share/owc`. Builds from `main` use `~/.local/share/owc` on both Linux and macOS. `network use` selects a network within that data folder; `-n first-query` can override the selection for one command. The desktop app uses the default folder and will not see this temporary peer.
+Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating or joining again in the same folder fails. To give a new network a label, use `network create --name "My collection"` instead. A name is not an invitation.
 
 ## Capture a few pages
 
@@ -74,20 +66,10 @@ The [schema](schema.md) explains the tables and columns. Queries are read-only. 
 owc --data "$owc_data" peer stop
 ```
 
-Stopping keeps its keys and captures. Start it again with the same data folder and network selection to query them later. The terminal’s variable will disappear when it closes, so save the folder path if you want to keep this trial. Once stopped, the temporary folder can be deleted if you no longer need its data or key.
+Stopping keeps the key and captures. Run `owc --data "$owc_data" peer start` to resume with the same IDs. The terminal’s variable will disappear when it closes, so save the folder path if you want to keep this trial. Once stopped, the temporary folder can be deleted if you no longer need its data or key.
 
 ## Keep using OWC
 
-For a new collection in the default folder, omit `--data`. The desktop app can see this peer if it uses the same default folder. On v0.1.0, check that the app and terminal have the same `XDG_DATA_HOME` setting. It does not copy the trial’s key or captures.
+For a new collection in the default folder, run `owc network create`. If you already have a stopped peer there, use `owc peer start` instead. The desktop app can see this peer. It doesn’t copy the trial’s key or captures.
 
-```sh
-owc network create my-web --no-start
-owc network use my-web
-owc peer start
-```
-
-If you already have a network, choose its name from `owc network list` and skip creation. OWC remembers your selection. Use `owc peer stop` when you’re finished and `owc peer start` to resume. Read [running a peer](running-a-peer.md) before crawling from a connection you share with others.
-
-## Verification scope
-
-This flow was checked with the installed v0.1.0 Linux x86-64 release using temporary data and two controlled HTML pages in an isolated network with no outside route. Both pages appeared in `captures` and `pages`, the host had two pages and two captures, and the heading query returned both headings. The test substituted its controlled HTTP address for `https://example.com/*`; it did not contact that site. macOS, ARM64, desktop installation and live HTTPS fetching were not checked in this walkthrough.
+To invite another computer, run `owc network invite` on the running peer. Send the ticket privately. On the second computer, run `owc network join <ticket>` in a fresh data folder, replacing `<ticket>` with the invitation. Check `owc status` on both: the network ID should match, the peer IDs should differ and each should see the other’s offer once connected. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.

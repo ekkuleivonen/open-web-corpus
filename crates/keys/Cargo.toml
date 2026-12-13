@@ -11,5 +11,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-ed25519-dalek = "3"
-getrandom = "0.4.3"
+iroh-base = { version = "1.7.0", features = ["key"] }
+tempfile = "3.27.0"

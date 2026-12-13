@@ -2,7 +2,7 @@ mod reads;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
@@ -11,15 +11,14 @@ use std::time::Duration;
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::serve;
 use owc::format::{
-    answer_table, crawl_file, crawl_summary, hex, log_line, parse_crawl_request, start_command_hint,
+    answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
 };
+use owc::network::{Membership, Network};
 use owc_control::{
-    Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, list_networks, network_dir,
-    prepare_run_dir, resolve_data_dir, resolve_network, selected_network, set_selected_network,
-    validate_network_name,
+    Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, peer_dir, prepare_run_dir,
+    resolve_data_dir,
 };
 use owc_fetcher::Fetcher;
-use owc_keys::PeerKey;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
 use tokio::time::{Instant, sleep, timeout};
@@ -37,17 +36,17 @@ struct Owc {
     /// Where OWC keeps its data. Defaults to ~/.local/share/owc.
     #[arg(long, global = true)]
     data: Option<PathBuf>,
-    /// Which network to act on. Defaults to the selected network, or owc-main.
-    #[arg(short = 'n', long, global = true)]
-    network: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show this peer and what it is doing.
-    Status,
+    /// Show this peer, its offer and its direct neighbours.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a read-only SQL query over the corpus.
     #[command(group(
         ArgGroup::new("sql_input")
@@ -82,12 +81,12 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Start, run or stop this machine's peer.
+    /// Start, run, stop or verify this machine's peer.
     Peer {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    /// Manage the networks on this machine.
+    /// Create a network, join one or invite another computer.
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
@@ -105,7 +104,7 @@ enum PeerCommand {
         limit: u16,
     },
 
-    /// Start this peer in the background and wait until it is ready.
+    /// Resume the existing peer in the background and wait until it is ready.
     Start,
     /// Run this peer in the foreground and listen on its control socket.
     Run,
@@ -115,24 +114,19 @@ enum PeerCommand {
 
 #[derive(Subcommand)]
 enum NetworkCommand {
-    /// List the networks set up on this machine.
-    List {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Choose the selected network for commands on this machine.
-    Use {
-        /// Name of an existing network on this machine.
-        name: String,
-    },
-    /// Set up a new network on this machine, with its own data and peer key, and start its peer.
+    /// Create a network of one and start this peer.
     Create {
-        /// Name for the new network.
-        name: String,
-        /// Do not start the peer automatically after creating the network.
+        /// Optional display label, not an invitation or folder name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Leave the peer stopped until peer start or peer run.
         #[arg(long)]
         no_start: bool,
     },
+    /// Print a private invitation for another computer. Share it only with trusted people.
+    Invite,
+    /// Join the invited network and start a new peer, without waiting for neighbours.
+    Join { ticket: String },
 }
 
 enum ProbeError {
@@ -154,14 +148,10 @@ async fn probe_status(peer_dir: &Path, limit: Duration) -> Result<StatusInfo, Pr
     }
 }
 
-fn format_client_error(
-    error: ClientError,
-    data_flag: Option<&Path>,
-    network_flag: Option<&str>,
-) -> String {
+fn format_client_error(error: ClientError, data_flag: Option<&Path>) -> String {
     match error {
         ClientError::NotRunning(path) => {
-            let hint = start_command_hint(data_flag, network_flag);
+            let hint = start_command_hint(data_flag);
             format!(
                 "peer is not running ({}); start it with `{hint}`",
                 path.display()
@@ -193,41 +183,54 @@ fn ignore_hangup() {
     }
 }
 
-async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
-    let selected = selected_network(data)?;
-    let names = list_networks(data)?;
-    if names.is_empty() {
-        return Ok(Some(format!("no networks yet (selected: {selected})")));
+async fn initialise(
+    data: &Path,
+    network: Network,
+    no_start: bool,
+) -> Result<Option<String>, String> {
+    let folder = peer_dir(data);
+    let duplicate = || {
+        format!(
+            "a peer already exists in {}; use `owc peer start` or a fresh --data folder",
+            data.display()
+        )
+    };
+    if folder.try_exists().map_err(|e| e.to_string())? {
+        return Err(duplicate());
     }
-    let mut lines = Vec::with_capacity(names.len());
-    for name in names {
-        let marker = if name == selected { '*' } else { ' ' };
-        let peer_dir = network_dir(data, &name);
-        let state = match probe_status(&peer_dir, PROBE_TIMEOUT).await {
-            Ok(status) => format!(
-                "running  peer {}  active crawls {}",
-                status.peer_id, status.active_crawls
-            ),
-            Err(ProbeError::TimedOut) => "unresponsive".to_owned(),
-            Err(ProbeError::NotRunning | ProbeError::Failed(_)) => "stopped".to_owned(),
-        };
-        lines.push(format!("{marker} {name}  {state}"));
+    fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    let stage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(data)
+        .map_err(|e| e.to_string())?;
+    let saved = network
+        .initialise(stage.path())
+        .map_err(|e| e.to_string())?;
+    fs::rename(stage.path(), &folder).map_err(|e| {
+        if folder.exists() {
+            duplicate()
+        } else {
+            e.to_string()
+        }
+    })?;
+    fs::File::open(data)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
+    if no_start {
+        Ok(Some(format!(
+            "network {}\npeer {}\nstatus stopped",
+            saved.network.id(),
+            saved.peer
+        )))
+    } else {
+        run_peer_start(data).await
     }
-    Ok(Some(lines.join("\n")))
 }
 
-fn format_status(network: &str, status: &StatusInfo) -> String {
-    [
-        format!("network {network}"),
-        format!("peer {}", status.peer_id),
-        "status running".to_owned(),
-        format!("active crawls {}", status.active_crawls),
-    ]
-    .join("\n")
-}
-
-async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, String> {
-    let peer_dir = network_dir(data, network);
+async fn run_peer_start(data: &Path) -> Result<Option<String>, String> {
+    let peer_dir = peer_dir(data);
+    let (saved, _) = Membership::load(&peer_dir)?;
+    let network = saved.network.id();
     match probe_status(&peer_dir, PROBE_TIMEOUT).await {
         Ok(_) => return Err(format!("peer for {network} is already running")),
         Err(ProbeError::TimedOut) => {
@@ -236,7 +239,6 @@ async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, St
         Err(ProbeError::NotRunning) => {}
         Err(ProbeError::Failed(error)) => return Err(error.to_string()),
     }
-    fs::create_dir_all(&peer_dir).map_err(|error| format!("{}: {error}", peer_dir.display()))?;
     let run_dir =
         prepare_run_dir(&peer_dir).map_err(|error| format!("{}: {error}", peer_dir.display()))?;
     let log_path = run_dir.join("peer.log");
@@ -253,12 +255,7 @@ async fn run_peer_start(data: &Path, network: &str) -> Result<Option<String>, St
     let exe =
         std::env::current_exe().map_err(|error| format!("finding owc executable: {error}"))?;
     let mut command = ProcessCommand::new(exe);
-    command
-        .arg("--data")
-        .arg(data)
-        .arg("--network")
-        .arg(network)
-        .args(["peer", "run"]);
+    command.arg("--data").arg(data).args(["peer", "run"]);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_stdout))
@@ -313,24 +310,25 @@ fn recent_log(path: &Path, offset: u64) -> String {
     String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
 }
 
-async fn run_command(cli: Owc) -> Result<Option<String>, String> {
+async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     let data_flag = cli.data.clone();
-    let network_flag = cli.network.clone();
     let data = resolve_data_dir(cli.data)?;
-    match cli.command {
-        Command::Status => {
-            let network = resolve_network(&data, network_flag.as_deref())?;
-            let peer_dir = network_dir(&data, &network);
-            let status = timeout(PROBE_TIMEOUT, async {
-                Client::connect(&peer_dir).await?.status().await
-            })
+    if data
+        .join("networks")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        eprintln!(
+            "owc: this folder contains data from an older OWC layout; keep it and choose a fresh --data folder"
+        );
+        return Ok(ExitCode::from(owc_control::OLDER_LAYOUT_EXIT));
+    }
+    let peer_dir = peer_dir(&data);
+    let client_error = |error| format_client_error(error, data_flag.as_deref());
+    let output = match cli.command {
+        Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
-            .map_err(|_| format!("peer control socket for {network} timed out"))?
-            .map_err(|error| {
-                format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-            })?;
-            Ok(Some(format_status(&network, &status)))
-        }
+            .map(Some),
         Command::Sql { query, file } => {
             let sql = match (query, file) {
                 (Some(query), _) => query,
@@ -338,8 +336,6 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 (None, None) => unreachable!("clap requires a query or --file"),
             };
-            let network = resolve_network(&data, network_flag.as_deref())?;
-            let peer_dir = network_dir(&data, &network);
             let started = Instant::now();
             let mut answer = QueryAnswer {
                 columns: Vec::new(),
@@ -347,17 +343,13 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             };
             Client::connect(&peer_dir)
                 .await
-                .map_err(|error| {
-                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                })?
+                .map_err(client_error)?
                 .sql(sql, |part| {
                     answer.columns = part.columns;
                     answer.rows.extend(part.rows);
                 })
                 .await
-                .map_err(|error| {
-                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                })?;
+                .map_err(client_error)?;
             Ok(Some(answer_table(&answer, started.elapsed())))
         }
         Command::Crawl {
@@ -383,13 +375,9 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 }
                 (None, None) => unreachable!("clap requires a pattern or --file"),
             };
-            let network = resolve_network(&data, network_flag.as_deref())?;
-            let peer_dir = network_dir(&data, &network);
             Client::connect(&peer_dir)
                 .await
-                .map_err(|error| {
-                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                })?
+                .map_err(client_error)?
                 .crawls(
                     crawls,
                     |event| eprintln!("{}", log_line(&event)),
@@ -399,36 +387,25 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                     },
                 )
                 .await
-                .map_err(|error| {
-                    format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                })?;
+                .map_err(client_error)?;
             Ok(None)
         }
         Command::Peer { command } => match command {
             PeerCommand::Diary { limit, .. } => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                reads::diary(&network_dir(&data, &network), usize::from(limit)).map(Some)
+                reads::diary(&peer_dir, usize::from(limit)).map(Some)
             }
             PeerCommand::Verify => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let dir = network_dir(&data, &network);
-                if !dir.join(owc_keys::PEER_KEY_FILE).is_file() {
-                    return Err(format!("no peer key for network {network:?}"));
-                }
-                let count = owc_store::Store::open(&dir)
-                    .and_then(|store| store.verify())
-                    .map_err(|error| format!("verifying {network}: {error}"))?;
+                let (saved, _, store) = Membership::open_store(&peer_dir)?;
+                let id = saved.peer;
+                let count = store
+                    .verify()
+                    .map_err(|error| format!("verifying {id}: {error}"))?;
                 let noun = if count == 1 { "capture" } else { "captures" };
-                Ok(Some(format!("verified {count} {noun} in {network}")))
+                Ok(Some(format!("verified {count} {noun} for peer {id}")))
             }
-            PeerCommand::Start => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                run_peer_start(&data, &network).await
-            }
+            PeerCommand::Start => run_peer_start(&data).await,
             PeerCommand::Run => {
                 ignore_hangup();
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
                 let owc = std::env::current_exe()
                     .map_err(|error| format!("finding owc executable: {error}"))?;
                 let program = ParseProgram::new(owc, ParseLimits::default());
@@ -436,47 +413,35 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 Ok(None)
             }
             PeerCommand::Stop => {
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let peer_dir = network_dir(&data, &network);
                 Client::connect(&peer_dir)
                     .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?
+                    .map_err(client_error)?
                     .stop()
                     .await
-                    .map_err(|error| {
-                        format_client_error(error, data_flag.as_deref(), network_flag.as_deref())
-                    })?;
+                    .map_err(client_error)?;
                 Ok(Some("peer stopped".to_owned()))
             }
         },
         Command::Network { command } => match command {
-            NetworkCommand::List { json: true } => reads::networks(&data).await.map(Some),
-            NetworkCommand::List { json: false } => run_network_list(&data).await,
-            NetworkCommand::Use { name } => {
-                set_selected_network(&data, &name)?;
-                Ok(Some(format!("selected network: {name}")))
-            }
             NetworkCommand::Create { name, no_start } => {
-                validate_network_name(&name)?;
-                let peer_dir = network_dir(&data, &name);
-                if peer_dir.exists() {
-                    return Err(format!("network {name} already exists on this machine"));
-                }
-                let key = PeerKey::load_or_create(&peer_dir)
-                    .map_err(|error| format!("{}: {error}", peer_dir.display()))?;
-                let mut lines = vec![
-                    format!("network {name}"),
-                    format!("peer {}", hex(&key.public())),
-                ];
-                if !no_start && let Some(started) = run_peer_start(&data, &name).await? {
-                    lines.push(started);
-                }
-                Ok(Some(lines.join("\n")))
+                initialise(&data, Network::new(name)?, no_start).await
             }
+            NetworkCommand::Join { ticket } => {
+                initialise(&data, Network::join(&ticket)?, false).await
+            }
+            NetworkCommand::Invite => timeout(PROBE_TIMEOUT, async {
+                Client::connect(&peer_dir).await?.invite().await
+            })
+            .await
+            .map_err(|_| "peer control socket is unresponsive")?
+            .map(Some)
+            .map_err(client_error),
         },
+    }?;
+    if let Some(output) = output {
+        println!("{output}");
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
@@ -492,11 +457,7 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn run() -> ExitCode {
     match run_command(Owc::parse()).await {
-        Ok(Some(output)) => {
-            println!("{output}");
-            ExitCode::SUCCESS
-        }
-        Ok(None) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("owc: {error}");
             ExitCode::FAILURE

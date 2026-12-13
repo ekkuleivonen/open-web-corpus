@@ -3,36 +3,85 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use owc_control::{list_networks, network_dir};
+use owc::format::start_command_hint;
+use owc::network::Membership;
+use owc_control::StatusInfo;
 use owc_diary::{NEWEST, OLDER};
-use owc_keys::PeerKey;
 use serde_json::{Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
 fn identity(folder: &Path) -> Result<String, String> {
-    let peer = PeerKey::load(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    Ok(owc::format::hex(&peer.public()))
+    Ok(Membership::load(folder)?.0.peer.to_string())
 }
 
-pub async fn networks(data: &Path) -> Result<String, String> {
-    let mut networks = Vec::new();
-    for name in list_networks(data)? {
-        let folder = network_dir(data, &name);
-        let peer = identity(&folder)?;
-        let state = match probe_status(&folder, PROBE_TIMEOUT).await {
-            Ok(info) if info.peer_id == peer => "running",
-            Err(ProbeError::NotRunning) => "stopped",
-            Err(ProbeError::Failed(owc_control::ClientError::Io(e)))
-                if e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                return Err(e.to_string());
-            }
-            _ => "unresponsive",
-        };
-        networks.push(json!({"name": name, "peerId": peer, "state": state}));
+fn describe(info: &StatusInfo) -> String {
+    let mut lines = vec![format!("network {}", info.network_id)];
+    if let Some(name) = &info.name {
+        lines.push(format!("name {name}"));
     }
-    Ok(json!({"version": 1, "controlProtocol": owc_control::PROTOCOL_VERSION, "networks": networks}).to_string())
+    lines.extend([
+        format!("peer {}", info.peer_id),
+        "status running".to_owned(),
+        format!("active crawls {}", info.active_crawls),
+        format!("neighbours {}", info.neighbours.len()),
+        format!("own offer {}", json!(info.offer)),
+    ]);
+    for (id, offer) in &info.neighbours {
+        let current = offer
+            .as_ref()
+            .map_or_else(|| "no current offer".into(), |o| json!(o).to_string());
+        lines.push(format!("neighbour {id}  {current}"));
+    }
+    lines.join("\n")
+}
+
+pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<String, String> {
+    let mut result =
+        json!({"version": 1, "controlProtocol": owc_control::PROTOCOL_VERSION, "peer": null});
+    if json && !folder.try_exists().map_err(|e| e.to_string())? {
+        return Ok(result.to_string());
+    }
+    let (saved, _) = Membership::load(folder)?;
+    let peer = saved.peer.to_string();
+    let network = saved.network.id();
+    let (state, status) = match probe_status(folder, PROBE_TIMEOUT).await {
+        Ok(info) if info.peer_id == peer && info.network_id == network => ("running", Some(info)),
+        Err(ProbeError::NotRunning) => ("stopped", None),
+        Err(ProbeError::Failed(owc_control::ClientError::Io(e)))
+            if e.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            return Err(e.to_string());
+        }
+        _ => ("unresponsive", None),
+    };
+    if !json {
+        if let Some(info) = status {
+            return Ok(describe(&info));
+        }
+        let hint = if state == "stopped" {
+            format!("; start it with `{}`", start_command_hint(data))
+        } else {
+            String::new()
+        };
+        let label = saved
+            .network
+            .name
+            .as_ref()
+            .map(|name| format!("name {name}\n"))
+            .unwrap_or_default();
+        return Err(format!(
+            "network {network}\n{label}peer {peer}\nstatus {state}{hint}"
+        ));
+    }
+    result["peer"] = json!({
+        "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
+        "activeCrawls": status.as_ref().map(|s| s.active_crawls),
+        "offer": status.as_ref().map(|s| &s.offer),
+        "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
+        "neighbours": status.as_ref().map(|s| &s.neighbours),
+    });
+    Ok(result.to_string())
 }
 
 pub fn diary(folder: &Path, limit: usize) -> Result<String, String> {

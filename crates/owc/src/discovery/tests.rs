@@ -1,0 +1,169 @@
+use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks};
+use tokio::time::timeout;
+
+use super::*;
+
+#[test]
+fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
+    let now = Instant::now();
+    let at = |secs| now + Duration::from_secs(secs);
+    let peer = SecretKey::generate().public();
+    let id = peer.to_string();
+    let offer = Offer {
+        cpu_millicores: Some(1000),
+        ..Default::default()
+    };
+    let bytes = offer::encode(&offer);
+    let mut peers = Neighbours::default();
+    peers.receive(peer, DeliveryScope::Neighbors, &bytes, now);
+    assert!(peers.current(now).is_empty());
+    peers.0.insert(peer, None);
+    for t in [0, 60, 180] {
+        if t == 180 {
+            assert!(peers.current(at(t))[&id].is_some());
+        }
+        peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(t));
+        assert_eq!(peers.current(at(t)).len(), 1);
+        assert_eq!(peers.current(at(t))[&id], Some(offer.clone()));
+    }
+    peers.receive(peer, DeliveryScope::Swarm(1), &bytes, at(230));
+    peers.receive(peer, DeliveryScope::Swarm(0), &bytes, at(250));
+    peers.receive(peer, DeliveryScope::Neighbors, b"bad", at(300));
+    assert!(peers.current(at(359))[&id].is_some());
+    assert!(peers.current(at(360))[&id].is_none());
+    peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(361));
+    assert_eq!(peers.current(at(361))[&id], Some(offer));
+}
+
+#[tokio::test]
+async fn a_busy_udp_port_does_not_block_startup_or_replace_the_saved_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let busy = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let path = dir.path().join("iroh-ports.json");
+    fs::write(&path, format!("[{port},0]")).unwrap();
+    let start = || bind(dir.path(), || Endpoint::builder(presets::Minimal));
+    let fallback = start().await.unwrap();
+    assert!(
+        fallback
+            .bound_sockets()
+            .iter()
+            .any(|s| s.is_ipv4() && s.port() != port)
+    );
+    fallback.close().await;
+    drop(busy);
+    let restored = start().await.unwrap();
+    assert!(
+        restored
+            .bound_sockets()
+            .iter()
+            .any(|s| s.is_ipv4() && s.port() == port)
+    );
+}
+
+#[derive(Debug)]
+struct Only(EndpointId);
+
+impl EndpointHooks for Only {
+    async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
+        if connection.remote_id() == self.0 {
+            AfterHandshakeOutcome::Accept
+        } else {
+            AfterHandshakeOutcome::Reject {
+                error_code: 1u8.into(),
+                reason: Vec::new(),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
+    timeout(Duration::from_secs(20), async {
+        let dir = tempfile::tempdir().unwrap();
+        let leaf_dir = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+        let middle = endpoint.id();
+        let neighbour = || {
+            Endpoint::builder(presets::Minimal)
+                .address_lookup(MemoryLookup::from_endpoint_info([endpoint.addr()]))
+                .hooks(Only(middle))
+                .bind()
+        };
+        let leaf = neighbour().await.unwrap();
+        let observer = neighbour().await.unwrap();
+        let observer_id = observer.id();
+        let gossip = Gossip::builder().spawn(observer.clone());
+        let _router = Router::builder(observer)
+            .accept(iroh_gossip::ALPN, gossip.clone())
+            .spawn();
+        let network = Network::new(None).unwrap();
+        let topic = TopicId::from_bytes(network.topic);
+        let hub = Discovery::with_endpoint(dir.path(), network, endpoint);
+        let invite = Network::join(&hub.invite()).unwrap();
+        let edge = Discovery::with_endpoint(leaf_dir.path(), invite, leaf);
+        let edge_id = edge.status(0).peer_id;
+        let check = async {
+            let mut seen = gossip
+                .subscribe_and_join(topic, vec![middle])
+                .await
+                .unwrap();
+            let unrelated = TopicId::from_bytes(*blake3::hash(&hub.network.topic).as_bytes());
+            let mut other = hub.gossip.subscribe(unrelated, vec![]).await.unwrap();
+            let mut outside = gossip
+                .subscribe_and_join(unrelated, vec![middle])
+                .await
+                .unwrap();
+            let fake = Offer {
+                cpu_millicores: Some(13),
+                ..Default::default()
+            };
+            outside
+                .broadcast_neighbors(offer::encode(&fake).into())
+                .await
+                .unwrap();
+            while !matches!(other.next().await.unwrap().unwrap(), Event::Received(_)) {}
+            std::fs::write(
+                leaf_dir.path().join("offer.json"),
+                r#"{"cpu_millicores":7}"#,
+            )
+            .unwrap();
+            loop {
+                let status = hub.status(0);
+                if status
+                    .neighbours
+                    .get(&edge_id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|offer| offer.cpu_millicores == Some(7))
+                {
+                    assert_eq!(status.neighbours[&observer_id.to_string()], None);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            std::fs::write(dir.path().join("offer.json"), r#"{"cpu_millicores":11}"#).unwrap();
+            loop {
+                match seen.next().await.unwrap().unwrap() {
+                    Event::NeighborUp(id) => assert_eq!(id, middle),
+                    Event::Received(message) => {
+                        assert_eq!(message.scope, DeliveryScope::Neighbors);
+                        assert_eq!(message.delivered_from, middle);
+                        let offer = offer::decode(&message.content).unwrap();
+                        assert!(!matches!(offer.cpu_millicores, Some(7 | 13)));
+                        if offer.cpu_millicores == Some(11) {
+                            break;
+                        }
+                    }
+                    _ => panic!("lost the middle peer"),
+                }
+            }
+        };
+        tokio::select! {
+            result = hub.exchange(dir.path()) => panic!("hub exited: {result:?}"),
+            result = edge.exchange(leaf_dir.path()) => panic!("leaf exited: {result:?}"),
+            _ = check => {}
+        }
+    })
+    .await
+    .unwrap();
+}

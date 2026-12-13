@@ -35,6 +35,9 @@ struct NetworkStatus {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PeerStatus {
+    network_id: String,
+    offer: owc_control::Offer,
+    neighbours: std::collections::BTreeMap<String, Option<owc_control::Offer>>,
     peer_id: String,
     active_crawls: u32,
 }
@@ -42,6 +45,9 @@ struct PeerStatus {
 impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
         PeerStatus {
+            network_id: info.network_id,
+            offer: info.offer,
+            neighbours: info.neighbours,
             peer_id: info.peer_id,
             active_crawls: info.active_crawls,
         }
@@ -184,14 +190,16 @@ fn bundled_owc() -> Result<PathBuf, String> {
     Ok(tests::bundled_owc_of_this_build())
 }
 
-async fn start_peer(owc: &Path, data: &Path, network: &str) -> Result<String, String> {
+async fn start_peer(owc: &Path, data: &Path, create: bool) -> Result<String, String> {
     let output = Command::new(owc)
         .kill_on_drop(true)
         .arg("--data")
         .arg(data)
-        .arg("--network")
-        .arg(network)
-        .args(["peer", "start"])
+        .args(if create {
+            ["network", "create"]
+        } else {
+            ["peer", "start"]
+        })
         .stdin(Stdio::null())
         .output()
         .await
@@ -339,7 +347,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             app.manage(Connections::load(
-                app.path().app_config_dir()?.join("connections.json"),
+                app.path().app_config_dir()?.join("computers.json"),
                 resolve_data_dir(None)?,
             )?);
             #[cfg(target_os = "macos")]
@@ -439,34 +447,28 @@ mod tests {
         let owc = bundled_owc_of_this_build();
         let folder = tempfile::tempdir_in("/tmp").unwrap();
         let data = folder.path();
-        let network = "not-the-selected-one";
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let (started, reached, again) = runtime.block_on(async {
-            let started = start_peer(&owc, data, network).await;
-            let reached = match Client::connect(&owc_control::network_dir(data, network)).await {
+            let started = start_peer(&owc, data, true).await;
+            let reached = match Client::connect(&owc_control::peer_dir(data)).await {
                 Ok(client) => client.status().await.map(|info| info.peer_id),
                 Err(error) => Err(error),
             };
-            let again = start_peer(&owc, data, network).await;
+            let again = start_peer(&owc, data, false).await;
             (started, reached, again)
         });
         let stopped = std::process::Command::new(&owc)
             .arg("--data")
             .arg(data)
-            .arg("--network")
-            .arg(network)
             .args(["peer", "stop"])
             .status();
         let started = started.unwrap();
         let peer_id = reached.unwrap();
         assert!(started.contains(&peer_id), "{started}");
-        assert_eq!(
-            again.unwrap_err(),
-            format!("owc: peer for {network} is already running")
-        );
+        assert!(again.unwrap_err().contains("is already running"));
         assert!(stopped.unwrap().success());
     }
 }

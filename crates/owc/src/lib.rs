@@ -1,2 +1,5 @@
 pub mod daemon;
+mod discovery;
 pub mod format;
+pub mod network;
+mod offer;

@@ -1,6 +1,6 @@
 use crate::connection::{Connection, Target};
 use crate::{Connections, Session, bundled_owc, ssh::remote_command};
-use owc_control::{resolve_data_dir, validate_network_name};
+use owc_control::resolve_data_dir;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::Path, process::Stdio, time::Duration};
@@ -10,11 +10,12 @@ const INVALID: &str = "Incomplete or invalid owc JSON. Check the installation.";
 const MAX_BYTES: u64 = 34 << 20;
 
 #[derive(Deserialize)]
-pub(crate) struct List {
+pub(crate) struct Status {
     version: u32,
     #[serde(rename = "controlProtocol")]
     pub control_protocol: Option<u32>,
-    pub networks: Vec<Network>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub peer: Option<Peer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -27,36 +28,32 @@ pub enum PeerState {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Network {
-    pub name: String,
-
+pub struct Peer {
+    pub network_id: String,
+    pub name: Option<String>,
     pub peer_id: String,
     pub state: PeerState,
 }
 
-impl Network {
+impl Peer {
     pub fn matches(&self, connection: &Connection) -> bool {
-        self.name == connection.target.network && self.peer_id == connection.peer_id
+        self.peer_id == connection.peer_id
     }
 }
 
-pub async fn local_networks(data: &Path) -> Result<Vec<Network>, String> {
-    let command = local_command(data, &["network", "list", "--json"])?;
-    list(&output(command).await?)
+pub async fn local_peer(data: &Path) -> Result<Option<Peer>, String> {
+    let command = local_command(data, &["status", "--json"])?;
+    compatible_peer(&output(command).await?)
 }
 
-pub async fn find(target: &Target) -> Result<Option<Network>, String> {
-    Ok(discover(target.ssh.clone(), target.data.clone())
-        .await?
-        .into_iter()
-        .find(|entry| entry.name == target.network))
+pub async fn find(target: &Target) -> Result<Option<Peer>, String> {
+    discover(target.ssh.clone(), target.data.clone()).await
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Diary {
     version: u32,
-
     peer_id: String,
     entries: Vec<Entry>,
 }
@@ -76,27 +73,23 @@ fn check_version(version: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn list(bytes: &[u8]) -> Result<Vec<Network>, String> {
-    Ok(network_list(bytes)?.networks)
-}
-
-pub(crate) fn compatible_networks(bytes: &[u8]) -> Result<Vec<Network>, String> {
-    let result = network_list(bytes)?;
+pub(crate) fn compatible_peer(bytes: &[u8]) -> Result<Option<Peer>, String> {
+    let result = status(bytes)?;
     match result.control_protocol {
-        Some(owc_control::PROTOCOL_VERSION) => Ok(result.networks),
+        Some(owc_control::PROTOCOL_VERSION) => Ok(result.peer),
         Some(n) if n > owc_control::PROTOCOL_VERSION => Err("Update this app before using the newer remote owc.".into()),
         _ => Err("Update owc to a release compatible with this app. No existing installation was replaced.".into()),
     }
 }
 
-pub(crate) fn network_list(bytes: &[u8]) -> Result<List, String> {
-    let result: List = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+pub(crate) fn status(bytes: &[u8]) -> Result<Status, String> {
+    let result: Status = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     check_version(result.version)?;
     let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    for item in &result.networks {
-        if validate_network_name(&item.name).is_err() || !valid(&item.peer_id) {
-            return Err(INVALID.into());
-        }
+    if let Some(peer) = &result.peer
+        && (!valid(&peer.network_id) || !valid(&peer.peer_id))
+    {
+        return Err(INVALID.into());
     }
     Ok(result)
 }
@@ -140,6 +133,9 @@ fn failure(code: Option<i32>) -> &'static str {
         Some(127) => "owc is missing from ~/.local/bin on the remote computer.",
         Some(126) => "Permission denied running owc on the remote computer.",
         Some(2) => "Update owc on the chosen computer to support JSON reads.",
+        Some(code) if code == i32::from(owc_control::OLDER_LAYOUT_EXIT) => {
+            "This folder contains data from an older version of OWC. Stop its peers with that version, then back up and move the whole data folder aside before setting up a new peer."
+        }
         _ => "owc could not read the peer files. Check the data folder and its permissions.",
     }
 }
@@ -150,23 +146,7 @@ fn local_command(data: &Path, args: &[&str]) -> Result<Command, String> {
     Ok(command)
 }
 
-async fn read(
-    ssh: Option<&str>,
-    data: Option<&str>,
-    network: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let args: &[&str] = match network {
-        Some(name) => &[
-            "--network",
-            validate_network_name(name)?,
-            "peer",
-            "diary",
-            "--json",
-            "--limit",
-            "250",
-        ],
-        None => &["network", "list", "--json"],
-    };
+async fn read(ssh: Option<&str>, data: Option<&str>, args: &[&str]) -> Result<Vec<u8>, String> {
     let command = if let Some(alias) = ssh {
         let mut command = remote_command(alias)?;
         command.arg(remote_owc(data, args)?);
@@ -212,8 +192,8 @@ async fn output(mut command: Command) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Vec<Network>, String> {
-    list(&read(ssh.as_deref(), data.as_deref(), None).await?)
+pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Option<Peer>, String> {
+    compatible_peer(&read(ssh.as_deref(), data.as_deref(), &["status", "--json"]).await?)
 }
 
 pub async fn verified_diary(session: &Session) -> Result<Vec<Entry>, String> {
@@ -227,7 +207,7 @@ pub async fn verified_diary(session: &Session) -> Result<Vec<Entry>, String> {
                 let bytes = read(
                     target.ssh.as_deref(),
                     target.data.as_deref(),
-                    Some(&target.network),
+                    &["peer", "diary", "--json", "--limit", "250"],
                 )
                 .await?;
                 entries(session, &bytes)
@@ -250,11 +230,23 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn older_local_data_needs_a_backup_not_a_permissions_change() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::create_dir(dir.path().join("networks")).unwrap();
+        let error = local_peer(dir.path()).await.unwrap_err();
+        assert!(
+            error.contains("older") && error.contains("back up"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn empty_discovery_requires_a_complete_supported_reply_and_successful_exit() {
-        let empty = r#"{"networks":[],"version":1}"#;
-        assert!(list(empty.as_bytes()).unwrap().is_empty());
-        assert!(list(&empty.as_bytes()[..empty.len() - 1]).is_err());
-        assert!(list(br#"{"networks":[],"version":2}"#).is_err());
+        let empty = r#"{"peer":null,"version":1}"#;
+        assert!(status(empty.as_bytes()).unwrap().peer.is_none());
+        assert!(status(&empty.as_bytes()[..empty.len() - 1]).is_err());
+        assert!(status(br#"{"peer":null,"version":2}"#).is_err());
+        assert!(status(br#"{"version":1}"#).is_err());
         for (code, diagnostic) in [
             (127, "missing"),
             (126, "Permission"),
@@ -278,7 +270,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink("/usr/bin/printf", bin.join("owc")).unwrap();
         let path = "/a b'$(echo other)'";
-        let script = remote_owc(Some(path), &["network", "list", "--json"]).unwrap();
+        let script = remote_owc(Some(path), &["status", "--json"]).unwrap();
         let result = std::process::Command::new("sh")
             .env("HOME", dir.path())
             .args(["-c", &script.replace("/owc\"", "/owc\" '%s\\n'")])
@@ -286,7 +278,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             String::from_utf8(result.stdout).unwrap(),
-            format!("--data\n{path}\nnetwork\nlist\n--json\n")
+            format!("--data\n{path}\nstatus\n--json\n")
         );
     }
 }

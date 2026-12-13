@@ -2,7 +2,7 @@
 
 Open Web Corpus is open-source software for collecting public web pages, keeping their history and asking questions with SQL.
 
-**Today you can do this on your own computer.** We’re building a way for people to share the work and query what others have already collected. Peers don’t work together yet and there’s no network to join.
+**Crawls and queries run on your own computer.** In builds from `main`, you can also [invite another computer](docs/running-a-peer.md#invite-another-computer) and see what each peer offers. Peers don’t yet share work or pages.
 
 ## Try it
 
@@ -12,9 +12,9 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also request crawls, show the diary and control a standalone peer locally or over SSH.
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also request crawls, show the diary and control a peer locally or over SSH.
 
-Follow [Getting started](docs/getting-started.md) to create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
+Follow [Getting started](docs/getting-started.md) to build `main`, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
 ```sql
 SELECT site, host, pages, captures, last_observed_at

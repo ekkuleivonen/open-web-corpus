@@ -62,7 +62,7 @@ pub(crate) fn segments_in(dir: &Path) -> io::Result<Vec<(SegmentName, PathBuf)>>
         let file = file.to_string_lossy();
         if file.ends_with(".arrows") || file.ends_with(".parquet") {
             return Err(corrupt(format!(
-                "unsupported archive {}; use `owc network create <name>` to start a separate collection",
+                "unsupported archive {}; use `owc --data <fresh-folder> network create` to start a separate collection",
                 entry.path().display()
             )));
         }

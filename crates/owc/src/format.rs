@@ -6,15 +6,11 @@ use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use owc_fetcher::Capture;
 use url::Url;
 
-pub fn start_command_hint(data_flag: Option<&Path>, network_flag: Option<&str>) -> String {
+pub fn start_command_hint(data_flag: Option<&Path>) -> String {
     let mut parts = vec!["owc".to_owned()];
     if let Some(data) = data_flag {
         parts.push("--data".to_owned());
         parts.push(data.display().to_string());
-    }
-    if let Some(network) = network_flag {
-        parts.push("-n".to_owned());
-        parts.push(network.to_owned());
     }
     parts.push("peer".to_owned());
     parts.push("start".to_owned());
@@ -238,16 +234,6 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
     let noun = if count == 1 { "row" } else { "rows" };
     lines.push(format!("({count} {noun}, {:.1} s)", took.as_secs_f64()));
     lines.join("\n")
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        text.push(DIGITS[(byte >> 4) as usize] as char);
-        text.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    text
 }
 
 #[cfg(test)]

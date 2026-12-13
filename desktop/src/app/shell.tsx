@@ -33,7 +33,7 @@ export function Shell() {
       {action && current?.selected ? (
         <main className="flex h-screen items-center justify-center bg-background p-8 text-sm text-foreground">
           <div className="max-w-md space-y-4 wrap-anywhere" aria-live="polite">
-            <p>{current.selected.ssh ?? "This computer"} · {current.selected.network}</p>
+            <p>{current.selected.ssh ?? "This computer"}</p>
             {change.error ? (
               <>
                 <p role="alert" className="select-text">{String(change.error)}</p>

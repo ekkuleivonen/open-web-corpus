@@ -1,5 +1,5 @@
 use crate::ssh::Tunnel;
-use owc_control::{Client, ClientError, StatusInfo, network_dir, validate_network_name};
+use owc_control::{Client, ClientError, StatusInfo, peer_dir};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -18,16 +18,14 @@ const MISMATCH: &str = "The peer id changed. Confirm the new connection before c
 #[serde(rename_all = "camelCase")]
 pub struct Target {
     pub ssh: Option<String>,
-    pub network: String,
     pub data: Option<String>,
 }
 
 #[cfg(test)]
 impl Target {
-    pub fn local(network: String) -> Self {
+    pub fn local() -> Self {
         Self {
             ssh: None,
-            network,
             data: None,
         }
     }
@@ -62,7 +60,7 @@ impl Session {
         if self.target().ssh.is_some() {
             return Err("This action needs a local connection.".into());
         }
-        Ok(network_dir(&self.0.local_data, &self.target().network))
+        Ok(peer_dir(&self.0.local_data))
     }
 
     fn close(&self) {
@@ -84,10 +82,7 @@ impl Session {
         let entry = if target.ssh.is_some() {
             crate::reads::find(target).await?
         } else {
-            crate::reads::local_networks(&self.0.local_data)
-                .await?
-                .into_iter()
-                .find(|n| n.name == target.network)
+            crate::reads::local_peer(&self.0.local_data).await?
         };
         match (&self.0.saved, entry) {
             (Some(saved), Some(entry)) if entry.matches(saved) => {
@@ -99,7 +94,6 @@ impl Session {
             }
             (None, None)
                 if target.ssh.is_none()
-                    && target.network == owc_control::MAIN_NETWORK
                     && !self
                         .local_folder()?
                         .try_exists()
@@ -115,15 +109,7 @@ impl Session {
         self.stopped().await?;
         let target = self.target();
         if let Some(alias) = &target.ssh {
-            let script = crate::reads::remote_owc(
-                target.data.as_deref(),
-                &[
-                    "--network",
-                    validate_network_name(&target.network)?,
-                    "peer",
-                    "start",
-                ],
-            )?;
+            let script = crate::reads::remote_owc(target.data.as_deref(), &["peer", "start"])?;
             let status = crate::ssh::remote_command(alias)?
                 .arg(script)
                 .stdout(std::process::Stdio::null())
@@ -141,7 +127,12 @@ impl Session {
                 }
             }
         } else {
-            crate::start_peer(&crate::bundled_owc()?, &self.0.local_data, &target.network).await?;
+            crate::start_peer(
+                &crate::bundled_owc()?,
+                &self.0.local_data,
+                self.0.saved.is_none(),
+            )
+            .await?;
         }
         self.inspect(self.0.saved.is_some())
             .await?
@@ -176,7 +167,7 @@ impl Session {
         let socket = if let Some(alias) = &target.ssh {
             let mut tunnel = self.0.tunnel.lock().await;
             if tunnel.as_mut().is_none_or(|t| !t.running()) {
-                *tunnel = Some(Tunnel::open(alias, &target.network, target.data.as_deref()).await?);
+                *tunnel = Some(Tunnel::open(alias, target.data.as_deref()).await?);
             }
             Some(tunnel.as_ref().unwrap().socket())
         } else {
@@ -215,7 +206,6 @@ impl Session {
         }
         let found = Connection {
             target: target.clone(),
-
             peer_id: info.peer_id.clone(),
         };
         if check && self.0.saved.as_ref() != Some(&found) {
@@ -230,7 +220,7 @@ impl Session {
                 let mut status = crate::NetworkStatus {
                     generation: self.generation(),
                     ssh: self.target().ssh.clone(),
-                    network: self.target().network.clone(),
+                    network: String::new(),
                     peer: None,
                     confirm: None,
                 };
@@ -253,6 +243,10 @@ impl Session {
                 };
                 if let Some((_, info, found)) = inspected {
                     if self.0.saved.as_ref() == Some(&found) {
+                        status.network = info
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| info.network_id.chars().take(12).collect());
                         status.peer = Some(info.into());
                     } else {
                         status.confirm = Some(found);
@@ -368,11 +362,11 @@ impl Connections {
         expected: Option<u64>,
         persist: bool,
     ) -> Result<(), String> {
-        if let Some(t) = &target {
-            validate_network_name(&t.network)?;
-            if t.ssh.is_none() && t.data.is_some() {
-                return Err("Use the local data folder.".into());
-            }
+        if let Some(t) = &target
+            && t.ssh.is_none()
+            && t.data.is_some()
+        {
+            return Err("Use the local data folder.".into());
         }
         let mut inner = self.inner.lock().unwrap();
         if expected.is_some_and(|id| id != inner.generation) {

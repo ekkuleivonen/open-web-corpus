@@ -13,7 +13,7 @@ class OriginalResponse(WorldTest):
         self.world.owc(peer, "crawl", url, "--limit", "1")
         self.world.owc(peer, "peer", "stop")
         output = run("docker", "exec", self.world.container(peer), "python3", "/opt/read_warc.py",
-                     "/root/.local/share/owc/networks/owc-main/parts")
+                     "/root/.local/share/owc/peer/parts")
         metadata, request, response = [json.loads(line) for line in output.splitlines()]
         self.assertEqual([metadata["type"], request["type"], response["type"]], ["metadata", "request", "response"])
         self.assertLess(metadata["offset"], request["offset"])

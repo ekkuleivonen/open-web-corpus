@@ -29,10 +29,15 @@ fn parse_program() -> ParseProgram {
 }
 
 fn short_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
+    let dir = tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
+        .unwrap();
+    owc::network::Network::new(None)
         .unwrap()
+        .initialise(dir.path())
+        .unwrap();
+    dir
 }
 
 fn pattern_for(server: &TestServer, text: &str) -> String {
@@ -298,6 +303,13 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
+    let before = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert!(before.neighbours.is_empty());
     let pattern = pattern_for(&server, "big.test/*");
     let (captured_tx, mut captured_rx) = tokio::sync::mpsc::unbounded_channel();
     let crawl_data = dir.path().to_path_buf();
@@ -352,6 +364,14 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
     });
     wait::peer_answers(dir.path(), &daemon2).await;
 
+    let after = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(before.peer_id, after.peer_id);
+    assert_eq!(before.network_id, after.network_id);
     let resumed = Client::connect(dir.path())
         .await
         .unwrap()
@@ -379,6 +399,13 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
 
     let store = Store::open(dir.path()).unwrap();
     let stored = store.captures(&Part::whole_site("big.test")).unwrap();
+    let endpoint: iroh::EndpointId = after.peer_id.parse().unwrap();
+    assert!(
+        stored
+            .iter()
+            .all(|c| &*c.record.peer == endpoint.as_bytes())
+    );
+    assert_eq!(store.verify().unwrap(), 10);
     let unique: BTreeSet<&str> = stored
         .iter()
         .map(|entry| entry.record.url.as_str())

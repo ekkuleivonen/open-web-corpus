@@ -20,10 +20,8 @@ export function NetworkSwitcher() {
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" className="h-auto w-full justify-between px-2.5 py-1.5" disabled={change.isPending}>
           <span className="min-w-0 text-left">
-            <span className="block truncate text-xs font-normal text-muted-foreground">
-              {selected.ssh ?? "This computer"}
-            </span>
-            <span className="block truncate">{selected.network}</span>
+            <span className="block truncate">{selected.ssh ?? "This computer"}</span>
+            {selected.data && <span className="block truncate text-xs text-muted-foreground">{selected.data}</span>}
           </span>
           <ChevronsUpDown className="text-muted-foreground" />
         </Button>
@@ -35,7 +33,7 @@ export function NetworkSwitcher() {
             onSelect={() => change.mutate(() => control.selectConnection(target))}
           >
             <span className="wrap-anywhere">
-              {target.ssh ?? "This computer"} · {target.network}
+              {target.ssh ?? "This computer"}
               {target.data && ` · ${target.data}`}
             </span>
           </DropdownMenuItem>

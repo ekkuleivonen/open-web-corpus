@@ -4,9 +4,9 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use bytes::{Buf, Bytes};
 use chrono::{DateTime, SecondsFormat};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
+use iroh_base::{EndpointId, Signature};
 use minicbor::{Decode, Encode};
 use owc_body::{Gzip, MAX_BODY, is_gzip};
-use owc_keys::signature_holds;
 use sha2::{Digest, Sha256};
 use url::{Position, Url};
 use warc::{RawRecordHeader, WarcHeader as H, WarcWriter};
@@ -66,9 +66,13 @@ impl Metadata {
                 "{at} has a document without a response body"
             )));
         }
-        if !signature_holds(&record.peer, &signed_message(&self.record), &self.signature) {
-            return Err(corrupt(format!("{at} has a signature that does not hold")));
-        }
+        let peer = EndpointId::from_bytes(&record.peer)
+            .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;
+        peer.verify(
+            &signed_message(&self.record),
+            &Signature::from_bytes(&self.signature),
+        )
+        .map_err(|_| corrupt(format!("{at} has a signature that does not hold")))?;
         Ok(record)
     }
 
@@ -424,22 +428,20 @@ impl Records {
 mod tests {
     use super::*;
     use crate::Store;
-    use owc_keys::PeerKey;
+    use iroh_base::SecretKey;
 
     #[test]
     fn signed_visits_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let key = PeerKey::load_or_create(dir.path()).unwrap();
-        let other = PeerKey::load_or_create(other.path()).unwrap();
+        let key = SecretKey::generate();
+        let other = SecretKey::generate();
         let part = Part::whole_site("example.com");
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
-        record.peer = key.public().into();
+        record.peer = (*key.public().as_bytes()).into();
         let sign = |record: Vec<u8>| Metadata {
             part: part.to_string(),
             sequence: 1,
             capture_id: sha256(&record),
-            signature: key.sign(&signed_message(&record)),
+            signature: key.sign(&signed_message(&record)).to_bytes(),
             record,
             following: 0,
         };
@@ -451,7 +453,7 @@ mod tests {
         changed.capture_id[0] ^= 1;
         assert!(changed.check(&part, 1).is_err());
         changed = good.clone();
-        changed.signature = other.sign(&signed_message(&good.record));
+        changed.signature = other.sign(&signed_message(&good.record)).to_bytes();
         assert!(changed.check(&part, 1).is_err());
         let mut without_body = record.clone();
         without_body.fingerprint = Some(sha256(b"text").into());

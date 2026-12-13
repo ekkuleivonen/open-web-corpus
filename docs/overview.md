@@ -9,7 +9,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 - **Collect public pages.** Save one page or follow links within a site. Choose where to start and when to stop. See which visits failed, redirected or returned a challenge.
 - **Keep history.** Visit a page again without losing the earlier version. Check the address, time and source of each visit. Read the original text even when OWC couldn’t turn it into tables.
 - **Ask a new question without visiting the site again.** Use SQL to compare versions, follow links and inspect HTML, JSON and CSV. Check how much I collected and how recent it is before drawing conclusions.
-- **Run the collection myself.** Start or stop a peer, see what it’s doing and return to the saved pages later. A peer is one running copy of OWC. Today each peer works alone.
+- **Run the collection myself.** Start or stop a peer, see what it’s doing and return to the saved pages later. A peer is one running copy of OWC. Each peer still does its own work. In builds from `main`, I can invite another computer and see what my direct neighbours offer.
 
 [Try a first query](getting-started.md) · [Run a peer](running-a-peer.md) · [Explore the tables](schema.md)
 

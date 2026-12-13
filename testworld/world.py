@@ -28,7 +28,7 @@ CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
-DIARIES = 'cd "$HOME/.local/share/owc/networks" 2>/dev/null && cat */diary.older.jsonl */diary.jsonl 2>/dev/null; true'
+DIARIES = 'cd "$HOME/.local/share/owc/peer" 2>/dev/null && cat diary.older.jsonl diary.jsonl 2>/dev/null; true'
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
@@ -47,6 +47,12 @@ class CommandFailed(Exception):
     def __init__(self, command, output):
         super().__init__(f"this command failed: {shlex.join(command)}\n{output or ''}".rstrip())
         self.output = output or ""
+
+
+def shown_arguments(arguments):
+    if "network" in arguments and "join" in arguments:
+        return ["network", "join", "<ticket>"]
+    return arguments
 
 
 def say(text):
@@ -372,6 +378,8 @@ class World:
         container = self.container(self.known(peer))
         if not self.wait_until_owc_is_gone(peer):
             raise Missing(f"owc is still running on {peer}. Stop it or kill it first.")
+        if not (self.folder / f"{peer}.start.json").exists():
+            run("docker", "exec", container, "owc", "network", "create", "--no-start")
         cmd = shlex.join(["owc", "peer", "run", *extra_args])
         run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} >> {PEER_LOG} 2>&1")
         deadline = time.monotonic() + PEER_READY_SECONDS
@@ -486,25 +494,31 @@ class World:
     def expected(self, pattern):
         return set(json.loads(self.control("/expected?pattern=" + quote(pattern, safe="")))["addresses"])
 
-    def run_owc(self, peer, arguments):
+    def run_owc(self, peer, arguments, show_invitation=False):
         self.known(peer)
-        command = ["docker", "exec", self.container(peer), "owc", *arguments]
-        say("$ " + shlex.join(command))
+        prefix = ["docker", "exec", self.container(peer), "owc"]
+        command = [*prefix, *arguments]
+        shown = shown_arguments(arguments)
+        invitation = "network" in arguments and "invite" in arguments
+        say("$ " + shlex.join([*prefix, *shown]))
         printed = ""
         with subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             for line in process.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                if not invitation or show_invitation:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
                 printed += line
+        if invitation:
+            return process.returncode, printed
         code = process.returncode
         with open(self.folder / f"{peer}.log", "a") as log:
-            log.write(f"$ owc {shlex.join(arguments)}\n{printed}")
+            log.write(f"$ owc {shlex.join(shown)}\n{printed}")
         return code, printed
 
     def owc(self, peer, *arguments):
         code, printed = self.run_owc(peer, arguments)
         if code != 0:
-            raise CommandFailed(["owc", *arguments], printed)
+            raise CommandFailed(["owc", *shown_arguments(arguments)], printed)
         return printed
 
     @staticmethod

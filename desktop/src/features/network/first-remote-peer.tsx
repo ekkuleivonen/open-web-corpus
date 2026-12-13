@@ -1,7 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { control, type Connection, type FirstPeer } from "@/lib/control";
 
 type Props = {
@@ -46,26 +45,10 @@ export function FirstRemotePeer({ ssh, back, ready, setPreparing }: Props) {
               : `Install owc v${info.version} after verifying its SHA-256 checksum`}{" "}
             at <code>{computer.home}/.local/bin/owc</code>. The peer key stays on {ssh}. Setup leaves the peer stopped.
           </p>
-          <form
-            className="space-y-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (request) return;
-              const values = new FormData(event.currentTarget);
-              review({ computer, network: String(values.get("network")) });
-            }}
-          >
-            <fieldset hidden={!!request} className="space-y-3">
-              <label className="block">
-                Peer folder name
-                <Input name="network" required pattern="[a-z0-9][a-z0-9\-]{0,62}" defaultValue="owc-main" />
-              </label>
-              <Button>Review setup</Button>
-            </fieldset>
-          </form>
+          {!request && <Button onClick={() => review({ computer })}>Review setup</Button>}
           {request && (
             <>
-              <p className="select-text">Create a standalone peer in <code>{computer.home}/.local/share/owc/networks/{request.network}</code>.</p>
+              <p className="select-text">Create a network of one in <code>{computer.home}/.local/share/owc/peer</code>.</p>
               <p>Sites will see this computer’s IP address when it fetches pages. Traffic may cost money.</p>
               <p>After setup, check the peer ID, save the connection and choose Start peer.</p>
               <Button disabled={setup.isPending || setup.isError} onClick={() => setup.mutate(request)}>

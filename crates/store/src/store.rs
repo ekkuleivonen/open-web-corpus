@@ -4,8 +4,8 @@ use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use iroh_base::{EndpointId, SecretKey};
 use minicbor::bytes::ByteArray;
-use owc_keys::PeerKey;
 use sha2::{Digest, Sha256};
 
 use crate::archive::{Metadata, Records, decompress};
@@ -94,7 +94,7 @@ struct PartState {
 
 pub struct Store {
     dir: PathBuf,
-    key: PeerKey,
+    key: SecretKey,
     lock: File,
     segment_bytes: u64,
     changed: Option<Sender<()>>,
@@ -170,11 +170,24 @@ impl Store {
 
     pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
         make_dirs(dir)?;
+        let lock_path = dir.join("lock");
+        let key = match owc_keys::load(dir) {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && !lock_path.try_exists()?
+                    && !dir.join("parts").try_exists()? =>
+            {
+                owc_keys::create(dir)?
+            }
+            result => result.map_err(|error| {
+                corrupt(format!("cannot load the collection’s peer key: {error}"))
+            })?,
+        };
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(dir.join("lock"))?;
+            .open(lock_path)?;
         lock.try_lock().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -182,13 +195,6 @@ impl Store {
             )
         })?;
         let parts = parts_on_disk(dir)?;
-        let key = if parts.is_empty() {
-            PeerKey::load_or_create(dir)?
-        } else {
-            PeerKey::load(dir).map_err(|error| {
-                corrupt(format!("cannot load the collection’s peer key: {error}"))
-            })?
-        };
         let mut store = Store {
             dir: dir.to_owned(),
             key,
@@ -205,7 +211,7 @@ impl Store {
         Ok(store)
     }
 
-    pub fn peer(&self) -> [u8; 32] {
+    pub fn peer(&self) -> EndpointId {
         self.key.public()
     }
 
@@ -314,7 +320,7 @@ impl Store {
             record.byte_length = Some(document.len() as u64);
         }
         record.version = 1;
-        record.peer = ByteArray::from(self.key.public());
+        record.peer = ByteArray::from(*self.key.public().as_bytes());
         record.body_sha256 = body.map(|bytes| sha256(bytes).into());
         record.fingerprint = document.map(|bytes| sha256(bytes).into());
         let kept = self.append(part, &record, body);
@@ -376,7 +382,7 @@ impl Store {
             part: part.to_string(),
             sequence: state.next,
             capture_id: sha256(&encoded),
-            signature: self.key.sign(&signed_message(&encoded)),
+            signature: self.key.sign(&signed_message(&encoded)).to_bytes(),
             record: encoded,
             following: 0,
         };

@@ -52,13 +52,10 @@ impl Linux {
         let mut remote = Remote::open(self.command(), None).unwrap();
         let computer = remote.check("linux".into()).await.unwrap().computer;
         if computer.installed {
-            remote.networks().await.unwrap();
+            remote.peer().await.unwrap();
         }
         remote.finish().await.unwrap();
-        Request {
-            computer,
-            network: "lab".into(),
-        }
+        Request { computer }
     }
 }
 
@@ -108,16 +105,16 @@ async fn interrupted_setup_does_not_publish_or_replace_a_peer() {
     let mut remote = Remote::open(linux.command(), Some(&r)).unwrap();
     remote.check("linux".into()).await.unwrap();
     remote.proceed().await.unwrap();
-    assert!(remote.networks().await.unwrap().is_empty());
+    assert!(remote.peer().await.unwrap().is_none());
     remote.proceed().await.unwrap();
-    let peer = remote.networks().await.unwrap().remove(0).peer_id;
+    let peer = remote.peer().await.unwrap().unwrap().peer_id;
     remote.child.stdin.take();
     assert!(remote.finish().await.is_err());
     let data = root.join(".local/share/owc");
-    assert!(!data.join("networks/lab").exists());
+    assert!(!data.join("peer").exists());
     let saved = prepare(linux.command(), &r).await.unwrap();
     assert_ne!(peer, saved.peer_id);
-    let key = data.join("networks/lab/peer.key");
+    let key = data.join("peer/peer.key");
     let original = fs::read(&key).unwrap();
     assert!(
         prepare(linux.command(), &r)

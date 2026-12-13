@@ -14,6 +14,10 @@ fn status(peer: &str) -> Response {
         protocol_version: PROTOCOL_VERSION,
         active_crawls: 0,
         pid: None,
+        network_id: "abcd".repeat(16),
+        name: None,
+        offer: Default::default(),
+        neighbours: Default::default(),
     })
 }
 
@@ -24,13 +28,10 @@ impl Fixture {
         let path = dir.path().join("book");
         let state = Connections::load(path.clone(), data.clone()).unwrap();
         state
-            .select(
-                state.snapshot().generation,
-                Some(Target::local("lab".into())),
-            )
+            .select(state.snapshot().generation, Some(Target::local()))
             .unwrap();
-        fs::create_dir_all(network_dir(&data, "lab")).unwrap();
-        let listener = ControlListener::bind(&network_dir(&data, "lab")).unwrap();
+        fs::create_dir_all(peer_dir(&data)).unwrap();
+        let listener = ControlListener::bind(&peer_dir(&data)).unwrap();
         let mut fixture = Self {
             _dir: dir,
             state,
@@ -130,7 +131,10 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
         .state
         .select(
             fixture.state.snapshot().generation,
-            Some(Target::local("other".into())),
+            Some(Target {
+                ssh: Some("other".into()),
+                data: None,
+            }),
         )
         .unwrap();
     let _ = write_frame(&mut stream, &Response::answer_done()).await;
@@ -151,7 +155,6 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
             .unwrap_err(),
         CHANGED
     );
-    assert!(!network_dir(&fixture.state.local_data, "other").exists());
 }
 
 #[tokio::test]
@@ -296,25 +299,19 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
     let data = dir.path();
     let owc = crate::bundled_owc().unwrap();
     let state = Connections::load(data.join("book"), data.into()).unwrap();
-    let target = Target::local("lab".into());
-    for name in ["lab", "other"] {
-        assert!(
-            std::process::Command::new(&owc)
-                .arg("--data")
-                .arg(data)
-                .args(["network", "create", name, "--no-start"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-    }
-    let entry = crate::reads::local_networks(data)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|n| n.name == "lab")
-        .unwrap();
+    let target = Target::local();
+    assert!(
+        std::process::Command::new(&owc)
+            .arg("--data")
+            .arg(data)
+            .args(["network", "create", "--name", "My collection", "--no-start"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let entry = crate::reads::local_peer(data).await.unwrap().unwrap();
+    assert_eq!(entry.name.as_deref(), Some("My collection"));
     let saved = Connection {
         target: target.clone(),
         peer_id: entry.peer_id,
@@ -374,11 +371,8 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
             .is_err()
     );
     assert!(
-        crate::reads::local_networks(data)
-            .await
-            .unwrap()
-            .iter()
-            .all(|n| matches!(n.state, crate::reads::PeerState::Stopped))
+        crate::reads::local_peer(data).await.unwrap().unwrap().state
+            == crate::reads::PeerState::Stopped
     );
 }
 
