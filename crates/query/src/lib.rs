@@ -27,8 +27,8 @@ use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
 use owc_store::{
-    DocumentsOf, OpenRecords, Part, ReaderGuard, Readers, RowsTable, SealedRows, Stored,
-    documents_schema, sealed_records, snapshot,
+    Archive, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, SealedRows, Stored,
+    documents_schema, snapshot,
 };
 use sysinfo::System;
 use tokio::time::{Instant, timeout_at};
@@ -188,10 +188,7 @@ const CAPTURES_BATCH: usize = 1024;
 const CAPTURES_AT_ONCE: usize = 4;
 
 #[derive(Clone, Debug)]
-enum CapturesOf {
-    Segment(Part, PathBuf),
-    Open(Part, PathBuf, u64),
-}
+struct CapturesOf(Part, Archive);
 
 #[derive(Debug)]
 struct CapturesPartition {
@@ -222,34 +219,16 @@ fn send_captures(
         let batch = captures_batch(part, stored, schema);
         sender.blocking_send(batch).is_ok()
     };
-    match item {
-        CapturesOf::Segment(part, path) => {
-            let mut stored = sealed_records(part, path)?.into_iter();
-            loop {
-                let batch: Vec<Stored> = stored.by_ref().take(CAPTURES_BATCH).collect();
-                if batch.is_empty() {
-                    break;
-                }
-                if !send(part, batch) {
-                    return Ok(false);
-                }
-            }
-        }
-        CapturesOf::Open(part, path, length) => {
-            let mut records = OpenRecords::open(part, path, Some(*length), false)?;
-            let mut stored = Vec::new();
-            while let Some(message) = records.next_message()? {
-                stored.extend(message);
-                if stored.len() >= CAPTURES_BATCH && !send(part, std::mem::take(&mut stored)) {
-                    return Ok(false);
-                }
-            }
-            if !stored.is_empty() && !send(part, stored) {
-                return Ok(false);
-            }
+    let CapturesOf(part, archive) = item;
+    let mut records = Records::open(part, archive, false)?;
+    let mut stored = Vec::new();
+    while let Some(record) = records.read()? {
+        stored.push(record);
+        if stored.len() >= CAPTURES_BATCH && !send(part, std::mem::take(&mut stored)) {
+            return Ok(false);
         }
     }
-    Ok(true)
+    Ok(stored.is_empty() || send(part, stored))
 }
 
 impl PartitionStream for CapturesPartition {
@@ -325,9 +304,9 @@ async fn corpus(
     let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
     for files in parts {
         for sealed in files.sealed {
-            captures.push(CapturesOf::Segment(
+            captures.push(CapturesOf(
                 files.part.clone(),
-                sealed.segment.clone(),
+                Archive::sealed(&sealed.segment).map_err(|error| error.to_string())?,
             ));
             match &sealed.rows {
                 SealedRows::Folder(folder) => folders.push(folder.clone()),
@@ -338,11 +317,7 @@ async fn corpus(
             documents.push((files.part.clone(), DocumentsOf::Sealed(sealed)));
         }
         for open in files.open {
-            captures.push(CapturesOf::Open(
-                files.part.clone(),
-                open.path.clone(),
-                open.length,
-            ));
+            captures.push(CapturesOf(files.part.clone(), open.archive.clone()));
             folders.extend(open.pieces.iter().map(|piece| piece.folder.clone()));
             documents.push((files.part.clone(), DocumentsOf::Open(open)));
         }

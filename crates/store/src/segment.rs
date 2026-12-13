@@ -1,56 +1,43 @@
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
-use parquet::arrow::arrow_writer::ArrowWriter;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::properties::{EnabledStatistics, WriterProperties};
-use parquet::schema::types::ColumnPath;
+use minicbor::{Decode, Encode};
 
 use crate::disk::sync_dir;
 use crate::record::sha256;
-use crate::rows::{Row, SCHEMA, WITHOUT_DOCUMENT, from_batch, to_batch};
+use crate::store::corrupt;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SegmentName {
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct SegmentName {
+    #[n(0)]
     pub first: u64,
+    #[n(1)]
     pub last: u64,
+    #[cbor(n(2), with = "minicbor::bytes")]
     pub id: [u8; 32],
 }
 
 impl SegmentName {
-    pub fn of(rows: &[Row]) -> Option<SegmentName> {
-        let ids: Vec<u8> = rows.iter().flat_map(|row| row.capture_id).collect();
-        Some(SegmentName {
-            first: rows.first()?.sequence,
-            last: rows.last()?.sequence,
-            id: sha256(&ids),
-        })
+    pub fn stem(&self) -> String {
+        format!("{:020}-{:020}-{}", self.first, self.last, hex(&self.id))
     }
 
     pub fn file_name(&self) -> String {
-        format!(
-            "segment-{:020}-{:020}-{}.parquet",
-            self.first,
-            self.last,
-            hex(&self.id)
-        )
+        format!("segment-{}.warc.gz", self.stem())
     }
 
-    pub fn parse(file_name: &str) -> Option<SegmentName> {
-        let rest = file_name
-            .strip_prefix("segment-")?
-            .strip_suffix(".parquet")?;
-        let mut pieces = rest.split('-');
+    pub fn parse(stem: &str) -> Option<SegmentName> {
+        let mut pieces = stem.split('-');
         let first = pieces.next()?.parse().ok()?;
         let last = pieces.next()?.parse().ok()?;
-        let id = unhex(pieces.next()?)?;
-        pieces
-            .next()
-            .is_none()
-            .then_some(SegmentName { first, last, id })
+        let text = pieces.next()?;
+        let mut id = [0; 32];
+        for (index, byte) in id.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(text.get(2 * index..2 * index + 2)?, 16).ok()?;
+        }
+        let name = SegmentName { first, last, id };
+        (first > 0 && first <= last && last < u64::MAX && name.stem() == stem).then_some(name)
     }
 }
 
@@ -58,141 +45,156 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<[u8; 32]> {
-    let bytes: Option<Vec<u8>> = (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect();
-    bytes?.try_into().ok()
+pub(crate) fn segment_name(path: &Path) -> io::Result<SegmentName> {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("segment-"))
+        .and_then(|s| s.strip_suffix(".warc.gz"))
+        .and_then(SegmentName::parse)
+        .ok_or_else(|| corrupt(format!("{} is not a segment", path.display())))
 }
 
-pub fn write_segment(
-    dir: &Path,
-    rows: &[Row],
-    compression: Compression,
-) -> io::Result<SegmentName> {
-    let name = SegmentName::of(rows).ok_or_else(|| io::Error::other("no rows to seal"))?;
-    let unfinished = dir.join(format!("{}.tmp", name.file_name()));
-    let properties = WriterProperties::builder()
-        .set_compression(compression)
-        .set_column_dictionary_enabled(ColumnPath::from("document"), false)
-        .set_column_statistics_enabled(ColumnPath::from("document"), EnabledStatistics::None)
-        .set_column_dictionary_enabled(ColumnPath::from("record"), false)
-        .build();
-    let mut writer =
-        ArrowWriter::try_new(File::create(&unfinished)?, SCHEMA.clone(), Some(properties))
-            .map_err(io::Error::other)?;
-    writer
-        .write(&to_batch(rows).map_err(io::Error::other)?)
-        .map_err(io::Error::other)?;
-    writer.into_inner().map_err(io::Error::other)?.sync_all()?;
-    fs::rename(&unfinished, dir.join(name.file_name()))?;
-    sync_dir(dir)?;
-    Ok(name)
-}
-
-pub fn default_compression() -> Compression {
-    Compression::ZSTD(ZstdLevel::try_new(3).expect("3 is a valid zstd level"))
-}
-
-pub fn segment_reader(
-    path: &Path,
-    with_documents: bool,
-    batch_size: usize,
-) -> io::Result<ParquetRecordBatchReader> {
-    std::panic::catch_unwind(|| open_segment_reader(path, with_documents, batch_size))
-        .unwrap_or_else(|_| {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} is too damaged to read", path.display()),
-            ))
-        })
-}
-
-fn open_segment_reader(
-    path: &Path,
-    with_documents: bool,
-    batch_size: usize,
-) -> io::Result<ParquetRecordBatchReader> {
-    let builder =
-        ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(io::Error::other)?;
-    let builder = if with_documents {
-        builder
-    } else {
-        let mask = ProjectionMask::roots(builder.parquet_schema(), WITHOUT_DOCUMENT);
-        builder.with_projection(mask)
-    };
-    builder
-        .with_batch_size(batch_size.max(1))
-        .build()
-        .map_err(io::Error::other)
-}
-
-pub fn read_segment(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
-    std::panic::catch_unwind(|| read_segment_rows(path, with_documents)).unwrap_or_else(|_| {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is too damaged to read", path.display()),
-        ))
-    })
-}
-
-fn read_segment_rows(path: &Path, with_documents: bool) -> io::Result<Vec<Row>> {
-    let mut rows = Vec::new();
-    for batch in open_segment_reader(path, with_documents, 1024)? {
-        let batch = batch.map_err(io::Error::other)?;
-        rows.extend(
-            from_batch(&batch).ok_or_else(|| io::Error::other("a segment row is malformed"))?,
-        );
-    }
-    Ok(rows)
-}
-
-pub fn segments_in(dir: &Path) -> io::Result<Vec<(SegmentName, PathBuf)>> {
+pub(crate) fn segments_in(dir: &Path) -> io::Result<Vec<(SegmentName, PathBuf)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if let Some(name) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(SegmentName::parse)
-        {
-            found.push((name, path));
+        let entry = entry?;
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        if file.ends_with(".arrows") || file.ends_with(".parquet") {
+            return Err(corrupt(format!(
+                "{} contains an older archive; stop the peer and use `owc peer convert` on a copy",
+                dir.display()
+            )));
+        }
+        if file.starts_with("segment-") && !file.ends_with(".tmp") {
+            found.push((segment_name(&entry.path())?, entry.path()));
         }
     }
     found.sort_by_key(|(name, _)| name.first);
+    let mut next = 1;
+    for (name, path) in &found {
+        if name.first != next {
+            return Err(corrupt(format!("gap or overlap before {}", path.display())));
+        }
+        next = name.last + 1;
+    }
     Ok(found)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct Checkpoint {
+    #[n(0)]
+    pub name: SegmentName,
+    #[n(1)]
+    pub length: u64,
+}
 
-    fn rows() -> Vec<Row> {
-        (1..=3)
-            .map(|sequence| Row {
-                part: "example.com/".to_owned(),
-                sequence,
-                capture_id: [sequence as u8; 32],
-                record: vec![sequence as u8; 20],
-                signature: [7; 64],
-                document: (sequence != 2).then(|| b"<p>hello</p>".repeat(50)),
-            })
-            .collect()
+impl Checkpoint {
+    pub fn publish(&self, dir: &Path) -> io::Result<()> {
+        let bytes = minicbor::to_vec(self).map_err(io::Error::other)?;
+        let tmp = dir.join("head.tmp");
+        let mut file = File::create_new(&tmp)?;
+        file.write_all(&bytes)?;
+        file.write_all(&sha256(&bytes))?;
+        file.sync_all()?;
+        fs::rename(tmp, dir.join("head"))?;
+        sync_dir(dir)
     }
 
-    #[test]
-    fn a_segment_is_named_by_its_captures_not_its_bytes() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let zstd = write_segment(first.path(), &rows(), default_compression()).unwrap();
-        let plain = write_segment(second.path(), &rows(), Compression::UNCOMPRESSED).unwrap();
-        assert_eq!(zstd, plain);
-        let bytes = |dir: &Path| fs::read(dir.join(zstd.file_name())).unwrap();
-        assert_ne!(bytes(first.path()), bytes(second.path()));
-        assert_eq!(
-            read_segment(&first.path().join(zstd.file_name()), true).unwrap(),
-            rows()
-        );
+    pub fn read(dir: &Path) -> io::Result<Option<Self>> {
+        let path = dir.join("head");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (bytes, digest) = bytes.split_at(bytes.len().saturating_sub(32));
+        if sha256(bytes) == digest
+            && let Ok(head) = minicbor::decode::<Self>(bytes)
+            && head.name.first > 0
+            && head.name.last < u64::MAX
+            && head.name.first <= head.name.last + 1
+        {
+            return Ok(Some(head));
+        }
+        Err(corrupt(format!(
+            "{} is a damaged checkpoint",
+            path.display()
+        )))
+    }
+}
+
+pub(crate) fn open_path(dir: &Path, first: u64) -> PathBuf {
+    dir.join(format!("open-{first:020}.warc.gz"))
+}
+
+#[derive(Clone, Debug)]
+pub struct Archive {
+    pub path: PathBuf,
+    pub(crate) name: SegmentName,
+    pub(crate) length: Option<u64>,
+}
+
+impl Archive {
+    pub fn sealed(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            path: path.to_owned(),
+            name: segment_name(path)?,
+            length: None,
+        })
+    }
+
+    pub(crate) fn file(&self) -> io::Result<File> {
+        match File::open(&self.path) {
+            Err(error) if self.length.is_some() && error.kind() == io::ErrorKind::NotFound => {
+                let dir = self.path.parent().unwrap();
+                let (_, path) = segments_in(dir)?
+                    .into_iter()
+                    .find(|(name, _)| name.first == self.name.first)
+                    .ok_or(error)?;
+                File::open(path)
+            }
+            result => result,
+        }
+    }
+}
+
+pub(crate) fn archives_in(dir: &Path) -> io::Result<Vec<Archive>> {
+    loop {
+        let head = Checkpoint::read(dir)?;
+        let mut archives = segments_in(dir)?
+            .into_iter()
+            .map(|(name, path)| Archive {
+                name,
+                path,
+                length: None,
+            })
+            .collect::<Vec<_>>();
+        let last = archives.last().map_or(0, |archive| archive.name.last);
+        match &head {
+            None if last == 0 => return Ok(archives),
+            Some(head)
+                if archives
+                    .last()
+                    .is_some_and(|archive| archive.name == head.name) =>
+            {
+                return Ok(archives);
+            }
+            Some(head) if head.name.first == last + 1 => {
+                archives.push(Archive {
+                    path: open_path(dir, head.name.first),
+                    name: head.name.clone(),
+                    length: Some(head.length),
+                });
+                return Ok(archives);
+            }
+            _ if Checkpoint::read(dir)? != head => continue,
+            _ => {
+                return Err(corrupt(format!(
+                    "{} does not match its checkpoint",
+                    dir.display()
+                )));
+            }
+        }
     }
 }

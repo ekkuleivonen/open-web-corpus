@@ -314,6 +314,16 @@ async def size(request, conn):
     if path == "/gzip":
         return Response(headers=[("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")],
                         body=gzip.compress(sample, mtime=0), content_type=HTML)
+    if path == "/terms":
+        return Response(headers=[("Content-Encoding", "gzip"), ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")],
+                        body=bytes.fromhex("1f8b08000000000002ffb3c930b2734ecc4b4ecdc9492cc9cccfb3d1070a000026d0937415000000"),
+                        content_type=HTML)
+    if path == "/gzip-reserved":
+        body = bytearray(gzip.compress(sample, mtime=0))
+        body[3] |= 0x80
+        return Response(headers=[("Content-Encoding", "gzip")], body=bytes(body), content_type=HTML)
+    if path == "/unknown-encoding":
+        return Response(headers=[("Content-Encoding", "utf-8")], body=b"<h2>Cancellation</h2>", content_type=HTML)
     if path == "/gzip-lie":
         return Response(headers=[("Content-Encoding", "gzip")], body=sample, content_type=HTML)
     if path == "/gzip-empty":

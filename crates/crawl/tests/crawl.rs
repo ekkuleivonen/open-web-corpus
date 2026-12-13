@@ -365,6 +365,62 @@ async fn crawling_a_pattern_again_after_it_finished_is_a_new_crawl_that_fetches_
 }
 
 #[tokio::test]
+async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted_visit() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    for pattern in [
+        "size.test/gzip",
+        "formats.test/paper.pdf",
+        "size.test/wrong-length/more",
+    ] {
+        server.crawl(&mut peer, pattern, None, 1).await.unwrap();
+    }
+    let visits = peer.stored("size.test");
+    let gzip = &visits[0];
+    assert!(gzip.record.body_sha256.is_some());
+    assert_ne!(gzip.record.body_sha256, gzip.record.fingerprint);
+    assert!(
+        gzip.document
+            .as_ref()
+            .unwrap()
+            .starts_with(b"<!doctype html>")
+    );
+    let interrupted = &visits[1];
+    assert_eq!(interrupted.record.flag.as_deref(), Some("network_error"));
+    assert!(interrupted.record.body_sha256.is_none());
+    assert!(interrupted.document.is_none());
+    let binary = peer.stored("formats.test").pop().unwrap();
+    assert_eq!(binary.record.flag.as_deref(), Some("not_text"));
+    assert!(binary.record.body_sha256.is_some());
+    assert!(binary.document.is_none());
+}
+
+#[tokio::test]
+async fn invalid_gzip_leaves_a_failed_visit_and_the_next_text_can_still_be_read_offline() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    for path in ["size.test/gzip-reserved", "size.test/unknown-encoding"] {
+        server.crawl(&mut peer, path, None, 1).await.unwrap();
+    }
+    drop(peer.store);
+    let store = owc_store::Store::open(peer.data.path()).unwrap();
+    assert_eq!(store.verify().unwrap(), 2);
+    let visits = store
+        .captures(&owc_store::Part::whole_site("size.test"))
+        .unwrap();
+    assert_eq!(visits[0].record.flag.as_deref(), Some("network_error"));
+    assert!(visits[0].record.body_sha256.is_none());
+    assert!(visits[0].document.is_none());
+    assert_eq!(visits[1].record.flag, None);
+    assert_eq!(visits[1].record.format.as_deref(), Some("html"));
+    assert_eq!(visits[1].record.byte_length, Some(21));
+    assert_eq!(
+        visits[1].document.as_deref(),
+        Some(b"<h2>Cancellation</h2>".as_slice())
+    );
+}
+
+#[tokio::test]
 async fn a_capture_says_how_long_its_whole_answer_took() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();

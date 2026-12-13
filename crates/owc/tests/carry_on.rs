@@ -6,7 +6,7 @@ mod wait;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -21,7 +21,6 @@ use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{CaptureRecord, Part, Store, build_missing_rows, rows_folder, sealed_segments};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::sync::oneshot;
-use tokio::time::sleep;
 
 const PAUSE_MARKER: &str = "pause-carry-on:";
 const LONGEST_PAUSE: Duration = wait::LONGEST_WAIT.saturating_mul(4);
@@ -120,18 +119,6 @@ fn record_html(store: &mut Store, part: &Part, url: &str, crawl: &str, body: &[u
     let mut record = CaptureRecord::new(url, 1, crawl);
     record.format = Some("html".to_owned());
     store.record(part, record, Some(body)).unwrap();
-}
-
-fn open_files_in(dir: &Path) -> Vec<PathBuf> {
-    fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("open-") && name.ends_with(".arrows"))
-        })
-        .collect()
 }
 
 async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waiting_for_it() {
@@ -239,7 +226,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waitin
     );
 }
 
-async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part() {
+async fn carrying_on_keeps_its_view_while_another_crawl_seals_the_same_part() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let signals = short_dir();
@@ -330,18 +317,12 @@ async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part
     .unwrap();
     assert_eq!(second.captured, 2);
 
-    let part_dir = wait::until("the rows of the sealed segment", || async {
+    wait::until("the rows of the sealed segment", || async {
         let segments = sealed_segments(dir.path()).unwrap();
         (segments.len() >= 2 && segments.iter().all(|(_, path)| rows_folder(path).is_some()))
-            .then(|| segments[0].1.parent().unwrap().to_path_buf())
+            .then_some(())
     })
     .await;
-    sleep(Duration::from_millis(100)).await;
-    assert!(
-        !open_files_in(&part_dir).is_empty(),
-        "open file was deleted while carry-on still needed it"
-    );
-
     fs::write(&release, b"go").unwrap();
     let report = wait::finished("the carried-on crawl to end", first)
         .await
@@ -377,12 +358,11 @@ fn main() {
             },
         ),
         Trial::test(
-            "carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part",
+            "carrying_on_keeps_its_view_while_another_crawl_seals_the_same_part",
             || {
                 let runtime = tokio::runtime::Runtime::new().unwrap();
-                runtime.block_on(
-                    carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part(),
-                );
+                runtime
+                    .block_on(carrying_on_keeps_its_view_while_another_crawl_seals_the_same_part());
                 Ok(())
             },
         ),

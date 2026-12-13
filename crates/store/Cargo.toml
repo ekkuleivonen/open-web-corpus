@@ -12,20 +12,26 @@ workspace = true
 
 [dependencies]
 arrow-array = "60.2"
-arrow-buffer = "60.2"
 arrow-ipc = "60.2"
 arrow-schema = "60.2"
+bytes = "1.12.2"
+chrono = { version = "0.4.45", default-features = false }
+flate2 = "1.1.11"
+http = "1.6"
 minicbor = { version = "2", features = ["alloc", "derive"] }
+owc-body = { path = "../body" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 sha2 = "0.11"
+tempfile = "3.27.0"
 url = "2.5.9"
+uuid = "1.29.3"
+warc = { version = "0.4.0", default-features = false }
 
 [dev-dependencies]
 arrow-cast = "60.2"
 libtest-mimic = "0.8.2"
-tempfile = "3.27.0"
 
 [[test]]
 name = "crash"

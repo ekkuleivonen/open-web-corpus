@@ -240,3 +240,21 @@ fn a_piece_whose_write_fails_partway_leaves_nothing_and_is_written_once_later() 
     assert_eq!(documents, 3);
     assert_eq!(links_in(&piece), 1);
 }
+
+#[test]
+fn restarting_only_the_builder_does_not_duplicate_an_open_visits_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let reports = Arc::new(AtomicUsize::new(0));
+    let mut store = Store::open(dir.path()).unwrap();
+    keep(&mut store, "/a", Some(&page("/a")));
+    let builder = start(dir.path(), &reports);
+    wait_until("the first piece", || pieced_through(dir.path()) == 1);
+    drop(builder);
+    keep(&mut store, "/b", Some(&page("/b")));
+    let builder = start(dir.path(), &reports);
+    wait_until("the second piece", || builder.is_waiting());
+    drop(builder);
+    assert_eq!(reports.load(Ordering::SeqCst), 0);
+    assert_eq!(pieced_through(dir.path()), 2);
+    assert_eq!(links_in(&piece_folders(dir.path())), 2);
+}
