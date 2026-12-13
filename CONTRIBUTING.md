@@ -13,7 +13,7 @@ Use the conversation you’re already in. If a public discussion helps, keep it 
 Answer four questions:
 
 1. **What do we want people to do?** Give a real example. What would they ask, what would they get back and how would they know if something went wrong?
-2. **How does distribution make that better?** Compare the same example on one computer and several. Name the gain, the cost and what must stay true. “It doesn’t help here” is a good answer.
+2. **How would one, a few or many extra peers help?** Walk through the same action alone, then with 1, 3 and 100 extra peers available. These are examples, not required test sizes. Choose other numbers if they show where things change. At each size, explain what becomes possible, what improves, what it costs and what must stay true. When do more peers stop helping? Sometimes the best choice is to work alone.
 3. **Which existing tools already solve the underlying problems?** Start from scratch. Check maintained libraries and tools against the example, including Iroh and its companion tools where computers need to cooperate. Link the versions and evidence. Distinguish what you read from what you ran. Try the smallest experiment that could change the choice.
 4. **What is left that only OWC needs to implement?** Name the specific behaviour the tools don’t provide. If a tool does the whole job, we may need only instructions or a deletion.
 

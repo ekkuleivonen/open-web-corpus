@@ -7,8 +7,8 @@ title: ""
 **What do we want people to do?**
 Give the example, expected result and a failure. Link the agreement or summarise it here.
 
-**How does distribution make that better?**
-Compare one computer with several. What improves, at what cost, and what must stay true? Say if sharing would not help.
+**How would one, a few or many extra peers help?**
+Compare the same action alone and with 1, 3 and 100 extra peers available. Use other numbers if they show where things change. At each size, name the gain, the cost and what must stay true. How many should take part, if any?
 
 **Which existing tools already solve the underlying problems?**
 Name the chosen tools and alternatives. Link the release sources and separate what was read from what was tested.

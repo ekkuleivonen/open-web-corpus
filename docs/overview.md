@@ -19,14 +19,14 @@ These are goals, not promises about how they will work or the order we’ll buil
 
 ### Collect more
 
-- Ask my home computer to collect pages, close my laptop and check the result tomorrow. If I lose the reply, find out what happened without starting a second crawl.
+- Start collecting pages, turn off my computer and let the work continue. Check the result tomorrow. If I lose the reply, find out what happened without starting a second crawl.
 - Collect more distinct pages before a deadline, across many sites or within one large site, without increasing the load a site allows.
 - Compare the public versions of a page seen from different places. Tell where and when each was seen.
 - Read public pages that need a browser to show their text. Respect site rules and never bypass a login, paywall or bot challenge.
 
 ### Keep evidence I can still use
 
-- Bring a checked copy home and ask questions on my laptop with the other computer switched off. Know when the copy is complete and when it’s ready to query.
+- Get a copy of pages other peers collected. Check it and ask questions about it offline. Know when the copy is complete and when it’s ready to query.
 - Keep more history than fits on one disk. Keep related pages and versions close enough to compare them quickly.
 - Survive the loss of a computer. Tell which pages are protected, which I can read now and which need another copy. Warn me before I give up the last copy.
 - Check that a copy is unchanged and who collected it. Distinguish two copies of one visit from two visits to the same page.

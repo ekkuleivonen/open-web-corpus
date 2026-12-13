@@ -7,9 +7,11 @@ Read [Contributing](CONTRIBUTING.md) and the [list of things people want to do](
 Start with one real example, not the repository layout. Answer these questions with the maintainer in the current conversation:
 
 1. What do we want people to do?
-2. How does distribution make that better?
+2. How would one, a few or many extra peers help?
 3. Which existing tools already solve the underlying problems?
 4. What is left that only OWC needs to implement?
+
+For question 2, consider the same action alone, then with 1, 3 and 100 extra peers available. Use other sizes if they reveal a useful difference. At each size, name the gain, the cost, what must stay true and how many peers should actually help. A two-peer test is fine. Don’t assume the work always belongs to a pair.
 
 Make the first proposal without reading the implementation, old plans or decision history. Check current upstream sources. For an independent design, give the designer only the user story, real examples, constraints and access to upstream sources. If you already know the code, say so rather than presenting the proposal as independent. Do not use `network-v1`, withdrawn decisions, old network code or superseded discussions as design inputs, including for reviewers.
 

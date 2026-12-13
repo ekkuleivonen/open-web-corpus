@@ -5,4 +5,4 @@ Link the agreed issue or bug if applicable. Which part of the example does this 
 What was removed or replaced? What does an existing tool now handle? Explain any new custom code.
 
 **How did you check it?**
-Give the results, including failures tested, costs that matter and anything still unverified. Keep the issue open until the whole example works.
+Give the results, failures tested, costs and anything still unverified. For shared work, how many peers were available and how many took part? Keep the issue open until the whole example works.

@@ -28,11 +28,11 @@ Crawl the same pages again to build a history. Use the [schema](docs/schema.md) 
 
 ## Why share the work?
 
-Suppose you collect the terms of 5,000 companies to find out what they say about AI training. A year later, someone wants to know how easy it was to cancel a subscription. You may already have the pages they need, including versions the companies have since replaced.
+Suppose you collect the terms of 5,000 companies to find out what they say about AI training. A year later, someone asks which companies made it harder to cancel a subscription. You may already have last year’s terms, even if the companies have replaced them.
 
-We want that person to be able to start with a query. Members’ computers would collect pages in parallel, keep copies of earlier versions and do calculations where the data lives. You could investigate a collection too large to keep on your laptop, without one organisation having to preserve it for everyone.
+Today you can compare versions you’ve saved yourself. [We want people to be able to work together](docs/overview.md). One other peer might have a version you missed. A few could each check a different set of companies. A hundred could search years of history that wouldn’t fit on your computer and send back just the changes.
 
-For example, you could ask your home computer to crawl, close your laptop, then bring back a copy you can check and query with the home computer switched off. This is one of the [things we want people to be able to do](docs/overview.md), not a feature you can use yet.
+However many peers help, you need to know which companies they couldn’t check. “We couldn’t find last year’s terms” isn’t the same as “nothing changed”.
 
 ## Find your way around
 
