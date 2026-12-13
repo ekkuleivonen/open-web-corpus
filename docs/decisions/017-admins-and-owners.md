@@ -10,7 +10,7 @@ summary: "Whoever starts a network is its first owner. Admins approve and remove
 
 Whoever starts a network is its first **owner**.
 
-**Admins** approve requests to join, remove members, remove content (decision 15), and make other members admins. What a member has done is public under their member id, so an admin can read it before making them one.
+**Admins** approve applications, remove members, remove content (decision 15), and make other members admins. What a member has done is public under their member id, so an admin can read it before making them one.
 
 **Owners** are admins who can do three things more: change the network's settings, take the admin role away from an admin, and make an admin an owner. A network can have many owners.
 
@@ -19,4 +19,4 @@ Whoever starts a network is its first **owner**.
 
 So a network can outlive its first owner, who makes others owners and steps down.
 
-There is no email: newcomers and admins see requests and approvals in the program.
+There is no email: newcomers and admins see applications and approvals in the program.

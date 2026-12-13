@@ -28,7 +28,7 @@ Crawl the same pages again to build a history. Use the [schema](docs/schema.md) 
 
 ## Where this is going
 
-In the planned network, members ask for crawls and share what they collect. The peers holding the data do the computing, so counting matches across a million pages can return one number rather than a million pages. Every member can query the whole collection, regardless of who requested it. Anyone can start a network with its own owners, admins and rules.
+The first planned exchange is to ask another computer to crawl, keep a verified copy and read it after that computer goes offline. Later, members share the work of collecting and querying the corpus. The peers holding the data do the computing, so counting matches across a million pages can return one number rather than a million pages. Every member can query the whole collection, regardless of who requested it. Anyone can start a network with its own owners, admins and rules.
 
 A peer will fetch pages for other members using your connection, and sites will see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
 

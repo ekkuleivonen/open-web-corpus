@@ -1,19 +1,19 @@
 ---
 id: 81
-title: "Choose peers when there is work to share"
+title: "Start with the work peers share"
 status: decided
 topics: [project, networking, peers, admin, storage, crawling, queries]
-summary: "Measure peers before assigning work. Choose holders first, then decide how to share crawls and queries. Work on one peer can continue independently."
+summary: "Distribute a crawl and a verifiable copy first. Design placement, measurements and shared policy when the work needs them. Keep the full product requirements."
 ---
 
-# 81. Choose peers when there is work to share
+# 81. Start with the work peers share
 
-**Measure first.** A network starts with a [network record](../glossary.md#network-record) for membership and settings. Each peer has a [peer factsheet](../glossary.md#peer-factsheet) with evidence that others can use later. Two laptops might be online for twelve hours a day, one at night and the other in short spells. A single percentage hides the difference. Test that peers can tell them apart before using those measurements to assign work.
+**Start with a result.** Ask another computer to crawl, keep a copy and read it after the fetching computer goes away. The two computers can belong to the same person. This needs explicit permission to do the work, available resources and a way to recognise each peer. It does not need member registration, a network-wide settings service or a month of availability data.
 
-**Start with storage.** One peer can already collect captures. Using those captures, test how the network chooses holders, keeps copies and recovers from loss. None of this needs a shared crawl. Check that the network can account for each capture exactly once and identify anything it cannot read. Otherwise a query could silently miss data or count copies twice.
+**Take one requirement at a time.** For [crawling](../architecture/crawling.md#sharing-a-crawl), [storage](../architecture/storage.md#keeping-copies), [resource limits](../architecture/peers.md#sharing-capacity) and [queries](../architecture/queries.md#one-answer-from-many-peers), start with what one peer can do. Describe the exchange, what must survive an absence and which decisions cannot safely be made twice. Check the [Iroh tools](../network/iroh.md) against that problem before building anything. Test the smallest unresolved choice. Let the common design follow from what works.
 
-**Then share crawls, then queries.** More peers should improve crawl throughput where capacity allows, within both site rate limits. Queries need to give the same answers as on one peer. Both depend on shared storage. A distributed query can be tested on captures collected by one peer, independently of how crawls are shared.
+**Measure when it matters.** We first meant to establish membership and measure peers before assigning any work ([decision 78](078-the-network-starts-again.md)). Two peers online for half the day can be very different choices for long-running work. But a peer can accept a copy now without predicting its availability next week. Compare placement choices against real work before requiring a measurement system. Agree pass marks before implementing an estimator.
 
-Design the rules for choosing peers when each task needs them, rather than building a general ranking in advance. Extend the factsheet when a task needs more evidence. Start with what [Iroh](082-iroh-first.md) and the existing peer already do. Record what is missing before adding anything. A catalogue of alternatives is not a prerequisite. The [network requirements](../network/requirements.md) apply throughout.
+**Keep the promises.** This changes the order of work, not the [requirements](../network/requirements.md). There is no special small-network protocol. Use the same permission checks for one person’s computers and, later, for different members. Establish whose authority each peer has before relying on human identity. Test the [membership and removal rules](../architecture/admin.md) before opening the network to others. Do not narrow exact SQL, retention or crawl coverage to fit a convenient protocol.
 
-Work on one peer, the command line and the desktop app can continue independently of the network stages.
+Work on the single peer and its interfaces can continue independently.

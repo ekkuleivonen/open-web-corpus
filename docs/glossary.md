@@ -15,6 +15,10 @@ A member who can approve requests to join, remove members, remove content and ma
 - **It is not** an owner, who can also change the network's settings and take the admin role away. An admin does not own the corpus.
 - **Use instead of:** moderator, maintainer.
 
+## Application
+
+A request to join a network as a member. An invitation gives the applicant a starting point, not approval.
+
 ## Bot blocker
 
 A challenge intended to keep programs out. OWC records the response rather than bypassing it. Recognised challenges get the `blocked` flag.
@@ -133,6 +137,10 @@ How a kept document is read: `html`, `xml`, `json`, `csv`, `tsv` or `unparsed`. 
 - **It is not** the media type. The two are recorded side by side, and differ when a server declares the wrong one.
 - **Use instead of:** detected type, sniffed type, actual type.
 
+## Founding statement
+
+The proposed signed starting point for a network’s membership history. It names the first owner. It is not needed to check a capture signature.
+
 ## Holder
 
 A peer that keeps a copy of captures of a site, and builds its own rows from them. One peer on its own is the only holder of what it fetched.
@@ -146,7 +154,7 @@ One host name under a site, such as `shop.example.com` under `example.com`. Host
 
 ## Inventory
 
-The network’s account of which captures belong to the corpus and which peers hold copies. Losing contact with a holder changes what can be read, not what must be counted. See [keeping copies](architecture/storage.md#keeping-copies).
+The account of which captures belong to the corpus at a given revision. Track who holds copies separately. Losing contact with a holder changes what can be read, not what must be counted. See [keeping copies](architecture/storage.md#keeping-copies).
 
 ## Invitation
 
@@ -189,7 +197,7 @@ The least storage, bandwidth, cores and memory a network requires a peer to offe
 
 ## Network
 
-The peers that share one corpus and all the work of keeping it, under the configuration its owners set.
+The peers that share one corpus and the work of collecting, keeping and querying it. The [membership rules](architecture/admin.md) govern sharing between people.
 
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.
@@ -200,7 +208,7 @@ The public identity of a network, independent of any one peer and of the local f
 
 ## Network record
 
-What the network has decided: who its members, admins and owners are, which peers may act for each member and the settings its owners have chosen. Measurements of peers belong on their factsheets instead.
+The proposed shared history of membership, peer grants, roles, shared settings, removals and lifts. It does not set a computer’s resource limits, track current capacity or enumerate captures.
 
 ## Node
 
@@ -213,6 +221,10 @@ One row of the `dom` table: the document itself, an element, a piece of text, a 
 The spelling used to compare page addresses. For example, fragments and default ports are removed. See [decision 30](decisions/030-normal-form.md) for the complete rules.
 
 - **Use instead of:** canonical URL, normalized URL, cleaned URL.
+
+## Offer
+
+What a member makes available on a peer, such as disk space or bandwidth. An offer does not say how much is free now or commit it to a particular operation.
 
 ## Open file
 
@@ -262,7 +274,7 @@ One running copy of OWC. It always belongs to exactly one network, which may hav
 
 ## Peer factsheet
 
-What the network knows about one peer, available to every peer in that network. It distinguishes what the member or peer says from what others have measured. See [what the network knows about each peer](network/requirements.md#what-the-network-knows-about-each-peer).
+A planned view of the evidence about one peer, available to the other peers even when it is away. It distinguishes what the member or peer says from what others have measured. See [what the network knows about each peer](network/requirements.md#what-the-network-knows-about-each-peer).
 
 ## Peer grant
 
@@ -309,6 +321,10 @@ The domain immediately below a registry suffix, such as `example.com` for `shop.
 An admin’s signed decision to delete a capture, page or host, optionally stating why. The decision remains public. Lifting it cannot restore deleted content.
 
 - **Use instead of:** flag, report, takedown, deletion, moderation.
+
+## Reservation
+
+A peer’s local commitment of resources to a particular operation. Reserving space for a copy is not confirmation that the peer holds it.
 
 ## Rows builder
 

@@ -7,7 +7,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for contributor paths, documentation con
 - [README.md](README.md): what works today; [getting started](docs/getting-started.md): installation and a first query; [running a peer](docs/running-a-peer.md): operating it.
 - [Architecture](docs/architecture/README.md): design by topic and numbered component reference. [Decisions](docs/decisions/README.md): settled choices, grouped by the same topics. Read the index before proposing a change.
 - [Schema](docs/schema.md): tables and columns. [Glossary](docs/glossary.md): terms to use.
-- [Network requirements](docs/network/requirements.md) and [facts](docs/network/facts.md): where all network design starts. Then read [what Iroh provides](docs/network/iroh.md) and the relevant [architecture](docs/architecture/README.md).
+- [Network requirements](docs/network/requirements.md) and [facts](docs/network/facts.md): where all network design starts. [Start with the operation](docs/decisions/081-sharing-work.md), then read [what Iroh provides](docs/network/iroh.md) and the relevant [architecture](docs/architecture/README.md).
 - GitHub milestones and issues: roadmap and implementation progress. Discussions: ideas and unresolved questions.
 
 ## Code map
@@ -32,8 +32,8 @@ The Rust program is one Cargo workspace in `crates/`. The desktop app has its ow
 ## Constraints worth finding first
 
 - The [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) are the only starting material from the first network. Do not read the git tag `network-v1`, the withdrawn decisions or the history of the old network code to design or build the new network, and do not give them to reviewers ([decision 78](docs/decisions/078-the-network-starts-again.md)).
-- [Start with Iroh](docs/decisions/082-iroh-first.md), not another transport or service. Check release sources and defaults; distinguish source evidence from runtime tests. The network design is planned. Do not use superseded discussions as design input. Keep peer authentication separate from member permissions, and protocol dispatch separate from choosing peers for work.
-- [Test our integration](docs/architecture/networking.md#what-to-test), not Iroh’s internals. Replay supplied times and outcomes for OWC logic. Reserve Docker for what needs the shipped program. Agree measurement bounds before implementing measurements.
+- [Start with Iroh](docs/decisions/082-iroh-first.md), not another transport or service. Check release sources and defaults; distinguish source evidence from runtime tests. The network design is planned. Do not use superseded discussions as design input. Check the companion tools against each operation. Keep endpoint identity, permission to spend resources and human membership separate. Neither membership nor a peer survey comes before useful work. Protocol dispatch does not choose peers for work.
+- [Test our integration](docs/architecture/networking.md#what-to-test), not Iroh’s internals. Replay supplied times and outcomes for OWC logic. Reserve Docker for what needs the shipped program. Agree error and cost bounds before implementing availability estimates.
 - Parsing runs in a separate process under memory and time limits. Tests use `owc-parse`; the running program starts itself as that process.
 - Row building runs outside the store lock. Queries hold one snapshot and reader guards across tables and workers; delete sealed open files and pieces only after readers that could see them finish.
 - `crates/parse/fingerprints.txt` records saved-response parser fingerprints, including the parser version and dependencies. For an intentional change, raise `PARSER_VERSION` in `crates/parse/src/lib.rs` and run `make fingerprints`. Review changes to `crates/flagger/flags.txt`, raise `FLAGGER_VERSION` in `crates/flagger/src/lib.rs`, then run `make flags`. Every flagging rule must flag a saved response. After intentional query-column changes, run `make query-answers`.

@@ -10,7 +10,7 @@ The [overview](../overview.md) explains the aims of OWC. These constraints apply
 
 ## The network
 
-What a network of many peers must do is on the [requirements page](../network/requirements.md). Start from that page and the [facts about connections and tests](../network/facts.md) ([decision 78](../decisions/078-the-network-starts-again.md)). Use [Iroh](../decisions/082-iroh-first.md) to connect peers. Establish membership and measure actual exchanges before allocating work. Each kind of shared work gets its own rules for choosing peers when it needs them ([decision 81](../decisions/081-sharing-work.md)).
+What a network of many peers must do is on the [requirements page](../network/requirements.md). Start from that page and the [facts about connections and tests](../network/facts.md) ([decision 78](../decisions/078-the-network-starts-again.md)). [Start with the work](../decisions/081-sharing-work.md): crawl, keep a copy, limit the resources a peer contributes and answer a question. Check what [Iroh](../decisions/082-iroh-first.md) can do for each. Human membership and measurements are not prerequisites for cooperating on explicitly trusted computers.
 
 ## Design rules
 

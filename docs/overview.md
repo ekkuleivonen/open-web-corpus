@@ -14,17 +14,17 @@ Much of what we’ll want to know about the world in ten years is on the web tod
 
 Our ambition for 2036 is that anyone can investigate web data at scale, with an AI agent’s help if they wish. OWC provides evidence. People draw their own conclusions.
 
-## A collection its members run
+## Sharing the work
 
-A network starts with one computer running OWC, called a *peer*. Its first member owns the network. As members join, their peers share the work of collecting, storing and querying the same corpus. Members can run several peers. Laptops can contribute alongside servers; the network assigns work that needs continuous availability to peers with the best record of staying online.
+Imagine asking your home computer to crawl a site from your laptop. Once the home computer has accepted the crawl, you close the laptop. Later it reconnects and keeps a copy of what the home computer collected. Now you can switch the home computer off and check the original signatures, read the documents and query your copy. This is the first exchange we want to make work. It tests a local query on a copy, not yet a query spread over several computers.
 
-Anyone can start a network. The [planned default](decisions/020-main-network.md) is to ask to join one started by the project’s maintainer. Each network’s admins approve its members. An invitation tells you which network you’re asking to join and how to reach it. Adding another computer of your own doesn’t mean applying again.
+Each running copy of OWC is a *peer*. Set how much [space, bandwidth and computing](architecture/peers.md#sharing-capacity) it can contribute. The computer doing the work has the last word on whether it has room. A refusal should tell you what ran out. It should never silently cost you an older capture.
 
 ### How two computers meet
 
-[Iroh](architecture/networking.md) connects two peers by their public keys. You don’t have to change your home router. If the computers cannot reach each other directly, a relay can carry their encrypted traffic. Members can run relays themselves. The network doesn’t need a particular company or the computer that started it. If there is no working path, OWC tells you it has lost contact.
+[Iroh](architecture/networking.md) connects peers by their public keys. You don’t have to change your home router. If the computers cannot connect directly, a relay can carry their encrypted traffic. Members can run relays themselves. The network doesn’t need a particular company or the computer that started it. If there is no working path, OWC tells you it has lost contact.
 
-Recognising a computer and trusting it to do something are different questions. The [network record](architecture/admin.md) says which member a peer represents and what that member may do. Closing a laptop doesn’t remove it from the network. Other members can still see when it last answered. A gap in the evidence doesn’t mean it was offline.
+Recognising a computer and trusting it to do something are different decisions. Knowing how to reach a peer does not give you permission to use its connection or read its data. Your own computers can trust each other explicitly without a service that registers people.
 
 ### Collecting and keeping pages
 
@@ -43,6 +43,10 @@ A query can return no matches even when the pages you want exist on the web. Che
 OWC is designed for analysis in seconds to minutes, not instant keyword search. Focusing on particular sites reduces the work. Your peer needs to account for all the data the question depends on, not just the computers that answered. If it cannot, the [query](architecture/queries.md#one-answer-from-many-peers) fails and identifies what was missing. Three copies of a capture still count once.
 
 ## What members agree to share
+
+The ambition extends beyond your own computers. Anyone can start a network. A *member* is a person who can run several peers. The same work should spread among them automatically, with work that needs continuous availability going to peers with a good record of staying online.
+
+The [standing membership rules](architecture/admin.md) call for an admin to approve each person, not each computer. The [planned default](decisions/020-main-network.md) is to ask to join a network started by the project’s maintainer. We need to establish human identity and permissions before opening a network to others, not before sharing the first capture.
 
 Every member contributes storage, bandwidth and computing power. Every peer fetches pages, including pages requested by others. You set your offer subject to the network’s minimums. A [site minimum](glossary.md#site-minimum) lets you require several members to request a site before your peer works on it. Your own requests always qualify.
 

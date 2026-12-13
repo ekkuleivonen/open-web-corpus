@@ -3,7 +3,7 @@ id: 82
 title: "Start with Iroh, build the corpus rules"
 status: decided
 topics: [networking, peers, project]
-summary: "Use Iroh first for authenticated connections and reaching peers. Build and test what the corpus needs beyond that, not another networking stack."
+summary: "Start with Iroh for communication and check its tools for each shared operation. Build and test the missing corpus behaviour."
 ---
 
 # 82. Start with Iroh, build the corpus rules
@@ -16,6 +16,6 @@ A member should be able to run a peer at home without changing router settings o
 
 **Build the missing behaviour.** Iroh authenticates the endpoint. OWC decides which member it represents, what they may do, what evidence survives disconnection and which data makes an answer complete. A connection cannot replace a signature that someone else must check years later.
 
-[Decision 78](078-the-network-starts-again.md) still sets the starting point and [decision 81](081-sharing-work.md) the order of work. For each need, check the [upstream support](../network/iroh.md) first. Compare alternatives or add a companion protocol only for a concrete gap. Test our use of the library and the outcome for members, not the library’s own matrix of routers and paths.
+[Decision 78](078-the-network-starts-again.md) still sets the starting point and [decision 81](081-sharing-work.md) the order of work. For each need, check the [upstream support](../network/iroh.md) first. Consider the companion tools for direct requests, synchronisation, notifications and bulk transfer on their own merits. A library need not solve human governance to help share a crawl. Prefer a working upstream mechanism over a bespoke one. Neither the number of dependencies nor the number of protocols is the goal. Test our use of the library and the outcome for members, not the library’s own matrix of routers and paths.
 
-This settles the starting point, not a dependency version, message format, agreement rule or measurement threshold. [Networking](../architecture/networking.md) and [membership](../architecture/admin.md) describe the proposed first integration. The network is not implemented.
+This settles the starting point, not a package list, dependency version, message format, agreement rule or measurement threshold. [Networking](../architecture/networking.md) describes the proposed first integration. [Membership](../architecture/admin.md) covers sharing between people. The network is not implemented.

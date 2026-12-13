@@ -1,7 +1,7 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, how a crawl runs on one peer, the peer's rate limits, and the rules every fetch keeps."
-decisions: [2, 8, 9, 10, 29, 30, 32, 35, 36, 40, 48, 53, 56, 59, 60, 81]
+decisions: [2, 8, 9, 10, 29, 30, 32, 35, 36, 40, 48, 53, 56, 59, 60, 81, 82]
 ---
 
 # Crawling
@@ -74,11 +74,27 @@ When a peer's own address is in trouble, with blocks or "prove you are human" ch
 
 ## Sharing a crawl
 
-**Planned, after [keeping copies](storage.md#keeping-copies).** One signed crawl request names the member, starting address, pattern and limit. Sharing it does not multiply the limit. Count distinct requesting members, not machines, for each [site minimum](../decisions/041-site-minimums.md). A member’s own requests always qualify. Respect offers, public-address checks, removal, the owners’ `robots.txt` policy and both site rate limits on every participating peer.
+**Planned.** First ask another computer to run a crawl. Then share a workload across sites and within a large site. These are different problems.
 
-**Proposed.** First share different sites. To share a large site, give one replaceable peer at a time responsibility for its network-wide pace across all crawls. Let it assign distinct next addresses to willing peers within that pace. Each fetcher still applies its own, possibly slower, pace and connection-wide slowdown. Return discovered links to the peer assigning work. Send the signed captures through the same storage path as a local crawl. Measure distinct pages captured per unit of time, not attempts. More peers cannot help a site already at its network limit.
+### Let the laptop sleep
 
-**Open for crawling:** safe handover. Recover the pages already captured and the remaining page allowance from shared progress and the inventory. A fetch interrupted before recording may need repeating; never count a completed page twice. Two peers taking charge across a split, delayed assignments still in flight or losing the last send time on restart could exceed the site limit. Stop issuing work when the remaining allowance is uncertain. Demonstrate recovery and check the actual requests at the site before claiming both limits hold.
+**Proposed.** The laptop signs a crawl request with a fresh id, the intended corpus, pattern, start and limit. Send it directly to the home computer using a [bounded request and reply](../network/iroh.md#ask-one-peer). The home computer checks [permission](networking.md#permission-to-do-work) and [capacity](peers.md#sharing-capacity). Before accepting, save the signed request and its link to one crawl. An acceptance means the crawl can continue without the laptop, not that it has finished.
+
+Keep the queue, seen addresses and count with the [existing crawler](../../crates/crawl/src/crawl.rs). On restart [replay the captures](#carrying-on-after-a-stop). On reconnect ask for the outcome by id and [copy the evidence](storage.md#keeping-copies). Losing a progress update is harmless. Losing the acceptance leaves the outcome unknown: retry with the same peer and id, not a second fetcher. An intentional revisit has a new id. Matching the pattern, start and limit as the local crawler does cannot distinguish the two.
+
+**Why not a Gossip topic per crawl?** A sleeping peer misses updates. A message cannot establish that someone saved the crawl or has the only right to fetch. Each shared topic also occupies streams. Use [Gossip](../network/iroh.md#tell-interested-peers-or-catch-up-later) only if many observers need disposable progress updates. If several peers need to resume the work, compare replaying copies with using Docs to catch up on batches of completed work. Neither settles who may send the next request.
+
+**Experiment, not run.** Drop the acceptance, restart the home computer and repeat the signed request. Disconnect the laptop while the crawl continues. On return, find one crawl and the expected captures on the test site. Reject different work under the same id. A fresh request after completion must allow a revisit.
+
+### Collect more pages
+
+**Proposed.** Give different sites to different willing peers. For one large site, compare a single fetcher with several fetching in parallel when one computer cannot use the site’s full allowance. Keep one replaceable peer responsible for the site’s pace across *all* its hosts and crawls. The [per-peer ceiling](#ceilings) is separate from the [network limit](../decisions/032-how-a-fetch-is-made.md). Adding peers raises neither.
+
+Let a ready peer ask for the next address. Reserve a place against the crawl’s page limit before assigning it. The fetcher still checks the address, its own pace and slowdown. Return links, redirects, slowdown signals and the signed capture id. Account for outstanding work before calling a crawl finished. Count even requests for unkept starting pages against the site’s pace. Keep the [fetch rules](#fetch-rules), removals and, between members, the [requester’s authority](admin.md#checking-a-request) and [site minimum](../decisions/041-site-minimums.md). Several peers of one member still represent one requester.
+
+**Open: safe handover.** A timeout does not stop a disconnected peer from fetching. A laptop can wake up with an old assignment. Even evenly spaced assignments can produce a burst of actual requests. Pause affected work when permission to send, the last send time or the remaining page count is uncertain. Recover completed work and reconcile late replies before reassigning it. Replay alone may miss links from an unkept start or from a document another machine failed to parse. Establish what extra progress needs to survive before adding a shared queue.
+
+**Experiment, not run.** Run overlapping crawls on two hosts of one site, plus an unrelated site. Delay one assignment, lose a completion reply, interrupt the peer controlling the pace and wake the old fetcher. Check actual requests at the test server, both limits, coverage, distinct captures and remaining page counts. The unrelated site should continue. Compare useful pages per minute with one peer, including a case where the site is already at its limit.
 
 ## Fetch rules
 

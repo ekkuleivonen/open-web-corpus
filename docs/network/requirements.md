@@ -1,20 +1,42 @@
 # What the network must do
 
-*Judge the [design](../architecture/README.md) against these outcomes and the [facts about connections and tests](facts.md). [Decision 78](../decisions/078-the-network-starts-again.md) explains this starting point. [Decision 82](../decisions/082-iroh-first.md) explains why we start with Iroh.*
+One peer already crawls, keeps captures and answers SQL. What do we gain from a second computer? It can continue a crawl while the first sleeps, preserve evidence the first might lose and answer part of a question where the data lives. Each computer decides how much it can contribute.
 
-The network shares the work of collecting, keeping and querying the public web among its members' peers. One peer on its own already crawls, stores and queries; everything here is about many peers doing that together.
+These are outcomes for the planned product. [Start with the work](../decisions/081-sharing-work.md) on computers explicitly trusted by one person. Applying the rules for [different people](#who-takes-part) is a separate responsibility. Neither a membership service nor a survey of all peers is needed to try the first exchange.
 
-## Who takes part
+## Crawling
 
-- Anyone can start a network, and becomes its first owner ([decision 52](../decisions/052-an-admin-approves-every-member.md)).
-- An admin approves every member. Admins approve and remove members, remove content and make other admins. Only an owner changes a network's settings, takes the admin role away or makes another owner. An owner can step down only while another owner remains ([decision 17](../decisions/017-admins-and-owners.md)).
-- Admins are trusted with as little as possible. Nothing the network needs to keep running depends on an admin or an owner doing a chore.
-- The [network record](../glossary.md#network-record) starts with membership, admin and owner roles, and only the settings the network needs at the time. Measurements of individual peers do not belong in it.
-- A member has one identity of their own, separate from their peers, and can run several peers. Every peer belongs to one member and one network. Whatever a member does can be traced to that member, and nobody can act in another member's name.
-- A member's peers do every kind of work the network asks of them. The one choice a member has is which sites their peers work on, through a site minimum ([decision 4](../decisions/004-in-or-out.md), [decision 41](../decisions/041-site-minimums.md)).
-- Work is shared by default: nobody asks for it, and nobody queries without offering the network's minimum ([decision 6](../decisions/006-shared-by-default.md)).
-- A member who disagrees with a network's rules can leave, or start another network.
-- Before joining, a member is told what other members and service operators will see of them and their peer. An invitation lets someone ask to join; it does not admit them.
+- A crawl request is the one way work comes in. It names the member who asked, follows links that match its pattern, and captures each page once per crawl. There are no timers ([decision 9](../decisions/009-requests.md)).
+- There is no budget per member until someone abuses the network's capacity ([decision 7](../decisions/007-no-request-budget.md)).
+- When a peer's capacity limits a crawl, sharing the work should let the network capture more distinct pages in the same time. Extra peers do not raise a site's network-wide rate limit.
+- Two rate limits hold for every site: one per peer, and one for the whole network. Peers that share a network address each count as their own visitor, for now ([decision 10](../decisions/010-two-rate-limits.md)). Any case where the network could exceed a site's limit is named in the design.
+- Only public pages are collected. Each network's owners decide whether to honour `robots.txt`. Bot blockers are never got past ([decision 2](../decisions/002-scope.md), [decision 53](../decisions/053-bot-blockers-are-not-got-past.md)).
+- When capacity runs out, work stops and the network says which resource it lacks ([decision 12](../decisions/012-when-full-stop.md)).
+- A peer slows down everywhere when its address is in trouble with many sites at once ([decision 40](../decisions/040-protecting-the-connection.md)).
+
+## Keeping captures
+
+- What the server sent is kept as it was sent, signed by the peer that fetched it ([decision 34](../decisions/034-signed-captures.md)). Older captures are never discarded to make room.
+- The same target number of copies applies to each capture. The network’s owners set it. The default is three. A network keeps fewer when too few peers are willing to hold a site.
+- The network reports how many copies it has and where it falls short. It works towards the target for existing as well as new captures when owners change it, copies are lost or capacity returns.
+- Peers can account for every capture exactly once, however many copies exist, and tell where it can be read or that no copy is reachable. A capture can be safe but unreadable while all its holders sleep.
+- A capture counts as safe only once two peers hold it, where two are willing.
+- A peer about to leave with the only copy of something warns its member first.
+- Copies carry the signed record and any kept text, never derived rows. Each holder builds its own rows ([decision 11](../decisions/011-parsing-at-capture.md)).
+
+## Queries
+
+- Every member with at least one peer offering the network minimum can query the whole corpus with read-only SQL ([decision 13](../decisions/013-sql-in-results-out.md)).
+- Work happens where the data is, so a count over a million pages can return one number. Answers are exact for one corpus snapshot. No copy or retry adds a row, and no missing input counts as an empty result.
+- A query that cannot reach some part of its answer fails and names what it could not reach. It never returns part of an answer as if it were whole.
+- Queries take seconds to minutes. Naming sites makes them cheaper.
+- Peers that answer part of a query see that part and the member who asked. The network does not judge what members ask ([decision 19](../decisions/019-no-judgment-of-use.md)).
+
+## Resource limits
+
+- A person can set how much disk, bandwidth and computing each of their peers contributes. Say what is counted. Local and remote work compete for the same resources. Another peer cannot raise those limits.
+- A peer may decline work it cannot afford. Distinguish a refusal from a lost reply. When no suitable peer can continue, report what is known to be missing. Never declare a copy safe, a crawl finished or a query complete because a peer ran out of resources.
+- Local limits do not increase a site’s allowance, lower the target number of copies or change what a query means. The [minimum contribution for query access](../decisions/006-shared-by-default.md) is separate from these limits. Set its value from [real workloads](../decisions/005-configuration.md).
 
 ## The shape of the network
 
@@ -23,6 +45,30 @@ The network shares the work of collecting, keeping and querying the public web a
 - **One peer is a whole network.** As peers join, roles, data and work spread among them by themselves. Where there are fewer peers than a rule asks for, the network has what there is. No rule exists only for small networks ([decision 3](../decisions/003-one-product-the-network.md), [decision 72](../decisions/072-a-network-grows-from-one-peer.md)).
 - **Peers come and go.** They join, leave, sleep, change address, and get cut off and come back, at any time and in any number. The network grows and shrinks without anyone stepping in.
 - **The network can see itself.** Every peer can tell who is in the network, how each peer can be reached, and how much each peer has been available, without trusting any one peer's word for it.
+
+## Who takes part
+
+These are the standing rules for sharing between people. [Which decisions need shared authority](../architecture/admin.md#what-needs-shared-authority) is under review. A lab exchange between known peers proves neither a person’s identity nor permission to work for strangers.
+
+- Anyone can start a network, and becomes its first owner ([decision 52](../decisions/052-an-admin-approves-every-member.md)).
+- An admin approves every member. Admins approve and remove members, remove content and make other admins. Only an owner changes a network's settings, takes the admin role away or makes another owner. An owner can step down only while another owner remains ([decision 17](../decisions/017-admins-and-owners.md)).
+- Admins are trusted with as little as possible. Nothing the network needs to keep running depends on an admin or an owner doing a chore.
+- Peers must be able to check who may act, which shared rules apply and what has been removed, even after the first peer disappears. A [network record](../glossary.md#network-record) is one proposal.
+- A member has one identity of their own, separate from their peers, and can run several peers. Every peer belongs to one member and one network. Whatever a member does can be traced to that member, and nobody can act in another member's name.
+- A member's peers do every kind of work the network asks of them. The one choice a member has is which sites their peers work on, through a site minimum ([decision 4](../decisions/004-in-or-out.md), [decision 41](../decisions/041-site-minimums.md)).
+- Work is shared by default: nobody asks for it, and nobody queries without offering the network's minimum ([decision 6](../decisions/006-shared-by-default.md)).
+- A member who disagrees with a network's rules can leave, or start another network.
+- Before joining, a member is told what other members and service operators will see of them and their peer. An invitation lets someone ask to join; it does not admit them.
+
+## Removal
+
+- An admin removes content alone and at once. The removal stays as the record, and removed pages and hosts are not collected again ([decision 15](../decisions/015-policy-not-in-program.md), [decision 16](../decisions/016-removal-is-the-trace.md)).
+- A peer that was away applies every removal before it serves anything.
+
+## Trust
+
+- Members are approved, but approval does not prove honesty. Nobody can forge another member's request, another peer's capture, or an admin's removal.
+- Weaknesses are named and not built against until they are seen ([decision 18](../decisions/018-accepted-weaknesses.md)).
 
 ## What the network knows about each peer
 
@@ -43,53 +89,8 @@ Each peer has a [peer factsheet](../glossary.md#peer-factsheet). Other peers in 
 
 A reliability score alone is not enough. Two peers can be available half the time, one every night and the other for a few minutes at a time. Keep enough evidence to tell them apart by time of day in UTC and length of uninterrupted availability. Show how much was observed and how recently. A gap in the observations is not evidence that a peer was offline.
 
-As each kind of work begins, fixed rules use these facts so that every peer can work out who should do what and check another peer's claim to a role. Record what a peer holds or does only once there is work to share.
-
-## Crawling
-
-- A crawl request is the one way work comes in. It names the member who asked, follows links that match its pattern, and captures each page once per crawl. There are no timers ([decision 9](../decisions/009-requests.md)).
-- There is no budget per member until someone abuses the network's capacity ([decision 7](../decisions/007-no-request-budget.md)).
-- When a peer's capacity limits a crawl, sharing the work should let the network capture more distinct pages in the same time. Extra peers do not raise a site's network-wide rate limit.
-- Two rate limits hold for every site: one per peer, and one for the whole network. Peers that share a network address each count as their own visitor, for now ([decision 10](../decisions/010-two-rate-limits.md)). Any case where the network could exceed a site's limit is named in the design.
-- Only public pages are collected. Each network's owners decide whether to honour `robots.txt`. Bot blockers are never got past ([decision 2](../decisions/002-scope.md), [decision 53](../decisions/053-bot-blockers-are-not-got-past.md)).
-- When capacity runs out, work stops and the network says which resource it lacks ([decision 12](../decisions/012-when-full-stop.md)).
-- A peer slows down everywhere when its address is in trouble with many sites at once ([decision 40](../decisions/040-protecting-the-connection.md)).
-
-## Keeping captures
-
-- What the server sent is kept as it was sent, signed by the peer that fetched it ([decision 34](../decisions/034-signed-captures.md)). Older captures are never discarded to make room.
-- Owners set the target number of copies of each capture in the network record. The default is three. A network keeps fewer when too few peers are willing to hold a site.
-- The network reports how many copies it has and where it falls short. It works towards the target for existing as well as new captures when owners change it, copies are lost or capacity returns.
-- Peers can account for every capture exactly once, however many copies exist, and tell where it can be read or that no copy is reachable. A capture can be safe but unreadable while all its holders sleep.
-- A capture counts as safe only once two peers hold it, where two are willing.
-- A peer about to leave with the only copy of something warns its member first.
-- Copies carry the signed record and any kept text, never derived rows. Each holder builds its own rows ([decision 11](../decisions/011-parsing-at-capture.md)).
-
-## Queries
-
-- Every member with at least one peer offering the network minimum can query the whole corpus with read-only SQL ([decision 13](../decisions/013-sql-in-results-out.md)).
-- Work happens where the data is, so a count over a million pages can return one number. Answers are exact for one corpus snapshot. No copy or retry adds a row, and no missing input counts as an empty result.
-- A query that cannot reach some part of its answer fails and names what it could not reach. It never returns part of an answer as if it were whole.
-- Queries take seconds to minutes. Naming sites makes them cheaper.
-- Peers that answer part of a query see that part and the member who asked. The network does not judge what members ask ([decision 19](../decisions/019-no-judgment-of-use.md)).
-
-## Removal
-
-- An admin removes content alone and at once. The removal stays as the record, and removed pages and hosts are not collected again ([decision 15](../decisions/015-policy-not-in-program.md), [decision 16](../decisions/016-removal-is-the-trace.md)).
-- A peer that was away applies every removal before it serves anything.
-
-## Trust
-
-- Members are approved, but approval does not prove honesty. Nobody can forge another member's request, another peer's capture, or an admin's removal.
-- Weaknesses are named and not built against until they are seen ([decision 18](../decisions/018-accepted-weaknesses.md)).
+As each kind of work begins, peers need rules they can check for who may do what. Use this evidence to check claims about work and to choose peers when availability matters. [Test](../architecture/networking.md#what-to-test) an estimate against known histories and agreed bounds before relying on it. A peer can accept work now without predicting its future availability.
 
 ## How the work is done
 
-[Choose peers when there is work to share](../decisions/081-sharing-work.md). One peer’s features and the local interfaces can improve independently.
-
-1. **Join and return.** Check membership, permissions and contact after moving, sleeping or losing the first peer. Produce the network record and peer factsheets. Before implementing measurements agree limits for error, delay and per-peer cost at different sizes. Check against known histories, including growth, loss and recovery.
-2. **Keep a copy.** Protect captures collected by one peer. Restore protection after loss and account for the whole corpus, including anything that cannot be read.
-3. **Share a crawl.** Show more distinct pages captured where capacity allows, within both rate limits.
-4. **Answer one question across peers.** Match the same SQL on one peer or identify why a complete answer is impossible.
-
-Use [what Iroh already provides](iroh.md) before building anything. Replay weeks of peer activity with supplied times, messages and a seed. Use the [test world](../../testworld/README.md) for a small number of checks of the real program, not for a second test suite for the library. [What to test](../architecture/networking.md#what-to-test) sets the boundary. Name other failure cases and measure them before building remedies.
+Start with [Iroh’s tools](iroh.md), the [facts about connections and tests](facts.md) and the [working peer](../../README.md). [Decision 78](../decisions/078-the-network-starts-again.md) sets the clean start. For each requirement the [architecture](../architecture/README.md) proposes a small experiment. The [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) say what has to work together. One peer and its local interfaces can improve independently.

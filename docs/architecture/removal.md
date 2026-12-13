@@ -10,7 +10,7 @@ decisions: [3, 15, 16, 17, 57]
 
 ## Enforcing it everywhere
 
-**Proposed.** Check the admin’s authority and keep the signed decision with the network’s durable changes. Immediately exclude affected captures from reads, copies and repair. Cancel affected work, including running queries, rather than quietly changing a snapshot. Block new fetches of removed pages and hosts. Delete records, documents, derived rows and temporary copies. Rewrite affected segments without the captures and retire old files as soon as readers have stopped. An access check alone is not deletion.
+**Proposed.** Check the admin’s authority and keep the signed decision and any later lift in the [network record](admin.md#checking-a-request). Immediately exclude affected captures from reads, copies and repair. Cancel affected work, including running queries, rather than quietly changing a snapshot. Block new fetches of removed pages and hosts. Delete records, documents, derived rows and temporary copies. Include partial downloads and any extra stores used for transfer. With shared bytes, remove the affected references without destroying evidence still needed by another permitted capture. Rewrite affected segments without the captures and retire old files as soon as readers have stopped. An access check alone is not deletion.
 
 A returning peer catches up on authority and removals **before serving anything**, including to its own member. Check even a later lift: delete what the original removal covered before allowing fresh crawls. A delayed copy, a restored disk or an old inventory must not bring content back.
 

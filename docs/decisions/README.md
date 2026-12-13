@@ -15,7 +15,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [28. The program is written in Rust](028-rust.md)
 - [72. A network grows from one peer](072-a-network-grows-from-one-peer.md)
 - [78. The network starts again from its requirements](078-the-network-starts-again.md)
-- [81. Choose peers when there is work to share](081-sharing-work.md)
+- [81. Start with the work peers share](081-sharing-work.md)
 
 **[peers](../architecture/peers.md)**: what a peer is, and what it holds
 

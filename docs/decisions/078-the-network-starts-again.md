@@ -3,7 +3,7 @@ id: 78
 title: "The network starts again from its requirements"
 status: decided
 topics: [project, networking, peers, admin, crawling, storage, queries, removal]
-summary: "The first network's design and code are set aside, kept under the git tag network-v1. A new design starts from what the network must do and what we learned about the world, measures peers before anything else, and uses existing algorithms and libraries first. One peer's crawling, storage, parsing, queries, command line and app stay as they are."
+summary: "The first network's design and code are set aside, kept under the git tag network-v1. A new design starts from what the network must do and what we learned about the world, and uses existing libraries first. Decision 81 changes the order of work, not the clean start."
 ---
 
 # 78. The network starts again from its requirements
@@ -21,7 +21,7 @@ summary: "The first network's design and code are set aside, kept under the git 
 
 **Who designs it, and from what.** Those two pages are the only starting material from the first network. Nobody, person or agent, reads the tag `network-v1`, the withdrawn decisions or the history of the old network code to design the new one. A review of the new design is given the same two pages and the new documents, not the old design.
 
-**The order.** Peers first find each other and measure each other, and nothing else is built until those measurements are dependable. [Decision 81](081-sharing-work.md) sets out when to choose peers for each kind of work.
+**The order.** This reset originally required dependable peer measurements before sharing anything. [Decision 81](081-sharing-work.md) replaces that order. Test a useful operation first, then measure what changes a choice about that work.
 
 [Decision 82](082-iroh-first.md) sets the starting point for implementation and the boundary of our tests.
 

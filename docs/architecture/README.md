@@ -7,7 +7,7 @@ The design is split by area of work. Each file starts with a one-line summary an
 | Topic | What it covers |
 |---|---|
 | [project](project.md) | The design rules, the licence, and what is left out on purpose |
-| [peers](peers.md) | What one running peer is made of, its key, its folder and its diary |
+| [peers](peers.md) | What one running peer is made of, its key, local resource limits, folder and diary |
 | [admin](admin.md) | Member identity, invitations, permissions and the network record |
 | [networking](networking.md) | Iroh connections, relays, recovery, peer observations and what to test |
 | [crawling](crawling.md) | Crawl requests, patterns, following links and sharing work within site limits |
@@ -17,9 +17,18 @@ The design is split by area of work. Each file starts with a one-line summary an
 | [cli](cli.md) | The commands a member types |
 | [gui](gui.md) | The desktop app, and how it talks to a peer |
 
-Only the single peer works today. For the planned network start with the [requirements](../network/requirements.md), [facts](../network/facts.md) and [what Iroh provides](../network/iroh.md). The same peer that works alone will run one endpoint. A member will still use the command line or desktop app to control it.
+## What changes on a second computer?
 
-Follow one request: an [approved member](admin.md#joining) asks for a [crawl](crawling.md#sharing-a-crawl). The fetching peer signs what came back. Other peers [verify and keep copies](storage.md#keeping-copies) and build their own rows. When a member asks a question, their peer [plans one query](queries.md#one-answer-from-many-peers) over those rows.
+Only one peer works today. For the planned network read the [requirements](../network/requirements.md), [facts](../network/facts.md) and [Iroh source assessment](../network/iroh.md). Follow a crawl from a laptop to a home computer and back. Each investigation below includes an experiment, not a result.
+
+| Question | What to try first | What must still work |
+|---|---|---|
+| [Can the laptop sleep after asking for a crawl?](crawling.md#sharing-a-crawl) | A direct call over Iroh and the existing crawler’s saved state. | Lose the reply, repeat the request and find one continuing crawl. |
+| [Can the home computer then go offline?](storage.md#keeping-copies) | Copy signed captures, including unsealed ones. Compare Blobs for interrupted transfers. | Read and verify the returned copy without its original signer. |
+| [Can two requests spend the same space?](peers.md#sharing-capacity) | Reserve resources locally and reply before the body travels. | Refuse one. Account for both local and remote work. |
+| [Can a query span both stores?](queries.md#one-answer-from-many-peers) | Plan with DataFusion. Send work to holders and return Arrow batches over Iroh. | Count overlapping copies once and fail on a missing input, even if no rows matched. |
+
+[Permission between peers](networking.md#permission-to-do-work) is needed from the first exchange. [Whose authority a peer has](admin.md) becomes essential when different people share the work. Neither a global list of available peers nor a governance service is the starting point.
 
 The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions.
 
@@ -52,5 +61,11 @@ The current roadmap and implementation progress live in GitHub [milestones](http
 | 9 | Installers and update notice | [cli](cli.md) | Build | N2 |
 | 10 | Browser rendering | [crawling](crawling.md) | Reuse an installed browser | SX |
 | 11 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |
-| 12 | Connect, admit a member and consult peer factsheets | [networking](networking.md), [admin](admin.md) | Iroh, plus OWC permissions and evidence | N1A |
+| 12 | Connect trusted peers, authorise work and recover contact | [networking](networking.md) | Iroh and local permission checks | N1A |
 | 13 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |
+| 14 | Resource limits and acceptance of work | [peers](peers.md) | Build on existing limits | N1A |
+| 15 | Ask a peer to crawl and keep a verifiable copy | [crawling](crawling.md), [storage](storage.md) | Iroh exchanges and existing crawler and store | N1A |
+| 16 | Inventory, protection and repair | [storage](storage.md) | Evaluate Docs and Blobs; build accounting | N1B |
+| 17 | Share crawl progress and a site’s allowance | [crawling](crawling.md) | Build | N1C |
+| 18 | One exact answer across peers | [queries](queries.md) | DataFusion, Arrow and Iroh; build snapshot and coverage checks | N1D |
+| 19 | Member identity, shared policy and authority | [admin](admin.md), [removal](removal.md) | Build only the rules the community needs | Before N2 invitations |

@@ -1,7 +1,7 @@
 ---
 topic: peers
-summary: "What one running peer is made of, its key, its folder, and its diary."
-decisions: [3, 34, 46, 51, 65, 74, 78, 82]
+summary: "What runs on one computer, how much work it can accept and what stays private."
+decisions: [3, 5, 6, 12, 34, 41, 46, 51, 58, 65, 74, 78, 81, 82]
 ---
 
 # Peers
@@ -25,9 +25,26 @@ A peer is a single program with these parts.
 
 Every peer creates an Ed25519 key pair the first time it is created. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**. Every capture is signed with the peer key, under a label that says what is signed. *(Decided: see decision 34.)*
 
-The [planned endpoint](../decisions/082-iroh-first.md) uses that key as Iroh’s `SecretKey`. Its `EndpointId` is the same 32 public bytes, not a lookup from one identity to another. Keep secret file creation and storage in `keys`; use Iroh’s key types rather than maintaining parallel signers. `captures.peer` still identifies the fetching peer. Losing this key loses both the endpoint identity and the ability to sign as that peer. It does not transfer the [member’s rights](admin.md) to a replacement computer.
+The [planned endpoint](../decisions/082-iroh-first.md) uses that key as Iroh’s `SecretKey`. Its `EndpointId` is the same 32 public bytes, not a lookup from one identity to another. Keep file handling, signing and offline verification in `keys`. Supply Iroh with the same seed at the endpoint boundary. Do not introduce another persistent identity. `captures.peer` still identifies the fetching peer. Losing this key loses both the endpoint identity and the ability to sign as that peer. It does not transfer the [member’s rights](admin.md) to a replacement computer.
 
 Keep distinct signed purposes separate. A capture must be verifiable with the original public key, labelled record, signature and any document after the connection, the peer and even the network have gone. It proves what the peer signed, not what a site really sent.
+
+## Sharing capacity
+
+**Planned.** How does a laptop with room for one more copy say yes to one peer and no to another? Today the [running peer](../../crates/owc/src/daemon.rs) starts work for local clients. The [parser](storage.md#parsing-isolation) and [query engine](queries.md#limits-and-failures) limit individual operations. Two simultaneous queries can each budget half the machine’s memory. Those limits alone cannot bound the total.
+
+**Proposed.** Let the computer paying the cost decide. Start from the [hardware and bandwidth](../decisions/040-protecting-the-connection.md) the person offers. Work out local limits on retained and temporary disk use, upload and download rates, concurrent work and memory for that work. Show the limits, actual use, outstanding [reservations](../glossary.md#reservation) and reasons for refusal locally. State what is measured: limiting application bytes is not a ceiling on all network traffic, nor is a query memory pool a bound on the whole process.
+
+1. Ask a peer to do specific work, not how much capacity it has. For a copy, send the capture id, site and bounded sizes before the body. Check [permission](networking.md#permission-to-do-work), site eligibility and whether it is already held.
+2. Check and reserve together. Local work and all remote callers draw from the same limits. Charge disk against both the configured allowance and actual free space. Include partial transfers, rows, temporary rewrites and files still held by readers. Limit each stage as it grows: a small document can produce many rows. If a crawl’s final size is unknown, reserve the next bounded step, not the entire site.
+3. Reply ready, busy or refused with a reason. A ready reply permits a transfer; only [verified storage](storage.md#keeping-copies) confirms a copy. If busy, try another eligible peer. A timeout says nothing about free space. Report which resource ran out and where, not that every peer is full.
+4. Release unused reservations when the work stops, not just when the caller disconnects. A crawl accepted for later completion outlives its caller. On restart account for files and continuing work before accepting more. Lowering a limit below current use blocks growth; never erase history to fit.
+
+An [offer](../glossary.md#offer) can help choose whom to ask. Two senders can both rely on the same advertised space, so neither a Docs entry nor a Gossip announcement replaces the local check. Start with direct requests. If refusals cost too many round trips, compare including a small capacity hint in replies with letting idle peers ask for work. Measure attempts, bytes and time per acceptance.
+
+For concurrent queries, compare limiting the number admitted with sharing a DataFusion memory pool as well. Keep each query’s own limits. A [site’s shared pace](crawling.md#site-rates) and a network’s [minimum contribution](../decisions/006-shared-by-default.md) are separate rules.
+
+**Experiment, not run.** Have two peers offer different captures to a third with room for only one, including room to build rows. Lose the final reply, restart the receiver and retry. Pass if only one body starts, one verified copy occupies space, the retry discovers it and no reservation leaks. Then lower the limit: the copy stays readable and a new transfer is refused. A full transfer buffer must not prevent a bounded refusal.
 
 ## Data folder
 
