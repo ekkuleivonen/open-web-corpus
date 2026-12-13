@@ -45,7 +45,9 @@ The joining peer saves the inviter’s contact details and retries about once a 
 
 ### What others learn
 
-Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. Joining doesn’t grant access to the control socket, diary, crawls or SQL.
+Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
+
+Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. Joining doesn’t grant access to the control socket, diary, crawls or SQL.
 
 `owc status` describes this peer’s direct Gossip neighbours, not everyone in the network. Offers go only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). A five-role example is 100 bytes, about 6 kB per hour per neighbour in each direction before transport overhead and extra updates. Delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
 
@@ -53,7 +55,7 @@ Iroh authenticates the peer ID, tries direct connections and can use relays. Eve
 
 Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals (`storage:archive`) and keeping indexes such as parsed data (`storage:index`). They describe possible contributions. They don’t assign work, reserve capacity or set hard limits on your own crawls or queries.
 
-OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. A missing reading is `null`, not zero. Neither interface counters nor small offer messages measure spare internet bandwidth, so both transfer rates are unknown.
+OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. Under a cgroup limit, file cache can reduce the estimate even when the system could reclaim it. A missing reading is `null`, not zero. Neither interface counters nor small offer messages measure spare internet bandwidth, so both transfer rates are unknown.
 
 To offer only SQL and index storage, for example, save this as `peer/offer.json` inside the data folder:
 

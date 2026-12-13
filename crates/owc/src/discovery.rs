@@ -128,8 +128,14 @@ impl Discovery {
         if let Some(inviter) = &network.bootstrap {
             lookup.add_endpoint_info(inviter.endpoint_addr().clone());
         }
+        let direct_only = std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
         let endpoint = bind(dir, || {
-            Endpoint::builder(presets::N0)
+            let builder = if direct_only {
+                Endpoint::builder(presets::Minimal)
+            } else {
+                Endpoint::builder(presets::N0)
+            };
+            builder
                 .secret_key(key.clone())
                 .address_lookup(lookup.clone())
         })
