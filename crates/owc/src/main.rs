@@ -96,6 +96,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PeerCommand {
+    #[command(about = "Copy a stopped, older collection to a new network in WARC format")]
+    Convert { name: String },
     Diary {
         #[arg(long, required = true)]
         json: bool,
@@ -406,6 +408,21 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             PeerCommand::Diary { limit, .. } => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 reads::diary(&network_dir(&data, &network), usize::from(limit)).map(Some)
+            }
+            PeerCommand::Convert { name } => {
+                validate_network_name(&name)?;
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let owc = std::env::current_exe().map_err(|error| error.to_string())?;
+                let program = ParseProgram::new(owc, ParseLimits::default());
+                let count = owc_store::convert(
+                    &network_dir(&data, &network),
+                    &network_dir(&data, &name),
+                    &program,
+                )
+                .map_err(|error| format!("converting {network}: {error}"))?;
+                Ok(Some(format!(
+                    "verified {count} captures in {name}; {network} is unchanged"
+                )))
             }
             PeerCommand::Start => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
