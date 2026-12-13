@@ -6,15 +6,11 @@ use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use owc_fetcher::Capture;
 use url::Url;
 
-pub fn start_command_hint(data_flag: Option<&Path>, network_flag: Option<&str>) -> String {
+pub fn start_command_hint(data_flag: Option<&Path>) -> String {
     let mut parts = vec!["owc".to_owned()];
     if let Some(data) = data_flag {
         parts.push("--data".to_owned());
         parts.push(data.display().to_string());
-    }
-    if let Some(network) = network_flag {
-        parts.push("-n".to_owned());
-        parts.push(network.to_owned());
     }
     parts.push("peer".to_owned());
     parts.push("start".to_owned());

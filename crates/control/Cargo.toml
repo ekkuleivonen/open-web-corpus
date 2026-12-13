@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc", "derive"] }
 tokio = { version = "1.54.1", features = ["io-util", "net"] }
 

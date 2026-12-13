@@ -4,13 +4,14 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
 pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_SQL: u32 = 4;
 pub const COMMAND_CHECK_TARGET: u32 = 5;
+pub const COMMAND_INVITE: u32 = 6;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -19,6 +20,7 @@ pub const RESPONSE_STOPPED: u32 = 4;
 pub const RESPONSE_ERROR: u32 = 5;
 pub const RESPONSE_ANSWER: u32 = 6;
 pub const RESPONSE_ANSWER_DONE: u32 = 7;
+pub const RESPONSE_INVITATION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -98,6 +100,32 @@ pub struct StatusInfo {
     pub active_crawls: u32,
     #[n(3)]
     pub pid: Option<u32>,
+    #[n(4)]
+    pub network_id: String,
+    #[n(5)]
+    pub name: Option<String>,
+    #[n(6)]
+    pub offer: Offer,
+    #[n(7)]
+    pub neighbours: std::collections::BTreeMap<String, Option<Offer>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct Offer {
+    #[n(0)]
+    pub offered_roles: Vec<String>,
+    #[n(1)]
+    pub cpu_millicores: Option<u64>,
+    #[n(2)]
+    pub memory_bytes: Option<u64>,
+    #[n(3)]
+    pub disk_bytes: Option<u64>,
+    #[n(4)]
+    pub inbound_bytes_per_second: Option<u64>,
+    #[n(5)]
+    pub outbound_bytes_per_second: Option<u64>,
+    #[n(6)]
+    pub ip_country: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -221,6 +249,10 @@ impl Request {
         Request::base(COMMAND_CHECK_TARGET)
     }
 
+    pub fn invite() -> Request {
+        Request::base(COMMAND_INVITE)
+    }
+
     pub fn status() -> Request {
         Request::base(COMMAND_STATUS)
     }
@@ -263,6 +295,8 @@ pub struct Response {
     pub error: Option<ControlError>,
     #[n(6)]
     pub answer: Option<QueryAnswer>,
+    #[n(7)]
+    pub invitation: Option<String>,
 }
 
 impl Response {
@@ -275,6 +309,7 @@ impl Response {
             crawl_done: None,
             error: None,
             answer: None,
+            invitation: None,
         }
     }
 
@@ -293,6 +328,12 @@ impl Response {
     pub fn crawl_done(report: CrawlReport) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWL_DONE);
         resp.crawl_done = Some(report);
+        resp
+    }
+
+    pub fn invitation(ticket: String) -> Response {
+        let mut resp = Response::base(RESPONSE_INVITATION);
+        resp.invitation = Some(ticket);
         resp
     }
 

@@ -4,9 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use owc_control::{
-    ControlListener, MAIN_NETWORK, MAX_SOCKET_PATH_BYTES, RUN_DIR, network_dir, socket_path,
-};
+use owc_control::{ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, peer_dir, socket_path};
 use owc_store::{CaptureRecord, Part, Store};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -30,35 +28,24 @@ async fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(owc_bin()).args(args).output().await.unwrap()
 }
 
-async fn wait_for_status(peer: &mut Child, data: &Path, network: Option<&str>) -> String {
-    wait_for_status_match(peer, data, network, |_| true).await
+async fn create_stopped(data: &str) {
+    let result = run_cli(&["--data", data, "network", "create", "--no-start"]).await;
+    assert!(result.status.success(), "{result:?}");
 }
 
-async fn wait_for_status_match<F>(
-    peer: &mut Child,
-    data: &Path,
-    network: Option<&str>,
-    check: F,
-) -> String
-where
-    F: Fn(&str) -> bool,
-{
-    let mut args = vec!["--data", data.to_str().unwrap()];
-    if let Some(network) = network {
-        args.extend(["--network", network]);
-    }
-    args.push("status");
+async fn wait_for_status(peer: &mut Child, data: &Path) -> String {
+    let args = ["--data", data.to_str().unwrap(), "status"];
     wait::until("the status of the peer", || {
         let exited = peer.try_wait().unwrap();
-        let (args, check) = (&args, &check);
+
         async move {
             assert_eq!(
                 exited, None,
                 "owc peer run stopped before its status was as awaited"
             );
-            let output = run_cli(args).await;
+            let output = run_cli(&args).await;
             let status = String::from_utf8(output.stdout).unwrap();
-            (output.status.success() && check(&status)).then_some(status)
+            output.status.success().then_some(status)
         }
     })
     .await
@@ -68,13 +55,14 @@ where
 async fn cli_peer_run_status_stop_and_lock_contention() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
-    let sock = socket_path(&network_dir(dir.path(), MAIN_NETWORK));
+    create_stopped(data_arg).await;
+    let sock = socket_path(&peer_dir(dir.path()));
 
-    let before = run_cli(&["--data", data_arg, "-n", "lab", "status"]).await;
+    let before = run_cli(&["--data", data_arg, "status"]).await;
     assert!(!before.status.success());
     let stderr = String::from_utf8_lossy(&before.stderr);
-    assert!(stderr.contains("peer is not running"));
-    assert!(stderr.contains(&format!("owc --data {data_arg} -n lab peer start")));
+    assert!(stderr.contains("status stopped"));
+    assert!(stderr.contains(&format!("owc --data {data_arg} peer start")));
 
     let mut first = Command::new(owc_bin())
         .args(["--data", data_arg, "peer", "run"])
@@ -84,8 +72,8 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
         .spawn()
         .unwrap();
 
-    let status = wait_for_status(&mut first, dir.path(), None).await;
-    assert!(status.contains("network owc-main"));
+    let status = wait_for_status(&mut first, dir.path()).await;
+    assert!(status.contains("neighbours 0"));
     assert!(status.contains("status running"));
     assert!(status.contains("active crawls 0"));
 
@@ -129,7 +117,8 @@ fn store_with_failed_fetches(peer_dir: &Path) {
 async fn cli_sql_answers_from_the_running_peers_store() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
-    store_with_failed_fetches(&network_dir(dir.path(), MAIN_NETWORK));
+    create_stopped(data_arg).await;
+    store_with_failed_fetches(&peer_dir(dir.path()));
     let mut peer = Command::new(owc_bin())
         .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
@@ -137,7 +126,7 @@ async fn cli_sql_answers_from_the_running_peers_store() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_status(&mut peer, dir.path(), None).await;
+    wait_for_status(&mut peer, dir.path()).await;
 
     let failed = run_cli(&[
         "--data",
@@ -200,7 +189,8 @@ async fn cli_sql_answers_from_the_running_peers_store() {
 async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
-    let sock = socket_path(&network_dir(dir.path(), MAIN_NETWORK));
+    create_stopped(data_arg).await;
+    let sock = socket_path(&peer_dir(dir.path()));
 
     let mut crashed = Command::new(owc_bin())
         .args(["--data", data_arg, "peer", "run"])
@@ -209,7 +199,7 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_status(&mut crashed, dir.path(), None).await;
+    wait_for_status(&mut crashed, dir.path()).await;
 
     crashed.kill().await.unwrap();
     let _ = crashed.wait().await.unwrap();
@@ -225,7 +215,7 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_status(&mut recovered, dir.path(), None).await;
+    wait_for_status(&mut recovered, dir.path()).await;
 
     let pid = recovered.id().unwrap().to_string();
     let kill = Command::new("kill")
@@ -238,74 +228,6 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
     let exit = recovered.wait().await.unwrap();
     assert!(exit.success());
     assert!(!sock.exists());
-}
-
-#[tokio::test]
-async fn cli_runs_two_networks_side_by_side_and_switches_selected() {
-    let dir = short_dir();
-    let data_arg = dir.path().to_str().unwrap();
-
-    let bad_use = run_cli(&["--data", data_arg, "network", "use", "missing"]).await;
-    assert!(!bad_use.status.success());
-    assert!(String::from_utf8_lossy(&bad_use.stderr).contains("no network named"));
-
-    let mut main_peer = Command::new(owc_bin())
-        .args(["--data", data_arg, "peer", "run"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut work_peer = Command::new(owc_bin())
-        .args(["--data", data_arg, "-n", "work", "peer", "run"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-
-    let main_status = wait_for_status(&mut main_peer, dir.path(), Some("owc-main")).await;
-    let work_status = wait_for_status(&mut work_peer, dir.path(), Some("work")).await;
-    assert!(main_status.contains("network owc-main"));
-    assert!(work_status.contains("network work"));
-    let peer_line = |text: &str| {
-        text.lines()
-            .find(|line| line.starts_with("peer "))
-            .unwrap()
-            .to_owned()
-    };
-    assert_ne!(peer_line(&main_status), peer_line(&work_status));
-
-    let listed = run_cli(&["--data", data_arg, "network", "list"]).await;
-    assert!(listed.status.success());
-    let listed_text = String::from_utf8(listed.stdout).unwrap();
-    assert!(listed_text.contains("* owc-main  running"));
-    assert!(listed_text.contains("  work  running"));
-
-    let switched = run_cli(&["--data", data_arg, "network", "use", "work"]).await;
-    assert!(switched.status.success());
-
-    let selected_status = run_cli(&["--data", data_arg, "status"]).await;
-    assert!(selected_status.status.success());
-    let selected_text = String::from_utf8(selected_status.stdout).unwrap();
-    assert!(selected_text.contains("network work"));
-    assert_eq!(peer_line(&selected_text), peer_line(&work_status));
-
-    let stop_work = run_cli(&["--data", data_arg, "peer", "stop"]).await;
-    assert!(stop_work.status.success());
-    assert!(work_peer.wait().await.unwrap().success());
-
-    let main_still_up = run_cli(&["--data", data_arg, "-n", "owc-main", "status"]).await;
-    assert!(main_still_up.status.success());
-
-    let listed_after = run_cli(&["--data", data_arg, "network", "list"]).await;
-    let listed_after_text = String::from_utf8(listed_after.stdout).unwrap();
-    assert!(listed_after_text.contains("  owc-main  running"));
-    assert!(listed_after_text.contains("* work  stopped"));
-
-    let stop_main = run_cli(&["--data", data_arg, "-n", "owc-main", "peer", "stop"]).await;
-    assert!(stop_main.status.success());
-    assert!(main_peer.wait().await.unwrap().success());
 }
 
 #[tokio::test]
@@ -341,7 +263,8 @@ async fn conflicting_flags_fail_in_clap() {
 async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
-    let peer_dir = network_dir(dir.path(), MAIN_NETWORK);
+    create_stopped(data_arg).await;
+    let peer_dir = peer_dir(dir.path());
     let sock = socket_path(&peer_dir);
 
     let start_args = ["--data", data_arg, "peer", "start"];
@@ -413,16 +336,18 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     assert!(!sock.exists());
 
     let deep = dir.path().join("a".repeat(MAX_SOCKET_PATH_BYTES + 10));
+    create_stopped(deep.to_str().unwrap()).await;
     let failed = run_cli(&["--data", deep.to_str().unwrap(), "peer", "start"]).await;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("--data"));
 }
 
 #[tokio::test]
-async fn cli_status_and_network_list_do_not_hang_on_unresponsive_socket() {
+async fn cli_status_and_start_do_not_hang_on_unresponsive_socket() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
-    let peer_dir = network_dir(dir.path(), MAIN_NETWORK);
+    create_stopped(data_arg).await;
+    let peer_dir = peer_dir(dir.path());
     fs::create_dir_all(&peer_dir).unwrap();
     let listener = ControlListener::bind(&peer_dir).unwrap();
     let holder = tokio::spawn(async move {
@@ -433,7 +358,7 @@ async fn cli_status_and_network_list_do_not_hang_on_unresponsive_socket() {
     });
 
     let started = Instant::now();
-    let listed = run_cli(&["--data", data_arg, "network", "list"]).await;
+    let listed = run_cli(&["--data", data_arg, "status", "--json"]).await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(listed.status.success());
     assert!(
@@ -462,27 +387,46 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
 
-    let created = run_cli(&["--data", data_arg, "network", "create", "lab", "--no-start"]).await;
+    let created = run_cli(&[
+        "--data",
+        data_arg,
+        "network",
+        "create",
+        "--name",
+        "My collection",
+        "--no-start",
+    ])
+    .await;
     assert!(created.status.success(), "{created:?}");
     let created_peer = line_value(&String::from_utf8(created.stdout).unwrap(), "peer ")
         .unwrap()
         .to_owned();
 
-    let again = run_cli(&["--data", data_arg, "network", "create", "lab", "--no-start"]).await;
+    let again = run_cli(&[
+        "--data",
+        data_arg,
+        "network",
+        "create",
+        "--name",
+        "My collection",
+        "--no-start",
+    ])
+    .await;
     assert!(!again.status.success());
     assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
 
     let mut peer = Command::new(owc_bin())
-        .args(["--data", data_arg, "-n", "lab", "peer", "run"])
+        .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let status = wait_for_status(&mut peer, dir.path(), Some("lab")).await;
+    let status = wait_for_status(&mut peer, dir.path()).await;
+    assert!(status.contains("name My collection"));
     assert_eq!(line_value(&status, "peer "), Some(created_peer.as_str()));
 
-    let stopped = run_cli(&["--data", data_arg, "-n", "lab", "peer", "stop"]).await;
+    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
     assert!(stopped.status.success());
     assert!(peer.wait().await.unwrap().success());
 }
@@ -491,19 +435,20 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
 async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
-    let created = run_cli(&["--data", data, "network", "create", "lab", "--no-start"]).await;
-    let text = String::from_utf8(created.stdout).unwrap();
-    let folder = network_dir(dir.path(), "lab");
-    let newest = folder.join(owc_diary::NEWEST);
-    let args = [
+    let created = run_cli(&[
         "--data",
         data,
-        "--network",
-        "lab",
-        "peer",
-        "diary",
-        "--json",
-    ];
+        "network",
+        "create",
+        "--name",
+        "My collection",
+        "--no-start",
+    ])
+    .await;
+    let text = String::from_utf8(created.stdout).unwrap();
+    let folder = peer_dir(dir.path());
+    let newest = folder.join(owc_diary::NEWEST);
+    let args = ["--data", data, "peer", "diary", "--json"];
     fs::write(&newest, "{\"time\":\"a\",\"what\":\"first\"}\n").unwrap();
     let first: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
     fs::rename(&newest, folder.join(owc_diary::OLDER)).unwrap();
@@ -538,4 +483,148 @@ async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
         }
     }
     assert!(!socket_path(&folder).exists());
+}
+
+#[tokio::test]
+async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    let start = ["--data", data, "peer", "start"];
+    let folder = peer_dir(dir.path());
+    assert!(!run_cli(&start).await.status.success());
+    assert!(!folder.exists());
+    let args = ["--data", data, "network", "create", "--no-start"];
+    let (one, two) = tokio::join!(run_cli(&args), run_cli(&args));
+    assert_ne!(one.status.success(), two.status.success());
+    let key = folder.join("peer.key");
+    assert_eq!(
+        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::remove_file(&key).unwrap();
+    assert!(!run_cli(&start).await.status.success());
+    assert!(!key.exists());
+    for damaged in [vec![1, 2, 3], vec![0; 32]] {
+        fs::write(&key, &damaged).unwrap();
+        let failed = run_cli(&start).await;
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("peer.key"));
+        assert_eq!(fs::read(&key).unwrap(), damaged);
+    }
+}
+
+struct Computer(tempfile::TempDir);
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(owc_bin())
+            .arg("--data")
+            .arg(self.0.path())
+            .args(["peer", "stop"])
+            .output();
+    }
+}
+
+impl Computer {
+    async fn command(&self, args: &[&str]) -> std::process::Output {
+        Command::new(owc_bin())
+            .arg("--data")
+            .arg(self.0.path())
+            .args(args)
+            .output()
+            .await
+            .unwrap()
+    }
+
+    async fn run(&self, args: &[&str]) -> String {
+        let output = self.command(args).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    async fn status(&self) -> serde_json::Value {
+        let result: serde_json::Value =
+            serde_json::from_str(&self.run(&["status", "--json"]).await).unwrap();
+        result["peer"].clone()
+    }
+
+    async fn sees(&self, id: &str, roles: usize) -> serde_json::Value {
+        tokio::time::timeout(
+            Duration::from_secs(25),
+            wait::until("a direct offer", || async {
+                let status = self.status().await;
+                let offer = &status["neighbours"][id];
+                (status["neighbourCount"] == 1 && offer["offered_roles"].as_array()?.len() == roles)
+                    .then(|| offer.clone())
+            }),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn invitation_links_distinct_identities_and_exchanges_only_current_offers() {
+    let a = Computer(short_dir());
+    let b = Computer(short_dir());
+    a.run(&["network", "create"]).await;
+    let first = a.status().await;
+    let alice = first["peerId"].as_str().unwrap();
+    assert_ne!(first["networkId"], alice);
+    assert!(first["name"].is_null());
+    assert_eq!(first["neighbourCount"], 0);
+    assert_eq!(first["offer"]["offered_roles"].as_array().unwrap().len(), 5);
+    assert!(first["offer"]["inbound_bytes_per_second"].is_null());
+    let ticket = a.run(&["network", "invite"]).await;
+    let ticket = ticket.trim();
+    assert!(!first.to_string().contains(ticket));
+    for invalid in ["not-a-ticket", &ticket[..ticket.len() - 4]] {
+        let result = b.command(&["network", "join", invalid]).await;
+        assert!(!result.status.success());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(invalid));
+        assert!(b.status().await.is_null());
+    }
+    b.run(&["network", "join", ticket]).await;
+    let second = b.status().await;
+    let bob = second["peerId"].as_str().unwrap();
+    assert_ne!(alice, bob);
+    assert_eq!(first["networkId"], second["networkId"]);
+    assert!(
+        !a.command(&["network", "join", ticket])
+            .await
+            .status
+            .success()
+    );
+    a.sees(bob, 5).await;
+    b.sees(alice, 5).await;
+    let folder = peer_dir(b.0.path());
+    fs::write(
+        folder.join("offer.json"),
+        r#"{"offered_roles":["storage:index"],"cpu_millicores":7}"#,
+    )
+    .unwrap();
+    let changed = a.sees(bob, 1).await;
+    assert_eq!(changed["cpu_millicores"], 7);
+    assert_eq!(changed, b.status().await["offer"]);
+    b.run(&["peer", "stop"]).await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        wait::until("disconnect", || async {
+            (a.status().await["neighbourCount"] == 0).then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+    b.run(&["peer", "start"]).await;
+    assert_eq!(b.status().await["peerId"], bob);
+    a.sees(bob, 1).await;
+    assert!(
+        !fs::read_to_string(folder.join("run/peer.log"))
+            .unwrap()
+            .contains(ticket)
+    );
 }

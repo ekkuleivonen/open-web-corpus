@@ -69,10 +69,15 @@ fn parse_child() {
 }
 
 fn short_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
+    let dir = tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
+        .unwrap();
+    owc::network::Network::new(None)
         .unwrap()
+        .initialise(dir.path())
+        .unwrap();
+    dir
 }
 
 fn pattern_for(server: &TestServer, text: &str) -> String {
@@ -137,7 +142,7 @@ fn open_files_in(dir: &Path) -> Vec<PathBuf> {
 async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waiting_for_it() {
     let server = TestServer::start().await;
     let dir = short_dir();
-    let signals = short_dir();
+    let signals = tempfile::tempdir().unwrap();
     let arm = signals.path().join("arm");
     let entered = signals.path().join("entered");
     let release = signals.path().join("release");
@@ -242,7 +247,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waitin
 async fn carrying_on_keeps_its_open_file_while_another_crawl_seals_the_same_part() {
     let server = TestServer::start().await;
     let dir = short_dir();
-    let signals = short_dir();
+    let signals = tempfile::tempdir().unwrap();
     let arm = signals.path().join("arm");
     let entered = signals.path().join("entered");
     let release = signals.path().join("release");

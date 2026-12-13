@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent, ControlError,
-    ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES,
-    PROTOCOL_VERSION, QueryAnswer, Request, Response, StatusInfo, Value, read_frame_with_limit,
-    write_frame,
+    COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent,
+    ControlError, ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES,
+    MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, Value,
+    read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_diary::{Diary, Line};
@@ -23,6 +23,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::format::{capture_event, crawl_requests};
+use crate::{discovery::Discovery, network::Membership};
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,7 +47,7 @@ impl Default for DaemonOptions {
 #[derive(Clone)]
 struct ConnectionContext {
     data: Arc<PathBuf>,
-    peer_id: Arc<String>,
+    discovery: Arc<Discovery>,
     active_crawls: Arc<AtomicU32>,
     progress_capacity: usize,
     write_timeout: Duration,
@@ -108,8 +109,13 @@ where
         progress_capacity,
         write_timeout,
     } = options;
+    let (saved, key) = Membership::load(&data)?;
     let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-    let peer_id = Arc::new(store.peer().to_string());
+    if saved.peer != store.peer() {
+        return Err("the peer key changed while opening the store".into());
+    }
+    let peer_id = store.peer().to_string();
+    let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
     let diary = Diary::open(&data);
     let started = tokio::time::Instant::now();
     diary.write(Line::new("peer_started").text("peer", &peer_id));
@@ -148,7 +154,7 @@ where
 
     let conn_ctx = ConnectionContext {
         data: Arc::clone(&data),
-        peer_id: Arc::clone(&peer_id),
+        discovery: Arc::clone(&discovery),
         active_crawls: Arc::clone(&active_crawls),
         progress_capacity,
         write_timeout,
@@ -157,10 +163,18 @@ where
         readers,
     };
 
-    tokio::pin!(shutdown);
+    let exchange = discovery.exchange(&data);
+    tokio::pin!(exchange, shutdown);
 
     loop {
         tokio::select! {
+            result = &mut exchange => {
+                fatal_error = Some(match result {
+                    Err(error) => format!("offer exchange stopped: {error}"),
+                    Ok(()) => "offer exchange stopped".into(),
+                });
+                break;
+            }
             _ = &mut shutdown => {
                 break;
             }
@@ -222,6 +236,7 @@ where
     }
 
     let _ = cancel_tx.send(true);
+    discovery.shutdown().await;
     while crawl_tasks.join_next().await.is_some() {}
 
     if fatal_error.is_none()
@@ -370,7 +385,7 @@ async fn wait_dropped(rx: &mut watch::Receiver<bool>) -> bool {
 async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
     let ConnectionContext {
         data,
-        peer_id,
+        discovery,
         active_crawls,
         progress_capacity,
         write_timeout,
@@ -416,18 +431,21 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         if checked {
             return;
         }
-        let info = StatusInfo {
-            peer_id: (*peer_id).clone(),
-            protocol_version: PROTOCOL_VERSION,
-            active_crawls: active_crawls.load(Ordering::Relaxed),
-            pid: Some(std::process::id()),
-        };
+        let info = discovery.status(active_crawls.load(Ordering::Relaxed));
         if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
             return;
         }
         checked = true;
     };
     match request.command {
+        COMMAND_INVITE => {
+            let _ = write_bounded(
+                &mut stream,
+                &Response::invitation(discovery.invite()),
+                write_timeout,
+            )
+            .await;
+        }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
             let answering = send_answer(&mut writer, &data, request.sql, &readers);
