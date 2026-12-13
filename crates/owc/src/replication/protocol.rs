@@ -67,6 +67,11 @@ impl Replication {
     }
 
     pub(super) async fn ask(&self, peer: EndpointAddr, request: Request) -> Result<Reply> {
+        let id = peer.id;
+        ensure!(
+            !self.unreachable.lock().unwrap().contains(&id),
+            "peer unreachable this round"
+        );
         let (conn, mut rx) = timeout(HANDSHAKE, async {
             let conn = self.endpoint.connect(peer, ALPN).await?;
             let (mut tx, mut rx) = conn.open_bi().await?;
@@ -74,7 +79,12 @@ impl Replication {
             send(&mut tx, &request).await?;
             Ok::<_, anyhow::Error>((conn, rx))
         })
-        .await??;
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result)
+        .inspect_err(|_| {
+            self.unreachable.lock().unwrap().insert(id);
+        })?;
         let read = rx.read_to_end(MAX_METADATA);
         tokio::pin!(read);
         let wait = if let Request::Keep(segment, ..) = request {

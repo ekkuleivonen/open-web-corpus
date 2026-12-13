@@ -61,6 +61,7 @@ pub(crate) struct Replication {
     cache: OnceCell<FsStore>,
     book: Mutex<Book>,
     reliable: Mutex<BTreeSet<EndpointId>>,
+    unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
     write: tokio::sync::Mutex<()>,
     used: AtomicU64,
@@ -90,6 +91,7 @@ impl Replication {
             cache: OnceCell::new(),
             book: Mutex::new(disk::read(&dir.join("archive-days.json"))?),
             reliable: Mutex::default(),
+            unreachable: Mutex::default(),
             checked: Mutex::default(),
             write: tokio::sync::Mutex::new(()),
             used: AtomicU64::new(disk::stored(dir)?),
@@ -208,8 +210,14 @@ impl Replication {
     fn index(&self, segment: Segment, holders: Holders) -> Result<Holders> {
         ensure!(self.allows(INDEX, 0));
         self.verify(segment, &holders)?;
-        let _permit = self.write.try_lock()?;
         let path = segment.index(&self.dir);
+        if holders.is_empty() {
+            let known = disk::read(&path)?;
+            self.verify(segment, &known)?;
+            ensure!(!known.is_empty());
+            return Ok(known);
+        }
+        let _permit = self.write.try_lock()?;
         let mut known: Holders = disk::read(&path)?;
         self.verify(segment, &known)?;
         let old = path.metadata().map_or(0, |m| m.len());

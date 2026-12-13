@@ -49,6 +49,7 @@ impl Replication {
     pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
         let mut status = ArchiveStatus::default();
         let segments = disk::inventory(&self.dir)?;
+        self.unreachable.lock().unwrap().clear();
         self.reliable
             .lock()
             .unwrap()

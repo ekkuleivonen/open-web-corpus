@@ -75,6 +75,23 @@ impl Peer {
         Segment::parse(&store.seal().unwrap().unwrap()).unwrap()
     }
 
+    async fn enable_gc(&self) -> Result<()> {
+        let cache = transfer::cache(self.dir.path(), Duration::from_millis(100)).await?;
+        self.service.cache.set(cache).unwrap();
+        Ok(())
+    }
+
+    async fn wait_for_collection(&self, segment: Segment) -> Result<()> {
+        let cache = self.service.cache.get().unwrap();
+        timeout(Duration::from_secs(5), async {
+            while cache.has(segment.hash).await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
         let key = self.service.endpoint.secret_key().clone();
         self.router.shutdown().await.unwrap();
@@ -129,8 +146,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
             [(c.id(), c.service.endpoint.addr())].into(),
         )
     };
-    let cache = transfer::cache(a.dir.path(), Duration::from_millis(100)).await?;
-    a.service.cache.set(cache).unwrap();
+    a.enable_gc().await?;
     a.service.ask(b.id().into(), keep()).await?;
     assert_eq!(fs::read(&replica)?, bytes);
     let before = disk::Stamp::read(&replica)?;
@@ -145,20 +161,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
         index.metadata()?.len()
     );
     assert!(!segment.path(c.dir.path(), "replicas").exists());
-    timeout(Duration::from_secs(5), async {
-        while a
-            .service
-            .cache
-            .get()
-            .unwrap()
-            .has(segment.hash)
-            .await
-            .unwrap()
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    a.wait_for_collection(segment).await?;
     assert_eq!(fs::read(original)?, bytes);
     fs::write(c.dir.path().join("offer.json"), r#"{"offered_roles":[]}"#)?;
     let replacement = [a.offer(&[ARCHIVE, INDEX]), b.offer(&[ARCHIVE])].into();
@@ -191,6 +194,20 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     }
     let remaining = [b.offer(&[INDEX, ARCHIVE]), c.offer(&[INDEX, ARCHIVE])].into();
     a.router.shutdown().await.unwrap();
+    c.service.maintain(&[b.offer(&[INDEX])].into(), 1).await?;
+    let server = c.service.book.lock().unwrap()[&segment.day][&b.id()].clone();
+    let Reply::Index(_, known) = c
+        .service
+        .ask(server, Request::Index(segment, Holders::new()))
+        .await?
+    else {
+        panic!("surviving index did not return holders");
+    };
+    c.service.verify(segment, &known)?;
+    assert_eq!(
+        known.keys().copied().collect::<BTreeSet<_>>(),
+        [a.id(), b.id()].into()
+    );
     let status = b.service.maintain(&remaining, 1).await?;
     assert_eq!(status.offline_copies, 1);
     assert_eq!(status.under_replicated, 1);
@@ -210,7 +227,10 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
         1
     );
     assert!(!spare.exists());
+    b.enable_gc().await?;
     assert_eq!(b.service.maintain(&remaining, 172801).await?.protected, 1);
+    b.wait_for_collection(segment).await?;
+    assert_eq!(verify_archives(b.dir.path())?, 1);
     assert_eq!(
         fs::read(spare)?,
         fs::read(segment.path(a.dir.path(), "archive"))?
