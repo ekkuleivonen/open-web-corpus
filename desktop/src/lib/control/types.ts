@@ -1,9 +1,22 @@
+export type Offer = {
+  offered_roles: string[];
+  cpu_millicores: number | null;
+  memory_bytes: number | null;
+  disk_bytes: number | null;
+  inbound_bytes_per_second: number | null;
+  outbound_bytes_per_second: number | null;
+  ip_country: string | null;
+};
+
 export type PeerStatus = {
+  networkId: string;
+  offer: Offer;
+  neighbours: Record<string, Offer | null>;
   peerId: string;
   activeCrawls: number;
 };
 
-export type Target = { ssh: string | null; network: string; data: string | null };
+export type Target = { ssh: string | null; data: string | null };
 export type Connection = { target: Target; peerId: string };
 
 export type Choices = { generation: number; selected: Target | null; saved: Connection[] };
@@ -16,8 +29,9 @@ export type NetworkStatus = {
   peer: PeerStatus | null;
 };
 
-export type NetworkEntry = {
-  name: string;
+export type PeerEntry = {
+  networkId: string;
+  name: string | null;
   peerId: string;
   state: "running" | "unresponsive" | "stopped";
 };
@@ -75,11 +89,10 @@ export type RemoteCheck = {
 
 export type FirstPeer = {
   computer: RemoteCheck["computer"];
-  network: string;
 };
 
 export type UpdateReview = {
-  installed: { ssh: string; user: string; home: string; version: string; protocol: number | null; networks: NetworkEntry[] };
+  installed: { ssh: string; user: string; home: string; version: string; protocol: number | null; peer: PeerEntry | null };
   proposed: string;
   protocol: number;
   blocked: string | null;

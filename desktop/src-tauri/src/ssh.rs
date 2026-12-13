@@ -1,4 +1,4 @@
-use owc_control::{network_dir, socket_path};
+use owc_control::{peer_dir, socket_path};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -68,14 +68,14 @@ impl Tunnel {
         self.folder.path().join("peer")
     }
 
-    pub async fn open(alias: &str, network: &str, data: Option<&str>) -> Result<Self, String> {
+    pub async fn open(alias: &str, data: Option<&str>) -> Result<Self, String> {
         validate_alias(alias)?;
-        timeout(Duration::from_secs(25), Self::start(alias, network, data))
+        timeout(Duration::from_secs(25), Self::start(alias, data))
             .await
             .map_err(|_| "SSH timed out. Check your SSH setup and retry.".to_owned())?
     }
 
-    async fn start(alias: &str, network: &str, data: Option<&str>) -> Result<Self, String> {
+    async fn start(alias: &str, data: Option<&str>) -> Result<Self, String> {
         let root = match data {
             Some(path) => PathBuf::from(path),
             None => {
@@ -94,7 +94,7 @@ impl Tunnel {
                 .join(".local/share/owc")
             }
         };
-        let remote = socket_path(&network_dir(&root, network));
+        let remote = socket_path(&peer_dir(&root));
         let path = remote.to_str().ok_or("Invalid remote path")?;
         if !remote.is_absolute()
             || path.len() > 107

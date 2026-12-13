@@ -44,7 +44,7 @@ function screen(target, data, error) {
   return html.replace(/<[^>]*>/g, " ");
 }
 
-const remote = { ssh: "vps", network: "lab", data: null };
+const remote = { ssh: "vps", data: null };
 const verified = { peer: { peerId: "abc", activeCrawls: 0 }, generation: 1, network: "lab", ssh: "vps" };
 
 function blocked(text) {

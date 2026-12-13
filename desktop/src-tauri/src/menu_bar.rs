@@ -22,7 +22,7 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
 
 fn label(target: &Target) -> String {
     let computer = target.ssh.as_deref().unwrap_or("This computer");
-    let mut text = format!("{computer} · {}", target.network);
+    let mut text = computer.to_owned();
     if let Some(path) = &target.data {
         text.push_str(&format!(" · {path}"));
     }

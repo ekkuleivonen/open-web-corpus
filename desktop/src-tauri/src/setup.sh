@@ -21,7 +21,6 @@ writable() {
 case "$HOME" in /*) ;; *) exit 22 ;; esac
 [ -d "$HOME" ] && [ -x "$HOME" ] || exit 22
 writable "$data"
-writable "$data/networks"
 free=$(df -Pk "$parent" | awk 'END {print $4}')
 tmpbin=
 installed=0
@@ -35,36 +34,34 @@ else
   for tool in tar gzip mktemp ln; do command -v "$tool" >/dev/null || exit 21; done
 fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(id -un)" "$HOME" "$(uname -m)" "$(nproc)" "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$free" "$installed"
-list() { "$1" --data "$2" network list --json </dev/null || exit 23; }
+status() { "$1" --data "$2" status --json </dev/null || exit 23; }
 proceed() { read -r answer && [ "$answer" = yes ] || exit 24; }
-if [ "$#" = 0 ]; then
-  if [ "$installed" = 1 ]; then list "$owc" "$data"; fi
+if [ "$1" = check ]; then
+  if [ "$installed" = 1 ]; then status "$owc" "$data"; fi
   exit 0
 fi
-name=$1
-dest=$data/networks/$name
+dest=$data/peer
 proceed
 if [ "$installed" = 0 ]; then
   mkdir -p "$bin"
   tmpbin=$(mktemp -d "$bin/.install.XXXXXXXX")
   trap 'rm -rf "$tmpbin"' EXIT
   install_release </dev/null >/dev/null || exit 25
-  list "$tmpbin/owc" "$data"
+  status "$tmpbin/owc" "$data"
   proceed
   ln -T "$tmpbin/owc" "$owc" || exit 26
 fi
 if [ ! -d "$data" ]; then mkdir -p "$data"; fi
 exec 9<"$data"
 flock -n 9 || exit 26
-list "$owc" "$data"
+status "$owc" "$data"
 proceed
 [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
 stage=$(mktemp -d "$data/.first-peer.XXXXXXXX")
 trap 'rm -rf "$stage"; if [ -n "${tmpbin:-}" ]; then rm -rf "$tmpbin"; fi' EXIT
-"$owc" --data "$stage" network create new --no-start </dev/null >/dev/null || exit 27
-list "$owc" "$stage"
+"$owc" --data "$stage" network create --no-start </dev/null >/dev/null || exit 27
+status "$owc" "$stage"
 proceed
-mkdir -p "$data/networks"
-mv -Tn "$stage/networks/new" "$dest"
-[ ! -e "$stage/networks/new" ] || exit 26
-list "$owc" "$data"
+mv -Tn "$stage/peer" "$dest"
+[ ! -e "$stage/peer" ] || exit 26
+status "$owc" "$data"

@@ -37,20 +37,17 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
     before.ssh === installed.ssh &&
     installed.version === review.proposed &&
     installed.protocol === review.protocol &&
-    installed.networks.length === before.networks.length &&
-    before.networks.every((n, i) => {
-      const now = installed.networks[i];
-      return (
-        now?.name === n.name && now.peerId === n.peerId && now.state === n.state
-      );
-    });
+    installed.peer?.networkId === before.peer?.networkId &&
+    installed.peer?.peerId === before.peer?.peerId &&
+    installed.peer?.state === before.peer?.state;
+  const peer = installed?.peer;
   return (
     <>
       <h1 className="text-2xl font-semibold tracking-tight">Update owc on {ssh}</h1>
       {check.isFetching ? (
-        <p>Checking the installation and all peers…</p>
+        <p>Checking the installation and the peer…</p>
       ) : update.isPending ? (
-        <p>Verifying the release, updating owc and checking the peers…</p>
+        <p>Verifying the release, updating owc and checking the peer…</p>
       ) : null}
       {update.error && <p role="alert">{String(update.error)}</p>}
       {check.error && <p role="alert">Current state unknown. {String(check.error)}</p>}
@@ -71,51 +68,27 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
                 : "Incompatible"}
           </p>
           <div className="divide-y rounded-lg border select-text">
-            {!installed.networks.length && <p className="p-3">No peers configured.</p>}
-            {installed.networks.map((n) => (
-              <div className="p-3" key={n.name}>
-                <b>{n.name}</b> · {n.state}
-                {!before && !review.blocked && !custom && n.state === "running" && " · will restart"}
+            {peer ? (
+              <div className="p-3">
+                <b>{peer.name ?? peer.networkId.slice(0, 12)}</b> · {peer.state}
+                {!before && !review.blocked && !custom && peer.state === "running" && " · will restart"}
                 <details className="text-xs text-muted-foreground">
                   <summary>Check peer ID</summary>
-                  Peer: {n.peerId}
+                  Peer: {peer.peerId}
                 </details>
               </div>
-            ))}
+            ) : <p className="p-3">No peer configured.</p>}
           </div>
           {before ? (
             <>
               {verified && <p>Update verified. Use Find peers to reconnect.</p>}
               {update.isSuccess && !verified && (
-                <p role="alert">The installation or peer states changed after the update.</p>
+                <p role="alert">The installation or peer state changed after the update.</p>
               )}
-              <p>
-                Running before the update:{" "}
-                {before.networks
-                  .filter((n) => n.state === "running")
-                  .map((n) => n.name)
-                  .join(", ") || "none"}
-                .
-              </p>
-              {!verified && (
+              {!verified && before.peer && (
                 <>
-                  <details className="select-text">
-                    <summary>
-                      Before the update · {before.user} · {before.home}/.local/bin/owc · v{before.version}
-                    </summary>
-                    {before.networks.map((n) => (
-                      <p key={n.name}>
-                        {n.name} · {n.state}
-                        <br />
-
-                        Peer: {n.peerId}
-                      </p>
-                    ))}
-                  </details>
-                  <p>
-                    Compare the current states and IDs before reconnecting. Start only previously running peers
-                    whose IDs still match.
-                  </p>
+                  <p className="select-text">Before the update: {before.peer.peerId} · {before.peer.state}</p>
+                  <p>Check the peer ID before reconnecting. Only restart the peer if it was running before.</p>
                 </>
               )}
             </>
@@ -132,12 +105,11 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
               }}
             >
               <p>
-                Running peers will stop, interrupting queries and crawls. Stopped peers stay stopped. Peer keys,
+                A running peer will stop, interrupting queries and crawls. A stopped peer stays stopped. The key,
                 settings and captures stay in place.
               </p>
               <label className="block">
-                <input type="checkbox" required /> Only the default data folder uses this installation. All
-                affected peers are listed above.
+                <input type="checkbox" required /> Only the default data folder uses this installation.
               </label>
               <Button>Confirm update</Button>
             </form>

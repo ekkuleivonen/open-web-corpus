@@ -1,10 +1,9 @@
 use crate::{
     Connection,
     connection::Target,
-    reads::{self, Network, PeerState},
+    reads::{self, Peer, PeerState},
     ssh::remote_command,
 };
-use owc_control::validate_network_name;
 use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -42,7 +41,6 @@ pub struct Check {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     computer: Computer,
-    network: String,
 }
 
 impl Request {
@@ -50,25 +48,18 @@ impl Request {
         if self.computer != check.computer {
             return Err("The computer or installation changed. Check it again.".into());
         }
-        validate_network_name(&self.network)?;
-        if format!(
-            "{}/.local/share/owc/networks/{}/run/owc.sock",
-            self.computer.home, self.network
-        )
-        .len()
-            > 107
-        {
+        if format!("{}/.local/share/owc/peer/run/owc.sock", self.computer.home).len() > 107 {
             return Err("Use a shorter folder name for the Linux socket.".into());
         }
         Ok(())
     }
+}
 
-    fn available(&self, networks: &[Network]) -> Result<(), String> {
-        if networks.iter().any(|n| n.name == self.network) {
-            return Err("A peer already exists for this name. Use Find peers to connect.".into());
-        }
-        Ok(())
+fn available(peer: Option<Peer>) -> Result<(), String> {
+    if peer.is_some() {
+        return Err("A peer already exists. Use Find peers to connect.".into());
     }
+    Ok(())
 }
 
 fn quote(value: &str) -> String {
@@ -93,12 +84,8 @@ fn with_installer(script: &str) -> String {
 
 fn script(request: Option<&Request>) -> String {
     let body = with_installer(include_str!("setup.sh"));
-    let mut cmd = format!("exec sh -c {} setup", quote(&body));
-    if let Some(r) = request {
-        cmd.push(' ');
-        cmd.push_str(&quote(&r.network));
-    }
-    cmd
+    let action = if request.is_some() { "create" } else { "check" };
+    format!("exec sh -c {} setup {action}", quote(&body))
 }
 
 struct Remote {
@@ -218,8 +205,8 @@ impl Remote {
         })
     }
 
-    async fn networks(&mut self) -> Result<Vec<Network>, String> {
-        reads::compatible_networks(self.line().await?.as_bytes())
+    async fn peer(&mut self) -> Result<Option<Peer>, String> {
+        reads::compatible_peer(self.line().await?.as_bytes())
     }
 }
 
@@ -229,7 +216,7 @@ pub async fn check_remote(ssh: String) -> Result<Check, String> {
         let mut remote = Remote::open(remote_command(&ssh)?, None)?;
         let check = remote.check(ssh).await?;
         if check.computer.installed {
-            remote.networks().await?;
+            remote.peer().await?;
         }
         remote.finish().await?;
         Ok(check)
@@ -245,38 +232,27 @@ async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
     r.validate(&check)?;
     remote.proceed().await?;
     if !check.computer.installed {
-        r.available(&remote.networks().await?)?;
+        available(remote.peer().await?)?;
         remote.proceed().await?;
     }
-    r.available(&remote.networks().await?)?;
+    available(remote.peer().await?)?;
     remote.proceed().await?;
-    let staged = remote.networks().await?;
-    let [entry] = staged.as_slice() else {
-        return Err(INVALID.into());
-    };
-    if entry.name != "new" || !matches!(entry.state, PeerState::Stopped) {
+    let entry = remote.peer().await?.ok_or(INVALID)?;
+    if !matches!(entry.state, PeerState::Stopped) {
         return Err("Could not verify the new stopped peer.".into());
     }
-    let connection = Connection {
-        target: Target {
-            ssh: Some(ssh),
-            network: r.network.clone(),
-            data: None,
-        },
-
-        peer_id: entry.peer_id.clone(),
-    };
     remote.proceed().await?;
-    if !remote
-        .networks()
-        .await?
-        .iter()
-        .any(|n| n.matches(&connection))
-    {
+    if remote.peer().await?.as_ref() != Some(&entry) {
         return Err("The peer ID changed during setup.".into());
     }
     remote.finish().await?;
-    Ok(connection)
+    Ok(Connection {
+        target: Target {
+            ssh: Some(ssh),
+            data: None,
+        },
+        peer_id: entry.peer_id,
+    })
 }
 
 #[tauri::command]

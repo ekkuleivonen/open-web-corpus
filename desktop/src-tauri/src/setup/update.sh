@@ -11,7 +11,7 @@ flock -n 9 || exit 31
 inventory() {
   version=$("$1" --version </dev/null) || exit 30
   printf '%s\t%s\t%s\n' "$(id -un)" "$HOME" "$version"
-  "$1" --data "$data" network list --json </dev/null || exit 30
+  "$1" --data "$data" status --json </dev/null || exit 30
 }
 inventory "$owc"
 [ "$1" = apply ] || exit 0
@@ -21,10 +21,10 @@ trap 'rm -rf "$tmpbin"' EXIT
 install_release </dev/null >/dev/null || exit 25
 inventory "$tmpbin/owc"
 inventory "$owc"
-while read -r action name; do
+while read -r action; do
   case "$action" in
     stop|start)
-      if "$owc" --data "$data" -n "$name" peer "$action" 9<&- </dev/null >/dev/null; then echo ok; else echo failed; fi ;;
+      if "$owc" --data "$data" peer "$action" 9<&- </dev/null >/dev/null; then echo ok; else echo failed; fi ;;
     replace) mv -fT "$tmpbin/owc" "$owc" || exit 32 ;;
     done) exit 0 ;;
     *) exit 30 ;;

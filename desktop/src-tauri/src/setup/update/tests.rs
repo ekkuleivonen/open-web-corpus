@@ -14,7 +14,7 @@ if [ "$1" = --version ]; then
   if [ -f "$HOME/restarted" ]; then version=${NEW_VERSION:-$version}; fi
   echo "owc $version"; exit
 fi
-if [ "$3" = network ]; then
+if [ "$3" = status ] && [ "$4" = --json ]; then
   state=running
   if [ -f "$HOME/stopped" ]; then state=stopped; fi
   if [ -f "$HOME/unknown" ]; then state=unresponsive; fi
@@ -23,16 +23,16 @@ if [ "$3" = network ]; then
     peer=${NEW_PEER:-$peer}
     protocol=${NEW_PROTOCOL:-$protocol}
   fi
-  echo "{\"version\":1,\"controlProtocol\":$protocol,\"networks\":[{\"name\":\"active\",\"peerId\":\"$peer\",\"state\":\"$state\"},{\"name\":\"quiet\",\"peerId\":\"QUIET\",\"state\":\"stopped\"}]}"
+  echo "{\"version\":1,\"controlProtocol\":$protocol,\"peer\":{\"networkId\":\"NETWORK\",\"peerId\":\"$peer\",\"state\":\"$state\"}}"
   exit
 fi
-echo "$version $4 $6" >> "$HOME/actions"
-case "$6" in
+echo "$version $3 $4" >> "$HOME/actions"
+case "$4" in
   stop) touch "$HOME/stopped" ;;
   start) [ -z "${FAIL_START:-}" ] || exit 1; rm "$HOME/stopped"; touch "$HOME/restarted" ;;
 esac"#
         .replace("=PEER", &format!("={}", "cd".repeat(32)))
-        .replace("QUIET", &"ef".repeat(32));
+        .replace("NETWORK", &"ef".repeat(32));
     linux.tool(
         ".local/bin/owc",
         &format!("version=0.0.1; protocol=1\n{program}"),
@@ -79,10 +79,10 @@ async fn only_running_peers_stop_with_the_old_program_and_start_with_the_new_one
     let old = inspect(linux.command(), "box").await.unwrap().installed;
     apply(download(&linux), &old).await.unwrap();
     let new = inspect(linux.command(), "box").await.unwrap().installed;
-    assert_eq!(new.networks, old.networks);
+    assert_eq!(new.peer, old.peer);
     assert_eq!(
         fs::read_to_string(linux.0.path().join("actions")).unwrap(),
-        format!("0.0.1 active stop\n{VERSION} active start\n")
+        format!("0.0.1 peer stop\n{VERSION} peer start\n")
     );
 }
 
@@ -101,21 +101,21 @@ async fn restart_must_match_peer_id_protocol_and_version() {
             apply(cmd, &old)
                 .await
                 .unwrap_err()
-                .contains("After restarting active")
+                .contains("After restarting the peer")
         );
     }
 }
 
 #[tokio::test]
-async fn failed_restart_names_the_stopped_peer_and_does_not_retry() {
+async fn failed_restart_leaves_the_peer_stopped_and_does_not_retry() {
     let linux = installation();
     let old = inspect(linux.command(), "box").await.unwrap().installed;
     let mut cmd = download(&linux);
     cmd.env("FAIL_START", "yes");
     let message = apply(cmd, &old).await.unwrap_err();
-    assert!(message.contains("active") && message.contains("Start peer"));
+    assert!(message.contains("Start peer"));
     let current = inspect(linux.command(), "box").await.unwrap().installed;
-    assert_eq!(current.networks[0].state, PeerState::Stopped);
+    assert_eq!(current.peer.unwrap().state, PeerState::Stopped);
     assert_eq!(
         fs::read_to_string(linux.0.path().join("actions"))
             .unwrap()

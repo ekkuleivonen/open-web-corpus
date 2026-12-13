@@ -22,7 +22,7 @@ type Props = {
 type Editor = { update?: boolean; remote: boolean; previous: Connection | null };
 
 function name(target: Target) {
-  return `${target.ssh ?? "This computer"} · ${target.network}${target.data ? ` · ${target.data}` : ""}`;
+  return `${target.ssh ?? "This computer"}${target.data ? ` · ${target.data}` : ""}`;
 }
 
 export function StartPage({ choices, status, state }: Props) {
@@ -74,7 +74,7 @@ export function StartPage({ choices, status, state }: Props) {
                 >
                   <span className="block truncate font-medium">{target.ssh ?? "This computer"}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {target.network}
+                    {item.peerId.slice(0, 12)}
                     {target.data && ` · ${target.data}`}
                   </span>
                 </button>
@@ -248,12 +248,13 @@ function Discover({
   const [candidate, setCandidate] = useState<Connection | null>(null);
   const ssh = remote ? alias.trim() : null;
   const data = folder.trim() || null;
-  const networks = useQuery({
+  const discovery = useQuery({
     queryKey: ["discover", ssh, data],
     queryFn: () => control.discover(ssh, data),
     enabled: search,
     gcTime: 0,
   });
+  const peer = discovery.data;
   if (updating && ssh)
     return <RemoteUpdate ssh={ssh} back={() => setUpdating(false)} setPreparing={setPreparing} />;
   if (first && ssh)
@@ -289,7 +290,7 @@ function Discover({
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (search) void networks.refetch();
+            if (search) void discovery.refetch();
             else setSearch(true);
           }}
         >
@@ -320,7 +321,7 @@ function Discover({
               placeholder="Default data folder"
             />
           </label>
-          <Button disabled={!ssh || networks.isFetching}>Find peers</Button>
+          <Button disabled={!ssh || discovery.isFetching}>Find peers</Button>
         </form>
       )}
       {ssh && !data && (
@@ -346,47 +347,44 @@ function Discover({
         </Button>
       )}
       {search &&
-        (networks.isFetching ? (
+        (discovery.isFetching ? (
           <p>Looking for peers…</p>
-        ) : networks.isError ? (
+        ) : discovery.isError ? (
           <>
             <p role="alert" className="select-text">
-              {String(networks.error)}
+              {String(discovery.error)}
             </p>
-            {remote && String(networks.error).includes("Update owc") && (
+            {remote && String(discovery.error).includes("Update owc") && (
               <p>
                 On Linux, stop the peer, rerun{" "}
                 <code className="select-text">curl -fsSL https://openwebcorpus.org/install.sh | sh</code>, then
                 restart the peer.
               </p>
             )}
-            <Button variant="outline" onClick={() => void networks.refetch()}>
+            <Button variant="outline" onClick={() => void discovery.refetch()}>
               Retry
             </Button>
           </>
-        ) : !networks.data?.length ? (
+        ) : !peer ? (
           <>
             <p>No peers found on {ssh ?? "this computer"}.</p>
             {!remote && !previous && (
-              <Button onClick={() => connect({ network: "owc-main", ssh: null, data: null })}>
+              <Button onClick={() => connect({ ssh: null, data: null })}>
                 Set up local peer
               </Button>
             )}
           </>
         ) : (
           <div className="divide-y rounded-lg border">
-            {networks.data.map(({ name, peerId, state }) => (
-              <button
-                key={name}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-accent"
-                onClick={() => setCandidate({ target: { ssh, data, network: name }, peerId })}
-              >
-                <span className="min-w-0 font-medium">{name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  Peer {state === "unresponsive" ? "not answering" : state}
-                </span>
-              </button>
-            ))}
+            <button
+              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-accent"
+              onClick={() => setCandidate({ target: { ssh, data }, peerId: peer.peerId })}
+            >
+              <span className="min-w-0 font-medium">{peer.name ?? peer.networkId.slice(0, 12)}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                Peer {peer.state === "unresponsive" ? "not answering" : peer.state}
+              </span>
+            </button>
           </div>
         ))}
     </>
