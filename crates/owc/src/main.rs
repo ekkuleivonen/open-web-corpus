@@ -403,7 +403,14 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     .verify()
                     .map_err(|error| format!("verifying {id}: {error}"))?;
                 let noun = if count == 1 { "capture" } else { "captures" };
-                Ok(Some(format!("verified {count} {noun} for peer {id}")))
+                let replicas = owc::verify_archives(&peer_dir)
+                    .map_err(|error| format!("verifying archives: {error:#}"))?;
+                let mut message = format!("verified {count} {noun} for peer {id}");
+                if replicas != 0 {
+                    let noun = if replicas == 1 { "replica" } else { "replicas" };
+                    message.push_str(&format!("; {replicas} {noun}"));
+                }
+                Ok(Some(message))
             }
             PeerCommand::Start => run_peer_start(&data).await,
             PeerCommand::Run => {

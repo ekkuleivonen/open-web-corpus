@@ -1,20 +1,59 @@
 import gzip
 import json
+import time
 
 from testworld.world import World, WorldTest, run
 
 
 class OriginalResponse(WorldTest):
-    world = World(peers=1)
+    world = World(peers=1, open_peers=1, auto_start=False)
+
+    def wait_for(self, field):
+        deadline = time.monotonic() + 40
+        while True:
+            status = json.loads(self.world.owc("open-1", "status", "--json"))["peer"]["archives"]
+            if status and status[field] == 1:
+                return status
+            if time.monotonic() > deadline:
+                self.fail(f"Missing {field}: {status}")
+            time.sleep(0.5)
+
+    def digest(self, peer, area):
+        return run("docker", "exec", self.world.container(peer), "sh", "-c",
+                   f"sha256sum /root/.local/share/owc/peer/{area}/*/*.warc.gz").split()[0]
 
     def test_an_independent_reader_can_seek_to_the_original_gzip_body_and_repeated_headers(self):
         peer = "laptop-1"
         url = "http://size.test/terms"
-        self.world.owc(peer, "crawl", url, "--limit", "1")
+        self.world.owc("open-1", "network", "create", "--max-age-seconds", "6")
+        for _ in range(2):
+            self.world.owc("open-1", "crawl", url, "--limit", "1")
+        query = "SELECT count(DISTINCT crawl) AS n FROM captures"
+        self.assertEqual(self.world.owc("open-1", "sql", query).splitlines()[1].strip(), "2")
+        self.assertEqual(self.wait_for("open")["protected"], 0)
+        self.assertEqual(self.wait_for("under_replicated")["open"], 0)
+        requests = self.world.requests()
+        original = self.digest("open-1", "archive")
+        ticket = self.world.owc("open-1", "network", "invite").strip()
+        self.world.owc(peer, "network", "join", ticket)
+        self.assertEqual(self.wait_for("protected")["under_replicated"], 0)
+        self.world.owc("open-1", "peer", "stop")
         self.world.owc(peer, "peer", "stop")
+        self.world.owc(peer, "peer", "start")
+        self.assertEqual(self.world.owc(peer, "sql", query).splitlines()[1].strip(), "0")
+        self.world.owc(peer, "peer", "stop")
+        self.assertIn("1 replica", self.world.owc(peer, "peer", "verify"))
+        self.assertEqual(self.digest(peer, "replicas"), original)
+        self.assertEqual(self.world.requests(), requests)
         output = run("docker", "exec", self.world.container(peer), "python3", "/opt/read_warc.py",
-                     "/root/.local/share/owc/peer/parts")
-        metadata, request, response = [json.loads(line) for line in output.splitlines()]
+                     "/root/.local/share/owc/peer/replicas")
+        records = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual(len(records), 6)
+        self.assertNotEqual(records[2]["id"], records[5]["id"])
+        for start in (0, 3):
+            self.check_response(url, *records[start:start + 3])
+
+    def check_response(self, url, metadata, request, response):
         self.assertEqual([metadata["type"], request["type"], response["type"]], ["metadata", "request", "response"])
         self.assertLess(metadata["offset"], request["offset"])
         self.assertLess(request["offset"], response["offset"])

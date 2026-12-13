@@ -240,5 +240,20 @@ impl Replication {
     }
 }
 
+pub fn verify_archives(dir: &Path) -> Result<u64> {
+    let mut replicas = 0;
+    for area in ["archive", "replicas"] {
+        for path in disk::files(&dir.join(area))? {
+            if path.to_string_lossy().ends_with(".warc.gz") {
+                let segment = Segment::parse(&path)
+                    .ok_or_else(|| anyhow::anyhow!("invalid archive name: {}", path.display()))?;
+                segment.check(&path)?;
+                replicas += u64::from(area == "replicas");
+            }
+        }
+    }
+    Ok(replicas)
+}
+
 #[cfg(test)]
 mod tests;
