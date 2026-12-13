@@ -123,6 +123,19 @@ fn unsupported_archives_are_refused_before_recovery_touches_the_part() {
 }
 
 #[test]
+fn a_failed_first_open_can_be_retried_but_a_lost_key_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("peer.key");
+    fs::create_dir(&key).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    fs::remove_dir(&key).unwrap();
+    drop(Store::open(dir.path()).unwrap());
+    fs::remove_file(&key).unwrap();
+    assert!(Store::open(dir.path()).is_err());
+    assert!(!key.exists());
+}
+
+#[test]
 fn a_second_store_on_the_same_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let _first = Store::open(dir.path()).unwrap();

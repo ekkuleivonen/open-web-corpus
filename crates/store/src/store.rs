@@ -170,22 +170,12 @@ impl Store {
 
     pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
         make_dirs(dir)?;
-        let existing = dir.join("lock").try_exists()?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join("lock"))?;
-        lock.try_lock().map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "another program is using this store",
-            )
-        })?;
-        let parts = parts_on_disk(dir)?;
+        let lock_path = dir.join("lock");
         let key = match owc_keys::load(dir) {
             Err(error)
-                if !existing && parts.is_empty() && error.kind() == io::ErrorKind::NotFound =>
+                if error.kind() == io::ErrorKind::NotFound
+                    && !lock_path.try_exists()?
+                    && !dir.join("parts").try_exists()? =>
             {
                 owc_keys::create(dir)?
             }
@@ -193,6 +183,18 @@ impl Store {
                 corrupt(format!("cannot load the collection’s peer key: {error}"))
             })?,
         };
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path)?;
+        lock.try_lock().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another program is using this store",
+            )
+        })?;
+        let parts = parts_on_disk(dir)?;
         let mut store = Store {
             dir: dir.to_owned(),
             key,
