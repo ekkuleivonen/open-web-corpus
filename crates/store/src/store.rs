@@ -286,15 +286,6 @@ impl Store {
         Ok(state)
     }
 
-    pub fn record(
-        &mut self,
-        part: &Part,
-        record: CaptureRecord,
-        document: Option<&[u8]>,
-    ) -> io::Result<Kept> {
-        self.record_response(part, record, None, document)
-    }
-
     pub fn record_response(
         &mut self,
         part: &Part,
@@ -307,31 +298,26 @@ impl Store {
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        if let (Some(body), Some(document)) = (body, document)
-            && decompress(&record, body)?.as_deref().unwrap_or(body) != document
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the response body does not yield the supplied document",
-            ));
+        if let Some(document) = document {
+            let body = body.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a document needs a response body",
+                )
+            })?;
+            if decompress(&record, body)?.as_deref().unwrap_or(body) != document {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the response body does not yield the supplied document",
+                ));
+            }
+            record.byte_length = Some(document.len() as u64);
         }
         record.version = 1;
         record.peer = ByteArray::from(self.key.public());
         record.body_sha256 = body.map(|bytes| sha256(bytes).into());
         record.fingerprint = document.map(|bytes| sha256(bytes).into());
-        if let Some(document) = document {
-            record.byte_length = Some(document.len() as u64);
-        }
-        let encoded = record.encode();
-        let meta = Metadata {
-            part: part.to_string(),
-            sequence: self.parts.get(part).map_or(1, |state| state.next),
-            capture_id: sha256(&encoded),
-            signature: self.key.sign(&signed_message(&encoded)),
-            record: encoded,
-            following: 0,
-        };
-        let kept = self.append(part, meta, &record, body.or(document));
+        let kept = self.append(part, &record, body);
         self.broken |= kept.is_err();
         kept
     }
@@ -339,9 +325,8 @@ impl Store {
     fn append(
         &mut self,
         part: &Part,
-        mut meta: Metadata,
         record: &CaptureRecord,
-        payload: Option<&[u8]>,
+        body: Option<&[u8]>,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
@@ -358,7 +343,7 @@ impl Store {
         let size = record
             .byte_length
             .unwrap_or(0)
-            .max(payload.map_or(0, |bytes| bytes.len() as u64));
+            .max(body.map_or(0, |bytes| bytes.len() as u64));
         if let Some(open) = &state.open
             && state.next > open.first
             && open.bytes.saturating_add(size) > self.segment_bytes
@@ -386,8 +371,17 @@ impl Store {
                 bytes: 0,
             });
         }
+        let encoded = record.encode();
+        let mut meta = Metadata {
+            part: part.to_string(),
+            sequence: state.next,
+            capture_id: sha256(&encoded),
+            signature: self.key.sign(&signed_message(&encoded)),
+            record: encoded,
+            following: 0,
+        };
         let open = state.open.as_mut().unwrap();
-        meta.write(&mut open.file, record, payload)?;
+        meta.write(&mut open.file, record, body)?;
         open.file.sync_data()?;
         open.hash.update(meta.capture_id);
         let name = SegmentName {
@@ -523,8 +517,14 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let part = Part::whole_site("example.com");
     let mut store = Store::open(dir.path()).unwrap();
-    let record = |at| CaptureRecord::new("https://example.com/terms", at, "r1");
-    let first = store.record(&part, record(1), Some(b"saved")).unwrap();
+    let record = |at| {
+        let mut record = CaptureRecord::new("https://example.com/terms", at, "r1");
+        record.http_status = Some(200);
+        record
+    };
+    let first = store
+        .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
+        .unwrap();
     store
         .parts
         .get_mut(&part)
@@ -533,9 +533,11 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
         .as_mut()
         .unwrap()
         .file = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let error = store.record(&part, record(2), Some(b"lost")).unwrap_err();
+    let error = store
+        .record_response(&part, record(2), Some(b"lost"), Some(b"lost"))
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
-    assert!(store.record(&part, record(3), None).is_err());
+    assert!(store.record_response(&part, record(3), None, None).is_err());
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
@@ -543,5 +545,11 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
         store.captures(&part).unwrap()[0].capture_id,
         first.capture_id
     );
-    assert_eq!(store.record(&part, record(3), None).unwrap().sequence, 2);
+    assert_eq!(
+        store
+            .record_response(&part, record(3), None, None)
+            .unwrap()
+            .sequence,
+        2
+    );
 }

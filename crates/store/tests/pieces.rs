@@ -28,9 +28,9 @@ fn part_dir(dir: &Path) -> PathBuf {
 fn keep(store: &mut Store, path: &str, document: Option<&str>) {
     let mut record = CaptureRecord::new(&format!("https://example.com{path}"), 1, "r1");
     record.format = Some("html".to_owned());
-    store
-        .record(&part(), record, document.map(str::as_bytes))
-        .unwrap();
+    record.http_status = document.map(|_| 200);
+    let body = document.map(str::as_bytes);
+    store.record_response(&part(), record, body, body).unwrap();
 }
 
 fn page(path: &str) -> String {
@@ -196,7 +196,10 @@ fn a_piece_whose_write_fails_partway_leaves_nothing_and_is_written_once_later() 
     for path in ["/one", "/two"] {
         let mut record = CaptureRecord::new(&format!("https://example.com{path}"), 1, "r1");
         record.format = Some("unparsed".to_owned());
-        store.record(&part(), record, Some(b"plain")).unwrap();
+        record.http_status = Some(200);
+        store
+            .record_response(&part(), record, Some(b"plain"), Some(b"plain"))
+            .unwrap();
     }
     keep(&mut store, "/three", Some(&page("/three")));
     let programs =

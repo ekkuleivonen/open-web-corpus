@@ -120,7 +120,7 @@ fn store_with_failed_fetches(peer_dir: &Path) {
         let mut record = CaptureRecord::new(url, 1_780_000_000_000_000_000, "crawl-1");
         record.http_status = status;
         record.flag = flag.map(str::to_owned);
-        store.record(&part, record, None).unwrap();
+        store.record_response(&part, record, None, None).unwrap();
     }
     store.seal(&part).unwrap();
 }
