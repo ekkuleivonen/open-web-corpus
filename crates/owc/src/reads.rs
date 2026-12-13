@@ -64,8 +64,14 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         } else {
             String::new()
         };
+        let label = saved
+            .network
+            .name
+            .as_ref()
+            .map(|name| format!("name {name}\n"))
+            .unwrap_or_default();
         return Err(format!(
-            "network {network}\npeer {peer}\nstatus {state}{hint}"
+            "network {network}\n{label}peer {peer}\nstatus {state}{hint}"
         ));
     }
     result["peer"] = json!({

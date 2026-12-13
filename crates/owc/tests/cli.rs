@@ -398,6 +398,8 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     ])
     .await;
     assert!(created.status.success(), "{created:?}");
+    let stopped = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("name My collection"));
     let created_peer = line_value(&String::from_utf8(created.stdout).unwrap(), "peer ")
         .unwrap()
         .to_owned();
@@ -513,6 +515,27 @@ async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
     }
 }
 
+#[tokio::test]
+async fn an_older_collection_is_neither_replaced_nor_adopted() {
+    let dir = short_dir();
+    let old = dir.path().join("networks/old");
+    fs::create_dir_all(&old).unwrap();
+    let evidence = old.join("evidence");
+    fs::write(&evidence, b"keep").unwrap();
+    let result = run_cli(&[
+        "--data",
+        dir.path().to_str().unwrap(),
+        "network",
+        "create",
+        "--no-start",
+    ])
+    .await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("fresh --data"));
+    assert!(!peer_dir(dir.path()).exists());
+    assert_eq!(fs::read(&evidence).unwrap(), b"keep");
+}
+
 struct Computer(tempfile::TempDir);
 
 impl Drop for Computer {
@@ -582,7 +605,11 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
     let ticket = a.run(&["network", "invite"]).await;
     let ticket = ticket.trim();
     assert!(!first.to_string().contains(ticket));
-    for invalid in ["not-a-ticket", &ticket[..ticket.len() - 4]] {
+    let mut changed = ticket.as_bytes().to_owned();
+    let i = changed.len() - 10;
+    changed[i] = if changed[i] == b'a' { b'b' } else { b'a' };
+    let changed = String::from_utf8(changed).unwrap();
+    for invalid in ["not-a-ticket", &ticket[..ticket.len() - 4], &changed] {
         let result = b.command(&["network", "join", invalid]).await;
         assert!(!result.status.success());
         assert!(!String::from_utf8_lossy(&result.stderr).contains(invalid));

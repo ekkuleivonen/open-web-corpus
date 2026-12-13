@@ -2,7 +2,7 @@ mod reads;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
@@ -197,7 +197,10 @@ async fn initialise(
         return Err(duplicate());
     }
     fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    let stage = tempfile::tempdir_in(data).map_err(|e| e.to_string())?;
+    let stage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(data)
+        .map_err(|e| e.to_string())?;
     let saved = network
         .initialise(stage.path())
         .map_err(|e| e.to_string())?;
