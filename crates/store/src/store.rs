@@ -169,14 +169,6 @@ impl Store {
     }
 
     pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
-        Self::open_with_initial_key(dir, segment_bytes, || PeerKey::load_or_create(dir))
-    }
-
-    pub(crate) fn open_with_initial_key(
-        dir: &Path,
-        segment_bytes: u64,
-        initial_key: impl FnOnce() -> io::Result<PeerKey>,
-    ) -> io::Result<Store> {
         make_dirs(dir)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -191,7 +183,7 @@ impl Store {
         })?;
         let parts = parts_on_disk(dir)?;
         let key = if parts.is_empty() {
-            initial_key()?
+            PeerKey::load_or_create(dir)?
         } else {
             PeerKey::load(dir).map_err(|error| {
                 corrupt(format!("cannot load the collection’s peer key: {error}"))
@@ -344,7 +336,7 @@ impl Store {
         kept
     }
 
-    pub(crate) fn append(
+    fn append(
         &mut self,
         part: &Part,
         mut meta: Metadata,
@@ -363,12 +355,6 @@ impl Store {
             );
         }
         let state = &self.parts[part];
-        if state.next != meta.sequence {
-            return Err(corrupt(format!(
-                "{part} expected capture {}, got {}",
-                state.next, meta.sequence
-            )));
-        }
         let size = record
             .byte_length
             .unwrap_or(0)

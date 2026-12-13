@@ -1,7 +1,6 @@
 mod archive;
 mod disk;
 mod documents;
-mod legacy;
 pub mod part;
 mod readers;
 pub mod record;
@@ -12,7 +11,6 @@ mod store;
 
 pub use archive::Records;
 pub use documents::{DocumentBatches, DocumentsOf, read_document_batches};
-pub use legacy::convert;
 pub use part::Part;
 pub use readers::{Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};

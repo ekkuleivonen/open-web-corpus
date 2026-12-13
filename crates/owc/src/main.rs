@@ -98,8 +98,6 @@ enum Command {
 enum PeerCommand {
     #[command(about = "Recover a stopped collection and check every signed visit and body")]
     Verify,
-    #[command(about = "Copy a stopped, older collection to a new network in WARC format")]
-    Convert { name: String },
     Diary {
         #[arg(long, required = true)]
         json: bool,
@@ -193,11 +191,6 @@ fn ignore_hangup() {
     if let Ok(mut hangup) = signal(SignalKind::hangup()) {
         tokio::spawn(async move { while hangup.recv().await.is_some() {} });
     }
-}
-
-fn verified(count: u64, name: &str) -> String {
-    let noun = if count == 1 { "capture" } else { "captures" };
-    format!("verified {count} {noun} in {name}")
 }
 
 async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
@@ -425,23 +418,8 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 let count = owc_store::Store::open(&dir)
                     .and_then(|store| store.verify())
                     .map_err(|error| format!("verifying {network}: {error}"))?;
-                Ok(Some(verified(count, &network)))
-            }
-            PeerCommand::Convert { name } => {
-                validate_network_name(&name)?;
-                let network = resolve_network(&data, network_flag.as_deref())?;
-                let owc = std::env::current_exe().map_err(|error| error.to_string())?;
-                let program = ParseProgram::new(owc, ParseLimits::default());
-                let count = owc_store::convert(
-                    &network_dir(&data, &network),
-                    &network_dir(&data, &name),
-                    &program,
-                )
-                .map_err(|error| format!("converting {network}: {error}"))?;
-                Ok(Some(format!(
-                    "{}; {network} is unchanged",
-                    verified(count, &name)
-                )))
+                let noun = if count == 1 { "capture" } else { "captures" };
+                Ok(Some(format!("verified {count} {noun} in {network}")))
             }
             PeerCommand::Start => {
                 let network = resolve_network(&data, network_flag.as_deref())?;

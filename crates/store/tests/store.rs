@@ -101,6 +101,23 @@ fn an_unrecoverable_document_is_rejected_before_confirming_any_bytes() {
 }
 
 #[test]
+fn unsupported_archives_are_refused_before_recovery_touches_the_part() {
+    for name in ["open-1.arrows", "segment-1.parquet"] {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path()).unwrap());
+        let part = part_dir(dir.path());
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join(name), b"original").unwrap();
+        fs::write(part.join("head.tmp"), b"unfinished").unwrap();
+        let error = Store::open(dir.path()).err().unwrap().to_string();
+        assert!(error.contains("unsupported archive"), "{error}");
+        assert!(error.contains(name), "{error}");
+        assert_eq!(fs::read(part.join(name)).unwrap(), b"original");
+        assert_eq!(fs::read(part.join("head.tmp")).unwrap(), b"unfinished");
+    }
+}
+
+#[test]
 fn a_second_store_on_the_same_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let _first = Store::open(dir.path()).unwrap();
