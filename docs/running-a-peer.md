@@ -14,28 +14,74 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 
 | I want to… | Command |
 |---|---|
-| Create a collection and start its peer | `owc network create my-web` (add `--no-start` to leave it stopped) |
-| Choose a collection | `owc network list` then `owc network use my-web`. Override for one command with `-n my-web`. |
+| Create a network and start its first peer | `owc network create` (optionally `--name "My collection"` or `--no-start`) |
+| Invite someone from a running peer | `owc network invite` |
+| Join someone else’s network and start a peer | `owc network join <ticket>` in a fresh data folder |
 | Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
 | Check on it | `owc status` or `owc peer diary --json --limit 20` for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
 | Stop without deleting data | `owc peer stop` |
 
-A network name selects a local folder, not a group of computers. The default data folder on `main` is `~/.local/share/owc`. `--data <dir>` changes it for one command. Keep using the same folder to see the same data.
+One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
 Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl.
 
+## Invite another computer
+
+Run `owc network invite` on the first computer and share the output privately with someone you trust. The ticket contains the network secret, optional name and the inviting peer’s Iroh ID and contact details, which can include IP addresses. Anyone with the ticket can join and invite others. Check who sent it. A valid signature detects damage but doesn’t tell you whom to trust. The network ID shown in status isn’t the secret.
+
+On the second computer, with a matching build and a fresh data folder, run `owc network join <ticket>`, substituting the invitation. In Bash, to avoid putting it in shell history, use:
+
+```sh
+read -rs ticket
+owc network join "$ticket"
+unset ticket
+```
+
+Paste the ticket at `read` and press Return. The argument may briefly be visible in process listings. A malformed ticket is rejected without initialising a peer. Joining doesn’t wait for a connection. Keep the inviter running and compare `owc status` on both computers. They should show the same network ID, distinct peer IDs and, once connected, each other’s offers. If there are no neighbours yet, check the network IDs and connectivity. Don’t repeat `join`; `owc peer start` resumes a stopped peer.
+
+### What others learn
+
+Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. Joining doesn’t grant access to the control socket, diary, crawls or SQL.
+
+`owc status` describes this peer’s direct Gossip neighbours, not everyone in the network. Offers go only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). A five-role example is 100 bytes, about 6 kB per hour per neighbour in each direction before transport overhead and extra updates. Delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
+
+### Limit what you offer
+
+Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals (`storage:archive`) and keeping indexes such as parsed data (`storage:index`). They describe possible contributions. They don’t assign work, reserve capacity or set hard limits on your own crawls or queries.
+
+OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. A missing reading is `null`, not zero. Neither interface counters nor small offer messages measure spare internet bandwidth, so both transfer rates are unknown.
+
+To offer only SQL and index storage, for example, save this as `peer/offer.json` inside the data folder:
+
+```json
+{
+  "offered_roles": ["compute:sql", "storage:index"],
+  "cpu_millicores": 500,
+  "memory_bytes": 1073741824,
+  "disk_bytes": 0
+}
+```
+
+Caps can only reduce the automatic share. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. Invalid settings prevent startup; if introduced while running, the peer offers no roles until corrected. Removing the file restores the defaults.
+
+### Optional IP country
+
+For a local lookup, download the monthly [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) MMDB, decompress it and put it at `peer/dbip-country-lite.mmdb` inside the data folder. Replace it monthly and restart the peer to pick up a new file straight away. [IP Geolocation by DB-IP](https://db-ip.com/).
+
+OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. It isn’t added to captures.
+
 ## Use the desktop app
 
-In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its id and save the connection. You can request crawls, export results as CSV, read the diary and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
+In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its ID and save the connection. Old saved selections aren’t imported or deleted. To join an existing network, use the command line before connecting; setting up a new peer creates a network of one. The **Peer** screen shows IDs and offers. You can request crawls, export results as CSV, read the diary and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
 
-For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Use a matching build. Before updating, check which peers share that installation.
+For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Install a matching build there first: the v0.1.0 download doesn’t support this protocol. Check any custom data folders before updating.
 
 Remote control doesn’t copy pages home. Queries run on the selected computer. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
 
 ## Protect the evidence
 
-Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. A lost key cannot be recreated.
+Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. The same Iroh key identifies the endpoint and signs captures. If `peer/peer.key` is missing, damaged or doesn’t match the saved identity, startup fails. Restore the original from backup; a new key cannot recreate it. Protect `peer/network.json` too: it contains the network secret.
 
 A signature identifies the signer. It doesn’t prove the fetch happened as recorded or that the page still says the same thing. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions.
