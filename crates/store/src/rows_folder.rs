@@ -746,6 +746,19 @@ impl Builder {
         let mut records = Records::open(part, archive, true)?;
         if let Some(cursor) = self.cursors.get(&archive.path) {
             records.resume(cursor)?;
+        } else {
+            let run = run_from(
+                &pieces_in(part_dir)?,
+                archive.name.first,
+                archive.name.last + 1,
+            );
+            if let Some(piece) = run.last() {
+                while records.cursor.next <= piece.last {
+                    records.read()?;
+                }
+                self.cursors
+                    .insert(archive.path.clone(), records.cursor.clone());
+            }
         }
         let mut taken = Vec::new();
         while taken.len() < PIECE_CAPTURES {

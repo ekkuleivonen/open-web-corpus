@@ -251,7 +251,8 @@ fn document(
     file: &mut BufReader<File>,
     metadata: &Metadata,
     record: &CaptureRecord,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<(Option<Vec<u8>>, u64)> {
+    let mut size = record.byte_length.unwrap_or(0);
     let bytes = if let Some(hash) = &record.body_sha256 {
         let sent = Member::read(file, "request")?.check(metadata, record, "request")?;
         if sent != request(record)? {
@@ -267,8 +268,9 @@ fn document(
                 "response body does not match its signed hash".into(),
             ));
         }
+        size = size.max(body.len() as u64);
         if record.fingerprint.is_none() {
-            return Ok(None);
+            return Ok((None, size));
         }
         let coding = content_encoding(
             record
@@ -285,12 +287,12 @@ fn document(
     } else if record.fingerprint.is_some() {
         Member::read(file, "resource")?.check(metadata, record, "resource")?
     } else {
-        return Ok(None);
+        return Ok((None, size));
     };
     if record.fingerprint.as_deref() != Some(&sha256(&bytes)) {
         return Err(corrupt("document does not match its fingerprint".into()));
     }
-    Ok(Some(bytes))
+    Ok((Some(bytes), size))
 }
 
 #[derive(Clone)]
@@ -298,6 +300,7 @@ pub(crate) struct Cursor {
     pub offset: u64,
     pub next: u64,
     pub hash: Sha256,
+    pub bytes: u64,
 }
 
 pub struct Records {
@@ -329,6 +332,7 @@ impl Records {
                 next: archive.name.first,
                 offset: 0,
                 hash: Sha256::new(),
+                bytes: 0,
             },
             with_documents,
         })
@@ -350,16 +354,20 @@ impl Records {
         })
     }
 
+    fn check_end(&self) -> io::Result<()> {
+        if self.cursor.offset != self.end
+            || self.cursor.hash.clone().finalize().as_slice() != self.archive.name.id
+        {
+            return Err(corrupt(
+                "archive does not hold the captures it promises".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn read_visit(&mut self) -> io::Result<Option<Stored>> {
-        let name = &self.archive.name;
-        if self.cursor.next > name.last {
-            if self.cursor.offset != self.end
-                || self.cursor.hash.clone().finalize().as_slice() != name.id
-            {
-                return Err(corrupt(
-                    "archive does not hold the captures it promises".into(),
-                ));
-            }
+        if self.cursor.next > self.archive.name.last {
+            self.check_end()?;
             return Ok(None);
         }
         let member = Member::read(&mut self.reader, "metadata")?;
@@ -376,7 +384,8 @@ impl Records {
             .filter(|&end| end <= self.end)
             .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
         let document = if self.with_documents {
-            let document = document(&mut self.reader, &meta, &record)?;
+            let (document, size) = document(&mut self.reader, &meta, &record)?;
+            self.cursor.bytes = self.cursor.bytes.saturating_add(size);
             if self.reader.stream_position()? != end {
                 return Err(corrupt("wrong compressed visit length".into()));
             }
@@ -388,6 +397,9 @@ impl Records {
         self.cursor.offset = end;
         self.cursor.next += 1;
         self.cursor.hash.update(meta.capture_id);
+        if meta.sequence == self.archive.name.last {
+            self.check_end()?;
+        }
         Ok(Some(Stored {
             sequence: meta.sequence,
             capture_id: meta.capture_id,

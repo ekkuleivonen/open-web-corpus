@@ -262,7 +262,6 @@ impl Store {
         }
         if let Some(archive) = open {
             let mut records = Records::open(part, archive, true)?;
-            let mut bytes = 0;
             let mut seen = HashSet::new();
             while let Some(stored) = records.read()? {
                 if !seen.insert(stored.capture_id) {
@@ -271,7 +270,6 @@ impl Store {
                         hex(&stored.capture_id)
                     )));
                 }
-                bytes += stored.record.byte_length.unwrap_or(0);
             }
             let file = OpenOptions::new().append(true).open(&archive.path)?;
             if file.metadata()?.len() != records.cursor.offset {
@@ -282,7 +280,7 @@ impl Store {
                 file,
                 first: archive.name.first,
                 hash: records.cursor.hash,
-                bytes,
+                bytes: records.cursor.bytes,
             });
         }
         Ok(state)

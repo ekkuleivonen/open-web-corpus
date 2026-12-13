@@ -424,3 +424,24 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
         ["https://example.com/a", "https://example.com/c"]
     );
 }
+
+#[test]
+fn a_restart_does_not_forget_the_size_of_an_undecoded_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let keep = |store: &mut Store, at| {
+        let mut record = CaptureRecord::new("https://example.com/binary", at, "r1");
+        record.http_status = Some(200);
+        record.flag = Some("not_text".into());
+        record
+            .response_headers
+            .push(owc_store::header(b"content-encoding", b"br"));
+        store
+            .record_response(&part(), record, Some(&[0; 51]), None)
+            .unwrap();
+    };
+    keep(&mut Store::open_with(dir.path(), 100).unwrap(), 1);
+    let mut store = Store::open_with(dir.path(), 100).unwrap();
+    keep(&mut store, 2);
+    assert_eq!(files(dir.path(), "segment-").len(), 1);
+    assert_eq!(store.verify().unwrap(), 2);
+}
