@@ -10,7 +10,7 @@ use arrow_array::{
 };
 use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
-use owc_keys::PEER_KEY_FILE;
+use owc_keys::{PEER_KEY_FILE, PeerKey};
 use owc_parse::ParseProgram;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use sha2::{Digest, Sha256};
@@ -19,18 +19,23 @@ use crate::archive::Metadata;
 use crate::disk::sync_dir;
 use crate::record::sha256;
 use crate::rows_folder::{build_rows_from, is_complete, rows_folder_name};
-use crate::segment::{SegmentName, segment_name};
+use crate::segment::{SegmentName, hex, segment_name};
 use crate::snapshot::{Piece, pieces_in};
 use crate::store::{corrupt, parts_on_disk};
 use crate::{Part, Store, sealed_segments};
 
-fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
+fn check_file(source: &Path) -> io::Result<()> {
     if !source.symlink_metadata()?.is_file() {
         return Err(corrupt(format!(
             "{} is not a regular file",
             source.display()
         )));
     }
+    Ok(())
+}
+
+fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
+    check_file(source)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -38,6 +43,38 @@ fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
         .open(target)?;
     io::copy(&mut File::open(source)?, &mut file)?;
     file.sync_all()
+}
+
+fn stage(parent: &Path, key: PeerKey) -> io::Result<(tempfile::TempDir, Store)> {
+    let peer = key.public();
+    let prefix = format!(".convert-{}-", hex(&peer));
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let key = dir.join(PEER_KEY_FILE);
+        let lock = dir.join("lock");
+        if check_file(&lock).is_ok()
+            && let Ok(lock) = File::open(lock)
+            && lock.try_lock().is_ok()
+            && key
+                .symlink_metadata()
+                .is_ok_and(|file| file.is_file() && file.len() == 32)
+            && PeerKey::load(&dir).is_ok_and(|key| key.public() == peer)
+        {
+            fs::remove_file(key)?;
+            sync_dir(&dir)?;
+        }
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix(&prefix)
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let store = Store::open_with_initial_key(tmp.path(), u64::MAX, || Ok(key))?;
+    Ok((tmp, store))
 }
 
 pub fn convert(source: &Path, target: &Path, program: &ParseProgram) -> io::Result<u64> {
@@ -53,12 +90,10 @@ pub fn convert(source: &Path, target: &Path, program: &ParseProgram) -> io::Resu
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("the copy needs a parent folder"))?;
-    let tmp = tempfile::Builder::new()
-        .prefix(".convert-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
+    let key_file = source.join(PEER_KEY_FILE);
+    check_file(&key_file)?;
+    let (tmp, mut store) = stage(parent, PeerKey::load(source)?)?;
     let copy = tmp.path();
-    copy_file(&source.join(PEER_KEY_FILE), &copy.join(PEER_KEY_FILE))?;
     for diary in ["diary.jsonl", "diary.older.jsonl"] {
         if source.join(diary).try_exists()? {
             copy_file(&source.join(diary), &copy.join(diary))?;
@@ -73,7 +108,6 @@ pub fn convert(source: &Path, target: &Path, program: &ParseProgram) -> io::Resu
         }
         sync_dir(&crawls)?;
     }
-    let mut store = Store::open_with(copy, u64::MAX)?;
     let mut count = 0;
     for part in parts_on_disk(source)? {
         let dir = source.join("parts").join(part.dir());
@@ -97,6 +131,10 @@ pub fn convert(source: &Path, target: &Path, program: &ParseProgram) -> io::Resu
         };
         build_rows_from(&part, &segment, program, &AtomicBool::new(false), &rows)?;
     }
+    copy_file(&key_file, &copy.join(PEER_KEY_FILE))?;
+    if PeerKey::load(copy)?.public() != store.peer() {
+        return Err(corrupt("the peer key changed during conversion".into()));
+    }
     sync_dir(copy)?;
     fs::rename(copy, target)?;
     sync_dir(parent)?;
@@ -112,15 +150,18 @@ fn convert_part(dir: &Path, part: &Part, store: &mut Store) -> io::Result<u64> {
         if name.starts_with("rows-v") || name == ".DS_Store" {
             continue;
         }
-        let open = name.starts_with("open-") && name.ends_with(".arrows");
-        let sealed = name.starts_with("segment-") && name.ends_with(".parquet");
+        let archive = name.strip_suffix(".tmp").unwrap_or(&name);
+        let open = archive.starts_with("open-") && archive.ends_with(".arrows");
+        let sealed = archive.starts_with("segment-") && archive.ends_with(".parquet");
         if !(open || sealed) || !entry.file_type()?.is_file() {
             return Err(corrupt(format!(
                 "{} is not an older archive file",
                 entry.path().display()
             )));
         }
-        files.push((open, entry.path()));
+        if archive == name {
+            files.push((open, entry.path()));
+        }
     }
     files.sort();
     let mut ids = Vec::new();
@@ -203,6 +244,12 @@ fn batches(
 ) -> io::Result<()> {
     let mut file = File::open(path)?;
     if open {
+        let incomplete = |error| {
+            corrupt(format!(
+                "{} could not be read: {error}. If the old peer crashed, back up the original, start and stop the old build on a separate copy, then check that copy before converting it",
+                path.display()
+            ))
+        };
         let mut decoder = StreamDecoder::new();
         let mut original = Sha256::new();
         let mut encoded = Sha256::new();
@@ -215,7 +262,7 @@ fn batches(
             }
             original.update(&buffer[..read]);
             let mut bytes = buffer[..read].to_vec().into();
-            while let Some(batch) = decoder.decode(&mut bytes).map_err(io::Error::other)? {
+            while let Some(batch) = decoder.decode(&mut bytes).map_err(incomplete)? {
                 let writer = match &mut stream {
                     Some(writer) => writer,
                     None => stream.insert(
@@ -229,7 +276,7 @@ fn batches(
                 accept(batch)?;
             }
         }
-        decoder.finish().map_err(io::Error::other)?;
+        decoder.finish().map_err(incomplete)?;
         let original = original.finalize();
         if let Some(mut writer) = stream
             && encoded.clone().finalize() != original
@@ -294,4 +341,30 @@ fn visit(batch: &RecordBatch, at: usize) -> Option<(Metadata, Option<&[u8]>)> {
         following: 0,
     };
     Some((meta, document.is_valid(at).then(|| document.value(at))))
+}
+
+#[cfg(test)]
+#[test]
+fn staging_keeps_the_key_in_memory_and_recovers_only_an_inactive_copy_of_the_same_key() {
+    let parent = tempfile::tempdir().unwrap();
+    let source = parent.path().join("source");
+    let key = PeerKey::load_or_create(&source).unwrap();
+    let retry = || stage(parent.path(), PeerKey::load(&source).unwrap()).unwrap();
+    let (tmp, store) = retry();
+    let staged = tmp.path().join(PEER_KEY_FILE);
+    assert_eq!(store.peer(), key.public());
+    assert!(!staged.exists());
+    copy_file(&source.join(PEER_KEY_FILE), &staged).unwrap();
+    let (other, other_store) = retry();
+    assert!(staged.exists());
+    let unrelated = PeerKey::load_or_create(other.path()).unwrap();
+    drop(other_store);
+    drop(store);
+    drop(retry());
+    assert!(!staged.exists());
+    assert_eq!(PeerKey::load(&source).unwrap().public(), key.public());
+    assert_eq!(
+        PeerKey::load(other.path()).unwrap().public(),
+        unrelated.public()
+    );
 }

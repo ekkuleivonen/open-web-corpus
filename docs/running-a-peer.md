@@ -68,7 +68,9 @@ With the peer stopped, `owc -n my-web peer verify` recovers an interrupted appen
 
 ## Copy an older collection
 
-Stop the old peer and back up the data folder first. If your archive contains `open-*.arrows` or `segment-*.parquet`, use a build from `main` to make a separate WARC collection. Allow room for both copies. Choose a new name that doesn’t already exist:
+Stop the old peer and back up the data folder first. If the peer crashed, keep the original untouched. Start and stop the **old build** once on a separate working copy of the data folder so it can recover unfinished writes. Check the visits against your backup before converting that copy. Conversion ignores temporary archive files but will not guess where a damaged Arrow stream should end. If any confirmed visits are missing, recover from a known good backup instead.
+
+If your archive contains `open-*.arrows` or `segment-*.parquet`, use a build from `main` to make a separate WARC collection. Allow room for both copies. Choose a new name that doesn’t already exist:
 
 ```sh
 owc -n my-web peer convert my-web-warc
@@ -78,5 +80,7 @@ owc -n my-web-warc sql 'SELECT count(*) FROM captures'
 ```
 
 Compare your usual queries before switching with `owc network use my-web-warc`. Conversion checks the signed visits and documents, preserves capture ids and signatures, and uses matching parsed rows where available. It copies the private key too: protect both copies and don’t run them as separate peers. Conversion leaves the original in place. If the archive can’t be verified, the command stops rather than publishing a partial collection.
+
+If conversion is interrupted, check for hidden `.convert-` folders under `networks`. These can contain private data. The key is copied only after verification and row building, just before the finished folder is renamed. Retrying conversion from the same peer removes a matching key left in an inactive staging folder. Check that no conversion is running before removing any leftover working folders.
 
 The old archive didn’t keep original compressed or binary bodies. Text it did keep is a WARC `resource` marked `OWC-Content-Decoded: true`, not an HTTP `response`. Its signed headers may still say `gzip`.

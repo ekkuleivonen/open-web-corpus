@@ -39,6 +39,13 @@ fn an_old_gzip_visit_keeps_its_id_and_signature_without_inventing_a_gzip_respons
     let copy = dir.path().join("new");
     let open = old_collection(&old);
     let before = fs::read(&open).unwrap();
+    let unfinished = [
+        open.with_extension("arrows.tmp"),
+        open.with_file_name("segment-1.parquet.tmp"),
+    ];
+    for path in &unfinished {
+        fs::write(path, b"partial").unwrap();
+    }
     assert!(
         Store::open(&old)
             .err()
@@ -49,6 +56,9 @@ fn an_old_gzip_visit_keeps_its_id_and_signature_without_inventing_a_gzip_respons
     let program = parse_program::parse_program(ParseLimits::default());
     assert_eq!(convert(&old, &copy, &program).unwrap(), 2);
     assert_eq!(fs::read(open).unwrap(), before);
+    for path in &unfinished {
+        assert_eq!(fs::read(path).unwrap(), b"partial");
+    }
     let key = PeerKey::load(&old).unwrap();
     let store = Store::open(&copy).unwrap();
     assert_eq!(store.peer(), key.public());
@@ -113,7 +123,11 @@ fn a_damaged_legacy_tail_never_publishes_the_prefix_or_alters_the_source() {
     stretched.extend_from_slice(&[0; 64]);
     for damaged in [changed, bytes[..bytes.len() - 1].to_vec(), stretched] {
         fs::write(&open, &damaged).unwrap();
-        assert!(convert(&old, &copy, &program).is_err());
+        let error = convert(&old, &copy, &program).unwrap_err().to_string();
+        if damaged.len() < bytes.len() {
+            assert!(error.contains("old build"), "{error}");
+            assert!(error.contains("copy"), "{error}");
+        }
         assert!(!copy.exists());
         assert_eq!(fs::read(&open).unwrap(), damaged);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
