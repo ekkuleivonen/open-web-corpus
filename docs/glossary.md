@@ -1,10 +1,10 @@
 # Open Web Corpus: Glossary
 
-These terms describe the design. See the [README](../README.md) for current features. Use each heading for the corresponding OWC concept. Alternative names below do not restrict unrelated uses, code or quoted output. A **key** is secret; an **id** is public.
+These terms describe the design. See the [README](../README.md) for current features. Use each heading for the corresponding OWC concept. Alternative names below do not restrict unrelated uses, code or quoted output. In OWC names, a **key** is secret and an **id** is public. For Iroh terms use its [endpoints](https://docs.iroh.computer/concepts/endpoints), [address lookup](https://docs.iroh.computer/concepts/address-lookup), [relays](https://docs.iroh.computer/concepts/relays) and [protocols](https://docs.iroh.computer/concepts/protocols). The network design below is planned, not part of the installed program.
 
 ## Address
 
-The URL of a page, such as `https://example.com/docs/intro`. SQL uses `url`. A link points to an address. A network address identifies a computer instead.
+The URL of a page, such as `https://example.com/docs/intro`. SQL uses `url`. A link points to an address. A network address is a way to reach a computer, not its identity.
 
 - **Use instead of:** URL, URI, web address.
 
@@ -34,7 +34,11 @@ The SHA-256 fingerprint of a capture record’s deterministic CBOR encoding. The
 
 ## Connection
 
-The desktop app’s choice of computer, data folder and peer folder, checked against a saved peer id. It does not link two peers.
+The desktop app’s choice of computer, data folder and peer folder, checked against a saved peer id. Use **Iroh connection** for the authenticated link between two endpoints.
+
+## Contact
+
+A peer id and hints about how to reach it, represented by Iroh’s `EndpointAddr`. The hints can go stale without changing the id.
 
 ## Control socket
 
@@ -45,10 +49,14 @@ The local socket a running peer listens on, inside a private directory in its da
 
 ## Corpus
 
-Everything the members of one network hold between them. Only observing the web adds to it.
+The collection of captures in one network, including those temporarily out of reach. A copy does not add a capture. Only observing the web does.
 
 - **It is not** the whole web, and it is not one member's data. Nobody has a private share of it.
 - **Use instead of:** dataset, index, archive, database.
+
+## Corpus snapshot
+
+The exact set of captures and available rows a query reads, after removals. Every table and every retry must see the same set. On one peer this is a local store snapshot. Across peers it requires a complete [inventory](#inventory) for the query's scope.
 
 ## Crawl
 
@@ -136,6 +144,14 @@ One host name under a site, such as `shop.example.com` under `example.com`. Host
 - **It is not** a site, and it is not a computer. A peer that holds data is a holder, not a host.
 - **Use instead of:** subdomain, hostname.
 
+## Inventory
+
+The network’s account of which captures belong to the corpus and which peers hold copies. Losing contact with a holder changes what can be read, not what must be counted. See [keeping copies](architecture/storage.md#keeping-copies).
+
+## Invitation
+
+A way to ask to join a particular network. It identifies the network and gives one or more contacts. An Iroh [endpoint ticket](https://docs.iroh.computer/concepts/tickets) can describe a contact. Neither grants membership.
+
 ## Main network
 
 The network a new installation would ask to join by default under [decision 20](decisions/020-main-network.md).
@@ -157,6 +173,14 @@ A person in a network. A member runs one peer or many.
 - **It is not** a peer. The member is the person, and a peer is a copy of the program that they run. A member has no account, name or email.
 - **Use instead of:** user, participant, operator, account.
 
+## Member id
+
+The public identity an admin approves. It stays the same when the member adds or replaces a peer. In the proposed design it is the public half of the member key.
+
+## Member key
+
+The proposed secret a member uses to sign peer grants and decisions in their own name. A peer needs its own peer key, not a copy of this one, to do its daily work.
+
 ## Minimum resources
 
 The least storage, bandwidth, cores and memory a network requires a peer to offer. Setup defaults may be higher. The site minimum concerns demand for a site, not resources.
@@ -170,9 +194,13 @@ The peers that share one corpus and all the work of keeping it, under the config
 - **It is not** something a peer can be without. A peer on its own is a network of one, and a peer belongs to one network at a time.
 - **Use instead of:** cluster, swarm, community, federation.
 
+## Network id
+
+The public identity of a network, independent of any one peer and of the local folder name. Two networks can have the same name.
+
 ## Network record
 
-What the network has decided: who its members, admins and owners are, and the settings its owners have chosen. Measurements of peers belong on their factsheets instead.
+What the network has decided: who its members, admins and owners are, which peers may act for each member and the settings its owners have chosen. Measurements of peers belong on their factsheets instead.
 
 ## Node
 
@@ -236,17 +264,26 @@ One running copy of OWC. It always belongs to exactly one network, which may hav
 
 What the network knows about one peer, available to every peer in that network. It distinguishes what the member or peer says from what others have measured. See [what the network knows about each peer](network/requirements.md#what-the-network-knows-about-each-peer).
 
+## Peer grant
+
+The proposed signed permission for one peer id to act for one member id in one network. The [network record](#network-record) tells whether it still applies.
+
 ## Peer id
 
-The public name of a peer, made from its peer key. It is on every capture the peer made.
+The public half of a peer key. It is on every capture the peer made. In the network design these same bytes are Iroh’s `EndpointId`.
 
 - **It is not** a name anyone chose.
 - **Use instead of:** node id, username, peer public key.
 
 ## Peer key
 
-The secret each peer makes when it is created and never shares. It signs that peer's captures.
+The secret each peer makes when it is created and never shares. It signs that peer’s captures. In the network design it also authenticates the endpoint.
+
 - **Use instead of:** node key, machine key, peer private key.
+
+## Peer observation
+
+What one peer learnt by trying to exchange a message with another, including who tried, when, the outcome and any path and timing evidence. Passing it on does not make a second observation.
 
 ## Piece folder
 

@@ -1,12 +1,12 @@
 ---
 topic: crawling
 summary: "Crawl requests, patterns, how a crawl runs on one peer, the peer's rate limits, and the rules every fetch keeps."
-decisions: [2, 8, 9, 10, 29, 30, 32, 35, 36, 40, 48, 53, 56, 59, 60]
+decisions: [2, 8, 9, 10, 29, 30, 32, 35, 36, 40, 48, 53, 56, 59, 60, 81]
 ---
 
 # Crawling
 
-How a crawl request becomes captures on one peer: what can be asked for, how the crawl follows links, and how fast a site is fetched. How many peers will share crawling is being designed again from the [network requirements](../network/requirements.md#crawling).
+How a crawl request becomes captures on one peer: what can be asked for, how the crawl follows links, and how fast a site is fetched. [Sharing a crawl](#sharing-a-crawl) is planned.
 
 This chapter describes the design. **Decided**, **Proposed** and **Open** mark how settled a choice is.
 
@@ -60,7 +60,7 @@ The address as it was linked is kept beside the normal form, so a wrong rule sho
 
 Crawls of different sites run in parallel. Each is crawled as fast as its rate limit allows. *(Decided)*
 
-A peer never sends more than its rate to one site, and each peer counts as its own visitor, even when it shares a network address with other peers ([decision 10](../decisions/010-two-rate-limits.md), [decision 40](../decisions/040-protecting-the-connection.md)). The limit for the whole network is a [requirement](../network/requirements.md#crawling) of the network still to be designed.
+A peer never sends more than its rate to one site, and each peer counts as its own visitor, even when it shares a network address with other peers ([decision 10](../decisions/010-two-rate-limits.md), [decision 40](../decisions/040-protecting-the-connection.md)). The [network-wide limit](../network/requirements.md#crawling) is not enforced across separate peers today.
 
 ### Ceilings
 
@@ -71,6 +71,14 @@ The program's ceilings are 1 request a second per site, one at a time, at most 2
 Below its ceiling, a peer slows down for a site by itself. A "too many requests" answer, a server error, a failed connection or name lookup, or an answer more than three times slower than the site's recent ones doubles the peer's wait before its next request to that site, up to 15 minutes, and a `Retry-After` header is honoured up to the same limit. Each answer after that brings the wait a tenth of the way back to the ceiling. *(Decided)*
 
 When a peer's own address is in trouble, with blocks or "prove you are human" checks from many sites at once, it slows down for every site, before the people who share its connection notice. The rules for telling that are open: they need the fixed rules for a response that is not the real page. *(Decided: the slowdown, see [decision 40](../decisions/040-protecting-the-connection.md). Open: the rules.)*
+
+## Sharing a crawl
+
+**Planned, after [keeping copies](storage.md#keeping-copies).** One signed crawl request names the member, starting address, pattern and limit. Sharing it does not multiply the limit. Count distinct requesting members, not machines, for each [site minimum](../decisions/041-site-minimums.md). A member’s own requests always qualify. Respect offers, public-address checks, removal, the owners’ `robots.txt` policy and both site rate limits on every participating peer.
+
+**Proposed.** First share different sites. To share a large site, give one replaceable peer at a time responsibility for its network-wide pace across all crawls. Let it assign distinct next addresses to willing peers within that pace. Each fetcher still applies its own, possibly slower, pace and connection-wide slowdown. Return discovered links to the peer assigning work. Send the signed captures through the same storage path as a local crawl. Measure distinct pages captured per unit of time, not attempts. More peers cannot help a site already at its network limit.
+
+**Open for crawling:** safe handover. Recover the pages already captured and the remaining page allowance from shared progress and the inventory. A fetch interrupted before recording may need repeating; never count a completed page twice. Two peers taking charge across a split, delayed assignments still in flight or losing the last send time on restart could exceed the site limit. Stop issuing work when the remaining allowance is uncertain. Demonstrate recovery and check the actual requests at the site before claiming both limits hold.
 
 ## Fetch rules
 

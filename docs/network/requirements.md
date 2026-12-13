@@ -1,6 +1,6 @@
 # What the network must do
 
-*The network is being designed again from this page ([decision 78](../decisions/078-the-network-starts-again.md)). It says what the network must achieve, not how. A design is judged against it. Each line links the decision it comes from where that decision still stands.*
+*Judge the [design](../architecture/README.md) against these outcomes and the [facts about connections and tests](facts.md). [Decision 78](../decisions/078-the-network-starts-again.md) explains this starting point. [Decision 82](../decisions/082-iroh-first.md) explains why we start with Iroh.*
 
 The network shares the work of collecting, keeping and querying the public web among its members' peers. One peer on its own already crawls, stores and queries; everything here is about many peers doing that together.
 
@@ -14,12 +14,12 @@ The network shares the work of collecting, keeping and querying the public web a
 - A member's peers do every kind of work the network asks of them. The one choice a member has is which sites their peers work on, through a site minimum ([decision 4](../decisions/004-in-or-out.md), [decision 41](../decisions/041-site-minimums.md)).
 - Work is shared by default: nobody asks for it, and nobody queries without offering the network's minimum ([decision 6](../decisions/006-shared-by-default.md)).
 - A member who disagrees with a network's rules can leave, or start another network.
-- Before joining, a member is told what others will see of them and their peer.
+- Before joining, a member is told what other members and service operators will see of them and their peer. An invitation lets someone ask to join; it does not admit them.
 
 ## The shape of the network
 
-- **No central server.** Every role is held by members' peers. The network keeps working when any one peer, including the first, is gone.
-- **Peers are ordinary computers.** Servers, home computers behind home routers, and laptops that sleep and move all take part. Work that needs a peer to stay online goes to peers with the best record of staying online.
+- **No central server.** Every role is held by members' peers. The network keeps working when any one peer, including the first, is gone. Neither a particular relay nor an outside address lookup service may be required. Where a path needs help, members must be able to provide it.
+- **Peers are ordinary computers.** Servers, home computers behind home routers, and laptops that sleep and move all take part without manual home router changes. Work that needs a peer to stay online goes to peers with the best record of staying online.
 - **One peer is a whole network.** As peers join, roles, data and work spread among them by themselves. Where there are fewer peers than a rule asks for, the network has what there is. No rule exists only for small networks ([decision 3](../decisions/003-one-product-the-network.md), [decision 72](../decisions/072-a-network-grows-from-one-peer.md)).
 - **Peers come and go.** They join, leave, sleep, change address, and get cut off and come back, at any time and in any number. The network grows and shrinks without anyone stepping in.
 - **The network can see itself.** Every peer can tell who is in the network, how each peer can be reached, and how much each peer has been available, without trusting any one peer's word for it.
@@ -32,7 +32,7 @@ Each peer has a [peer factsheet](../glossary.md#peer-factsheet). Other peers in 
 |---|---|
 | Peer id, and the member it belongs to | Signature |
 | Software version and platform | The peer's own word |
-| How it can be reached: directly, or only with help, and at which addresses | Measured by other peers |
+| How it can be reached: directly or only with help, at which network addresses, from where and when tested | Measured by other peers |
 | Whether it is there now | Measured by other peers |
 | How much it was there over the last week and month, and how it usually sleeps | Measured by other peers |
 | Round-trip time to the peers it talks to | Measured by other peers |
@@ -63,12 +63,12 @@ As each kind of work begins, fixed rules use these facts so that every peer can 
 - Peers can account for every capture exactly once, however many copies exist, and tell where it can be read or that no copy is reachable. A capture can be safe but unreadable while all its holders sleep.
 - A capture counts as safe only once two peers hold it, where two are willing.
 - A peer about to leave with the only copy of something warns its member first.
-- Copies carry only text; each holder builds its own rows ([decision 11](../decisions/011-parsing-at-capture.md)).
+- Copies carry the signed record and any kept text, never derived rows. Each holder builds its own rows ([decision 11](../decisions/011-parsing-at-capture.md)).
 
 ## Queries
 
-- Every member can query the whole corpus with read-only SQL ([decision 13](../decisions/013-sql-in-results-out.md)).
-- Work happens where the data is, so a count over a million pages can return one number. Answers are exact.
+- Every member with at least one peer offering the network minimum can query the whole corpus with read-only SQL ([decision 13](../decisions/013-sql-in-results-out.md)).
+- Work happens where the data is, so a count over a million pages can return one number. Answers are exact for one corpus snapshot. No copy or retry adds a row, and no missing input counts as an empty result.
 - A query that cannot reach some part of its answer fails and names what it could not reach. It never returns part of an answer as if it were whole.
 - Queries take seconds to minutes. Naming sites makes them cheaper.
 - Peers that answer part of a query see that part and the member who asked. The network does not judge what members ask ([decision 19](../decisions/019-no-judgment-of-use.md)).
@@ -85,10 +85,11 @@ As each kind of work begins, fixed rules use these facts so that every peer can 
 
 ## How the work is done
 
-- **Measurement first.** Peers start by finding and measuring each other. The only outputs are the network record and peer factsheets. Before implementing the measurements, set limits for error, delay after a change and cost per peer at different network sizes. Test against known availability as peers come and go, the network grows and shrinks, and routers and connections fail.
-- **Sharing work.** Once measurements are dependable, share the work of keeping captures, then crawling, then answering queries. Design the rules for choosing peers as each kind of work begins ([decision 81](../decisions/081-sharing-work.md)).
-- **Existing algorithms and libraries first.** For each task, record which existing approaches were weighed and why the chosen one fits, or why none does. To weigh first: SWIM with the Lifeguard improvements and the phi accrual failure detector for who is there; Scuttlebutt gossip for what peers say about themselves; the `foca` and `chitchat` crates; libp2p's AutoNAT v2, Circuit Relay v2, DCUtR and gossipsub for reaching peers; Raft's own member changes where a group must agree.
-- **Simulated time.** The logic runs without a network, disk or clock of its own, so tests can run days of peers coming and going in seconds, repeatably from a seed (for example with `turmoil` or `madsim`). Real routers are tested in the [test world](../../testworld/README.md).
-- **Every case is measured before it is built for.** A failure nobody has seen in the test world is named, not solved.
+[Choose peers when there is work to share](../decisions/081-sharing-work.md). One peer’s features and the local interfaces can improve independently.
 
-What was learned about the world while building the first network is in [facts](facts.md).
+1. **Join and return.** Check membership, permissions and contact after moving, sleeping or losing the first peer. Produce the network record and peer factsheets. Before implementing measurements agree limits for error, delay and per-peer cost at different sizes. Check against known histories, including growth, loss and recovery.
+2. **Keep a copy.** Protect captures collected by one peer. Restore protection after loss and account for the whole corpus, including anything that cannot be read.
+3. **Share a crawl.** Show more distinct pages captured where capacity allows, within both rate limits.
+4. **Answer one question across peers.** Match the same SQL on one peer or identify why a complete answer is impossible.
+
+Use [what Iroh already provides](iroh.md) before building anything. Replay weeks of peer activity with supplied times, messages and a seed. Use the [test world](../../testworld/README.md) for a small number of checks of the real program, not for a second test suite for the library. [What to test](../architecture/networking.md#what-to-test) sets the boundary. Name other failure cases and measure them before building remedies.

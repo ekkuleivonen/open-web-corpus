@@ -2,7 +2,7 @@
 
 Open Web Corpus (OWC) is an open-source project for a shared, queryable collection of the public web. We want people to spend more time investigating their questions and less time building the machinery to collect evidence.
 
-This is an account of the design and its ambitions. It uses the present tense to explain what the intended network does. Today one peer crawls, keeps and queries on its own; the network that shares the work is being designed again from its [requirements](network/requirements.md). For what you can use today, start with the [README](../README.md) and [getting started](getting-started.md).
+This is an account of the design and its ambitions. It uses the present tense to explain what the intended network does. Today one peer crawls, stores and queries on its own. There is no network to join yet. For what you can use today, start with the [README](../README.md) and [getting started](getting-started.md).
 
 ## Why share web data?
 
@@ -18,7 +18,13 @@ Our ambition for 2036 is that anyone can investigate web data at scale, with an 
 
 A network starts with one computer running OWC, called a *peer*. Its first member owns the network. As members join, their peers share the work of collecting, storing and querying the same corpus. Members can run several peers. Laptops can contribute alongside servers; the network assigns work that needs continuous availability to peers with the best record of staying online.
 
-Anyone can start a network. The [planned default](decisions/020-main-network.md) is to ask to join one started by the project’s maintainer. Each network’s admins approve its members.
+Anyone can start a network. The [planned default](decisions/020-main-network.md) is to ask to join one started by the project’s maintainer. Each network’s admins approve its members. An invitation tells you which network you’re asking to join and how to reach it. Adding another computer of your own doesn’t mean applying again.
+
+### How two computers meet
+
+[Iroh](architecture/networking.md) connects two peers by their public keys. You don’t have to change your home router. If the computers cannot reach each other directly, a relay can carry their encrypted traffic. Members can run relays themselves. The network doesn’t need a particular company or the computer that started it. If there is no working path, OWC tells you it has lost contact.
+
+Recognising a computer and trusting it to do something are different questions. The [network record](architecture/admin.md) says which member a peer represents and what that member may do. Closing a laptop doesn’t remove it from the network. Other members can still see when it last answered. A gap in the evidence doesn’t mean it was offline.
 
 ### Collecting and keeping pages
 
@@ -30,17 +36,17 @@ Fixed parsers turn HTML, JSON and CSV into tables. Members cannot insert other d
 
 ### Asking questions
 
-Every member can query the entire corpus with read-only SQL. The peers holding the data do as much of the computation as possible. A count across a million pages can return just one number. You can also export rows within the [query limits](architecture/queries.md#limits-and-failures).
+Every member who meets the network’s minimum contribution can query the entire corpus with read-only SQL. The peers holding the data do as much of the computation as possible. A count across a million pages can return just one number. You can also export rows within the [query limits](architecture/queries.md#limits-and-failures).
 
 A query can return no matches even when the pages you want exist on the web. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions. A new capture may appear before its parsed rows.
 
-OWC is designed for analysis in seconds to minutes, not instant keyword search. Focusing on particular sites reduces the work. If a known part of the answer is unreachable, the [query](architecture/queries.md) fails and identifies what was missing.
+OWC is designed for analysis in seconds to minutes, not instant keyword search. Focusing on particular sites reduces the work. Your peer needs to account for all the data the question depends on, not just the computers that answered. If it cannot, the [query](architecture/queries.md#one-answer-from-many-peers) fails and identifies what was missing. Three copies of a capture still count once.
 
 ## What members agree to share
 
 Every member contributes storage, bandwidth and computing power. Every peer fetches pages, including pages requested by others. You set your offer subject to the network’s minimums. A [site minimum](glossary.md#site-minimum) lets you require several members to request a site before your peer works on it. Your own requests always qualify.
 
-Sites see your peer’s network address. A site blocking it can affect everyone sharing your connection. Members can see who requested a crawl, and peers that answer part of your query see that part and who asked. [Running a peer](running-a-peer.md) explains the consequences before you join.
+Sites see your peer’s network address. A site blocking it can affect everyone sharing your connection. Other members can learn your peers’ addresses, region, resources and sleep patterns. A relay operator can see when computers communicate and how much data passes between them. Members can see who requested a crawl, and peers that answer part of your query see that part and who asked. See [joining](architecture/admin.md#joining) for the planned disclosures and [running a peer](running-a-peer.md) for today’s risks.
 
 ## Public pages and network policy
 
@@ -54,13 +60,13 @@ If you disagree with the rules, you can choose another network or start your own
 
 Sharing the work has costs, and the design names them rather than hiding them.
 
-A network keeps several copies of what it collects, three to start, on different members' peers. When too few peers are willing to hold a site, it keeps fewer, and a peer that leaves with the only copy takes that data out of the network. Copies cannot recover the earlier evidence once every copy is lost: fetching again observes a new moment.
+A network aims to keep three copies of each capture on different members’ peers. Owners can change that target. When too few peers are willing to hold a site, it keeps fewer, and a peer that leaves with the only copy takes that data out of the network. Copies cannot recover the earlier evidence once every copy is lost: fetching again observes a new moment.
 
 Every site has a rate limit for the whole network. Any situation in which the network could exceed it, such as a network split in two for a long time, is named in the design.
 
 Trust is another limit. A dishonest peer can invent a capture, return a false count or overstate its resources. It cannot forge another member's signed request, capture or removal. Approving members limits who enters, but does not prove their honesty. The design names possible remedies and waits for observed problems before building them. Those remedies are not protections members have now.
 
-We need real use to learn what crawl delays, contribution levels and query costs are practical. The [requirements](network/requirements.md) say what the network must do, the [architecture](architecture/README.md) describes what is built, and the [decisions](decisions/README.md) explain the choices behind them.
+We need real use to learn what crawl delays, contribution levels and query costs are practical. The [requirements](network/requirements.md) say what the network must do, the [architecture](architecture/README.md) distinguishes the design from what works today, and the [decisions](decisions/README.md) explain the choices behind them.
 
 ## What we can learn from others
 

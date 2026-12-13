@@ -1,12 +1,12 @@
 ---
 topic: queries
 summary: "The tables, SQL on one peer, and the limits on a query."
-decisions: [13, 19, 27, 31, 45, 49, 53, 56, 57, 58, 59]
+decisions: [13, 19, 27, 31, 45, 49, 53, 56, 57, 58, 59, 81]
 ---
 
 # Queries
 
-How a peer answers SQL over what it holds. Queries across many peers are a [requirement of the network](../network/requirements.md#queries) still to be designed.
+One peer answers SQL over what it holds. [An answer across peers](#one-answer-from-many-peers) is planned.
 
 ## Asking a question
 
@@ -39,6 +39,20 @@ A peer applies three limits to every query it answers ([decision 58](../decision
 A query stops and reports the limit it reached. It never spills to disk. Cancellation stops it too. Rows stream to the caller, so earlier rows may already have arrived when a later limit or read error occurs; an error means the answer is incomplete. The 80 MiB budget counts encoded rows, not the size of a CSV or JSON export. Control-frame size is checked separately, including column names and framing: one oversized row can fail that check.
 
 Queries can read the registered tables only, with no access to files, the network or extensions. Nothing is written back. Parser failures are different from query failures: a kept document remains available through `documents`, with `parse_error` explaining missing parsed rows. Resource-related parse failures can differ between machines; see the [schema](../schema.md#documents).
+
+## One answer from many peers
+
+**Planned.** Return the same answer as one peer reading the same corpus snapshot, or fail and name what could not be read. Exactness includes zero matches. A million captures copied three times still contribute one million rows to `captures`. Two genuinely different captures with identical text still contribute two. *(Decided: [13](../decisions/013-sql-in-results-out.md).)*
+
+**Proposed.** Keep DataFusion. The asking peer plans the query. Iroh carries bounded requests and results, not the responsibility for finding all the data.
+
+1. **Check access and scope.** Check the [member’s offer](../decisions/006-shared-by-default.md) and current permissions. Use one complete [inventory revision](storage.md#what-the-network-can-account-for). Omit sites only when the plan proves they cannot contribute. A filter on a link’s destination need not narrow the sites it came from. If the inventory itself is incomplete, fail even if every known holder answers.
+2. **Fix one corpus snapshot.** Pin the included capture ids, removals, table definitions, parser and flagger versions, and the visible derived rows and parse outcomes. A pending build is not a failed parse. Local guards keep each input alive. Do not let a later build, seal, move or retry change any table’s inputs. Cancel on a relevant removal.
+3. **Assign each input once.** Select one holder with the required inputs for each part. If no single holder has the whole part, divide it into disjoint sets of capture ids and combine the history of each address before choosing its current page. Require each holder to confirm the exact inputs, including open-file prefixes. Send only the work it needs and the asking member’s identity. Holders enforce permissions and query limits too. Compute `pages` over the address’s full included history before counting pages in `hosts`; summing segment page counts is wrong.
+4. **Combine exactly.** Push down projections, filters and safe partial aggregates. For `SELECT count(*) FROM captures`, add one count per disjoint input. For a cross-site join, bring the necessary columns to the asking peer and finish the join there. Do not add distinct counts or apply a global limit independently at each holder. Holders do not exchange rows with each other.
+5. **Finish or fail.** Require completion for every required input. Restart an unfinished contribution on a matching copy only if the earlier contribution can be discarded completely. If the caller has not received any rows, the asking peer can instead restart the whole query against that snapshot. Otherwise fail. Never append a retried stream to a partial one. Name missing parts or incompatible rows. Cancellation or an exhausted limit must also fail the query. Preserve the control protocol’s final completion check.
+
+**Open for queries:** how to name and pin common row visibility and machine-dependent parse outcomes cheaply. A parser version alone is insufficient. Test a retry where the second holder timed out parsing a document that the first parsed. If no holder can reproduce the required view, report the missing input, not zero rows. As with local SQL, exact computation is not proof an answering member was honest.
 
 ## Deferred work
 

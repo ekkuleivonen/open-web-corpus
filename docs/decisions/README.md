@@ -30,7 +30,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [62. Every role is worked out from the list](062-every-role-is-worked-out.md) (withdrawn by 78)
 - [66. Every peer announces itself, and every peer holds the announcements](066-every-peer-announces-itself.md) (withdrawn by 78)
 
-**admin**: a network's configuration, admins and membership
+**[admin](../architecture/admin.md)**: a network's configuration, admins and membership
 
 - [4. In or out](004-in-or-out.md)
 - [5. Configuration is found by running a network](005-configuration.md)
@@ -39,8 +39,9 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [52. An admin approves every member](052-an-admin-approves-every-member.md)
 - [55. An access request carries an optional note](055-an-access-request-carries-a-note.md) (withdrawn by 78)
 
-**networking**: how peers connect, and what others can see
+**[networking](../architecture/networking.md)**: how peers connect, and what others can see
 
+- [82. Start with Iroh, build the corpus rules](082-iroh-first.md)
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38, itself withdrawn by 78)
 - [38. Peers connect directly](038-direct-connections.md) (withdrawn by 78)
 - [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
@@ -97,7 +98,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [59. Flags, and the flagger](059-the-flagger.md)
 - [71. How a query learns every part it needs](071-finding-every-part.md) (withdrawn by 78)
 
-**removal**: how content is removed
+**[removal](../architecture/removal.md)**: how content is removed
 
 - [15. Policy is not in the program](015-policy-not-in-program.md)
 - [16. The removal is the trace](016-removal-is-the-trace.md)
@@ -120,6 +121,6 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - **A new decision** gets the next number and its own file, with the same front matter, and a line here under its topic.
 - **A changed decision** is edited in place.
 - **A reversed decision** keeps its file. Its status becomes `reversed`, with a sentence saying what replaced it, so the trace is not lost.
-- **A withdrawn decision** keeps its file and number, with status `withdrawn` and a sentence naming the decision that withdrew it. Its old text is not kept in the file. The decisions of the first network were withdrawn by [decision 78](078-the-network-starts-again.md); the network is designed again from [what the network must do](../network/requirements.md).
+- **A withdrawn decision** keeps its file and number, with status `withdrawn` and a sentence naming the decision that withdrew it. Its old text is not kept in the file. The decisions of the first network were withdrawn by [decision 78](078-the-network-starts-again.md); use the [requirements](../network/requirements.md), [facts](../network/facts.md) and [Iroh assessment](../network/iroh.md) for the new design.
 
 Wording and references can be corrected in place while preserving the choice and its reasoning. A substantive change needs discussion and a settled answer before the decision is updated. Preserve rejected alternatives and reversals that explain the design. If code and a settled decision disagree, report the conflict rather than changing the decision to match the code.

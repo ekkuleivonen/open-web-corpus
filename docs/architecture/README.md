@@ -8,13 +8,18 @@ The design is split by area of work. Each file starts with a one-line summary an
 |---|---|
 | [project](project.md) | The design rules, the licence, and what is left out on purpose |
 | [peers](peers.md) | What one running peer is made of, its key, its folder and its diary |
-| [crawling](crawling.md) | Crawl requests, patterns, how a crawl runs on one peer, rate limits and fetch rules |
-| [storage](storage.md) | Captures, text only, open files and segments, rows, recovery, and running full |
-| [queries](queries.md) | The tables, SQL on one peer, and its limits |
+| [admin](admin.md) | Member identity, invitations, permissions and the network record |
+| [networking](networking.md) | Iroh connections, relays, recovery, peer observations and what to test |
+| [crawling](crawling.md) | Crawl requests, patterns, following links and sharing work within site limits |
+| [storage](storage.md) | Captures, text only, open files and segments, rows, copies, recovery and running full |
+| [queries](queries.md) | The tables, local SQL and an exact answer across peers |
+| [removal](removal.md) | How a removal affects reads, copies, crawling and returning peers |
 | [cli](cli.md) | The commands a member types |
 | [gui](gui.md) | The desktop app, and how it talks to a peer |
 
-A network of many peers is being designed again from its [requirements](../network/requirements.md) and the [facts we learned](../network/facts.md) ([decision 78](../decisions/078-the-network-starts-again.md)). Until then these pages describe one peer.
+Only the single peer works today. For the planned network start with the [requirements](../network/requirements.md), [facts](../network/facts.md) and [what Iroh provides](../network/iroh.md). The same peer that works alone will run one endpoint. A member will still use the command line or desktop app to control it.
+
+Follow one request: an [approved member](admin.md#joining) asks for a [crawl](crawling.md#sharing-a-crawl). The fetching peer signs what came back. Other peers [verify and keep copies](storage.md#keeping-copies) and build their own rows. When a member asks a question, their peer [plans one query](queries.md#one-answer-from-many-peers) over those rows.
 
 The same topic names group the [decisions](../decisions/README.md) and label the project's issues and discussions.
 
@@ -40,12 +45,12 @@ The current roadmap and implementation progress live in GitHub [milestones](http
 | 2 | Fetcher with rate limits, refusals and the text check | [crawling](crawling.md) | Build on an HTTP library | S1 |
 | 3 | Crawls of address patterns, with limits | [crawling](crawling.md) | Build | S1 |
 | 4 | Store: segments of capture records and text (rows from S2) | [storage](storage.md) | Build on Parquet | S1 |
-| 5 | Peer key and signing | [peers](peers.md) | Build | S1 |
+| 5 | Peer key and signed capture records | [peers](peers.md) | Ed25519 and OWC record format | S1 |
 | 6 | Deterministic parsers to rows: HTML and XML to `dom` and `links`, JSON and the JSON inside pages to `json`, CSV and TSV to `csv`, and the whole text of every kept capture in `documents` | [storage](storage.md) | Build on html5ever (an HTML parsing library) and xmlparser (which splits XML into its pieces). The rules of XML and the readers for JSON and CSV are our own | S2 |
 | 7 | SQL engine with the corpus tables | [queries](queries.md) | Build on DataFusion | S2 |
 | 8 | Command line: SQL, crawl requests, running the peer | [cli](cli.md) | Build | S2 |
 | 9 | Installers and update notice | [cli](cli.md) | Build | N2 |
 | 10 | Browser rendering | [crawling](crawling.md) | Reuse an installed browser | SX |
 | 11 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |
-| 12 | The network: [membership and peer measurements](../network/requirements.md#what-the-network-knows-about-each-peer) before [sharing work](../decisions/081-sharing-work.md) | networking | — | N1A |
+| 12 | Connect, admit a member and consult peer factsheets | [networking](networking.md), [admin](admin.md) | Iroh, plus OWC permissions and evidence | N1A |
 | 13 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |

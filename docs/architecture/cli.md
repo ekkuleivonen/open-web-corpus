@@ -13,7 +13,7 @@ Every command accepts two global flags:
 - `--data <dir>`: where OWC keeps its data. The default is `~/.local/share/owc` on Linux and macOS, so the desktop app and the terminal agree ([decision 74](../decisions/074-one-data-folder.md)). Each network's peer lives in its own folder under `<data>/networks/<name>/`. *(Decided)*
 - `-n`, `--network <name>`: which network's peer to act on (the one selected with `owc network use`, or `owc-main` when none is selected).
 
-A network's name only names a local data folder for now. Networks of many peers are being designed again from the [network requirements](../network/requirements.md). For a working walkthrough, use [getting started](../getting-started.md).
+A network's name only names a local data folder for now. The [membership design](admin.md) does not add any working commands yet. For a working walkthrough, use [getting started](../getting-started.md).
 
 ## Daily commands
 

@@ -1,6 +1,6 @@
 # Your first query
 
-This guide runs one peer, crawls a small amount of public web text and queries what it keeps. Crawling and querying are local. Networks of peers sharing crawl work, stored data and queries are being designed again from their [requirements](network/requirements.md).
+This guide runs one peer, crawls a small amount of public web text and queries what it keeps. Crawling and querying are local. There is no network to join yet.
 
 ## Install owc
 

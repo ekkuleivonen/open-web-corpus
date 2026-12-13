@@ -19,9 +19,11 @@ summary: "The first network's design and code are set aside, kept under the git 
 - [What the network must do](../network/requirements.md): the requirements, without mechanisms.
 - [What we learned about the world](../network/facts.md): facts about routers, connections, libraries and tests.
 
-**Who designs it, and from what.** New network design starts from those two pages only. Nobody, person or agent, reads the tag `network-v1`, the withdrawn decisions or the history of the old network code to design the new one. A review of the new design is given the same two pages and the new documents, not the old design.
+**Who designs it, and from what.** Those two pages are the only starting material from the first network. Nobody, person or agent, reads the tag `network-v1`, the withdrawn decisions or the history of the old network code to design the new one. A review of the new design is given the same two pages and the new documents, not the old design.
 
 **The order.** Peers first find each other and measure each other, and nothing else is built until those measurements are dependable. [Decision 81](081-sharing-work.md) sets out when to choose peers for each kind of work.
+
+[Decision 82](082-iroh-first.md) sets the starting point for implementation and the boundary of our tests.
 
 **What stays.** One peer's crawling, fetching, parsing, storage and queries, the command line, the desktop app, the test server, saved responses and the test world's fake internet and routers. A network's name now only names a local data folder. Decisions that say what the network must do still stand, and the requirements page links them.
 

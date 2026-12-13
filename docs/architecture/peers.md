@@ -1,12 +1,12 @@
 ---
 topic: peers
 summary: "What one running peer is made of, its key, its folder, and its diary."
-decisions: [3, 34, 46, 51, 65, 74, 78]
+decisions: [3, 34, 46, 51, 65, 74, 78, 82]
 ---
 
 # Peers
 
-A peer is one running copy of OWC. This page describes one peer on its own. How peers will work together is being designed again from the [network requirements](../network/requirements.md) ([decision 78](../decisions/078-the-network-starts-again.md)).
+A peer is one running copy of OWC. The parts below run on one computer today. The [network design](networking.md) adds one Iroh endpoint to that process. It does not turn the command line or the desktop app into another peer.
 
 ## Parts of a peer
 
@@ -24,6 +24,10 @@ A peer is a single program with these parts.
 ## Peer key
 
 Every peer creates an Ed25519 key pair the first time it is created. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**. Every capture is signed with the peer key, under a label that says what is signed. *(Decided: see decision 34.)*
+
+The [planned endpoint](../decisions/082-iroh-first.md) uses that key as Iroh’s `SecretKey`. Its `EndpointId` is the same 32 public bytes, not a lookup from one identity to another. Keep secret file creation and storage in `keys`; use Iroh’s key types rather than maintaining parallel signers. `captures.peer` still identifies the fetching peer. Losing this key loses both the endpoint identity and the ability to sign as that peer. It does not transfer the [member’s rights](admin.md) to a replacement computer.
+
+Keep distinct signed purposes separate. A capture must be verifiable with the original public key, labelled record, signature and any document after the connection, the peer and even the network have gone. It proves what the peer signed, not what a site really sent.
 
 ## Data folder
 

@@ -1,12 +1,12 @@
 ---
 topic: storage
 summary: "Capture records and documents, open files and segments, rows, recovery, and running full, on one peer."
-decisions: [8, 11, 12, 29, 31, 33, 34, 44, 45, 46, 47, 48, 49, 50, 57, 59]
+decisions: [8, 11, 12, 29, 31, 33, 34, 44, 45, 46, 47, 48, 49, 50, 57, 59, 81, 82]
 ---
 
 # Storage
 
-Storage keeps the evidence of each fetch and builds queryable rows from it, on one peer. Keeping copies on several peers is a [requirement of the network](../network/requirements.md#keeping-captures) still to be designed. This page describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is, not whether it is implemented.
+Storage keeps the evidence of each fetch and builds queryable rows from it, on one peer. The [copy and repair design](#keeping-copies) is planned. This page describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is, not whether it is implemented.
 
 ## Evidence and derived data
 
@@ -87,4 +87,22 @@ Sealing retains the open file and its pieces. Once the segment's rows folder is 
 
 Nothing is dropped to make room. When storage is full, crawling stops and the peer says which resource it lacks, so its member can add capacity. *(Decided: [decision 12](../decisions/012-when-full-stop.md).)*
 
-Removing content is a [requirement of the network](../network/requirements.md#removal), not yet built.
+## Keeping copies
+
+**Planned.** Start with a crawl made on one peer. Copy its evidence so another member can read and verify it with the original peer switched off. Neither a shared crawl nor distributed SQL is needed. [The protection rules](../network/requirements.md#keeping-captures) apply to new and existing captures.
+
+**Proposed.** Keep one store on each peer. Use ordinary Iroh streams to copy missing captures in bounded batches, including captures not yet sealed. Send the signed record and signature, and the document if any. Never copy rows or require identical Parquet bytes.
+
+1. Link the signed record’s crawl id to the network and signed crawl request. Check the fetching peer’s grant for that work and the receiving peer’s site minimum. A capture signature alone does not establish membership or permission to insert data.
+2. Check the record’s one encoding, SHA-256 capture id, strict signature over the label and record, and the document against its signed fingerprint, including whether a document should exist. Verify from the bytes, not the sender’s identity. Keep the original signature; the local write path for **new fetches** would put the receiving peer’s id on the record and sign it again.
+3. Reject removed data. File a verified copy once, flush it before acknowledging it and build rows locally. Retrying after a lost acknowledgement must not add a capture. On restart reconcile acknowledged holdings with verified files. A missing file is a shortfall, not a smaller corpus.
+
+### What the network can account for
+
+Keep an **inventory** independent of which holders answer now. Start with a versioned list of sites and, per site, the ordered capture ids in each part, including an open file’s published prefix. Reuse segment fingerprints for sealed runs. Keep the list and changes on independent peers so losing a holder does not erase the evidence that data is missing. Track confirmed holdings separately from the set of captures. One peer is both writer and holder when alone.
+
+Use the [peer factsheets](networking.md#what-a-peer-can-observe) and offers to choose willing holders, keeping an address’s history together. Aim for different members’ peers. Count peers, not files. Report the owner’s target (initially three), verified copies, shortfall and what is readable now. With two willing peers, one copy is not safe. Three sleeping holders can mean three copies and no readable copy. Warn before a member takes away the only copy.
+
+Repair from a surviving verified copy when a holder is lost or capacity returns. A lower target may release surplus copies once the remaining copies are confirmed. It is not permission to discard history. If all copies are gone, report the loss. A revisit makes a different capture. Only [removal](removal.md) deliberately takes captures out of the inventory.
+
+**Open for storage:** how to publish a complete inventory revision, including a new site, without a permanent publisher. Distinguish local recording from publication. A capture waiting to be published must remain visible as pending, not be reported as shared. Prove that an interrupted publication cannot leave a supposedly complete revision with a missing site or gap. Also settle how to order concurrent additions, confirm continuing holdings and choose replacements. The [query plan](queries.md#one-answer-from-many-peers) needs this evidence, not a list of peers that replied.

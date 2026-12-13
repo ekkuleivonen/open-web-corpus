@@ -74,6 +74,12 @@ Give each explanation one home. Summarise it elsewhere when the reader needs the
 
 Edit decisions for clarity as the design evolves. Preserve their substance and reasoning, including failed approaches that explain the choice. Keep reversed decisions and identify what replaced them. Keep measurements with the conditions under which they were made. Remove obsolete progress notes and inventories that repeat the code. If the implementation and a settled decision disagree, report the difference rather than silently changing the design.
 
+## Working on the network
+
+Read the [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) first. [Decision 78](docs/decisions/078-the-network-starts-again.md) excludes `network-v1`, withdrawn decisions and old network code and history, including from review material. Use the [current architecture](docs/architecture/README.md), not superseded discussions.
+
+Start with [Iroh](docs/network/iroh.md) and the working peer. Check the published version, examples and service defaults. A source review is not a runtime result. Name the missing behaviour before proposing a library, another protocol or an abstraction. Keep [open choices](docs/architecture/README.md#how-choices-are-marked) in discussions and file only work with a demonstrable outcome for the current stage. A superseded task can close with a link to its replacement; that does not pass an exit test.
+
 ## Code
 
 Choose an issue with a checkable outcome. If you are unsure where to begin, describe your interest in a discussion. Read the relevant architecture topic and settled decisions before implementing it. In your pull request, explain the resulting behaviour, the checks you ran and any limits you could not verify.
@@ -95,6 +101,7 @@ Run checks that exercise the behaviour you changed. Explain any check you could 
 | Parser or parser dependencies | `make fingerprint-test`; review changed rows, raise `PARSER_VERSION`, then `make fingerprints` for intentional changes ([decision 46](docs/decisions/046-one-parser-version.md)) |
 | Flagger | Review saved-response flag changes, raise `FLAGGER_VERSION`, then `make flags`; every rule must flag a saved response |
 | Query columns or answers | `make query-answers` after intentional changes; review the saved answers |
+| Membership, recovery or peer evidence | Check the [OWC behaviour](docs/architecture/networking.md#what-to-test) locally. Supply time and events for repeatable histories; leave transport internals to Iroh. |
 | Behaviour of the shipped program behind a router | `make world-test`; [testworld/README.md](testworld/README.md) also explains `make world-up` for manual work |
 | Desktop or its control integration | `make desktop-lint`; `make desktop-dev` for interactive work and `make desktop-build` for an installer |
 | Homepage download links or installer | `python3 -m unittest scripts.tests.test_install` |

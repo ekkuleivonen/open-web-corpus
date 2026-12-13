@@ -10,4 +10,4 @@ summary: "An admin approves each new member. Anyone can also create a network an
 
 Every member of a network is approved by one of its admins (decision 17). No rule, such as "any member may admit two newcomers", admits people in an admin's place.
 
-Anyone can still start a network with `owc network create`, and run it as its owner. No additional mechanism for helping people start networks is specified. Proposals to simplify that process are welcome.
+Anyone can start a network and run it as its owner. Today `owc network create` creates a local peer, not a membership record. No additional mechanism for helping people start networks is specified. Proposals to simplify that process are welcome.

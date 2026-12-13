@@ -2,7 +2,7 @@
 
 Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer. The aim is a shared database of the public web, kept on its members’ computers and queried with SQL.
 
-You can crawl sites and query the results on your own computer. Peers do not yet work together: the network that will share crawling, storage and queries is being designed again from [what it must do](docs/network/requirements.md). There is no network to join yet.
+You can crawl sites and query the results on your own computer. Peers do not yet work together. There is no network to join yet.
 
 ## Try it
 
@@ -32,7 +32,7 @@ In the planned network, members ask for crawls and share what they collect. The 
 
 A peer will fetch pages for other members using your connection, and sites will see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
 
-See the [network requirements](docs/network/requirements.md) for what the network must do and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
+See the [network requirements](docs/network/requirements.md) for what the network must do, the [design](docs/architecture/README.md) for how peers will use Iroh and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
 
 ## Find your way around
 

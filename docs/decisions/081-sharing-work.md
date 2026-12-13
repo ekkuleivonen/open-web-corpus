@@ -14,6 +14,6 @@ summary: "Measure peers before assigning work. Choose holders first, then decide
 
 **Then share crawls, then queries.** More peers should improve crawl throughput where capacity allows, within both site rate limits. Queries need to give the same answers as on one peer. Both depend on shared storage. A distributed query can be tested on captures collected by one peer, independently of how crawls are shared.
 
-Design the rules for choosing peers when each task needs them, rather than building a general ranking in advance. Extend the factsheet when a task needs more evidence. Record which existing algorithms and libraries were considered and why the chosen approach fits, or why none does. The [network requirements](../network/requirements.md) apply throughout.
+Design the rules for choosing peers when each task needs them, rather than building a general ranking in advance. Extend the factsheet when a task needs more evidence. Start with what [Iroh](082-iroh-first.md) and the existing peer already do. Record what is missing before adding anything. A catalogue of alternatives is not a prerequisite. The [network requirements](../network/requirements.md) apply throughout.
 
 Work on one peer, the command line and the desktop app can continue independently of the network stages.
