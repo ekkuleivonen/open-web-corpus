@@ -16,6 +16,8 @@ Our ambition for 2036 is that anyone can investigate web data at scale, with an 
 
 ## Sharing the work
 
+For those 5,000 companies, we might want to collect the terms on the same day, keep ten years of changes or compare them without downloading ten years of documents. Each calls for a different [way to share the work](architecture/README.md#what-should-improve-with-more-peers). Once the terms are in the corpus, the next person can investigate cancellation policies without asking those sites for the same evidence again.
+
 Imagine asking your home computer to crawl a site from your laptop. Once the home computer has accepted the crawl, you close the laptop. Later it reconnects and keeps a copy of what the home computer collected. Now you can switch the home computer off and check the original signatures, read the documents and query your copy. This is the first exchange we want to make work. It tests a local query on a copy, not yet a query spread over several computers.
 
 Each running copy of OWC is a *peer*. Set how much [space, bandwidth and computing](architecture/peers.md#sharing-capacity) it can contribute. The computer doing the work has the last word on whether it has room. A refusal should tell you what ran out. It should never silently cost you an older capture.

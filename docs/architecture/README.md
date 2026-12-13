@@ -17,6 +17,26 @@ The design is split by area of work. Each file starts with a one-line summary an
 | [cli](cli.md) | The commands a member types |
 | [gui](gui.md) | The desktop app, and how it talks to a peer |
 
+## What should improve with more peers?
+
+**Proposed comparisons.** Take the [terms of 5,000 companies](../overview.md#why-share-web-data). Where does one peer fall short? Try the same workload with more peers under the same rules and per-peer limits. Count the extra disk space, processing time and bytes sent, including retries and relay traffic. These are ways to judge a design, not measured gains or new [requirements](../network/requirements.md).
+
+| What we want | How another peer could help | What to compare |
+|---|---|---|
+| Collect the terms before they change | [Share different sites](crawling.md#collect-more-pages), or use several fetchers on one large site when one cannot use its full allowance. | Distinct requested pages collected by a deadline, time from first to last fetch and actual requests at each site. Neither [rate limit](crawling.md#site-rates) rises with peer count. |
+| Continue while the laptop sleeps | [Run the crawl](crawling.md#let-the-laptop-sleep) on a computer that stays on. | Work finished during the absence and fetches repeated on return. |
+| Avoid repeating a crawl | Use the same captures for another investigation when they already cover the pages and dates needed. | How many questions the corpus can answer without another fetch. A request for fresh evidence still needs a new crawl. |
+| Keep more history | Spread different sites across disks. | Distinct captures kept at the same copy target, after allowing for [rows and temporary files](peers.md#sharing-capacity). |
+| Survive a loss and stay readable | [Keep copies](storage.md#what-the-network-can-account-for) on computers unlikely to fail or sleep together. | What survives a lost disk, how often all inputs to a question are reachable and how long repair takes. Three copies in one house can all go offline together. |
+| Compare versions cheaply | Keep an address’s history together on each holder. Compare the versions there. | Bytes read and sent per comparison, including the cost of placing the copies in the first place. |
+| Answer a question too large for one peer | [Divide the computation](queries.md#one-answer-from-many-peers) by site. Filter and combine rows on holders. | Which exact queries now finish within [limits](queries.md#limits-and-failures), peak memory on each peer including the asker, intermediate bytes and elapsed time. |
+| Answer more people at once | Use different holders of the same inputs for different queries. | Completed queries per minute and how long the slowest callers wait. This can improve even if one query runs no faster. |
+
+Two ideas to explore:
+
+- **Reach or comparison?** Finding one peer that can fetch public terms is different from asking what the same address showed in two regions. The latter needs two intentional [crawls](crawling.md#starting-and-following-links) and a way to say what was known about each fetcher’s region at the time. Neither a peer id nor an Iroh relay proves location. Two captures with three copies each still give two rows in [`captures`](../schema.md#captures), not six. `pages` selects at most one. Neither use changes the [fetch rules](crawling.md#fetch-rules).
+- **Reuse work or share answers?** An index of words in the terms could serve many different questions. Compare building it on each holder with sharing a checked index for the same captures. Count scans saved against the cost of building, moving and updating it. A stale index must never hide a match. Sharing cached answers would also raise questions about privacy and which corpus snapshot they describe: [copies exclude derived rows](../decisions/011-parsing-at-capture.md), [queries write nothing back](../decisions/013-sql-in-results-out.md) and [diaries exclude queries](../decisions/065-what-is-written-down.md).
+
 ## What changes on a second computer?
 
 Only one peer works today. For the planned network read the [requirements](../network/requirements.md), [facts](../network/facts.md) and [Iroh source assessment](../network/iroh.md). Follow a crawl from a laptop to a home computer and back. Each investigation below includes an experiment, not a result.

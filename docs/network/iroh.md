@@ -24,7 +24,7 @@ Iroh’s [release policy](https://docs.iroh.computer/about/release-policy) cover
 
 ## Choosing tools for the work
 
-**Proposed.** Match the tool to what must survive a lost connection. These are different exchanges on one endpoint. Do not invent a protocol per feature or make every peer subscribe to every crawl.
+**Proposed.** Start with [what should improve over one peer](../architecture/README.md#what-should-improve-with-more-peers). Choose where the work belongs, then match the tool to what has to cross the connection and what must survive its loss. These are different exchanges on one endpoint. Do not invent a protocol per feature or make every peer subscribe to every crawl.
 
 ### Ask one peer
 
@@ -45,6 +45,14 @@ The [encoded message limit](https://docs.rs/crate/irpc/1.0.0/source/src/rpc.rs) 
 A second permanent store is not compulsory. [`Store::from_client`](https://docs.rs/crate/iroh-blobs/0.105.0/source/src/api.rs) lets a read-only provider implement `ExportBao` over its own data. That costs integration work and requires stable bytes for each hash. [Referencing a file](https://docs.rs/crate/iroh-blobs/0.105.0/source/src/api/proto.rs) instead of copying it is a hint, not a guarantee, and assumes it will not change. Do not use an open file that way.
 
 The [provider defaults](https://docs.rs/crate/iroh-blobs/0.105.0/source/src/provider/events.rs) allow single and multiple reads without consulting OWC. Intercept or disable those requests. The [limits example](https://docs.rs/crate/iroh-blobs/0.105.0/source/examples/limit.rs) shows endpoint and fingerprint checks as well as throttling. It does not know OWC permissions. Test access through **every** enabled handler, including a direct request for a known fingerprint. Check temporary space and deletion, not just transfer speed.
+
+### Keep a large transfer off a relay
+
+A holder reachable only by relay might be a good choice for a count and too costly for a whole site copy. Apply the [bandwidth budget](../architecture/peers.md#sharing-capacity) to what each side sends. A small request can have a large reply.
+
+Iroh’s [stream affinity example](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh/examples/stream_affinity_direct.rs) shows how the sender can restrict one stream’s data to a direct path while other streams can still use a relay. Wait for a suitable path before writing. `SendStream::set_affinity` with `StreamAffinity::Sticky(path_id)` allows only that path. If it disappears, choose another permitted path or stop the transfer under a deadline. Writing ahead to a blocked stream consumes capacity shared with other streams.
+
+**Proposed comparison.** Interrupt a direct copy while a relay still works. Can the holder answer a small request, and can the copy resume within budget? Compare waiting for a direct path with allowing a bounded relayed transfer. Count bytes relayed and time without a second verified copy. Affinity neither sets a rate nor chooses the fetching peer or the network address a website sees.
 
 ### Execute a query
 
