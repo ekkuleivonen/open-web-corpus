@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+pub const OLDER_LAYOUT_EXIT: u8 = 3;
+
 pub fn data_dir(given: Option<PathBuf>, home: Option<String>) -> Result<PathBuf, String> {
     given
         .or_else(|| {

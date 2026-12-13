@@ -7,7 +7,7 @@ pub mod client;
 #[cfg(unix)]
 pub mod transport;
 
-pub use data::{data_dir, peer_dir, resolve_data_dir};
+pub use data::{OLDER_LAYOUT_EXIT, data_dir, peer_dir, resolve_data_dir};
 pub use frame::{
     FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, read_frame, read_frame_with_limit,
     write_frame,

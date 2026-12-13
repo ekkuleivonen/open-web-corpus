@@ -308,7 +308,7 @@ fn recent_log(path: &Path, offset: u64) -> String {
     String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
 }
 
-async fn run_command(cli: Owc) -> Result<Option<String>, String> {
+async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     let data_flag = cli.data.clone();
     let data = resolve_data_dir(cli.data)?;
     if data
@@ -316,11 +316,14 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
         .try_exists()
         .map_err(|e| e.to_string())?
     {
-        return Err("this folder contains data from an older OWC layout; keep it and choose a fresh --data folder".into());
+        eprintln!(
+            "owc: this folder contains data from an older OWC layout; keep it and choose a fresh --data folder"
+        );
+        return Ok(ExitCode::from(owc_control::OLDER_LAYOUT_EXIT));
     }
     let peer_dir = peer_dir(&data);
     let client_error = |error| format_client_error(error, data_flag.as_deref());
-    match cli.command {
+    let output = match cli.command {
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
@@ -423,7 +426,11 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             .map(Some)
             .map_err(client_error),
         },
+    }?;
+    if let Some(output) = output {
+        println!("{output}");
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
@@ -439,11 +446,7 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn run() -> ExitCode {
     match run_command(Owc::parse()).await {
-        Ok(Some(output)) => {
-            println!("{output}");
-            ExitCode::SUCCESS
-        }
-        Ok(None) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("owc: {error}");
             ExitCode::FAILURE
