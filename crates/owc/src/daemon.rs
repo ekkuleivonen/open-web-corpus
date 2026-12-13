@@ -15,7 +15,7 @@ use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
-use owc_store::{Readers, RowsBuilder, Store};
+use owc_store::{Readers, RowsBuilder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -109,11 +109,7 @@ where
         progress_capacity,
         write_timeout,
     } = options;
-    let (saved, key) = Membership::load(&data)?;
-    let mut store = Store::open(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-    if saved.peer != store.peer() {
-        return Err("the peer key changed while opening the store".into());
-    }
+    let (saved, key, mut store) = Membership::open_store(&data)?;
     let peer_id = store.peer().to_string();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
     let diary = Diary::open(&data);
@@ -844,7 +840,7 @@ mod tests {
             .prefix("owc")
             .tempdir_in("/tmp")
             .unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let store = owc_store::Store::open(dir.path()).unwrap();
         let program = ParseProgram::new("owc", Default::default());
         let crawl_store = Arc::new(CrawlStore::new(store, program, Readers::new()));
         let fetcher = Arc::new(Fetcher::with(

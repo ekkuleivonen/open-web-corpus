@@ -38,7 +38,7 @@ owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 
 The command prints requests and a final summary. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
 
-OWC keeps text responses, not browser screenshots, and does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
+OWC lets you query text, not browser screenshots. Builds from `main` also [archive complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 
 ## Query the captures
 

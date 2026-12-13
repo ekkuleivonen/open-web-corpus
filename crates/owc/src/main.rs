@@ -81,7 +81,7 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Start, run or stop this machine's peer.
+    /// Start, run, stop or verify this machine's peer.
     Peer {
         #[command(subcommand)]
         command: PeerCommand,
@@ -95,6 +95,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PeerCommand {
+    #[command(about = "Recover a stopped collection and check every signed visit and body")]
+    Verify,
     Diary {
         #[arg(long, required = true)]
         json: bool,
@@ -391,6 +393,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Peer { command } => match command {
             PeerCommand::Diary { limit, .. } => {
                 reads::diary(&peer_dir, usize::from(limit)).map(Some)
+            }
+            PeerCommand::Verify => {
+                let (saved, _, store) = Membership::open_store(&peer_dir)?;
+                let id = saved.peer;
+                let count = store
+                    .verify()
+                    .map_err(|error| format!("verifying {id}: {error}"))?;
+                let noun = if count == 1 { "capture" } else { "captures" };
+                Ok(Some(format!("verified {count} {noun} for peer {id}")))
             }
             PeerCommand::Start => run_peer_start(&data).await,
             PeerCommand::Run => {

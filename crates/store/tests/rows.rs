@@ -30,9 +30,9 @@ fn part_dir(dir: &Path) -> PathBuf {
 fn keep(store: &mut Store, path: &str, format: &str, document: Option<&str>) {
     let mut record = CaptureRecord::new(&format!("https://example.com{path}"), 1, "r1");
     record.format = Some(format.to_owned());
-    store
-        .record(&part(), record, document.map(str::as_bytes))
-        .unwrap();
+    record.http_status = document.map(|_| 200);
+    let body = document.map(str::as_bytes);
+    store.record_response(&part(), record, body, body).unwrap();
 }
 
 fn seal(dir: &Path, store: &mut Store) -> PathBuf {
@@ -177,7 +177,14 @@ fn a_segment_sealed_when_the_open_file_fills_gets_its_rows_from_the_builder() {
     let segment = fs::read_dir(part_dir(dir.path()))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| path.to_string_lossy().ends_with(".parquet"))
+        .find(|path| {
+            path.to_string_lossy().ends_with(".warc.gz")
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("segment-")
+        })
         .unwrap();
     let started = Instant::now();
     while rows_folder(&segment).is_none() {
@@ -225,7 +232,7 @@ fn incomplete_and_half_built_folders_are_built_again_and_other_versions_removed(
     let built: Vec<_> = segments.iter().map(|segment| links(segment)).collect();
     let folder = |segment: &Path| {
         let name = segment.file_name().unwrap().to_string_lossy();
-        let stem = &name["segment-".len()..name.len() - ".parquet".len()];
+        let stem = &name["segment-".len()..name.len() - ".warc.gz".len()];
         (
             segment.with_file_name(format!("rows-v{PARSER_VERSION}-{stem}")),
             segment.with_file_name(format!("rows-v{}-{stem}", PARSER_VERSION - 1)),

@@ -108,9 +108,45 @@ fn store_with_failed_fetches(peer_dir: &Path) {
         let mut record = CaptureRecord::new(url, 1_780_000_000_000_000_000, "crawl-1");
         record.http_status = status;
         record.flag = flag.map(str::to_owned);
-        store.record(&part, record, None).unwrap();
+        store.record_response(&part, record, None, None).unwrap();
     }
     store.seal(&part).unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
+    let dir = short_dir();
+    let peer = peer_dir(dir.path());
+    let args = ["--data", dir.path().to_str().unwrap(), "peer", "verify"];
+    assert!(!run_cli(&args).await.status.success());
+    assert!(!peer.exists());
+    create_stopped(dir.path().to_str().unwrap()).await;
+    let mut store = Store::open(&peer).unwrap();
+    let id = store.peer();
+    let part = Part::whole_site("example.com");
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "r1");
+    record.http_status = Some(200);
+    store
+        .record_response(&part, record, Some(b"saved"), Some(b"saved"))
+        .unwrap();
+    store.seal(&part).unwrap();
+    assert!(!run_cli(&args).await.status.success());
+    drop(store);
+    let verified = run_cli(&args).await;
+    assert!(verified.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&verified.stdout).trim(),
+        format!("verified 1 capture for peer {id}")
+    );
+    let (_, archive) = owc_store::sealed_segments(&peer).unwrap().pop().unwrap();
+    let mut bytes = fs::read(&archive).unwrap();
+    let crc = bytes.len() - 8;
+    bytes[crc] ^= 1;
+    fs::write(&archive, &bytes).unwrap();
+    let failed = run_cli(&args).await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains(".warc.gz at byte 0"));
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
 
 #[tokio::test]
@@ -488,7 +524,7 @@ async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
 }
 
 #[tokio::test]
-async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
+async fn start_and_verify_cannot_create_or_replace_a_missing_or_damaged_identity() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
     let start = ["--data", data, "peer", "start"];
@@ -503,15 +539,17 @@ async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
         fs::metadata(&key).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    fs::remove_file(&key).unwrap();
-    assert!(!run_cli(&start).await.status.success());
-    assert!(!key.exists());
-    for damaged in [vec![1, 2, 3], vec![0; 32]] {
-        fs::write(&key, &damaged).unwrap();
-        let failed = run_cli(&start).await;
-        assert!(!failed.status.success());
-        assert!(String::from_utf8_lossy(&failed.stderr).contains("peer.key"));
-        assert_eq!(fs::read(&key).unwrap(), damaged);
+    for command in [start, ["--data", data, "peer", "verify"]] {
+        fs::remove_file(&key).unwrap();
+        assert!(!run_cli(&command).await.status.success());
+        assert!(!key.exists());
+        for damaged in [vec![1, 2, 3], vec![0; 32]] {
+            fs::write(&key, &damaged).unwrap();
+            let failed = run_cli(&command).await;
+            assert!(!failed.status.success());
+            assert!(String::from_utf8_lossy(&failed.stderr).contains("peer.key"));
+            assert_eq!(fs::read(&key).unwrap(), damaged);
+        }
     }
 }
 

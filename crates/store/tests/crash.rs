@@ -24,7 +24,7 @@ fn keep_recording(dir: &Path) -> ! {
     let mut stdout = std::io::stdout().lock();
     let mut capture = 0u64;
     loop {
-        let record = CaptureRecord::new(
+        let mut record = CaptureRecord::new(
             &format!("http://crash.test/{capture}"),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -38,8 +38,9 @@ fn keep_recording(dir: &Path) -> ! {
             1 => Some(&b""[..]),
             _ => Some(text.as_bytes()),
         };
+        record.http_status = document.map(|_| 200);
         let kept = store
-            .record(&part(), record, document)
+            .record_response(&part(), record, document, document)
             .expect("recording works");
         writeln!(stdout, "kept {} {}", kept.sequence, hex(&kept.capture_id)).unwrap();
         stdout.flush().unwrap();

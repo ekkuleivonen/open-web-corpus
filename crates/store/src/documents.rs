@@ -1,28 +1,20 @@
 use std::collections::VecDeque;
-use std::fs::File;
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::archive::Records;
+use crate::part::Part;
+use crate::rows_folder::{
+    FORMATS, RowsBatches, RowsTable, damage, documents_schema, first_header, read_rows_batches,
+};
+use crate::segment::{Archive, hex, segment_name};
+use crate::snapshot::{Open, Sealed, SealedRows};
+use crate::store::Stored;
 use arrow_array::{Array, ArrayRef, RecordBatch, StringArray};
 use arrow_schema::SchemaRef;
 use owc_parse::{Format, characters};
-use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
-use sha2::{Digest, Sha256};
 
-use crate::part::Part;
-use crate::record::CaptureRecord;
-use crate::rows::from_batch;
-use crate::rows_folder::{
-    FORMATS, RowsBatches, RowsTable, damage, documents_schema, first_header, read_rows_batches,
-    segment_name,
-};
-use crate::segment::{SegmentName, hex};
-use crate::snapshot::{Open, OpenRecords, Sealed, SealedRows};
-use crate::store::check_row;
-
-const SEGMENT_READ_BATCH: usize = 4;
 const MAX_DOCUMENT_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -104,87 +96,16 @@ impl DocumentCursor {
     }
 }
 
-struct Capture {
-    sequence: u64,
-    capture_id: [u8; 32],
-    record: CaptureRecord,
-    document: Option<Vec<u8>>,
-}
-
-enum Source {
-    Segment {
-        path: PathBuf,
-        reader: ParquetRecordBatchReader,
-        waiting: VecDeque<crate::rows::Row>,
-    },
-    Open {
-        records: Box<OpenRecords>,
-        waiting: VecDeque<crate::store::Stored>,
-    },
-}
-
-impl Source {
-    fn next(&mut self, part: &Part, sequence: u64) -> io::Result<Option<Capture>> {
-        match self {
-            Source::Segment {
-                path,
-                reader,
-                waiting,
-            } => {
-                while waiting.is_empty() {
-                    let next = catch_unwind(AssertUnwindSafe(|| reader.next())).map_err(|_| {
-                        damage(format!("{} is too damaged to read", path.display()))
-                    })?;
-                    let Some(batch) = next else {
-                        return Ok(None);
-                    };
-                    let batch = batch.map_err(io::Error::other)?;
-                    waiting.extend(
-                        from_batch(&batch)
-                            .ok_or_else(|| damage(format!("{} is malformed", path.display())))?,
-                    );
-                }
-                let Some(row) = waiting.pop_front() else {
-                    return Ok(None);
-                };
-                let record = check_row(&row, part, sequence, true).map_err(damage)?;
-                Ok(Some(Capture {
-                    sequence: row.sequence,
-                    capture_id: row.capture_id,
-                    record,
-                    document: row.document,
-                }))
-            }
-            Source::Open { records, waiting } => {
-                while waiting.is_empty() {
-                    let Some(message) = records.next_message()? else {
-                        break;
-                    };
-                    waiting.extend(message);
-                }
-                Ok(waiting.pop_front().map(|stored| Capture {
-                    sequence: stored.sequence,
-                    capture_id: stored.capture_id,
-                    record: stored.record,
-                    document: stored.document,
-                }))
-            }
-        }
-    }
-}
-
 struct TextBatches {
-    part: Part,
     label: PathBuf,
     schema: SchemaRef,
     projection: Vec<usize>,
     batch_size: usize,
-    source: Source,
+    source: Records,
     doc_rows: DocumentCursor,
     next_sequence: u64,
     stop_at: u64,
-    whole: Option<SegmentName>,
-    hasher: Sha256,
+    whole: bool,
     done: bool,
 }
 
@@ -198,13 +119,8 @@ fn document_format(name: Option<&str>) -> Format {
 impl TextBatches {
     fn finish(&mut self) -> io::Result<()> {
         let reached = self.next_sequence.checked_sub(1) == Some(self.stop_at);
-        let whole = self
-            .whole
-            .as_ref()
-            .is_none_or(|name| self.hasher.clone().finalize().as_slice() == name.id.as_slice());
-        let ended =
-            self.whole.is_none() || self.source.next(&self.part, self.next_sequence)?.is_none();
-        if !reached || !whole || !ended {
+        let ended = !self.whole || self.source.read()?.is_none();
+        if !reached || !ended {
             return Err(damage(format!(
                 "{} does not hold the captures its name says",
                 self.label.display()
@@ -219,11 +135,11 @@ impl TextBatches {
         Ok(())
     }
 
-    fn next_capture(&mut self) -> io::Result<Option<Capture>> {
+    fn next_capture(&mut self) -> io::Result<Option<Stored>> {
         if self.next_sequence > self.stop_at {
             return Ok(None);
         }
-        let Some(capture) = self.source.next(&self.part, self.next_sequence)? else {
+        let Some(capture) = self.source.read()? else {
             return Ok(None);
         };
         if capture.sequence != self.next_sequence {
@@ -235,7 +151,6 @@ impl TextBatches {
             )));
         }
         self.next_sequence += 1;
-        self.hasher.update(capture.capture_id);
         Ok(Some(capture))
     }
 
@@ -336,27 +251,6 @@ impl Iterator for DocumentBatches {
     }
 }
 
-fn segment_source(segment: &Path) -> io::Result<Source> {
-    let reader = catch_unwind(AssertUnwindSafe(|| {
-        ParquetRecordBatchReaderBuilder::try_new(File::open(segment)?)
-            .map_err(io::Error::other)?
-            .with_batch_size(SEGMENT_READ_BATCH)
-            .build()
-            .map_err(io::Error::other)
-    }))
-    .unwrap_or_else(|_| {
-        Err(damage(format!(
-            "{} is too damaged to read",
-            segment.display()
-        )))
-    })?;
-    Ok(Source::Segment {
-        path: segment.to_owned(),
-        reader,
-        waiting: VecDeque::new(),
-    })
-}
-
 pub fn read_document_batches(
     part: &Part,
     of: &DocumentsOf,
@@ -413,29 +307,14 @@ pub fn read_document_batches(
             kind: Kind::MetadataOnly(Box::new(folders(Some(mapped)))),
         });
     }
-    let (source, label, first) = match of {
-        DocumentsOf::Sealed(sealed) => (
-            segment_source(&sealed.segment)?,
-            sealed.segment.clone(),
-            segment_name(&sealed.segment)?.first,
-        ),
-        DocumentsOf::Open(open) => {
-            let records = OpenRecords::open(part, &open.path, Some(open.length), true)?;
-            let first = crate::store::open_file_first(&open.path).unwrap_or(1);
-            (
-                Source::Open {
-                    records: Box::new(records),
-                    waiting: VecDeque::new(),
-                },
-                open.path.clone(),
-                first,
-            )
-        }
+    let archive = match of {
+        DocumentsOf::Sealed(sealed) => Archive::sealed(&sealed.segment)?,
+        DocumentsOf::Open(open) => open.archive.clone(),
     };
+    let source = Records::open(part, &archive, true)?;
     Ok(DocumentBatches {
         kind: Kind::WithText(Box::new(TextBatches {
-            part: part.clone(),
-            label,
+            label: archive.path,
             schema: projected,
             projection: indices,
             batch_size,
@@ -444,10 +323,9 @@ pub fn read_document_batches(
                 batches: folders(None),
                 current: None,
             },
-            next_sequence: first,
+            next_sequence: archive.name.first,
             stop_at,
-            whole,
-            hasher: Sha256::new(),
+            whole: whole.is_some(),
             done: false,
         })),
     })

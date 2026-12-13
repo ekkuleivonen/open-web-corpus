@@ -37,7 +37,7 @@ async fn each_format_is_kept_and_read_as_decision_29_says() {
 }
 
 #[tokio::test]
-async fn a_response_that_is_not_text_keeps_its_type_and_size_and_not_its_body() {
+async fn a_binary_body_is_archived_without_becoming_a_document() {
     let server = TestServer::start().await;
     for (path, media_type) in [
         ("/paper.pdf", "application/pdf"),
@@ -46,7 +46,10 @@ async fn a_response_that_is_not_text_keeps_its_type_and_size_and_not_its_body() 
         let capture = server.fetch("formats.test", path).await;
         assert_eq!(capture.flag, Some(Flag::NotText), "{path}");
         assert_eq!(capture.media_type.as_deref(), Some(media_type), "{path}");
-        assert!(capture.byte_length.unwrap() > 0, "{path}");
+        assert_eq!(
+            capture.body.unwrap().len() as u64,
+            capture.byte_length.unwrap()
+        );
         assert!(capture.document.is_none(), "{path}");
         assert!(capture.format.is_none(), "{path}");
     }
@@ -128,6 +131,7 @@ async fn gzip_is_undone_and_the_headers_are_kept_as_sent() {
         capture.response_headers.get("content-encoding").unwrap(),
         "gzip"
     );
+    assert!(capture.body.unwrap().starts_with(b"\x1f\x8b"));
     assert!(capture.document.unwrap().starts_with(b"<"));
 }
 
@@ -145,6 +149,7 @@ async fn a_body_that_claims_gzip_and_is_not_is_a_network_error() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/gzip-lie").await;
     assert_eq!(capture.flag, Some(Flag::NetworkError));
+    assert!(capture.body.is_none());
 }
 
 #[tokio::test]
@@ -155,6 +160,7 @@ async fn documents_far_over_the_limit_are_refused_soon_however_they_arrive() {
         let capture = server.fetch("size.test", path).await;
         assert_eq!(capture.flag, Some(Flag::DocumentTooLarge), "{path}");
         assert!(capture.document.is_none(), "{path}");
+        assert!(capture.body.is_none());
         assert!(started.elapsed() < Duration::from_secs(10), "{path}");
     }
 }
@@ -183,6 +189,50 @@ async fn a_document_of_exactly_24_mebibytes_is_kept_and_one_a_byte_larger_is_not
 }
 
 #[tokio::test]
+async fn compressed_bytes_are_bounded_even_without_a_stated_length() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fetcher = Fetcher::with(
+        TestLookup::new(),
+        OnlyThis(address),
+        Limits {
+            max_document_bytes: 16,
+            ..Limits::default()
+        },
+        fast_pace(),
+    );
+    let url = format!("http://size.test:{}/terms", address.port())
+        .parse()
+        .unwrap();
+    let reply = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = BufReader::new(&mut socket).lines();
+        while !request.next_line().await.unwrap().unwrap().is_empty() {}
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        socket
+            .write_all(&[
+                31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ])
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+    };
+    let (_, capture) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(reply, fetcher.fetch(&url))
+    })
+    .await
+    .unwrap();
+    assert_eq!(capture.flag, Some(Flag::DocumentTooLarge));
+    assert!(capture.body.is_none());
+    assert!(capture.document.is_none());
+}
+
+#[tokio::test]
 async fn a_smaller_limit_is_kept_too() {
     let server = TestServer::start().await;
     let fetcher = server.fetcher_with(Limits {
@@ -198,6 +248,7 @@ async fn a_body_shorter_than_its_stated_length_is_a_network_error() {
     let server = TestServer::start().await;
     let capture = server.fetch("size.test", "/wrong-length/more").await;
     assert_eq!(capture.flag, Some(Flag::NetworkError));
+    assert!(capture.body.is_none());
 }
 
 #[tokio::test]

@@ -402,9 +402,8 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
         record.media_type = Some(media_type.to_owned());
         record.format = Some(format.to_owned());
     }
-    store
-        .record(&part, record, fetch.document.map(str::as_bytes))
-        .unwrap();
+    let body = fetch.document.map(str::as_bytes);
+    store.record_response(&part, record, body, body).unwrap();
     part
 }
 
@@ -556,10 +555,7 @@ async fn a_segment_in_another_sites_part_is_refused() {
     let segment = fs::read_dir(parts.join("-example.org/-"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "parquet")
-        })
+        .find(|path| path.extension().is_some_and(|extension| extension == "gz"))
         .unwrap();
     fs::rename(
         &segment,
@@ -647,7 +643,9 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
         record.media_type = Some("text/csv".to_owned());
         record.format = Some("csv".to_owned());
         let body = format!("row{n},\"v, {n}\"\n");
-        store.record(&part, record, Some(body.as_bytes())).unwrap();
+        store
+            .record_response(&part, record, Some(body.as_bytes()), Some(body.as_bytes()))
+            .unwrap();
         store.seal(&part).unwrap();
     }
     let program = parse_program::parse_program(ParseLimits::default());
@@ -687,7 +685,9 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
         b"Content-Type",
         b"text/plain; charset=windows-1252",
     )];
-    store.record(&part, plain, Some(b"caf\xE9")).unwrap();
+    store
+        .record_response(&part, plain, Some(b"caf\xE9"), Some(b"caf\xE9"))
+        .unwrap();
     let mut broken = CaptureRecord::new(
         "https://example.com/bad.xml",
         1_780_000_000_000_000_001,
@@ -696,7 +696,9 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
     broken.http_status = Some(200);
     broken.media_type = Some("application/xml".to_owned());
     broken.format = Some("xml".to_owned());
-    store.record(&part, broken, Some(b"<a><b>")).unwrap();
+    store
+        .record_response(&part, broken, Some(b"<a><b>"), Some(b"<a><b>"))
+        .unwrap();
     let segment_name = store.seal(&part).unwrap().unwrap();
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
@@ -762,7 +764,9 @@ fn store_with_pages(dir: &Path, pages: &[String]) {
         record.http_status = Some(200);
         record.media_type = Some("text/html".to_owned());
         record.format = Some("html".to_owned());
-        store.record(&part, record, Some(page.as_bytes())).unwrap();
+        store
+            .record_response(&part, record, Some(page.as_bytes()), Some(page.as_bytes()))
+            .unwrap();
     }
     store.seal(&part).unwrap();
     let program = parse_program::parse_program(ParseLimits::default());
@@ -840,7 +844,9 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
         record.http_status = Some(200);
         record.media_type = Some("text/plain".to_owned());
         record.format = Some("unparsed".to_owned());
-        store.record(&part, record, Some(body)).unwrap();
+        store
+            .record_response(&part, record, Some(body), Some(body))
+            .unwrap();
         store.seal(&part).unwrap();
     }
     let program = parse_program::parse_program(ParseLimits::default());
@@ -880,7 +886,9 @@ async fn documents_stops_before_reading_later_segments_under_limit() {
         record.media_type = Some("text/plain".to_owned());
         record.format = Some("unparsed".to_owned());
         let body = format!("document {n}");
-        store.record(&part, record, Some(body.as_bytes())).unwrap();
+        store
+            .record_response(&part, record, Some(body.as_bytes()), Some(body.as_bytes()))
+            .unwrap();
         let name = store.seal(&part).unwrap().unwrap();
         segments.push(dir.path().join("parts/-example.com/-").join(name));
     }

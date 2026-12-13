@@ -22,6 +22,7 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
 | Stop without deleting data | `owc peer stop` |
+| Check a stopped collection’s signed visits and bodies | `owc peer verify` |
 
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
@@ -89,3 +90,31 @@ Remote control doesn’t copy pages home. Queries run on the selected computer. 
 Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. The same Iroh key identifies the endpoint and signs captures. If `peer/peer.key` is missing, damaged or doesn’t match the saved identity, startup fails. Restore the original from backup; a new key cannot recreate it. Protect `peer/network.json` too: it contains the network secret.
 
 A signature identifies the signer. It doesn’t prove the fetch happened as recorded or that the page still says the same thing. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions.
+
+## Read a saved response offline
+
+In builds from `main`, look under `peer/parts` in the data folder. The `.warc.gz` files are the archive, not exports. Each can hold many visits. Sealing renames an `open-` file to `segment-` without rewriting it. Keep the whole folder, including `head`, which marks the last confirmed write in each part. The Parquet files hold parsed tables.
+
+Builds from `main` refuse to open older Arrow or Parquet archives. Leave the old folder in place and use `owc --data /path/to/fresh-folder network create` to start a separate collection.
+
+A complete fetch has linked WARC 1.1 metadata, request and response records, each compressed separately. The response body is what the HTTP client received **before** decoding `Content-Encoding`, even for binary files. This is not a packet recording. OWC represents the exchange as HTTP/1.1, reconstructs the host and status line and leaves out transfer framing already removed by the client. The signed visit includes the client’s headers, including repeated values, and a separate hash of the original body. OWC doesn’t infer the fetching country from the site’s address.
+
+For example, on a stopped copy, use Python with `warcio` installed. Replace the file name and address with your own. `raw_stream` reads the body without undoing the site’s gzip compression:
+
+```python
+from pathlib import Path
+from warcio.archiveiterator import ArchiveIterator
+
+with open('segment-example.warc.gz', 'rb') as archive:
+    for record in ArchiveIterator(archive):
+        if record.rec_type == 'response' and record.rec_headers.get_header('WARC-Target-URI') == 'https://example.com/terms':
+            print(record.http_headers)
+            Path('terms.body').write_bytes(record.raw_stream.read())
+            break
+    else:
+        raise SystemExit('No complete response for this address in this file')
+```
+
+The default limit is 24 MiB both before and after gzip decompression. A refused, interrupted or over-limit fetch has metadata but no complete response. Check `captures.flags` in the [SQL reference](schema.md#captures). A complete HTTP error response, such as a 404, can still have a body. Keeping binary files uses extra disk space.
+
+With the peer stopped, `owc peer verify` recovers an interrupted append, then checks the visits, signatures and bodies. An unconfirmed tail can be discarded on recovery. If verification reports damage, keep the affected folder and check your backup. Listing captures alone doesn’t read every response body.

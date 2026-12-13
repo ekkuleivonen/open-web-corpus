@@ -924,7 +924,9 @@ fn record_fetch(store: &mut Store, fetch: &Fetch, rows_built: bool) -> StoredCap
     record.redirect_url = fetch.redirect.map(str::to_owned);
     record.media_type = fetch.media_type.map(str::to_owned);
     record.format = fetch.format.map(str::to_owned);
-    let kept = store.record(&part, record.clone(), fetch.document).unwrap();
+    let kept = store
+        .record_response(&part, record.clone(), fetch.document, fetch.document)
+        .unwrap();
     StoredCapture {
         capture_id: hex(&kept.capture_id),
         part,
