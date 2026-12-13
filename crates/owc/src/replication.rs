@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use anyhow::{Result, ensure};
@@ -62,6 +62,9 @@ pub(crate) struct Replication {
     checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
     write: tokio::sync::Mutex<()>,
     used: AtomicU64,
+    uploaded: AtomicU64,
+    generation: AtomicU64,
+    pub open: AtomicBool,
     pub changed: Notify,
     pub status: Mutex<Option<ArchiveStatus>>,
 }
@@ -87,6 +90,9 @@ impl Replication {
             checked: Mutex::default(),
             write: tokio::sync::Mutex::new(()),
             used: AtomicU64::new(disk::stored(dir)?),
+            uploaded: AtomicU64::default(),
+            generation: AtomicU64::default(),
+            open: AtomicBool::default(),
             changed: Notify::new(),
             status: Mutex::default(),
         })
@@ -94,6 +100,24 @@ impl Replication {
 
     pub fn used(&self) -> u64 {
         self.used.load(Ordering::Relaxed)
+    }
+
+    pub fn new_segment(&self) {
+        let mut status = self.status.lock().unwrap();
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        if let Some(status) = status.as_mut() {
+            status.unknown += 1;
+        }
+        self.changed.notify_one();
+    }
+
+    pub fn resources(&self) -> (Option<u64>, Option<u64>) {
+        let speed = self.uploaded.load(Ordering::Relaxed);
+        let disk = Limits::read(&self.dir)
+            .unwrap_or_default()
+            .after_storing(self.used())
+            .space(&self.dir);
+        ((speed > 0).then_some(speed), disk)
     }
 
     fn charge(&self, bytes: u64) {

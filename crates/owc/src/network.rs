@@ -6,7 +6,7 @@ use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
 use iroh_tickets::{ParseError, Ticket, endpoint::EndpointTicket};
-use owc_store::Store;
+use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
@@ -71,7 +71,14 @@ impl Membership {
 
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
         let (saved, key) = Self::load(dir)?;
-        let store = Store::open(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let policy = ArchivePolicy {
+            max_age: std::time::Duration::from_secs(
+                saved.network.protection.max_age_seconds.get().into(),
+            ),
+            ..Default::default()
+        };
+        let store =
+            Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());
         }

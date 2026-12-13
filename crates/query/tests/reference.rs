@@ -985,7 +985,7 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
         captures.push(capture);
     }
     for part in &batch_one_parts {
-        store.seal(part).unwrap();
+        store.finish_index(part).unwrap();
     }
     let mut batch_two_parts = Vec::new();
     for fetch in SEALED_BATCH_TWO {
@@ -996,7 +996,7 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
         captures.push(capture);
     }
     for part in &batch_two_parts {
-        store.seal(part).unwrap();
+        store.finish_index(part).unwrap();
     }
     build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
 

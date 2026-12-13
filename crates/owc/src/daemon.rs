@@ -133,6 +133,16 @@ where
         },
     );
     store.tell_when_changed(rows_builder.waker());
+    let (deadline, mut due) = watch::channel(None);
+    let replication = Arc::clone(&discovery.replication);
+    store.measure_resources(move || replication.resources());
+    let replication = Arc::clone(&discovery.replication);
+    store.on_deadline(move |when| {
+        if deadline.send_replace(when).is_some() && when.is_none() {
+            replication.new_segment();
+        }
+        replication.open.store(when.is_some(), Ordering::Relaxed);
+    });
     let crawl_store = Arc::new(CrawlStore::new(store, program, Arc::clone(&readers)));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
@@ -161,10 +171,40 @@ where
 
     let exchange = discovery.exchange(&data);
     let replicate = discovery.replicate();
-    tokio::pin!(exchange, shutdown, replicate);
+    let store_for_timer = Arc::clone(&crawl_store);
+    let sealing = async move {
+        loop {
+            let next = *due.borrow_and_update();
+            let wait = async {
+                let Some(when) = next else {
+                    return std::future::pending().await;
+                };
+                tokio::time::sleep(
+                    when.duration_since(std::time::SystemTime::now())
+                        .unwrap_or_default()
+                        .min(Duration::from_secs(30)),
+                )
+                .await;
+            };
+            tokio::select! {
+                _ = due.changed() => continue,
+                _ = wait => {
+                    let store = Arc::clone(&store_for_timer);
+                    if let Err(error) = tokio::task::spawn_blocking(move || store.seal_due()).await.map_err(std::io::Error::other).and_then(|r| r) {
+                        return error;
+                    }
+                }
+            }
+        }
+    };
+    tokio::pin!(exchange, shutdown, replicate, sealing);
 
     loop {
         tokio::select! {
+            result = &mut sealing => {
+                fatal_error = Some(format!("sealing archive: {result}"));
+                break;
+            }
             _ = &mut replicate => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {

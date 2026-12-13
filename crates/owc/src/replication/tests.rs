@@ -57,14 +57,22 @@ impl Peer {
     }
 
     fn original(&self, bytes: &[u8]) -> Segment {
-        let segment = Segment {
-            day: "2026-11-09".parse().unwrap(),
-            hash: Hash::new(bytes),
-        };
-        let path = segment.path(self.dir.path(), "archive");
-        disk::make_dir(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-        segment
+        use owc_store::{CaptureRecord, Part, Store};
+        let mut store = Store::open(self.dir.path()).unwrap();
+        let mut record = CaptureRecord::new("https://example.com/terms", 1, "crawl-1");
+        record.http_status = Some(200);
+        record
+            .response_headers
+            .push(owc_store::header(b"set-cookie", b"a=1"));
+        store
+            .record_response(
+                &Part::whole_site("example.com"),
+                record,
+                Some(bytes),
+                Some(bytes),
+            )
+            .unwrap();
+        Segment::parse(&store.seal().unwrap().unwrap()).unwrap()
     }
 
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
@@ -81,9 +89,11 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
-    let bytes = vec![14; 128 * 1024 + 1];
+    let mut bytes = vec![0; 128 * 1024 + 1];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
     let segment = a.original(&bytes);
     let original = segment.path(a.dir.path(), "archive");
+    let bytes = fs::read(&original)?;
     let replica = segment.path(b.dir.path(), "replicas");
     let index = segment.index(c.dir.path());
     let offers = [a.offer(&[ARCHIVE]), b.offer(&[ARCHIVE]), c.offer(&[INDEX])].into();
@@ -198,6 +208,9 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     );
     assert!(!spare.exists());
     assert_eq!(b.service.maintain(&remaining, 172801).await?.protected, 1);
-    assert_eq!(fs::read(spare)?, b"original bytes");
+    assert_eq!(
+        fs::read(spare)?,
+        fs::read(segment.path(a.dir.path(), "archive"))?
+    );
     Ok(())
 }

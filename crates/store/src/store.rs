@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use std::time::SystemTime;
 
 use iroh_base::{EndpointId, SecretKey};
 use minicbor::bytes::ByteArray;
@@ -14,7 +15,7 @@ use crate::part::Part;
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path, segments_in};
 
-pub const SEGMENT_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
+use crate::writer::{ArchivePolicy, Writer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept {
@@ -80,23 +81,25 @@ impl PartSnapshot {
     }
 }
 
-struct Writer {
+struct Index {
     file: File,
     first: u64,
     hash: Sha256,
-    bytes: u64,
 }
 
 struct PartState {
     next: u64,
-    open: Option<Writer>,
+    open: Option<Index>,
+    latest: Option<(u64, u64)>,
 }
 
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
     lock: File,
-    segment_bytes: u64,
+    policy: ArchivePolicy,
+    writer: Option<Writer>,
+    deadline: Option<Box<dyn Fn(Option<SystemTime>) + Send>>,
     changed: Option<Sender<()>>,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
@@ -165,10 +168,10 @@ pub fn sealed_records(part: &Part, segment: &Path) -> io::Result<Vec<Stored>> {
 
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Store> {
-        Store::open_with(dir, SEGMENT_DOCUMENT_BYTES)
+        Store::open_with(dir, ArchivePolicy::default())
     }
 
-    pub fn open_with(dir: &Path, segment_bytes: u64) -> io::Result<Store> {
+    pub fn open_with(dir: &Path, policy: ArchivePolicy) -> io::Result<Store> {
         make_dirs(dir)?;
         let lock_path = dir.join("lock");
         let key = match owc_keys::load(dir) {
@@ -199,16 +202,48 @@ impl Store {
             dir: dir.to_owned(),
             key,
             lock,
-            segment_bytes,
+            writer: Writer::recover(dir, &policy)?,
+            policy,
+            deadline: None,
             changed: None,
             parts: BTreeMap::new(),
             broken: false,
         };
         for part in parts {
             let state = store.recover(&part)?;
+            if let Some(writer) = store.writer.as_mut()
+                && let Some((id, end)) = state.latest
+                && id == writer.id
+            {
+                writer.length = writer.length.max(end);
+            }
             store.parts.insert(part, state);
         }
+        if let Some(writer) = store.writer.as_mut() {
+            if writer.length == 0 {
+                fs::remove_file(
+                    dir.join("archive")
+                        .join(format!("open-{}.warc.gz", writer.id)),
+                )?;
+                store.writer = None;
+            } else {
+                writer.resume()?;
+                store.seal_due()?;
+            }
+        }
         Ok(store)
+    }
+
+    pub fn measure_resources(
+        &mut self,
+        read: impl Fn() -> (Option<u64>, Option<u64>) + Send + 'static,
+    ) {
+        self.policy.resources = Box::new(read);
+    }
+
+    pub fn on_deadline(&mut self, tell: impl Fn(Option<SystemTime>) + Send + 'static) {
+        tell(self.writer.as_ref().map(|w| w.deadline));
+        self.deadline = Some(Box::new(tell));
     }
 
     pub fn peer(&self) -> EndpointId {
@@ -242,7 +277,11 @@ impl Store {
         let archives = archives_in(&dir)?;
         let next = archives.last().map_or(1, |archive| archive.name.last + 1);
         let open = archives.last().filter(|archive| archive.length.is_some());
-        let mut state = PartState { next, open: None };
+        let mut state = PartState {
+            next,
+            open: None,
+            latest: Checkpoint::read(&dir)?.and_then(|head| head.latest),
+        };
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let path = entry.path();
@@ -282,11 +321,10 @@ impl Store {
                 file.set_len(records.cursor.offset)?;
                 file.sync_all()?;
             }
-            state.open = Some(Writer {
+            state.open = Some(Index {
                 file,
                 first: archive.name.first,
                 hash: records.cursor.hash,
-                bytes: records.cursor.bytes,
             });
         }
         Ok(state)
@@ -342,20 +380,11 @@ impl Store {
                 PartState {
                     next: 1,
                     open: None,
+                    latest: None,
                 },
             );
         }
-        let state = &self.parts[part];
-        let size = record
-            .byte_length
-            .unwrap_or(0)
-            .max(body.map_or(0, |bytes| bytes.len() as u64));
-        if let Some(open) = &state.open
-            && state.next > open.first
-            && open.bytes.saturating_add(size) > self.segment_bytes
-        {
-            self.try_seal(part)?;
-        }
+        self.seal_due()?;
         let state = self.parts.get_mut(part).unwrap();
         if state.open.is_none() {
             let first = state.next;
@@ -368,13 +397,13 @@ impl Store {
                     id: sha256(&[]),
                 },
                 length: 0,
+                latest: state.latest,
             }
             .publish(&dir)?;
-            state.open = Some(Writer {
+            state.open = Some(Index {
                 file,
                 first,
                 hash: Sha256::new(),
-                bytes: 0,
             });
         }
         let encoded = record.encode();
@@ -387,7 +416,19 @@ impl Store {
             following: 0,
         };
         let open = state.open.as_mut().unwrap();
-        meta.write(&mut open.file, record, body)?;
+        if self.writer.is_none() {
+            let writer = Writer::start(&self.dir, &self.policy)?;
+            if let Some(tell) = &self.deadline {
+                tell(Some(writer.deadline));
+            }
+            self.writer = Some(writer);
+        }
+        let position = self
+            .writer
+            .as_mut()
+            .unwrap()
+            .append(&mut meta, record, body)?;
+        position.write(&mut open.file)?;
         open.file.sync_data()?;
         open.hash.update(meta.capture_id);
         let name = SegmentName {
@@ -395,13 +436,18 @@ impl Store {
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
+        state.latest = Some((position.id, position.end));
         Checkpoint {
             name,
+            latest: state.latest,
             length: open.file.stream_position()?,
         }
         .publish(&dir)?;
         state.next += 1;
-        open.bytes += size;
+        if state.next - open.first >= 1024 {
+            self.try_finish_index(part)?;
+        }
+        self.seal_due()?;
         self.tell();
         Ok(Kept {
             capture_id: meta.capture_id,
@@ -409,18 +455,45 @@ impl Store {
         })
     }
 
-    pub fn seal(&mut self, part: &Part) -> io::Result<Option<String>> {
+    pub fn seal_due(&mut self) -> io::Result<()> {
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|w| w.due((self.policy.now)()))
+        {
+            self.seal()?;
+        }
+        Ok(())
+    }
+
+    pub fn seal(&mut self) -> io::Result<Option<PathBuf>> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        let Some(writer) = self.writer.take() else {
+            return Ok(None);
+        };
+        let sealed = writer.seal(&self.dir);
+        self.broken |= sealed.is_err();
+        let path = sealed?;
+        if let Some(tell) = &self.deadline {
+            tell(None);
+        }
+        Ok(Some(path))
+    }
+
+    pub fn finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
         if self.broken {
             return Err(io::Error::other(
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        let sealed = self.try_seal(part);
+        let sealed = self.try_finish_index(part);
         self.broken |= sealed.is_err();
         sealed
     }
 
-    fn try_seal(&mut self, part: &Part) -> io::Result<Option<String>> {
+    fn try_finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
         let dir = self.part_dir(part);
         let Some(state) = self.parts.get_mut(part) else {
             return Ok(None);
@@ -531,14 +604,7 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
     let first = store
         .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
         .unwrap();
-    store
-        .parts
-        .get_mut(&part)
-        .unwrap()
-        .open
-        .as_mut()
-        .unwrap()
-        .file = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    store.writer.as_mut().unwrap().file = OpenOptions::new().write(true).open("/dev/full").unwrap();
     let error = store
         .record_response(&part, record(2), Some(b"lost"), Some(b"lost"))
         .unwrap_err();

@@ -726,7 +726,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     record.http_status = Some(200);
     let body = Some(b"<a href=/next>next</a>".as_slice());
     store.record_response(&part, record, body, body).unwrap();
-    store.seal(&part).unwrap();
+    store.finish_index(&part).unwrap();
     drop(store);
 
     let started = programs.path().join("started");

@@ -29,12 +29,16 @@ impl Replication {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
+            let generation = self.generation.load(Ordering::Relaxed);
             let offers = offers();
             let checked = self
                 .maintain(&offers, now)
                 .await
                 .inspect_err(|error| eprintln!("owc: archive protection: {error:#}"));
-            *self.status.lock().unwrap() = checked.ok();
+            let mut status = self.status.lock().unwrap();
+            if self.generation.load(Ordering::Relaxed) == generation {
+                *status = checked.ok();
+            }
         }
     }
 

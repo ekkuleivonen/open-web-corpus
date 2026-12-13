@@ -144,7 +144,7 @@ async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waitin
         let url = pattern_for(&server, "other.test/");
         let html = pause_html(&arm, &entered, &release);
         record_html(&mut store, &part, &url, "1p1", &html);
-        store.seal(&part).unwrap();
+        store.finish_index(&part).unwrap();
     }
     let real_program = ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default());
     build_missing_rows(dir.path(), &real_program, &AtomicBool::new(false)).unwrap();
@@ -258,7 +258,7 @@ async fn carrying_on_keeps_its_view_while_another_crawl_seals_the_same_part() {
             };
             record_html(&mut store, &part, &url, "1p1", body);
         }
-        store.seal(&part).unwrap();
+        store.finish_index(&part).unwrap();
         let link_page = format!(r#"<html><body><a href="{next_target}">next</a></body></html>"#);
         record_html(&mut store, &part, &from, "1p1", link_page.as_bytes());
     }

@@ -187,7 +187,20 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
-            archives: self.replication.status.lock().unwrap().clone(),
+            archives: self
+                .replication
+                .status
+                .lock()
+                .unwrap()
+                .clone()
+                .map(|mut status| {
+                    status.open = u64::from(
+                        self.replication
+                            .open
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                    );
+                    status
+                }),
             neighbours: self.neighbours.lock().unwrap().current(Instant::now()),
         }
     }
@@ -286,13 +299,16 @@ impl Discovery {
                         }
                     }
                 }
-                let own = local_offer(
+                let mut own = local_offer(
                     dir,
                     &limits
                         .clone()
                         .map(|l| l.after_storing(self.replication.used())),
                     country.clone(),
                 );
+                if limits.is_ok() {
+                    own.outbound_bytes_per_second = self.replication.resources().0;
+                }
                 self.replication.changed.notify_one();
                 *self.own.lock().unwrap() = own.clone();
                 if events.is_joined() {

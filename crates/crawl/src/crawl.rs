@@ -443,6 +443,10 @@ impl CrawlStore {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    pub fn seal_due(&self) -> io::Result<()> {
+        self.lock().store.seal_due()
+    }
+
     pub fn is_broken(&self) -> bool {
         self.lock().store.is_broken()
     }
@@ -732,7 +736,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         }
     };
     store.with_state(|store, _, _| -> io::Result<()> {
-        store.seal(&part)?;
+        store.finish_index(&part)?;
         file.state = match ending {
             Ending::Finished => State::Finished,
             Ending::Capped => State::Capped,

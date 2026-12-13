@@ -14,6 +14,7 @@ workspace = true
 arrow-array = "60.2"
 arrow-schema = "60.2"
 bytes = "1.12.2"
+blake3 = "1"
 chrono = { version = "0.4.45", default-features = false }
 flate2 = "1.1.11"
 http = "1.6"

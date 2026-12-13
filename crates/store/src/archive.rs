@@ -1,5 +1,7 @@
+use crate::writer::{Location, resolve};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 use bytes::{Buf, Bytes};
 use chrono::{DateTime, SecondsFormat};
@@ -48,9 +50,13 @@ impl<W: Write> Write for FullWrites<W> {
 }
 
 impl Metadata {
-    fn check(&self, part: &Part, sequence: u64) -> io::Result<CaptureRecord> {
-        let at = format!("{part} capture {sequence}");
-        if self.part != part.to_string() || self.sequence != sequence {
+    fn check(&self, expected: Option<(&Part, u64)>) -> io::Result<CaptureRecord> {
+        let at = format!("{} capture {}", self.part, self.sequence);
+        if self.sequence == 0
+            || expected.is_some_and(|(part, sequence)| {
+                self.part != part.to_string() || self.sequence != sequence
+            })
+        {
             return Err(corrupt(format!("{at} is in the wrong place")));
         }
         if sha256(&self.record) != self.capture_id {
@@ -134,6 +140,7 @@ impl Metadata {
     pub fn write(
         &mut self,
         file: &mut impl Write,
+        hash: &mut blake3::Hasher,
         record: &CaptureRecord,
         body: Option<&[u8]>,
     ) -> io::Result<()> {
@@ -155,6 +162,7 @@ impl Metadata {
             "metadata",
             &minicbor::to_vec(&*self).map_err(io::Error::other)?,
         )?;
+        hash.update(&metadata).update(&following);
         file.write_all(&metadata)?;
         file.write_all(&following)
     }
@@ -274,10 +282,9 @@ fn document(
     file: &mut BufReader<File>,
     metadata: &Metadata,
     record: &CaptureRecord,
-) -> io::Result<(Option<Vec<u8>>, u64)> {
-    let size = record.byte_length.unwrap_or(0);
+) -> io::Result<Option<Vec<u8>>> {
     let Some(hash) = &record.body_sha256 else {
-        return Ok((None, size));
+        return Ok(None);
     };
     let sent = Member::read(file, "request")?.check(metadata, record, "request")?;
     if sent != request(record)? {
@@ -293,9 +300,8 @@ fn document(
             "response body does not match its signed hash".into(),
         ));
     }
-    let size = size.max(body.len() as u64);
     let Some(fingerprint) = &record.fingerprint else {
-        return Ok((None, size));
+        return Ok(None);
     };
     let bytes = if let Some(bytes) = decompress(record, body)? {
         bytes
@@ -306,7 +312,7 @@ fn document(
     if sha256(&bytes) != **fingerprint {
         return Err(corrupt("document does not match its fingerprint".into()));
     }
-    Ok((Some(bytes), size))
+    Ok(Some(bytes))
 }
 
 #[derive(Clone)]
@@ -314,13 +320,14 @@ pub(crate) struct Cursor {
     pub offset: u64,
     pub next: u64,
     pub hash: Sha256,
-    pub bytes: u64,
+    pub last: Option<Location>,
 }
 
 pub struct Records {
     part: Part,
     archive: Archive,
     reader: BufReader<File>,
+    source: Option<(u64, PathBuf, BufReader<File>)>,
     end: u64,
     pub(crate) cursor: Cursor,
     with_documents: bool,
@@ -341,12 +348,13 @@ impl Records {
             part: part.clone(),
             archive: archive.clone(),
             reader: BufReader::new(file),
+            source: None,
             end,
             cursor: Cursor {
                 next: archive.name.first,
                 offset: 0,
                 hash: Sha256::new(),
-                bytes: 0,
+                last: None,
             },
             with_documents,
         })
@@ -384,44 +392,97 @@ impl Records {
             self.check_end()?;
             return Ok(None);
         }
-        let member = Member::read(&mut self.reader, "metadata")?;
-        let meta: Metadata = minicbor::decode(&member.block).map_err(io::Error::other)?;
-        if minicbor::to_vec(&meta).map_err(io::Error::other)? != member.block {
-            return Err(corrupt("malformed visit metadata".into()));
+        let position = Location::read(&mut self.reader)?;
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|(id, _, _)| *id != position.id)
+        {
+            let root = self
+                .archive
+                .path
+                .ancestors()
+                .nth(4)
+                .ok_or_else(|| corrupt("invalid index path".into()))?;
+            let (path, file) = resolve(root, position.id)?;
+            self.source = Some((position.id, path, BufReader::new(file)));
         }
-        let record = meta.check(&self.part, self.cursor.next)?;
-        member.check(&meta, &record, "metadata")?;
-        let end = self
-            .reader
-            .stream_position()?
-            .checked_add(meta.following)
-            .filter(|&end| end <= self.end)
-            .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
-        let document = if self.with_documents {
-            let (document, size) = document(&mut self.reader, &meta, &record)?;
-            self.cursor.bytes = self.cursor.bytes.saturating_add(size);
-            if self.reader.stream_position()? != end {
-                return Err(corrupt("wrong compressed visit length".into()));
-            }
-            document
-        } else {
-            self.reader.seek(SeekFrom::Start(end))?;
-            None
-        };
-        self.cursor.offset = end;
+        let (_, path, source) = self.source.as_mut().unwrap();
+        source.seek(SeekFrom::Start(position.start))?;
+        let stored = visit(
+            source,
+            Some((&self.part, self.cursor.next)),
+            self.with_documents,
+        )
+        .map_err(|error| {
+            corrupt(format!(
+                "{} at byte {}: {error}",
+                path.display(),
+                position.start
+            ))
+        })?;
+        if source.stream_position()? != position.end {
+            return Err(corrupt("wrong compressed visit length".into()));
+        }
+        self.cursor.offset += Location::SIZE;
         self.cursor.next += 1;
-        self.cursor.hash.update(meta.capture_id);
-        if meta.sequence == self.archive.name.last {
+        self.cursor.last = Some(position);
+        self.cursor.hash.update(stored.capture_id);
+        if stored.sequence == self.archive.name.last {
             self.check_end()?;
         }
-        Ok(Some(Stored {
-            sequence: meta.sequence,
-            capture_id: meta.capture_id,
-            signature: meta.signature,
-            record,
-            document,
-        }))
+        Ok(Some(stored))
     }
+}
+
+fn visit(
+    reader: &mut BufReader<File>,
+    expected: Option<(&Part, u64)>,
+    with_documents: bool,
+) -> io::Result<Stored> {
+    let member = Member::read(reader, "metadata")?;
+    let meta: Metadata = minicbor::decode(&member.block).map_err(io::Error::other)?;
+    if minicbor::to_vec(&meta).map_err(io::Error::other)? != member.block {
+        return Err(corrupt("malformed visit metadata".into()));
+    }
+    let record = meta.check(expected)?;
+    member.check(&meta, &record, "metadata")?;
+    let end = reader
+        .stream_position()?
+        .checked_add(meta.following)
+        .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
+    let document = if with_documents {
+        let bytes = document(reader, &meta, &record)?;
+        if reader.stream_position()? != end {
+            return Err(corrupt("wrong compressed visit length".into()));
+        }
+        bytes
+    } else {
+        if end > reader.get_ref().metadata()?.len() {
+            return Err(corrupt("visit extends past the archive".into()));
+        }
+        reader.seek(SeekFrom::Start(end))?;
+        None
+    };
+    Ok(Stored {
+        sequence: meta.sequence,
+        capture_id: meta.capture_id,
+        signature: meta.signature,
+        record,
+        document,
+    })
+}
+
+pub fn read_warc(path: &Path, mut take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<()> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let end = reader.get_ref().metadata()?.len();
+    if end == 0 {
+        return Err(corrupt("empty WARC".into()));
+    }
+    while reader.stream_position()? < end {
+        take(visit(&mut reader, None, true)?)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -446,27 +507,30 @@ mod tests {
             following: 0,
         };
         let good = sign(record.encode());
-        assert_eq!(good.check(&part, 1).unwrap(), record);
-        assert!(good.check(&Part::whole_site("example.org"), 1).is_err());
-        assert!(good.check(&part, 2).is_err());
+        assert_eq!(good.check(Some((&part, 1))).unwrap(), record);
+        assert!(
+            good.check(Some((&Part::whole_site("example.org"), 1)))
+                .is_err()
+        );
+        assert!(good.check(Some((&part, 2))).is_err());
         let mut changed = good.clone();
         changed.capture_id[0] ^= 1;
-        assert!(changed.check(&part, 1).is_err());
+        assert!(changed.check(Some((&part, 1))).is_err());
         changed = good.clone();
         changed.signature = other.sign(&signed_message(&good.record)).to_bytes();
-        assert!(changed.check(&part, 1).is_err());
+        assert!(changed.check(Some((&part, 1))).is_err());
         let mut without_body = record.clone();
         without_body.fingerprint = Some(sha256(b"text").into());
-        assert!(sign(without_body.encode()).check(&part, 1).is_err());
+        assert!(sign(without_body.encode()).check(Some((&part, 1))).is_err());
         record.fetch_country = Some(("FI".into(), "operator".into()));
         let mut changed = sign(record.encode());
         changed.signature = good.signature;
-        assert!(changed.check(&part, 1).is_err());
+        assert!(changed.check(Some((&part, 1))).is_err());
         let mut padded = good.record;
         padded.push(0);
-        assert!(sign(padded).check(&part, 1).is_err());
+        assert!(sign(padded).check(Some((&part, 1))).is_err());
         record.version = 7;
-        assert!(sign(record.encode()).check(&part, 1).is_err());
+        assert!(sign(record.encode()).check(Some((&part, 1))).is_err());
     }
 
     #[test]
@@ -490,8 +554,7 @@ mod tests {
         store
             .record_response(&part, record, Some(b"\0original"), None)
             .unwrap();
-        let name = store.seal(&part).unwrap().unwrap();
-        let path = dir.path().join("parts").join(part.dir()).join(name);
+        let path = store.seal().unwrap().unwrap();
         let captured = store.captures(&part).unwrap().pop().unwrap();
         assert!(captured.document.is_none());
         assert_eq!(
@@ -507,8 +570,13 @@ mod tests {
             (&changed, b"\0original", "signed headers"),
             (&captured.record, b"\0replaced", "signed hash"),
         ] {
-            meta.write(&mut File::create(&path).unwrap(), record, Some(payload))
-                .unwrap();
+            meta.write(
+                &mut File::create(&path).unwrap(),
+                &mut blake3::Hasher::new(),
+                record,
+                Some(payload),
+            )
+            .unwrap();
             assert!(store.verify().unwrap_err().to_string().contains(error));
         }
     }

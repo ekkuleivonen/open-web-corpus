@@ -36,7 +36,7 @@ fn keep(store: &mut Store, path: &str, format: &str, document: Option<&str>) {
 }
 
 fn seal(dir: &Path, store: &mut Store) -> PathBuf {
-    part_dir(dir).join(store.seal(&part()).unwrap().unwrap())
+    part_dir(dir).join(store.finish_index(&part()).unwrap().unwrap())
 }
 
 fn build(dir: &Path, program: &ParseProgram) -> std::io::Result<u64> {
@@ -155,9 +155,9 @@ csv
 "#;
 
 #[test]
-fn a_segment_sealed_when_the_open_file_fills_gets_its_rows_from_the_builder() {
+fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open_with(dir.path(), 100).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
     let builder = RowsBuilder::start(dir.path().to_owned(), program(), Readers::new(), |error| {
         panic!("{error}")
     });
@@ -168,6 +168,7 @@ fn a_segment_sealed_when_the_open_file_fills_gets_its_rows_from_the_builder() {
         "html",
         Some(&"<a href=/b>b</a>".repeat(5)),
     );
+    store.finish_index(&part()).unwrap();
     keep(
         &mut store,
         "/b",
@@ -178,7 +179,7 @@ fn a_segment_sealed_when_the_open_file_fills_gets_its_rows_from_the_builder() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
-            path.to_string_lossy().ends_with(".warc.gz")
+            path.to_string_lossy().ends_with(".offsets")
                 && path
                     .file_name()
                     .unwrap()
@@ -232,7 +233,7 @@ fn incomplete_and_half_built_folders_are_built_again_and_other_versions_removed(
     let built: Vec<_> = segments.iter().map(|segment| links(segment)).collect();
     let folder = |segment: &Path| {
         let name = segment.file_name().unwrap().to_string_lossy();
-        let stem = &name["segment-".len()..name.len() - ".warc.gz".len()];
+        let stem = &name["segment-".len()..name.len() - ".offsets".len()];
         (
             segment.with_file_name(format!("rows-v{PARSER_VERSION}-{stem}")),
             segment.with_file_name(format!("rows-v{}-{stem}", PARSER_VERSION - 1)),

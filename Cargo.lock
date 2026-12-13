@@ -3927,6 +3927,7 @@ dependencies = [
  "arrow-array",
  "arrow-cast",
  "arrow-schema",
+ "blake3",
  "bytes",
  "chrono",
  "flate2",

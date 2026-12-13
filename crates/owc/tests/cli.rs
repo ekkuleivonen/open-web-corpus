@@ -110,7 +110,7 @@ fn store_with_failed_fetches(peer_dir: &Path) {
         record.flag = flag.map(str::to_owned);
         store.record_response(&part, record, None, None).unwrap();
     }
-    store.seal(&part).unwrap();
+    store.finish_index(&part).unwrap();
 }
 
 #[tokio::test]
@@ -129,7 +129,8 @@ async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
     store
         .record_response(&part, record, Some(b"saved"), Some(b"saved"))
         .unwrap();
-    store.seal(&part).unwrap();
+    let archive = store.seal().unwrap().unwrap();
+    store.finish_index(&part).unwrap();
     assert!(!run_cli(&args).await.status.success());
     drop(store);
     let verified = run_cli(&args).await;
@@ -138,7 +139,6 @@ async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
         String::from_utf8_lossy(&verified.stdout).trim(),
         format!("verified 1 capture for peer {id}")
     );
-    let (_, archive) = owc_store::sealed_segments(&peer).unwrap().pop().unwrap();
     let mut bytes = fs::read(&archive).unwrap();
     let crc = bytes.len() - 8;
     bytes[crc] ^= 1;

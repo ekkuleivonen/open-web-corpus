@@ -416,7 +416,7 @@ fn store_with_one_open_capture(dir: &Path) {
     }
     parts.dedup();
     for part in &parts {
-        store.seal(part).unwrap();
+        store.finish_index(part).unwrap();
     }
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
@@ -555,7 +555,10 @@ async fn a_segment_in_another_sites_part_is_refused() {
     let segment = fs::read_dir(parts.join("-example.org/-"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|extension| extension == "gz"))
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "offsets")
+        })
         .unwrap();
     fs::rename(
         &segment,
@@ -646,7 +649,7 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
         store
             .record_response(&part, record, Some(body.as_bytes()), Some(body.as_bytes()))
             .unwrap();
-        store.seal(&part).unwrap();
+        store.finish_index(&part).unwrap();
     }
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
@@ -699,7 +702,7 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
     store
         .record_response(&part, broken, Some(b"<a><b>"), Some(b"<a><b>"))
         .unwrap();
-    let segment_name = store.seal(&part).unwrap().unwrap();
+    let segment_name = store.finish_index(&part).unwrap().unwrap();
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
 
@@ -768,7 +771,7 @@ fn store_with_pages(dir: &Path, pages: &[String]) {
             .record_response(&part, record, Some(page.as_bytes()), Some(page.as_bytes()))
             .unwrap();
     }
-    store.seal(&part).unwrap();
+    store.finish_index(&part).unwrap();
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
 }
@@ -847,7 +850,7 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
         store
             .record_response(&part, record, Some(body), Some(body))
             .unwrap();
-        store.seal(&part).unwrap();
+        store.finish_index(&part).unwrap();
     }
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
@@ -889,7 +892,7 @@ async fn documents_stops_before_reading_later_segments_under_limit() {
         store
             .record_response(&part, record, Some(body.as_bytes()), Some(body.as_bytes()))
             .unwrap();
-        let name = store.seal(&part).unwrap().unwrap();
+        let name = store.finish_index(&part).unwrap().unwrap();
         segments.push(dir.path().join("parts/-example.com/-").join(name));
     }
     let program = parse_program::parse_program(ParseLimits::default());

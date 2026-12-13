@@ -40,7 +40,7 @@ impl Replication {
             bail!("expected a blob request")
         };
         ensure!(request == GetRequest::blob(segment.hash));
-        let (path, _) = self.local(segment).await?;
+        let (path, size) = self.local(segment).await?;
         ensure!(self.allows(ARCHIVE, 0));
         let cache = self
             .cache
@@ -55,7 +55,21 @@ impl Replication {
             .temp_tag()
             .await?;
         ensure!(tag.hash() == segment.hash);
+        let started = std::time::Instant::now();
         handle_get(pair, cache.as_ref().clone(), request).await?;
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            let sample = (size as f64 / elapsed.as_secs_f64()) as u64;
+            let previous = self.uploaded.load(super::Ordering::Relaxed);
+            self.uploaded.store(
+                if previous == 0 {
+                    sample
+                } else {
+                    (3 * previous + sample) / 4
+                },
+                super::Ordering::Relaxed,
+            );
+        }
         Ok(())
     }
 
@@ -96,11 +110,13 @@ impl Replication {
         ensure!(written == size && self.allows(ARCHIVE, size));
         file.flush().await?;
         file.sync_all().await?;
+        let staged = temp.path().to_owned();
+        tokio::task::spawn_blocking(move || segment.check(&staged)).await??;
         self.remember(segment, holders)?;
         temp.persist_noclobber(&path)?;
         self.charge(size);
         File::open(dir)?.sync_all()?;
-        self.changed.notify_one();
+        self.new_segment();
         Ok(())
     }
 }
