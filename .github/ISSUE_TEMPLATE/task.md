@@ -1,17 +1,26 @@
 ---
-name: A task
-about: A change someone can build or check
+name: One agreed user outcome
+about: Record a decision after discussing the four questions with the maintainer.
 title: ""
 ---
 
-**What becomes better?**
-Who is trying to do what, and what gets in their way today? For shared work, say what another peer can do or keep that helps. For a prerequisite, name the feature it enables.
+**What do we want people to do?**
+Give the example, expected result and a failure. Link the agreement or summarise it here.
 
-**What needs doing?**
-Describe a concrete change. If peers exchange anything, say what must cross the connection and what Iroh already provides. Bring unresolved choices to Discussions first.
+**How does distribution make that better?**
+Compare one computer with several. What improves, at what cost, and what must stay true? Say if sharing would not help.
 
-**How will we know?**
-Give a checkable outcome and what must still work. If the claim is an improvement over one peer, name the comparison and its cost. A prerequisite need not repeat the feature’s test.
+**Which existing tools already solve the underlying problems?**
+Name the chosen tools and alternatives. Link the release sources and separate what was read from what was tested.
 
-**Where it belongs**
-Name the topic, relevant decision or discussion, stage exit-test line and any issues this waits for.
+**What is left that only OWC needs to implement?**
+Which behaviour is missing from the tools? Why do we need it?
+
+**What goes away?**
+Name the old code, tests and dependencies to remove or replace. If none, explain why.
+
+**How will we show it works?**
+Keep the steps on this issue. Replace these prompts with concrete checks.
+
+- [ ] First small change, what it replaces and how to check it.
+- [ ] Repeat the example and failure. Report costs and what OWC no longer maintains.

@@ -1,25 +1,41 @@
 # Running a peer
 
-A peer runs on your computer and uses your internet connection. Today a peer [crawls and queries on its own](getting-started.md). The [planned network](overview.md#how-two-computers-meet) does not work yet. Creating a peer neither joins a group nor publishes an Iroh endpoint. This guide explains what running a peer involves now.
+A peer is one running copy of OWC. It uses your internet connection and keeps what it collects on your computer. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
 
-## Your connection is visible to the sites you crawl
+## Before you crawl
 
-Sites your peer fetches see your connection's address. Blocks and "prove you are human" checks can affect ordinary browsing by everyone sharing it. Complaints may reach your connection provider. Consider what running a peer means for a home, workplace or university connection and the people sharing it.
+Only collect public pages you have permission to crawl. **OWC does not check `robots.txt`.** It doesn’t log in, pay for access, run JavaScript or bypass bot challenges. A successful request may return a challenge or an empty page.
 
-Rate limits reduce load on each site, not your exposure to complaints. Several peers on one machine or one connection each count as their own visitor and do not coordinate. The [connection-wide slowdown](decisions/040-protecting-the-connection.md) is not a protection to rely on yet.
+Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Each peer makes at most one request a second to a site and slows down after errors. Several peers sharing a connection don’t coordinate. Don’t rely on OWC to slow down across all sites if your connection is blocked.
 
-OWC fetches public text without logging in or paying. **The crawler does not check `robots.txt`.** Check a site's rules yourself before crawling it.
+## Use the command line
 
-## Keep your peer key and data
+These commands describe `main`. Use `owc --help` and `owc <command> --help` to check your installed version. See [getting started](getting-started.md) for differences in v0.1.0.
 
-Each peer has its own peer key, which signs its captures. It lives in the peer's folder. Anyone who copies that folder can sign captures as your peer. There is no reset that recreates a lost key.
+| I want to… | Command |
+|---|---|
+| Create a collection and start its peer | `owc network create my-web` (add `--no-start` to leave it stopped) |
+| Choose a collection | `owc network list` then `owc network use my-web`. Override for one command with `-n my-web`. |
+| Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
+| Check on it | `owc status` or `owc peer diary --json --limit 20` for recent events |
+| Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
+| Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
+| Stop without deleting data | `owc peer stop` |
 
-`owc peer stop` stops your peer and keeps its key and captures. Your captures exist only on your machine: losing its disk loses them, and fetching a page again observes a new moment, not the earlier one. Back up the data folder if the captures matter to you.
+A network name selects a local folder, not a group of computers. The default data folder on `main` is `~/.local/share/owc`. `--data <dir>` changes it for one command. Keep using the same folder to see the same data.
 
-## Sensitive questions
+Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl.
 
-Queries run on your own peer and are not sent anywhere. Peers answering parts of a query will see those parts once networks share work; the [requirements](network/requirements.md#queries) say so, and you will be told before joining one.
+## Use the desktop app
 
-## What trust still requires
+In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its id and save the connection. You can request crawls, export results as CSV, read the diary and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
 
-A signature identifies which peer made a capture. It does not prove the fetch happened as recorded, or that a page still says the same thing. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions.
+For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Use a matching build. Before updating, check which peers share that installation.
+
+Remote control doesn’t copy pages home. Queries run on the selected computer. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
+
+## Protect the evidence
+
+Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. A lost key cannot be recreated.
+
+A signature identifies the signer. It doesn’t prove the fetch happened as recorded or that the page still says the same thing. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions.

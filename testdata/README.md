@@ -18,11 +18,11 @@ This makes `/tmp/batch-001/`.
 
 `crates/parse/fingerprints.txt` keeps a fingerprint of the rows the parsers make from every text response in the batches. Each line names a response by its batch and its id, such as `batch-001/r042`, because ids are unique only within a batch. A new batch, or a response taken out, changes that file without changing any rows, so after either, run `make fingerprints` to write it again.
 
-The fingerprints are taken under the limits a peer ships with ([decision 45](../docs/decisions/045-the-whole-text-is-always-there.md)). So if a change made a saved response cost more memory or time than those limits allow, its rows would become `parse_memory_exceeded` or `parse_timed_out`, and the test would fail. The largest documents, in [batch 002](#batch-002), are there to keep that check near the limits. The parser version is raised only when the rows of a response already there change.
+The fingerprints are taken under the limits a peer ships with. So if a change made a saved response cost more memory or time than those limits allow, its rows would become `parse_memory_exceeded` or `parse_timed_out`, and the test would fail. The largest documents, in [batch 002](#batch-002), are there to keep that check near the limits. The parser version is raised only when the rows of a response already there change.
 
 ## The flagger's flags
 
-`crates/flagger/flags.txt` keeps the flags the [flagger](../docs/glossary.md#flagger) gives every response in the batches, `-` for none. A new batch, or a response taken out, changes it, so after either, run `make flags` to write it again. Every rule of the flagger must flag at least one saved response, so a new kind of guard page is added to a batch before its rule.
+`crates/flagger/flags.txt` keeps the flags the flagger gives every response in the batches, `-` for none. A new batch, or a response taken out, changes it, so after either, run `make flags` to write it again. Every rule of the flagger must flag at least one saved response, so a new kind of guard page is added to a batch before its rule.
 
 ## Layout of a batch
 
@@ -105,7 +105,7 @@ The manifest records each response's format, status and tags. A response can hav
 
 ## Batch 002
 
-The largest real documents we found that fit the fetch limit, chosen to mark the edges of [decision 45](../docs/decisions/045-the-whole-text-is-always-there.md). Fetched between 06:45:44 and 06:45:45 UTC on 10 December 2026. Four responses from four hosts, 29 MiB unpacked, 6.4 MiB packed. Every body arrived compressed and is stored decoded.
+Large real documents close to the fetch limit, to check that the original text stays readable even when parsing fails. Fetched between 06:45:44 and 06:45:45 UTC on 10 December 2026. Four responses from four hosts, 29 MiB unpacked, 6.4 MiB packed. Every body arrived compressed and is stored decoded.
 
 | Id | Address | What it marks | Licence |
 |---|---|---|---|

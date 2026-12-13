@@ -1,12 +1,12 @@
-# Open Web Corpus: Schema
+# SQL reference
 
-*The tables and columns available to SQL. Read the [overview](overview.md) first. The architecture says where each table's rows live ([storage](architecture/storage.md)) and how a query reaches them ([queries](architecture/queries.md)). Terms are defined in the [glossary](glossary.md).*
+Use `owc sql` or the desktop app to ask read-only questions about the pages on the selected peer. [Try a first query](getting-started.md).
 
-Everything a member can ask is asked in SQL against these tables. They are read-only. A query returns the rows it asked for and nothing else.
+## Query limits
 
-The eight corpus tables hold what was captured from the web. They work on one peer, and their columns are decided. The [distributed query design](architecture/queries.md#one-answer-from-many-peers) uses the same tables. Membership, peer factsheets and removals are not available as SQL tables today.
+Each query has a memory budget of half the computer’s memory, a time limit of two minutes and an answer limit of 80 MiB. If it hits a limit or stops with an error, discard any partial answer. Zero matches in a successful query describe the collection, not the whole web.
 
-Query limits and failure behaviour are described in [queries](architecture/queries.md#limits-and-failures).
+## Reading the tables
 
 Types are written plainly: text, integer, timestamp (always UTC), boolean, map, array.
 
@@ -27,7 +27,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
-- **Each query reads a snapshot of what its peer has written.** A capture appears in these tables as soon as the peer has written it to its open file ([decision 33](decisions/033-open-files-and-segments.md)). So while a crawl runs, "latest" and "every fetch" mean the latest and every one written so far. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links` ([decision 57](decisions/057-rows-beside-segments.md)).
+- **Each query reads a snapshot of what its peer has written.** While a crawl runs, “latest” means the latest capture saved so far. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links`.
 
 A question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -80,14 +80,14 @@ WHERE url = 'https://example.com/'
 ORDER BY observed_at, capture_id;
 ```
 
-Look for identical kept bytes observed by different peers:
+Find repeat visits that returned identical bytes:
 
 ```sql
-SELECT content_sha256, count(DISTINCT peer) AS peers, count(*) AS captures
+SELECT content_sha256, count(*) AS captures
 FROM captures
 WHERE url = 'https://example.com/' AND has_body
 GROUP BY content_sha256
-HAVING count(DISTINCT peer) > 1;
+HAVING count(*) > 1;
 ```
 
 ## Corpus tables
@@ -99,15 +99,15 @@ One row per host name in the corpus.
 | Column | Type | Meaning |
 |---|---|---|
 | `host` | text | The host name, such as `shop.example.com` |
-| `site` | text | The [site](glossary.md#site), normally a registered domain. An IP address or a host consisting entirely of a suffix is its own site |
-| `suffix` | text | The registry [suffix](glossary.md#suffix), ignoring private entries. `NULL` for an IP address |
+| `site` | text | The site, normally a registered domain. An IP address or a host consisting entirely of a suffix is its own site |
+| `suffix` | text | The registry suffix, ignoring private entries. `NULL` for an IP address |
 | `pages` | integer | Its pages: the rows `pages` has for this host |
 | `captures` | integer | Every fetch of this host, failed ones included |
 | `first_observed_at` | timestamp | The earliest capture |
 | `last_observed_at` | timestamp | The newest capture |
 | `links_to` | map of text to integer | For each other site this host's pages link to, how many links. `{}`, not empty, when they link to no other site |
 
-`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive ([decision 56](decisions/056-hosts-is-worked-out-when-asked.md)).
+`hosts` shows the same captures as every other table, so while a crawl runs it changes as captures arrive.
 
 ### `pages`
 
@@ -117,7 +117,7 @@ One row per address with at least one unflagged capture, unless its latest unfla
 |---|---|---|
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
-| `site` | text | Its [site](glossary.md#site) |
+| `site` | text | Its site |
 | `capture_id` | text | Its latest unflagged capture |
 | `observed_at` | timestamp | When that capture was made |
 | `last_attempt_at` | timestamp | When the address was last fetched, whatever came of it |
@@ -134,7 +134,7 @@ One row per fetch.
 | `capture_id` | text | The capture's id: the SHA-256 of its deterministically encoded record, in hex. The signature is kept separately |
 | `url` | text | The address, in its normal form |
 | `host` | text | Its host name |
-| `site` | text | Its [site](glossary.md#site) |
+| `site` | text | Its site |
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
@@ -142,15 +142,15 @@ One row per fetch.
 | `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
 | `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
 | `http_status` | integer | The status the server returned |
-| `flagged` | boolean | True when it has any flags, so it is not the real page |
-| `flags` | array of text | Why it is not the real page, empty when it is. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the [flagger](glossary.md#flagger), worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` ([decision 59](decisions/059-the-flagger.md)) |
+| `flagged` | boolean | True when it has any flags |
+| `flags` | array of text | Why the response was flagged, empty otherwise. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the flagger, worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` |
 | `has_body` | boolean | True when text was kept |
 | `media_type` | text | The media type the server declared |
-| `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` ([storage](architecture/storage.md)) |
+| `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` |
 | `byte_length` | integer | Size in bytes of the fully read response body after decompression, before character decoding. Includes bodies rejected as `not_text` even though `has_body` is false. Null if the body was not fully read. |
 | `content_sha256` | text | Fingerprint of the text. Two captures with the same fingerprint have the same text. |
 | `crawl` | text | The crawl the fetch was part of |
-| `peer` | text | The [peer id](glossary.md#peer-id) that signed the capture, not a member id or a holder’s address |
+| `peer` | text | The id of the peer that signed the capture |
 
 ### `documents`
 
@@ -160,11 +160,11 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
 | `text` | text | The whole document, turned into characters; available once its rows have been built |
-| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. Only `document_malformed` is the same on every machine; the others can depend on the machine that parsed it ([decision 45](decisions/045-the-whole-text-is-always-there.md)) |
+| `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_timed_out`, `parse_memory_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. Only `document_malformed` is the same on every machine; the others can depend on the machine that parsed it |
 
-The characters come from a fixed rule for each format ([decision 44](decisions/044-how-a-document-becomes-characters.md)): a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
+The characters come from a fixed rule for each format: a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
-`documents` is always there. What a parser makes of a document is extra, in the four tables below. A capture has no rows there when no parser reads its format, or when `parse_error` says why: the document cannot be read (XML that is not well formed, CSV with broken quoting), or its parse was stopped at the time or the memory limit ([decision 45](decisions/045-the-whole-text-is-always-there.md)).
+Once processing finishes, a kept document is readable even if parsing failed. The other tables may have no rows for that document because the format is unsupported, the document is malformed or parsing hit a limit. Check `parse_error` before interpreting an empty result.
 
 Which media types no parser reads, and how often:
 
@@ -225,7 +225,7 @@ The document is node 0, and its `text` is the page's text. Every other node's `t
 
 Everything inside a node is the range from its `node_index` to its `subtree_end_index`, so no recursion is needed:
 
-Every link inside the page's <nav> elements, for one capture:
+Every link inside the page's `<nav>` elements, for one capture:
 
 ```sql
 SELECT l.target_url
@@ -271,7 +271,3 @@ One row per record in a CSV or TSV response. No header row is assumed, no types 
 | `row_index` | integer | Its place in the file, counted from zero |
 | `cells` | array of text | The record's cells |
 | `raw` | text | The record as written, without its line ending |
-
-## Not in the first version
-
-Helper functions: reading a capture's visible text in one call, CSS selectors, an HTML table as rows, comparing two captures, and search. Until they exist, a page's text is read through `documents`, `dom`, `json` and `csv`.
