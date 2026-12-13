@@ -6,7 +6,9 @@ decisions: [3, 5, 6, 12, 34, 41, 46, 51, 58, 65, 74, 78, 81, 82]
 
 # Peers
 
-A peer is one running copy of OWC. The parts below run on one computer today. The [network design](networking.md) adds one Iroh endpoint to that process. It does not turn the command line or the desktop app into another peer.
+A peer is one running copy of OWC. Start it, ask it to crawl or query, inspect its [status](cli.md#daily-commands) and stop it without losing its data. The terminal and desktop app control the same peer. Neither is another peer.
+
+[Sharing capacity](#sharing-capacity) is planned. A useful contribution need not mean keeping the whole collection online. A laptop may have room for one site’s history and enough upload capacity to return counts, while a home computer can continue a long crawl.
 
 ## Parts of a peer
 
@@ -25,7 +27,7 @@ A peer is a single program with these parts.
 
 Every peer creates an Ed25519 key pair the first time it is created. The private half is its **peer key**, which never leaves the machine. The public half is its **peer id**. Every capture is signed with the peer key, under a label that says what is signed. *(Decided: see decision 34.)*
 
-The [planned endpoint](../decisions/082-iroh-first.md) uses that key as Iroh’s `SecretKey`. Its `EndpointId` is the same 32 public bytes, not a lookup from one identity to another. Keep file handling, signing and offline verification in `keys`. Supply Iroh with the same seed at the endpoint boundary. Do not introduce another persistent identity. `captures.peer` still identifies the fetching peer. Losing this key loses both the endpoint identity and the ability to sign as that peer. It does not transfer the [member’s rights](admin.md) to a replacement computer.
+The [planned endpoint](../decisions/082-iroh-transport.md) uses that key as Iroh’s `SecretKey`. Its `EndpointId` is the same 32 public bytes, not a lookup from one identity to another. Keep file handling, signing and offline verification in `keys`. Supply Iroh with the same seed at the endpoint boundary. Do not introduce another persistent identity. `captures.peer` still identifies the fetching peer. Losing this key loses both the endpoint identity and the ability to sign as that peer. It does not transfer the [member’s rights](admin.md) to a replacement computer.
 
 Keep distinct signed purposes separate. A capture must be verifiable with the original public key, labelled record, signature and any document after the connection, the peer and even the network have gone. It proves what the peer signed, not what a site really sent.
 
@@ -33,9 +35,11 @@ Keep distinct signed purposes separate. A capture must be verifiable with the or
 
 **Planned.** How does a laptop with room for one more copy say yes to one peer and no to another? Today the [running peer](../../crates/owc/src/daemon.rs) starts work for local clients. The [parser](storage.md#parsing-isolation) and [query engine](queries.md#limits-and-failures) limit individual operations. Two simultaneous queries can each budget half the machine’s memory. Those limits alone cannot bound the total.
 
-**Proposed.** Let the computer paying the cost decide. Start from the [hardware and bandwidth](../decisions/040-protecting-the-connection.md) the person offers. Work out local limits on retained and temporary disk use, upload and download rates, concurrent work and memory for that work. Show the limits, actual use, outstanding [reservations](../glossary.md#reservation) and reasons for refusal locally. State what is measured: limiting application bytes is not a ceiling on all network traffic, nor is a query memory pool a bound on the whole process.
+**Proposed.** Make the limit useful on one computer first. A person should be able to see how much space remains for new captures and why a crawl paused. When another computer asks for work, use the same check. Compare completed local and remote work and time waiting for a refusal under the same budget. A peer that stays within its limits by refusing everything has not shown a benefit.
 
-1. Ask a peer to do specific work, not how much capacity it has. For a copy, send the capture id, site and bounded sizes before the body. Check [permission](networking.md#permission-to-do-work), site eligibility and whether it is already held.
+Let the computer paying the cost decide. Start from the [hardware and bandwidth](../decisions/040-protecting-the-connection.md) the person offers. Work out local limits on retained and temporary disk use, upload and download rates, concurrent work and memory for that work. Show the limits, actual use, outstanding [reservations](../glossary.md#reservation) and reasons for refusal locally. State what is measured: limiting application bytes is not a ceiling on all network traffic, nor is a query memory pool a bound on the whole process.
+
+1. [Ask over Iroh](../network/iroh.md#ask-one-peer) for specific work, not a capacity report. For a copy, send the capture id, site and bounded sizes before the body. Check [permission](networking.md#permission-to-do-work), site eligibility and whether it is already held.
 2. Check and reserve together. Local work and all remote callers draw from the same limits. Charge disk against both the configured allowance and actual free space. Include partial transfers, rows, temporary rewrites and files still held by readers. Limit each stage as it grows: a small document can produce many rows. If a crawl’s final size is unknown, reserve the next bounded step, not the entire site.
 3. Reply ready, busy or refused with a reason. A ready reply permits a transfer; only [verified storage](storage.md#keeping-copies) confirms a copy. If busy, try another eligible peer. A timeout says nothing about free space. Report which resource ran out and where, not that every peer is full.
 4. Release unused reservations when the work stops, not just when the caller disconnects. A crawl accepted for later completion outlives its caller. On restart account for files and continuing work before accepting more. Lowering a limit below current use blocks growth; never erase history to fit.

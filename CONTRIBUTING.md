@@ -76,11 +76,15 @@ Edit decisions for clarity as the design evolves. Preserve their substance and r
 
 ## Working on the network
 
-Read the [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) first. [Decision 78](docs/decisions/078-the-network-starts-again.md) excludes `network-v1`, withdrawn decisions and old network code and history, including from review material. Use the [current architecture](docs/architecture/README.md), not superseded discussions.
+[Design from the feature people use](docs/decisions/081-sharing-work.md). In a proposal or pull request, answer these questions in order:
 
-[Start with a useful result](docs/decisions/081-sharing-work.md). Say [what should improve over one peer](docs/architecture/README.md#what-should-improve-with-more-peers) and how you would tell. Walk through a crawl, a copy, a resource limit or a query across computers. Who decides, what crosses the connection, what survives a restart and what if a reply is lost? Compare what the working peer and [Iroh’s tools](docs/network/iroh.md) already do. Check release sources, examples and service defaults. Propose the smallest experiment that could change the choice. A source review is not a runtime result.
+1. **What is someone trying to do?** Walk through the command, screen or SQL on one peer. What can the person tell from the result or error? If the interface is missing, show what you propose.
+2. **How could sharing work or storage help?** Identify the [improvement](docs/architecture/README.md#what-should-improve-with-more-peers). Compare the same workload under the same rules. Name the cost, including coordination, and a case where more peers would not help. A small task can point to the feature it enables instead of running a benchmark.
+3. **What must the peers exchange?** Say who sends what, what survives a restart and what a lost reply means. Check [Iroh’s tools](docs/network/iroh.md), release sources, examples and service defaults. Test the smallest choice that could change the design. Report source evidence separately from what you ran.
 
-Explicitly authorise the work even on your own computers. Add human identity where the operation needs it, not as a prerequisite for trying a copy. A first experiment need not deliver the whole feature, but must not redefine success to fit a library. Keep [open choices](docs/architecture/README.md#how-choices-are-marked) in discussions and file only work with a demonstrable outcome for the current stage. A superseded task can close with a link to its replacement; that does not pass an exit test.
+Read the [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) before designing shared work. [Decision 78](docs/decisions/078-the-network-starts-again.md) excludes `network-v1`, withdrawn decisions and old network code and history, including from review material. Do not use superseded discussions. Challenge proposals when a better way to serve the feature emerges. Keep the full requirements even if the first experiment is small.
+
+Check permission and resource limits even on your own computers. Establish human authority before relying on it, not before trying a copy. Keep [open choices](docs/architecture/README.md#how-choices-are-marked) in discussions. File work with a demonstrable outcome for the current stage. Replacing a task does not pass an exit test.
 
 ## Code
 

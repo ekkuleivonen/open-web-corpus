@@ -6,7 +6,11 @@ decisions: [3, 34, 65, 72, 78, 81, 82]
 
 # Networking
 
-**Planned.** Start with [Iroh](../decisions/082-iroh-first.md). The integration below is **Proposed**. A laptop asks a home computer to crawl. The laptop sleeps, moves, reconnects and retrieves a signed capture. Neither needs a public account. The [facts about home connections](../network/facts.md) explain why reopening yesterday’s path is not enough. [What to take from Iroh](../network/iroh.md) links the release sources and their limits.
+A person can already [control a remote peer](gui.md#remote-control) over SSH. The app talks to that one peer. If the remote computer goes away, the laptop cannot query its store. Two local folders with the same network name do not change that.
+
+**Planned.** Let the laptop’s own peer ask the home computer to [continue a crawl](crawling.md#let-the-laptop-sleep) and later [keep the signed evidence](storage.md#keeping-copies). The person should be able to move networks, get the copy and read it with the home computer off. A successful connection alone demonstrates none of that.
+
+Use [Iroh for the exchanges](../decisions/082-iroh-transport.md). The integration below is **Proposed**. The [facts about home connections](../network/facts.md) explain why reopening yesterday’s path is not enough. [What to take from Iroh](../network/iroh.md) links the release sources and their limits.
 
 ## One endpoint per peer
 
@@ -39,7 +43,7 @@ Prefer the upstream `iroh-relay` server on reachable machines run by members. Be
 
 Give peers multiple independent ways back. For example, while relay A still works, distribute B’s address and persist it. A returning peer that missed the change needs a surviving contact, a fresh hint from outside the broken path or an incoming connection. Merely knowing B exists does not tell it which peers now use B. Try a saved peer id with B’s URL; that can work if the other peer has registered there. Do not assume relays share registrations.
 
-The person running a computer chooses which relays it may contact. Others may offer alternatives, not silently authorise them. For the recovery check approve A and B in advance. Discard other relay hints before storing them, supplying them to lookup or dialling. Check actual outbound attempts, including those that do not succeed. Relay admission is the operator’s decision, separate from access to the corpus. Budget relayed copies against [local limits](peers.md#sharing-capacity).
+The person running a computer chooses which relays it may contact. Others may offer alternatives, not silently authorise them. For the recovery check approve A and B in advance. Discard other relay hints before storing them, supplying them to lookup or dialling. Check actual outbound attempts, including those that do not succeed. Relay admission is the operator’s decision, separate from access to the corpus. Budget relayed copies against [local limits](peers.md#sharing-capacity). A peer may be able to return a small count but not afford to send a whole site. Compare [stream affinity](../network/iroh.md#keep-a-large-transfer-off-a-relay) for the large reply with permitting a bounded relayed transfer. Measure how long the evidence goes without a second copy as well as how many relay bytes are saved.
 
 If all direct paths fail, a reachable relay is necessary. If no contact works, say so; do not create a new identity, conclude everyone left, or silently fall back to a company service. Independence means no **particular** service is required, not guaranteed connectivity. Demonstrate it with outside services unavailable.
 

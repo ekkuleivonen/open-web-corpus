@@ -15,7 +15,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - [28. The program is written in Rust](028-rust.md)
 - [72. A network grows from one peer](072-a-network-grows-from-one-peer.md)
 - [78. The network starts again from its requirements](078-the-network-starts-again.md)
-- [81. Start with the work peers share](081-sharing-work.md)
+- [81. Design from the feature people use](081-sharing-work.md)
 
 **[peers](../architecture/peers.md)**: what a peer is, and what it holds
 
@@ -41,7 +41,7 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 
 **[networking](../architecture/networking.md)**: how peers connect, and what others can see
 
-- [82. Start with Iroh, build the corpus rules](082-iroh-first.md)
+- [82. Use Iroh for transport between peers](082-iroh-transport.md)
 - [14. How peers connect is benchmarked first](014-connecting-peers.md) (reversed by 38, itself withdrawn by 78)
 - [38. Peers connect directly](038-direct-connections.md) (withdrawn by 78)
 - [39. What a member does travels through other peers](039-what-a-member-does-travels-through-peers.md) (reversed by 37)
@@ -121,6 +121,6 @@ Decisions are grouped by the same topics as the architecture. Find the ones that
 - **A new decision** gets the next number and its own file, with the same front matter, and a line here under its topic.
 - **A changed decision** is edited in place.
 - **A reversed decision** keeps its file. Its status becomes `reversed`, with a sentence saying what replaced it, so the trace is not lost.
-- **A withdrawn decision** keeps its file and number, with status `withdrawn` and a sentence naming the decision that withdrew it. Its old text is not kept in the file. The decisions of the first network were withdrawn by [decision 78](078-the-network-starts-again.md); use the [requirements](../network/requirements.md), [facts](../network/facts.md) and [Iroh assessment](../network/iroh.md) for the new design.
+- **A withdrawn decision** keeps its file and number, with status `withdrawn` and a sentence naming the decision that withdrew it. Its old text is not kept in the file. The decisions of the first network were withdrawn by [decision 78](078-the-network-starts-again.md); follow [decision 81](081-sharing-work.md) for the new design.
 
 Wording and references can be corrected in place while preserving the choice and its reasoning. A substantive change needs discussion and a settled answer before the decision is updated. Preserve rejected alternatives and reversals that explain the design. If code and a settled decision disagree, report the conflict rather than changing the decision to match the code.

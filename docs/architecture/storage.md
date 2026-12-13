@@ -6,7 +6,7 @@ decisions: [8, 11, 12, 29, 31, 33, 34, 44, 45, 46, 47, 48, 49, 50, 57, 59, 81, 8
 
 # Storage
 
-Storage keeps the evidence of each fetch and builds queryable rows from it, on one peer. The [copy and repair design](#keeping-copies) is planned. This page describes the design; **Decided**, **Proposed** and **Open** mark how settled a choice is, not whether it is implemented.
+Ask for a page again and compare it with the version kept last year. On one peer, query [`captures` and `documents`](../schema.md#how-the-corpus-tables-fit-together) for the history. Losing that disk can lose the only evidence of what the page used to say. [Copies and repair](#keeping-copies) are planned.
 
 ## Evidence and derived data
 
@@ -86,6 +86,14 @@ Sealing retains the open file and its pieces. Once the segment's rows folder is 
 ## Running full
 
 Nothing is dropped to make room. When storage is full, crawling stops and the peer says which resource it lacks, so its member can add capacity. *(Decided: [decision 12](../decisions/012-when-full-stop.md).)*
+
+## Where to keep history
+
+**Planned.** Putting different sites on different disks increases capacity. Putting the same evidence on more than one disk protects it. Placing copies on computers that sleep at different times can keep it readable. Three copies in one house might all become unreachable at once.
+
+Keeping an address’s history together lets a holder compare versions without sending all of them to the person asking. Other copies can serve simultaneous readers or supply a repair. A placement that saves five minutes per query may cost hours of copying. A sole surviving copy may justify a [relayed transfer](../network/iroh.md#keep-a-large-transfer-off-a-relay) that an optional extra copy would not.
+
+**Open — [which placement helps?](https://github.com/ekkuleivonen/open-web-corpus/discussions/256)** At a fixed copy target, compare the distinct history that fits as disks are added. Include rows, temporary files and time spent short of the target. Then hold the input and disk budgets fixed and vary placement. Compare availability during overlapping absences, repair bytes and delay, and bytes moved to answer the same history query. Preserve the ability to read [split histories](queries.md#one-answer-from-many-peers).
 
 ## Keeping copies
 

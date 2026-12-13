@@ -1,8 +1,8 @@
 # Open Web Corpus
 
-Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer. The aim is a shared database of the public web, kept on its members’ computers and queried with SQL.
+Open Web Corpus is open-source software for collecting public web pages, keeping their history and asking questions with SQL.
 
-You can crawl sites and query the results on your own computer. Peers do not yet work together. There is no network to join yet.
+**Today you can do this on your own computer.** We’re building a way for people to share the work and query what others have already collected. Peers don’t work together yet and there’s no network to join.
 
 ## Try it
 
@@ -22,17 +22,19 @@ FROM hosts
 ORDER BY pages DESC;
 ```
 
-OWC keeps text such as HTML, JSON and CSV. It follows links but does not run JavaScript, log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`, even when the network setting is enabled.
+OWC keeps text such as HTML, JSON and CSV. It follows links but does not run JavaScript, log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`.
 
 Crawl the same pages again to build a history. Use the [schema](docs/schema.md) to compare versions or inspect the text, links and flags for each capture. Queries are read-only and subject to [memory, time and answer limits](docs/architecture/queries.md#limits-and-failures).
 
-## Where this is going
+## Why share the work?
 
-The first planned exchange is to ask another computer to crawl, keep a verified copy and read it after that computer goes offline. Later, members share the work of collecting and querying the corpus. The peers holding the data do the computing, so counting matches across a million pages can return one number rather than a million pages. Every member can query the whole collection, regardless of who requested it. Anyone can start a network with its own owners, admins and rules.
+Suppose you collect the terms of 5,000 companies to find out what they say about AI training. A year later, someone wants to know how easy it was to cancel a subscription. You may already have the pages they need, including versions the companies have since replaced.
 
-A peer will fetch pages for other members using your connection, and sites will see its network address. Read [Running a peer](docs/running-a-peer.md) before joining a network.
+We want that person to be able to start with a query. Members’ computers would collect pages in parallel, keep copies of earlier versions and do calculations where the data lives. You could investigate a collection too large to keep on your laptop, without one organisation having to preserve it for everyone.
 
-See the [network requirements](docs/network/requirements.md) for what the network must do, the [design](docs/architecture/README.md) for how peers will use Iroh and [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) for progress.
+Our [first step](https://github.com/ekkuleivonen/open-web-corpus/issues/7) is smaller: ask your home computer to crawl, close your laptop, then bring back a copy you can check and query with the home computer switched off.
+
+Sharing has costs. A peer would also fetch pages for other members using your connection. Sites would see your network address. Read about the [tradeoffs](docs/overview.md#the-tradeoffs-behind-the-design), the [design](docs/architecture/README.md) and [what we’re building next](https://github.com/ekkuleivonen/open-web-corpus/milestones).
 
 ## Find your way around
 
@@ -47,6 +49,6 @@ See the [network requirements](docs/network/requirements.md) for what the networ
 | Look up a term | [Glossary](docs/glossary.md) |
 | Contribute or build from source | [Contributing](CONTRIBUTING.md) |
 
-We would like to hear what you want to find out from the web, what collecting your own data has involved, and where this design falls short. Bring ideas and questions to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). Work that can be built or fixed belongs in an issue.
+We would like to hear what you want to find out from the web, what collecting your own data has involved, and where this design falls short. [Suggest an investigation](https://github.com/ekkuleivonen/open-web-corpus/discussions/254) or bring questions to [discussions](https://github.com/ekkuleivonen/open-web-corpus/discussions). Work that can be built or fixed belongs in an issue.
 
 OWC is released under the [MIT licence](LICENSE).

@@ -6,7 +6,9 @@ decisions: [3, 4, 5, 6, 17, 20, 34, 52, 72, 81, 82]
 
 # Membership and permissions
 
-**Planned.** A member is a person. A peer is one running copy of OWC. An [Iroh connection](networking.md#one-endpoint-per-peer) proves which peer answered. That is not permission to join, read the corpus or act as an admin.
+**Planned.** Today a person controls one peer at a time. Sharing should let a second person investigate evidence the first collected, without sharing a private key or giving either person control of the other’s computer. They need to know who is asking, which work they have agreed to do and how to withdraw permission.
+
+A member is a person. A peer is one running copy of OWC. An [Iroh connection](networking.md#one-endpoint-per-peer) proves which peer answered. That is not permission to join, read the corpus or act as an admin.
 
 ## What needs shared authority
 

@@ -6,7 +6,7 @@ decisions: [2, 8, 9, 10, 29, 30, 32, 35, 36, 40, 48, 53, 56, 59, 60, 81, 82]
 
 # Crawling
 
-How a crawl request becomes captures on one peer: what can be asked for, how the crawl follows links, and how fast a site is fetched. [Sharing a crawl](#sharing-a-crawl) is planned.
+Ask for a page, path or site with [`owc crawl`](cli.md#daily-commands) or the [desktop app](gui.md#start-page-and-workspace). One peer follows matching links and keeps what it finds. Inspect `captures` to see what came back, including failed attempts. [Sharing a crawl](#sharing-a-crawl) is planned.
 
 This chapter describes the design. **Decided**, **Proposed** and **Open** mark how settled a choice is.
 
@@ -74,7 +74,9 @@ When a peer's own address is in trouble, with blocks or "prove you are human" ch
 
 ## Sharing a crawl
 
-**Planned.** First ask another computer to run a crawl. Then share a workload across sites and within a large site. These are different problems.
+**Planned.** One peer already crawls different sites in parallel. Another peer helps if a computer must go to sleep, its connection or processing capacity limits coverage, or a site could serve more than one peer can fetch. If the network is already using the site’s full allowance, expect no speed gain there. Measure useful pages, not parallel requests.
+
+For a file of patterns, compare the number of sites covered by a deadline and the spread in fetch times. Include a slow response and expensive parsing. The fetching peer needs the links to continue. [Building rows on holders](storage.md#evidence-and-derived-data) can spread later computation without sending every document back to the requester.
 
 ### Let the laptop sleep
 
@@ -90,11 +92,17 @@ Keep the queue, seen addresses and count with the [existing crawler](../../crate
 
 **Proposed.** Give different sites to different willing peers. For one large site, compare a single fetcher with several fetching in parallel when one computer cannot use the site’s full allowance. Keep one replaceable peer responsible for the site’s pace across *all* its hosts and crawls. The [per-peer ceiling](#ceilings) is separate from the [network limit](../decisions/032-how-a-fetch-is-made.md). Adding peers raises neither.
 
-Let a ready peer ask for the next address. Reserve a place against the crawl’s page limit before assigning it. The fetcher still checks the address, its own pace and slowdown. Return links, redirects, slowdown signals and the signed capture id. Account for outstanding work before calling a crawl finished. Count even requests for unkept starting pages against the site’s pace. Keep the [fetch rules](#fetch-rules), removals and, between members, the [requester’s authority](admin.md#checking-a-request) and [site minimum](../decisions/041-site-minimums.md). Several peers of one member still represent one requester.
+Let a ready peer [ask over Iroh](../network/iroh.md#ask-one-peer) for the next address. Reserve a place against the crawl’s page limit before assigning it. The fetcher still checks the address, its own pace and slowdown. Return links, redirects, slowdown signals and the signed capture id. Account for outstanding work before calling a crawl finished. Count even requests for unkept starting pages against the site’s pace. Keep the [fetch rules](#fetch-rules), removals and, between members, the [requester’s authority](admin.md#checking-a-request) and [site minimum](../decisions/041-site-minimums.md). Several peers of one member still represent one requester.
 
 **Open: safe handover.** A timeout does not stop a disconnected peer from fetching. A laptop can wake up with an old assignment. Even evenly spaced assignments can produce a burst of actual requests. Pause affected work when permission to send, the last send time or the remaining page count is uncertain. Recover completed work and reconcile late replies before reassigning it. Replay alone may miss links from an unkept start or from a document another machine failed to parse. Establish what extra progress needs to survive before adding a shared queue.
 
 **Experiment, not run.** Run overlapping crawls on two hosts of one site, plus an unrelated site. Delay one assignment, lose a completion reply, interrupt the peer controlling the pace and wake the old fetcher. Check actual requests at the test server, both limits, coverage, distinct captures and remaining page counts. The unrelated site should continue. Compare useful pages per minute with one peer, including a case where the site is already at its limit.
+
+### Where a page was fetched
+
+**Open — [geographical coverage and comparison](https://github.com/ekkuleivonen/open-web-corpus/discussions/255).** Finding one peer that can collect public terms is different from comparing what the same address showed in two places. With today’s once-per-crawl rule, the latter would need separate deliberate crawls. Two captures with three copies each give two rows in `captures`. `pages` selects at most one.
+
+A site sees the fetching peer’s web connection, not the path used for the Iroh request. A signature identifies the peer, not its location. A laptop can move. What would a reader need to know about each fetch at the time, and what should remain private? A difference in text alone does not show that region caused it. Keep both rate limits and the fetch rules below. Do not retry through another peer to get past a bot blocker.
 
 ## Fetch rules
 

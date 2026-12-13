@@ -2,12 +2,20 @@
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for contributor paths, documentation conventions and checks. Start with the [overview](docs/overview.md), then open only the architecture topics and decisions your task touches.
 
+## Designing a feature
+
+Follow [decision 81](docs/decisions/081-sharing-work.md) in this order:
+
+1. **What should a person be able to do?** Trace a request, result and failure through the [working peer](docs/getting-started.md). Start at the command line, desktop app or SQL tables. If the interface is missing, describe the intended behaviour and mark it as planned.
+2. **How would distributing work or storage improve it?** Name the constraint, the [gain to test](docs/architecture/README.md#what-should-improve-with-more-peers), the cost and what must stay correct. Keep local work local when sharing would not help. Existing proposals are alternatives to test, not constraints on the answer.
+3. **How should the peers communicate?** For each necessary exchange, check [Iroh’s tools](docs/network/iroh.md) and [our integration](docs/architecture/networking.md). Use [Iroh for transport](docs/decisions/082-iroh-transport.md). OWC chooses where work goes, who can do it and what counts as complete.
+
 ## Where to look
 
 - [README.md](README.md): what works today; [getting started](docs/getting-started.md): installation and a first query; [running a peer](docs/running-a-peer.md): operating it.
 - [Architecture](docs/architecture/README.md): design by topic and numbered component reference. [Decisions](docs/decisions/README.md): settled choices, grouped by the same topics. Read the index before proposing a change.
 - [Schema](docs/schema.md): tables and columns. [Glossary](docs/glossary.md): terms to use.
-- [Network requirements](docs/network/requirements.md) and [facts](docs/network/facts.md): where all network design starts. [Start with the operation](docs/decisions/081-sharing-work.md), then read [what Iroh provides](docs/network/iroh.md) and the relevant [architecture](docs/architecture/README.md).
+- [Network requirements](docs/network/requirements.md): outcomes and guarantees. [Facts](docs/network/facts.md): constraints on connections and tests. Read both before designing shared work.
 - GitHub milestones and issues: roadmap and implementation progress. Discussions: ideas and unresolved questions.
 
 ## Code map
@@ -32,7 +40,7 @@ The Rust program is one Cargo workspace in `crates/`. The desktop app has its ow
 ## Constraints worth finding first
 
 - The [requirements](docs/network/requirements.md) and [facts](docs/network/facts.md) are the only starting material from the first network. Do not read the git tag `network-v1`, the withdrawn decisions or the history of the old network code to design or build the new network, and do not give them to reviewers ([decision 78](docs/decisions/078-the-network-starts-again.md)).
-- [Start with Iroh](docs/decisions/082-iroh-first.md), not another transport or service. Check release sources and defaults; distinguish source evidence from runtime tests. The network design is planned. Do not use superseded discussions as design input. Check the companion tools against each operation. Keep endpoint identity, permission to spend resources and human membership separate. Neither membership nor a peer survey comes before useful work. Protocol dispatch does not choose peers for work.
+- One peer works today. Sharing is planned. Check release sources and defaults; distinguish source evidence from runtime tests. Do not use superseded discussions as design input. Check identity, permission for the operation and capacity from the first exchange. Human membership and availability estimates are not prerequisites for useful work on explicitly trusted computers.
 - [Test our integration](docs/architecture/networking.md#what-to-test), not Iroh’s internals. Replay supplied times and outcomes for OWC logic. Reserve Docker for what needs the shipped program. Agree error and cost bounds before implementing availability estimates.
 - Parsing runs in a separate process under memory and time limits. Tests use `owc-parse`; the running program starts itself as that process.
 - Row building runs outside the store lock. Queries hold one snapshot and reader guards across tables and workers; delete sealed open files and pieces only after readers that could see them finish.

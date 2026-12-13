@@ -23,7 +23,7 @@ summary: "The first network's design and code are set aside, kept under the git 
 
 **The order.** This reset originally required dependable peer measurements before sharing anything. [Decision 81](081-sharing-work.md) replaces that order. Test a useful operation first, then measure what changes a choice about that work.
 
-[Decision 82](082-iroh-first.md) sets the starting point for implementation and the boundary of our tests.
+[Decision 82](082-iroh-transport.md) sets the transport for exchanges between peers and the boundary of our tests.
 
 **What stays.** One peer's crawling, fetching, parsing, storage and queries, the command line, the desktop app, the test server, saved responses and the test world's fake internet and routers. A network's name now only names a local data folder. Decisions that say what the network must do still stand, and the requirements page links them.
 

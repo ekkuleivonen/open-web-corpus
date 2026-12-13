@@ -1,20 +1,23 @@
 # What the network must do
 
-One peer already crawls, keeps captures and answers SQL. What do we gain from a second computer? It can continue a crawl while the first sleeps, preserve evidence the first might lose and answer part of a question where the data lives. Each computer decides how much it can contribute.
+A person can already [crawl, keep the evidence and ask questions](../getting-started.md) on one computer. The aim is to let people investigate more of the public web than they could collect, keep or process alone. A question about cancellation policies should be able to use terms already collected to study AI training, even years later.
 
-These are outcomes for the planned product. [Start with the work](../decisions/081-sharing-work.md) on computers explicitly trusted by one person. Applying the rules for [different people](#who-takes-part) is a separate responsibility. Neither a membership service nor a survey of all peers is needed to try the first exchange.
+These are requirements for the **planned** product. The first paragraph under each feature describes the improvement we want. The rules below it still apply when sharing is slower or a peer goes away. [How to compare designs](../architecture/README.md#what-should-improve-with-more-peers) is separate from these guarantees. Start on computers explicitly trusted by one person. Apply the [rules between people](#who-takes-part) before relying on human identity.
 
 ## Crawling
 
+A person can close their laptop after another peer accepts the crawl. When one peer limits progress, sharing the work should collect more distinct pages in the same time, both across many sites and within a large site. Measure how far apart the earliest and latest fetches are. Fetching public pages from different places may also improve coverage. Asking for [regional comparisons](../architecture/crawling.md#where-a-page-was-fetched) is still open.
+
 - A crawl request is the one way work comes in. It names the member who asked, follows links that match its pattern, and captures each page once per crawl. There are no timers ([decision 9](../decisions/009-requests.md)).
 - There is no budget per member until someone abuses the network's capacity ([decision 7](../decisions/007-no-request-budget.md)).
-- When a peer's capacity limits a crawl, sharing the work should let the network capture more distinct pages in the same time. Extra peers do not raise a site's network-wide rate limit.
-- Two rate limits hold for every site: one per peer, and one for the whole network. Peers that share a network address each count as their own visitor, for now ([decision 10](../decisions/010-two-rate-limits.md)). Any case where the network could exceed a site's limit is named in the design.
+- Two rate limits hold for every site: one per peer, and one for the whole network. Neither rises with the number of peers. Peers that share a network address each count as their own visitor, for now ([decision 10](../decisions/010-two-rate-limits.md)). Any case where the network could exceed a site's limit is named in the design.
 - Only public pages are collected. Each network's owners decide whether to honour `robots.txt`. Bot blockers are never got past ([decision 2](../decisions/002-scope.md), [decision 53](../decisions/053-bot-blockers-are-not-got-past.md)).
 - When capacity runs out, work stops and the network says which resource it lacks ([decision 12](../decisions/012-when-full-stop.md)).
 - A peer slows down everywhere when its address is in trouble with many sites at once ([decision 40](../decisions/040-protecting-the-connection.md)).
 
 ## Keeping captures
+
+Keep a collection too large for one computer and let people use it when the original fetcher is gone. Count distinct history, not the space occupied by copies. Judge protection against loss separately from the ability to read the evidence now. Repair from a surviving copy: a new fetch cannot recreate an earlier moment.
 
 - What the server sent is kept as it was sent, signed by the peer that fetched it ([decision 34](../decisions/034-signed-captures.md)). Older captures are never discarded to make room.
 - The same target number of copies applies to each capture. The network’s owners set it. The default is three. A network keeps fewer when too few peers are willing to hold a site.
@@ -26,6 +29,8 @@ These are outcomes for the planned product. [Start with the work](../decisions/0
 
 ## Queries
 
+Let someone ask a new question of existing evidence without another crawl or a download of the whole collection. Distribute computation so that some questions too large for one peer can finish. Measure how much data moves, which questions fit, and how many people can work at once. A smaller answer alone proves none of these.
+
 - Every member with at least one peer offering the network minimum can query the whole corpus with read-only SQL ([decision 13](../decisions/013-sql-in-results-out.md)).
 - Work happens where the data is, so a count over a million pages can return one number. Answers are exact for one corpus snapshot. No copy or retry adds a row, and no missing input counts as an empty result.
 - A query that cannot reach some part of its answer fails and names what it could not reach. It never returns part of an answer as if it were whole.
@@ -33,6 +38,8 @@ These are outcomes for the planned product. [Start with the work](../decisions/0
 - Peers that answer part of a query see that part and the member who asked. The network does not judge what members ask ([decision 19](../decisions/019-no-judgment-of-use.md)).
 
 ## Resource limits
+
+Make a modest contribution useful. Someone with limited upload capacity can still help with a calculation over local documents. A faster computer can take more work without becoming indispensable.
 
 - A person can set how much disk, bandwidth and computing each of their peers contributes. Say what is counted. Local and remote work compete for the same resources. Another peer cannot raise those limits.
 - A peer may decline work it cannot afford. Distinguish a refusal from a lost reply. When no suitable peer can continue, report what is known to be missing. Never declare a copy safe, a crawl finished or a query complete because a peer ran out of resources.
@@ -93,4 +100,4 @@ As each kind of work begins, peers need rules they can check for who may do what
 
 ## How the work is done
 
-Start with [Iroh’s tools](iroh.md), the [facts about connections and tests](facts.md) and the [working peer](../../README.md). [Decision 78](../decisions/078-the-network-starts-again.md) sets the clean start. For each requirement the [architecture](../architecture/README.md) proposes a small experiment. The [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) say what has to work together. One peer and its local interfaces can improve independently.
+[Start with the feature](../decisions/081-sharing-work.md), identify the benefit of distributing work or storage, then use [Iroh](iroh.md) for the required exchanges. Keep the [facts about connections and tests](facts.md) in mind. [Decision 78](../decisions/078-the-network-starts-again.md) sets the clean start. The [milestones](https://github.com/ekkuleivonen/open-web-corpus/milestones) say what to demonstrate. One peer and its interfaces can improve independently.

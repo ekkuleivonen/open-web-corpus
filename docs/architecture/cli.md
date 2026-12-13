@@ -6,7 +6,9 @@ decisions: [13, 36, 51, 74, 80]
 
 # Command line
 
-Everything a member does is a command at the command line, and an AI agent uses the same commands. The [desktop app](gui.md) talks to a peer the same way. *(Decided)* One `owc` binary runs both the peer (`owc peer run`) and the short-lived commands that talk to it over its control socket ([decision 51](../decisions/051-peer-process-and-control.md)). *(Decided)*
+Ask for a crawl, inspect progress and query the result. An AI agent can use the same commands. One `owc` binary runs both the peer (`owc peer run`) and the short-lived commands that talk to it over its control socket ([decision 51](../decisions/051-peer-process-and-control.md)). The [desktop app](gui.md) uses the same socket.
+
+**Planned.** A person should be able to ask the same question without knowing which computers hold the data. The [peer](networking.md) handles any exchanges over Iroh. A command should distinguish a refused request, a lost reply and a completed operation. Every member action should be possible at the command line.
 
 Every command accepts two global flags:
 
