@@ -181,7 +181,14 @@ impl Store {
                 "another program is using this store",
             )
         })?;
-        let key = PeerKey::load_or_create(dir)?;
+        let parts = parts_on_disk(dir)?;
+        let key = if parts.is_empty() {
+            PeerKey::load_or_create(dir)?
+        } else {
+            PeerKey::load(dir).map_err(|error| {
+                corrupt(format!("cannot load the collection’s peer key: {error}"))
+            })?
+        };
         let mut store = Store {
             dir: dir.to_owned(),
             key,
@@ -191,7 +198,7 @@ impl Store {
             parts: BTreeMap::new(),
             broken: false,
         };
-        for part in parts_on_disk(dir)? {
+        for part in parts {
             let state = store.recover(&part)?;
             store.parts.insert(part, state);
         }

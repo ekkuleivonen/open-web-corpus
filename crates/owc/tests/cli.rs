@@ -126,6 +126,37 @@ fn store_with_failed_fetches(peer_dir: &Path) {
 }
 
 #[tokio::test]
+async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
+    let dir = short_dir();
+    let peer = network_dir(dir.path(), MAIN_NETWORK);
+    let args = ["--data", dir.path().to_str().unwrap(), "peer", "verify"];
+    assert!(!run_cli(&args).await.status.success());
+    assert!(!peer.exists());
+    let mut store = Store::open(&peer).unwrap();
+    let part = Part::whole_site("example.com");
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "r1");
+    record.http_status = Some(200);
+    store
+        .record_response(&part, record, Some(b"saved"), Some(b"saved"))
+        .unwrap();
+    store.seal(&part).unwrap();
+    assert!(!run_cli(&args).await.status.success());
+    drop(store);
+    let verified = run_cli(&args).await;
+    assert!(verified.status.success());
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("verified 1"));
+    let (_, archive) = owc_store::sealed_segments(&peer).unwrap().pop().unwrap();
+    let mut bytes = fs::read(&archive).unwrap();
+    let crc = bytes.len() - 8;
+    bytes[crc] ^= 1;
+    fs::write(&archive, &bytes).unwrap();
+    let failed = run_cli(&args).await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains(".warc.gz at byte 0"));
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}
+
+#[tokio::test]
 async fn cli_sql_answers_from_the_running_peers_store() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();

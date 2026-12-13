@@ -96,6 +96,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PeerCommand {
+    #[command(about = "Recover a stopped collection and check every signed visit and body")]
+    Verify,
     #[command(about = "Copy a stopped, older collection to a new network in WARC format")]
     Convert { name: String },
     Diary {
@@ -408,6 +410,17 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             PeerCommand::Diary { limit, .. } => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 reads::diary(&network_dir(&data, &network), usize::from(limit)).map(Some)
+            }
+            PeerCommand::Verify => {
+                let network = resolve_network(&data, network_flag.as_deref())?;
+                let dir = network_dir(&data, &network);
+                if !dir.is_dir() {
+                    return Err(format!("no network named {network:?}"));
+                }
+                let count = owc_store::Store::open(&dir)
+                    .and_then(|store| store.verify())
+                    .map_err(|error| format!("verifying {network}: {error}"))?;
+                Ok(Some(format!("verified {count} captures in {network}")))
             }
             PeerCommand::Convert { name } => {
                 validate_network_name(&name)?;
