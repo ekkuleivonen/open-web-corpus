@@ -132,6 +132,9 @@ async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
     let args = ["--data", dir.path().to_str().unwrap(), "peer", "verify"];
     assert!(!run_cli(&args).await.status.success());
     assert!(!peer.exists());
+    fs::create_dir_all(&peer).unwrap();
+    assert!(!run_cli(&args).await.status.success());
+    assert!(!peer.join("peer.key").exists());
     let mut store = Store::open(&peer).unwrap();
     let part = Part::whole_site("example.com");
     let mut record = CaptureRecord::new("https://example.com/terms", 1, "r1");
@@ -144,7 +147,7 @@ async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
     drop(store);
     let verified = run_cli(&args).await;
     assert!(verified.status.success());
-    assert!(String::from_utf8_lossy(&verified.stdout).contains("verified 1"));
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("verified 1 capture in owc-main"));
     let (_, archive) = owc_store::sealed_segments(&peer).unwrap().pop().unwrap();
     let mut bytes = fs::read(&archive).unwrap();
     let crc = bytes.len() - 8;

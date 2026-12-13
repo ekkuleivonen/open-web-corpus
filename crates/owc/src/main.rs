@@ -195,6 +195,11 @@ fn ignore_hangup() {
     }
 }
 
+fn verified(count: u64, name: &str) -> String {
+    let noun = if count == 1 { "capture" } else { "captures" };
+    format!("verified {count} {noun} in {name}")
+}
+
 async fn run_network_list(data: &Path) -> Result<Option<String>, String> {
     let selected = selected_network(data)?;
     let names = list_networks(data)?;
@@ -414,13 +419,13 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
             PeerCommand::Verify => {
                 let network = resolve_network(&data, network_flag.as_deref())?;
                 let dir = network_dir(&data, &network);
-                if !dir.is_dir() {
-                    return Err(format!("no network named {network:?}"));
+                if !dir.join(owc_keys::PEER_KEY_FILE).is_file() {
+                    return Err(format!("no peer key for network {network:?}"));
                 }
                 let count = owc_store::Store::open(&dir)
                     .and_then(|store| store.verify())
                     .map_err(|error| format!("verifying {network}: {error}"))?;
-                Ok(Some(format!("verified {count} captures in {network}")))
+                Ok(Some(verified(count, &network)))
             }
             PeerCommand::Convert { name } => {
                 validate_network_name(&name)?;
@@ -434,7 +439,8 @@ async fn run_command(cli: Owc) -> Result<Option<String>, String> {
                 )
                 .map_err(|error| format!("converting {network}: {error}"))?;
                 Ok(Some(format!(
-                    "verified {count} captures in {name}; {network} is unchanged"
+                    "{}; {network} is unchanged",
+                    verified(count, &name)
                 )))
             }
             PeerCommand::Start => {
