@@ -47,5 +47,5 @@ The current roadmap and implementation progress live in GitHub [milestones](http
 | 9 | Installers and update notice | [cli](cli.md) | Build | N2 |
 | 10 | Browser rendering | [crawling](crawling.md) | Reuse an installed browser | SX |
 | 11 | Desktop app: a window over the control socket | [gui](gui.md) | Build on Tauri | Later |
-| 12 | The network: designed again from its [requirements](../network/requirements.md) ([decision 78](../decisions/078-the-network-starts-again.md)) | — | — | N1 |
+| 12 | The network: [membership and peer measurements](../network/requirements.md#what-the-network-knows-about-each-peer) before [sharing work](../decisions/081-sharing-work.md) | networking | — | N1A |
 | 13 | Later, by demand: helper functions, search, an agent interface, a mobile app. See the project's discussions. | [project](project.md) | Build | Later |

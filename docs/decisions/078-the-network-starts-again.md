@@ -21,7 +21,7 @@ summary: "The first network's design and code are set aside, kept under the git 
 
 **Who designs it, and from what.** New network design starts from those two pages only. Nobody, person or agent, reads the tag `network-v1`, the withdrawn decisions or the history of the old network code to design the new one. A review of the new design is given the same two pages and the new documents, not the old design.
 
-**The order.** Peers first find each other and measure each other, and nothing else is built until those measurements are dependable. Then rules turn measurements into roles. Crawling, copies and queries come after.
+**The order.** Peers first find each other and measure each other, and nothing else is built until those measurements are dependable. [Decision 81](081-sharing-work.md) sets out when to choose peers for each kind of work.
 
 **What stays.** One peer's crawling, fetching, parsing, storage and queries, the command line, the desktop app, the test server, saved responses and the test world's fake internet and routers. A network's name now only names a local data folder. Decisions that say what the network must do still stand, and the requirements page links them.
 

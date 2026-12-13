@@ -1,7 +1,7 @@
 ---
 topic: project
 summary: "What OWC is built on: the design rules, the licence, and what is left out on purpose."
-decisions: [1, 2, 18, 21, 22, 23, 28, 72, 78]
+decisions: [1, 2, 18, 21, 22, 23, 28, 72, 78, 81]
 ---
 
 # Project
@@ -10,7 +10,7 @@ The [overview](../overview.md) explains the aims of OWC. These constraints apply
 
 ## The network
 
-What a network of many peers must do is on the [requirements page](../network/requirements.md). Its design starts again from that page ([decision 78](../decisions/078-the-network-starts-again.md)).
+What a network of many peers must do is on the [requirements page](../network/requirements.md). Its design starts again from that page and the [facts about connections and tests](../network/facts.md) ([decision 78](../decisions/078-the-network-starts-again.md)). Peers measure each other first. Each kind of shared work gets its own rules for choosing peers when it needs them ([decision 81](../decisions/081-sharing-work.md)).
 
 ## Design rules
 
