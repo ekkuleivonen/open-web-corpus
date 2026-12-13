@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Something I want to do
     url: https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas
-    about: Start with an example. Discuss the four questions before opening an implementation issue.
+    about: Share one real example of what you want to do and what got in the way.
   - name: A question
     url: https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a
     about: Ask how something works or what to try next.

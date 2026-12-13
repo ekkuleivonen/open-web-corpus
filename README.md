@@ -41,6 +41,6 @@ For example, you could ask your home computer to crawl, close your laptop, then 
 - [SQL reference](docs/schema.md): find a table, compare versions and check what’s missing.
 - [Contributing](CONTRIBUTING.md): how we choose one thing to build, decide what to reuse and check the result.
 
-[Suggest an investigation](https://github.com/ekkuleivonen/open-web-corpus/discussions/254) or [ask a question](https://github.com/ekkuleivonen/open-web-corpus/discussions). We’d like to know what collecting your own data has involved and what you couldn’t do.
+[Suggest an investigation](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas) or [ask a question](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/q-a). We’d like to know what collecting your own data has involved and what you couldn’t do.
 
 OWC is released under the [MIT licence](LICENSE).

@@ -1,6 +1,6 @@
 # Contributing to Open Web Corpus
 
-Tell us [what you want to do](https://github.com/ekkuleivonen/open-web-corpus/discussions). A page, a question and what got in your way make a good start. If something already working broke, [report a bug](https://github.com/ekkuleivonen/open-web-corpus/issues/new/choose) with a small example. Leave out keys and private data.
+Tell us [what you want to do](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas). A page, a question and what got in your way make a good start. If something already working broke, [report a bug](https://github.com/ekkuleivonen/open-web-corpus/issues/new/choose) with a small example. Leave out keys and private data.
 
 ## How we decide what to build
 
@@ -8,7 +8,9 @@ Pick **one** thing from [what people want to do](docs/overview.md) with the main
 
 ### Before opening an issue
 
-Answer four questions in the conversation or a GitHub discussion:
+Use the conversation you’re already in. If a public discussion helps, keep it to this one example. Don’t start design discussions for the rest of the list.
+
+Answer four questions:
 
 1. **What do we want people to do?** Give a real example. What would they ask, what would they get back and how would they know if something went wrong?
 2. **How does distribution make that better?** Compare the same example on one computer and several. Name the gain, the cost and what must stay true. “It doesn’t help here” is a good answer.
@@ -19,7 +21,9 @@ Make that first proposal before studying the current implementation. Then compar
 
 ### One issue, small changes
 
-Once the maintainer agrees, open **one implementation issue** recording the four answers, the evidence, the code and dependencies to remove, and how to prove the result. If nothing can go, explain why. Keep the reasoning there, not in a parallel set of design documents. No implementation needed? Don’t open an issue.
+Once the maintainer agrees on the four answers, open **one implementation issue** if there’s work to do. Record the four answers, evidence, code and dependencies to remove, and how to prove the result. If nothing can go, explain why. Keep the reasoning there, not in separate design documents.
+
+Close any GitHub discussion for this example with a link to the issue. If there’s nothing to build, close with the answer instead. Mark superseded discussions as **outdated**.
 
 An implementer takes the issue one piece at a time. Each piece should demonstrate something, remove what it replaces and leave the program working. Keep a checklist on that issue, not a tree of future tickets. If a test or measurement changes the decision, revisit the four questions and update the issue before continuing.
 

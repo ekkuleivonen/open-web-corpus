@@ -4,7 +4,7 @@ Read [Contributing](CONTRIBUTING.md) and the [list of things people want to do](
 
 ## Before there is an issue
 
-Start with the person’s example, not the repository layout. Answer these questions with the maintainer:
+Start with one real example, not the repository layout. Answer these questions with the maintainer in the current conversation:
 
 1. What do we want people to do?
 2. How does distribution make that better?
@@ -13,11 +13,13 @@ Start with the person’s example, not the repository layout. Answer these quest
 
 Make the first proposal without reading the implementation, old plans or decision history. Check current upstream sources. For an independent design, give the designer only the user story, real examples, constraints and access to upstream sources. If you already know the code, say so rather than presenting the proposal as independent. Do not use `network-v1`, withdrawn decisions, old network code or superseded discussions as design inputs, including for reviewers.
 
-Then compare with the working behaviour, tests and relevant code. Name what to remove and what earns its place. Explain the choices in plain words. Wait for agreement before opening **one** implementation issue. Don’t turn open questions, dependencies or future steps into a backlog.
+Then compare with the working behaviour, tests and relevant code. Name what to remove and what earns its place. Explain the choices in plain words. Don’t open issues or discussions for the rest of the list.
+
+Wait for the maintainer to agree on the four answers. If there’s work to do, open **one** implementation issue. If you used a GitHub discussion, close it with a link to the issue or the answer. Mark superseded discussions as outdated.
 
 ## With an agreed issue
 
-- Read its four answers, removals and acceptance example. If they’re missing, return to the discussion. A bug report can be filed immediately; it isn’t a decision about how to fix it.
+- Read its four answers, removals and acceptance example. If they’re missing, ask the maintainer before starting. A bug report can be filed immediately; it isn’t a decision about how to fix it.
 - Implement in small, independently checkable pieces. Delete replaced paths, obsolete tests and unused dependencies as you go. Don’t keep compatibility layers for their own sake. Protect real user data.
 - Follow the [engineering rules and checks](CONTRIBUTING.md#code). No comments or docstrings except text the program uses. Keep the user guides and SQL reference accurate.
 - If evidence changes an answer, stop and revisit it with the maintainer. Update the issue rather than writing a second plan.

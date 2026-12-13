@@ -13,7 +13,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 
 [Try a first query](getting-started.md) · [Run a peer](running-a-peer.md) · [Explore the tables](schema.md)
 
-## What I want to do next
+## What I’d like to do
 
 These are goals, not promises about how they will work or the order we’ll build them in.
 
@@ -45,4 +45,4 @@ These are goals, not promises about how they will work or the order we’ll buil
 - Choose whom to work with and what they may do. Understand what others and websites can see about me before I agree. Withdraw permission and leave without giving anyone control of my computer.
 - Agree with others on what we collect and remove. Honour removals even after time offline. Keep working together if the person who started the collection leaves.
 
-[What would you like to investigate?](https://github.com/ekkuleivonen/open-web-corpus/discussions/254)
+[What would you like to investigate?](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas)
