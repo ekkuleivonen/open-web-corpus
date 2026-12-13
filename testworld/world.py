@@ -28,7 +28,7 @@ CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
-DIARIES = 'cd "$HOME/.local/share/owc/networks" 2>/dev/null && cat */diary.older.jsonl */diary.jsonl 2>/dev/null; true'
+DIARIES = 'cd "$HOME/.local/share/owc/peer" 2>/dev/null && cat diary.older.jsonl diary.jsonl 2>/dev/null; true'
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
@@ -372,6 +372,8 @@ class World:
         container = self.container(self.known(peer))
         if not self.wait_until_owc_is_gone(peer):
             raise Missing(f"owc is still running on {peer}. Stop it or kill it first.")
+        if not (self.folder / f"{peer}.start.json").exists():
+            run("docker", "exec", container, "owc", "network", "create", "--no-start")
         cmd = shlex.join(["owc", "peer", "run", *extra_args])
         run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} >> {PEER_LOG} 2>&1")
         deadline = time.monotonic() + PEER_READY_SECONDS
