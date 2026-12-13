@@ -695,7 +695,9 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
         assert!(!String::from_utf8_lossy(&result.stderr).contains(invalid));
         assert!(b.status().await.is_null());
     }
-    b.run(&["network", "join", ticket]).await;
+    b.run(&["network", "join", ticket, "--no-start"]).await;
+    assert_eq!(b.status().await["state"], "stopped");
+    b.run(&["peer", "start"]).await;
     let second = b.status().await;
     let bob = second["peerId"].as_str().unwrap();
     assert_eq!(

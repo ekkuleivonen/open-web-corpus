@@ -128,7 +128,11 @@ enum NetworkCommand {
     /// Print a private invitation for another computer. Share it only with trusted people.
     Invite,
     /// Join the invited network and start a new peer, without waiting for neighbours.
-    Join { ticket: String },
+    Join {
+        ticket: String,
+        #[arg(long, help = "Leave the peer stopped to set limits before connecting")]
+        no_start: bool,
+    },
 }
 
 enum ProbeError {
@@ -437,8 +441,8 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 no_start,
                 protection,
             } => initialise(&data, Network::create(name, protection)?, no_start).await,
-            NetworkCommand::Join { ticket } => {
-                initialise(&data, Network::join(&ticket)?, false).await
+            NetworkCommand::Join { ticket, no_start } => {
+                initialise(&data, Network::join(&ticket)?, no_start).await
             }
             NetworkCommand::Invite => timeout(PROBE_TIMEOUT, async {
                 Client::connect(&peer_dir).await?.invite().await
