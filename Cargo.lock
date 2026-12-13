@@ -2646,6 +2646,7 @@ dependencies = [
  "arrow-cast",
  "arrow-ipc",
  "arrow-schema",
+ "bytes",
  "chrono",
  "flate2",
  "http",

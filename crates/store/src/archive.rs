@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 
+use bytes::{Buf, Bytes};
 use chrono::{DateTime, SecondsFormat};
 use flate2::{Compression, bufread::GzDecoder, read::MultiGzDecoder, write::GzEncoder};
 use minicbor::{Decode, Encode};
@@ -32,6 +33,19 @@ pub(crate) struct Metadata {
     pub signature: [u8; 64],
     #[n(5)]
     pub following: u64,
+}
+
+struct FullWrites<W>(W);
+
+impl<W: Write> Write for FullWrites<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 impl Metadata {
@@ -112,13 +126,12 @@ impl Metadata {
         kind: &str,
         block: &[u8],
     ) -> io::Result<()> {
-        let mut bytes = Vec::new();
-        WarcWriter::new(&mut bytes).write_raw(self.header(record, kind, block.len()), &block)?;
-        if bytes.len() as u64 > member_limit(kind) {
+        let mut gzip = GzEncoder::new(out, Compression::fast());
+        let written = WarcWriter::new(FullWrites(&mut gzip))
+            .write_raw(self.header(record, kind, block.len()), &block)?;
+        if written as u64 > member_limit(kind) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        let mut gzip = GzEncoder::new(out, Compression::fast());
-        gzip.write_all(&bytes)?;
         gzip.finish()?;
         Ok(())
     }
@@ -209,12 +222,12 @@ fn member_limit(kind: &str) -> u64 {
 
 struct Member {
     header: RawRecordHeader,
-    block: Vec<u8>,
+    block: Bytes,
 }
 
 impl Member {
     fn read(file: &mut BufReader<File>, kind: &str) -> io::Result<Self> {
-        let bytes = limited(GzDecoder::new(file), member_limit(kind))?;
+        let bytes = Bytes::from(limited(GzDecoder::new(file), member_limit(kind))?);
         let Ok(([], ("1.1", fields, block))) = warc::parser::record(&bytes) else {
             return Err(corrupt(format!("invalid WARC {kind} member")));
         };
@@ -233,11 +246,11 @@ impl Member {
         }
         Ok(Self {
             header,
-            block: block.to_vec(),
+            block: bytes.slice_ref(block),
         })
     }
 
-    fn check(self, metadata: &Metadata, record: &CaptureRecord, kind: &str) -> io::Result<Vec<u8>> {
+    fn check(self, metadata: &Metadata, record: &CaptureRecord, kind: &str) -> io::Result<Bytes> {
         if self.header != metadata.header(record, kind, self.block.len()) {
             return Err(corrupt(format!(
                 "WARC {kind} does not match its signed visit"
@@ -258,7 +271,7 @@ fn document(
         if sent != request(record)? {
             return Err(corrupt("request does not match its signed visit".into()));
         }
-        let response = Member::read(file, "response")?.check(metadata, record, "response")?;
+        let mut response = Member::read(file, "response")?.check(metadata, record, "response")?;
         let head = response_head(record)?;
         let body = response
             .strip_prefix(head.as_slice())
@@ -282,10 +295,13 @@ fn document(
         if coding == ContentEncoding::Gzip && !body.is_empty() {
             limited(MultiGzDecoder::new(body), MAX_BODY)?
         } else {
-            body.to_vec()
+            response.advance(head.len());
+            response.into()
         }
     } else if record.fingerprint.is_some() {
-        Member::read(file, "resource")?.check(metadata, record, "resource")?
+        Member::read(file, "resource")?
+            .check(metadata, record, "resource")?
+            .into()
     } else {
         return Ok((None, size));
     };
