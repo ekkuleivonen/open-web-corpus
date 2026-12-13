@@ -5,10 +5,11 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
+use owc_parse::format::{ContentEncoding as Encoding, content_encoding};
 use owc_parse::{format, media_type_essence};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::redirect;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::time::{Instant, timeout};
 use tokio_util::io::StreamReader;
 use url::{Host, Url};
@@ -66,12 +67,6 @@ impl Default for Fetcher {
 enum Unreachable {
     Refused,
     NotFound,
-}
-
-enum Encoding {
-    Identity,
-    Gzip,
-    Other,
 }
 
 impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
@@ -172,28 +167,33 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             capture.redirect_url = redirect_target(&capture.url, &capture.response_headers);
         }
         let encoding = encoding(&capture.response_headers);
-        if matches!(encoding, Encoding::Identity)
-            && response
-                .content_length()
-                .is_some_and(|length| length > self.limits.max_document_bytes)
+        if response
+            .content_length()
+            .is_some_and(|length| length > self.limits.max_document_bytes)
         {
             capture.took = sent.elapsed();
             return capture.flagged(Flag::DocumentTooLarge);
         }
         let document = self.read_document(response, encoding).await;
         capture.took = sent.elapsed();
-        let document = match document {
-            Ok(Some(document)) => document,
-            Ok(None) => return capture.flagged(Flag::DocumentTooLarge),
+        let (body, document) = match document {
+            Ok(pair) => pair,
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+                return capture.flagged(Flag::DocumentTooLarge);
+            }
             Err(_) => return capture.flagged(Flag::NetworkError),
         };
+        capture.body = Some(body);
+        if matches!(encoding, Encoding::Other) {
+            return capture.flagged(Flag::NotText);
+        }
         capture.byte_length = Some(document.len() as u64);
         if !is_text(&document) {
             return capture.flagged(Flag::NotText);
         }
         let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
         capture.format = Some(format(&document, content_type.as_deref(), &capture.url));
-        capture.document = Some(Bytes::from(document));
+        capture.document = Some(document);
         if status.is_client_error() || status.is_server_error() {
             return capture.flagged(Flag::HttpError);
         }
@@ -222,26 +222,39 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         &self,
         response: reqwest::Response,
         encoding: Encoding,
-    ) -> io::Result<Option<Vec<u8>>> {
-        let mut body = StreamReader::new(response.bytes_stream().map_err(io::Error::other));
-        if body.fill_buf().await?.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
-        let reader: Box<dyn AsyncRead + Unpin + Send> = match encoding {
-            Encoding::Gzip => {
-                let mut decoder = async_compression::tokio::bufread::GzipDecoder::new(body);
-                decoder.multiple_members(true);
-                Box::new(decoder)
-            }
-            Encoding::Identity | Encoding::Other => Box::new(body),
-        };
+    ) -> io::Result<(Bytes, Bytes)> {
         let limit = self.limits.max_document_bytes;
         let mut document = Vec::new();
-        reader.take(limit + 1).read_to_end(&mut document).await?;
+        let stream = response.bytes_stream().map_err(io::Error::other);
+        let raw = if matches!(encoding, Encoding::Gzip) {
+            let mut raw = Vec::new();
+            let stream = stream.and_then(|chunk| {
+                std::future::ready(if raw.len() as u64 + chunk.len() as u64 > limit {
+                    Err(io::Error::from(io::ErrorKind::FileTooLarge))
+                } else {
+                    raw.extend_from_slice(&chunk);
+                    Ok(chunk)
+                })
+            });
+            let mut body = StreamReader::new(stream);
+            if !body.fill_buf().await?.is_empty() {
+                let mut decoder = async_compression::tokio::bufread::GzipDecoder::new(body);
+                decoder.multiple_members(true);
+                decoder.take(limit + 1).read_to_end(&mut document).await?;
+            }
+            Some(Bytes::from(raw))
+        } else {
+            StreamReader::new(stream)
+                .take(limit + 1)
+                .read_to_end(&mut document)
+                .await?;
+            None
+        };
         if document.len() as u64 > limit {
-            return Ok(None);
+            return Err(io::ErrorKind::FileTooLarge.into());
         }
-        Ok(Some(document))
+        let document = Bytes::from(document);
+        Ok((raw.unwrap_or_else(|| document.clone()), document))
     }
 }
 
@@ -287,18 +300,12 @@ fn redirect_target(url: &Url, headers: &HeaderMap) -> Option<Url> {
 }
 
 fn encoding(headers: &HeaderMap) -> Encoding {
-    let values: Vec<String> = headers
-        .get_all(header::CONTENT_ENCODING)
-        .iter()
-        .flat_map(|value| value.to_str().unwrap_or("?").split(','))
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty() && value != "identity")
-        .collect();
-    match values.as_slice() {
-        [] => Encoding::Identity,
-        [only] if only == "gzip" || only == "x-gzip" => Encoding::Gzip,
-        _ => Encoding::Other,
-    }
+    content_encoding(
+        headers
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .map(|value| value.as_bytes()),
+    )
 }
 
 #[cfg(test)]

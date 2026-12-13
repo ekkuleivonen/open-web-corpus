@@ -32,6 +32,29 @@ impl Format {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentEncoding {
+    Identity,
+    Gzip,
+    Other,
+}
+
+pub fn content_encoding<'a>(headers: impl Iterator<Item = &'a [u8]>) -> ContentEncoding {
+    let mut codings = headers
+        .flat_map(|value| value.split(|&byte| byte == b','))
+        .map(<[u8]>::trim_ascii)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(b"identity"));
+    match (codings.next(), codings.next()) {
+        (None, _) => ContentEncoding::Identity,
+        (Some(only), None)
+            if only.eq_ignore_ascii_case(b"gzip") || only.eq_ignore_ascii_case(b"x-gzip") =>
+        {
+            ContentEncoding::Gzip
+        }
+        _ => ContentEncoding::Other,
+    }
+}
+
 pub fn media_type_essence(content_type: &str) -> String {
     content_type
         .split(';')
