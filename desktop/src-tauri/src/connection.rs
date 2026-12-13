@@ -206,7 +206,6 @@ impl Session {
         }
         let found = Connection {
             target: target.clone(),
-
             peer_id: info.peer_id.clone(),
         };
         if check && self.0.saved.as_ref() != Some(&found) {

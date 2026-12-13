@@ -54,7 +54,6 @@ pub async fn find(target: &Target) -> Result<Option<Peer>, String> {
 #[serde(rename_all = "camelCase")]
 struct Diary {
     version: u32,
-
     peer_id: String,
     entries: Vec<Entry>,
 }

@@ -81,7 +81,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
           </div>
           {before ? (
             <>
-              {verified && <p>Update verified. Use Find peers to reconnect.</p>}
+              {verified && <p>Update verified. Use Find peer to reconnect.</p>}
               {update.isSuccess && !verified && (
                 <p role="alert">The installation or peer state changed after the update.</p>
               )}

@@ -177,7 +177,7 @@ export function StartPage({ choices, status, state }: Props) {
               <>
                 <Heading>Connect to a peer</Heading>
                 <p className="text-muted-foreground">
-                  Choose where your peer runs. You can switch peers without stopping a peer.
+                  Choose a computer. Switching connections leaves the peer running.
                 </p>
                 <Button
                   className="h-12 w-full justify-start"
@@ -321,7 +321,7 @@ function Discover({
               placeholder="Default data folder"
             />
           </label>
-          <Button disabled={!ssh || discovery.isFetching}>Find peers</Button>
+          <Button disabled={!ssh || discovery.isFetching}>Find peer</Button>
         </form>
       )}
       {ssh && !data && (
@@ -348,7 +348,7 @@ function Discover({
       )}
       {search &&
         (discovery.isFetching ? (
-          <p>Looking for peers…</p>
+          <p>Looking for a peer…</p>
         ) : discovery.isError ? (
           <>
             <p role="alert" className="select-text">
@@ -356,9 +356,7 @@ function Discover({
             </p>
             {remote && String(discovery.error).includes("Update owc") && (
               <p>
-                On Linux, stop the peer, rerun{" "}
-                <code className="select-text">curl -fsSL https://openwebcorpus.org/install.sh | sh</code>, then
-                restart the peer.
+                Use a build matching this app. Keep older collections with the version that created them.
               </p>
             )}
             <Button variant="outline" onClick={() => void discovery.refetch()}>
@@ -367,7 +365,7 @@ function Discover({
           </>
         ) : !peer ? (
           <>
-            <p>No peers found on {ssh ?? "this computer"}.</p>
+            <p>No peer found on {ssh ?? "this computer"}.</p>
             {!remote && !previous && (
               <Button onClick={() => connect({ ssh: null, data: null })}>
                 Set up local peer
@@ -432,17 +430,14 @@ function Recovery({
           <Heading>Update the peer</Heading>
           {target.ssh && !target.data ? (
             <p>
-              Review all peers sharing this installation before updating. You don’t need a working peer connection.
+              Check the peer and any custom data folders before updating this installation.
             </p>
           ) : (
             <>
               <p>
-                Stop the older peer on {target.ssh ?? "this computer"}, update owc there and restart the peer. On
-                Linux, rerun the installer:
+                Stop the older peer on {target.ssh ?? "this computer"} and install a matching build of owc there.
+                Keep older collections with the version that created them.
               </p>
-              <code className="block rounded-md bg-muted p-3 text-xs select-text">
-                curl -fsSL https://openwebcorpus.org/install.sh | sh
-              </code>
               <p>On macOS, restart the peer with the current app’s bundled owc.</p>
             </>
           )}

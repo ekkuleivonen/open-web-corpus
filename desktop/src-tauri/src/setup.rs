@@ -13,7 +13,7 @@ use tokio::{
 };
 
 const LOST: &str =
-    "Setup interrupted. Check Find peers first. If the peer is missing, repeat setup.";
+    "Setup interrupted. Check Find peer first. If the peer is missing, repeat setup.";
 const UPDATE: &str = "Check the data folder and update owc to a release compatible with this app. No existing installation was replaced.";
 const INVALID: &str = "Could not read the remote computer’s details.";
 
@@ -57,7 +57,7 @@ impl Request {
 
 fn available(peer: Option<Peer>) -> Result<(), String> {
     if peer.is_some() {
-        return Err("A peer already exists. Use Find peers to connect.".into());
+        return Err("A peer already exists. Use Find peer to connect.".into());
     }
     Ok(())
 }
@@ -126,11 +126,11 @@ impl Remote {
             Some(25) => {
                 "Could not download, verify SHA-256 or run the matching release. Check the release and available disk space."
             }
-            Some(26) => "The destination is busy or already exists. Check Find peers.",
+            Some(26) => "The destination is busy or already exists. Check Find peer.",
             Some(27) => "Could not create the peer. Check the data folder permissions.",
             Some(30) => update::MANUAL,
             Some(31) => "Another change is in progress. Check again when it finishes.",
-            Some(32) => "Could not replace owc. Check the installation and stopped peers.",
+            Some(32) => "Could not replace owc. Check the installation and the stopped peer.",
             Some(255) => {
                 return Err(format!(
                     "SSH failed. Check the computer’s identity and login. {}",
