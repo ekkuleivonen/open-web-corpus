@@ -855,14 +855,21 @@ mod tests {
         page.format = Some(Format::Html.as_str().to_owned());
         let links =
             br#"<a href="https://example.com/a">a</a> <a href="https://example.com/b">b</a>"#;
-        store.record(&part, page, Some(links)).unwrap();
+        page.http_status = Some(200);
+        store
+            .record_response(&part, page, Some(links), Some(links))
+            .unwrap();
         let mut upgrade = CaptureRecord::new("http://example.com/c", 2, "c");
         upgrade.redirect_url = Some("https://example.com/c".to_owned());
-        store.record(&part, upgrade, None).unwrap();
+        upgrade.http_status = Some(301);
+        store.record_response(&part, upgrade, None, None).unwrap();
         let mut moved = CaptureRecord::new("http://example.com/d", 3, "c");
         moved.format = Some(Format::Html.as_str().to_owned());
         let refresh = br#"<meta http-equiv="refresh" content="0; url=https://example.com/d">"#;
-        store.record(&part, moved, Some(refresh)).unwrap();
+        moved.http_status = Some(200);
+        store
+            .record_response(&part, moved, Some(refresh), Some(refresh))
+            .unwrap();
         let request = CrawlRequest {
             pattern: Pattern::parse("example.com/*").unwrap(),
             from: None,

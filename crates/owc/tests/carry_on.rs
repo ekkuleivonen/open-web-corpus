@@ -118,7 +118,10 @@ fn pause_html(arm: &Path, entered: &Path, release: &Path) -> Vec<u8> {
 fn record_html(store: &mut Store, part: &Part, url: &str, crawl: &str, body: &[u8]) {
     let mut record = CaptureRecord::new(url, 1, crawl);
     record.format = Some("html".to_owned());
-    store.record(part, record, Some(body)).unwrap();
+    record.http_status = Some(200);
+    store
+        .record_response(part, record, Some(body), Some(body))
+        .unwrap();
 }
 
 async fn carrying_on_lets_another_crawl_record_captures_and_stops_without_waiting_for_it() {

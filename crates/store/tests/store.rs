@@ -86,6 +86,11 @@ fn an_unrecoverable_document_is_rejected_before_confirming_any_bytes() {
     record.response_headers.clear();
     assert!(
         store
+            .record_response(&part(), record.clone(), None, Some(text))
+            .is_err()
+    );
+    assert!(
+        store
             .record_response(&part(), record, Some(b"raw"), Some(text))
             .is_err()
     );
@@ -98,6 +103,23 @@ fn an_unrecoverable_document_is_rejected_before_confirming_any_bytes() {
         urls(&store),
         ["https://example.com/before", "https://example.com/after"]
     );
+}
+
+#[test]
+fn unsupported_archives_are_refused_before_recovery_touches_the_part() {
+    for name in ["open-1.arrows", "segment-1.parquet"] {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path()).unwrap());
+        let part = part_dir(dir.path());
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join(name), b"original").unwrap();
+        fs::write(part.join("head.tmp"), b"unfinished").unwrap();
+        let error = Store::open(dir.path()).err().unwrap().to_string();
+        assert!(error.contains("unsupported archive"), "{error}");
+        assert!(error.contains(name), "{error}");
+        assert_eq!(fs::read(part.join(name)).unwrap(), b"original");
+        assert_eq!(fs::read(part.join("head.tmp")).unwrap(), b"unfinished");
+    }
 }
 
 #[test]
@@ -382,7 +404,7 @@ fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
     assert!(store.seal(&part()).is_err());
     fs::set_permissions(part_dir(dir.path()), fs::Permissions::from_mode(0o700)).unwrap();
     let record = CaptureRecord::new("https://example.com/b", 1, "r1");
-    assert!(store.record(&part(), record, None).is_err());
+    assert!(store.record_response(&part(), record, None, None).is_err());
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/b", 2)]);
@@ -456,8 +478,10 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
     record_pages(&mut store, &[("/a", 2)]);
     let confirmed = store.captures(&part()).unwrap();
     fs::write(part_dir(dir.path()).join("head.tmp"), b"occupied").unwrap();
-    let record = CaptureRecord::new("https://example.com/b", 2, "r1");
-    assert!(store.record(&part(), record, Some(b"unconfirmed")).is_err());
+    let mut record = CaptureRecord::new("https://example.com/b", 2, "r1");
+    record.http_status = Some(200);
+    let body = Some(b"unconfirmed".as_slice());
+    assert!(store.record_response(&part(), record, body, body).is_err());
     assert!(store.is_broken());
     assert_eq!(store.captures(&part()).unwrap(), confirmed);
     drop(store);

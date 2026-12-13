@@ -405,7 +405,7 @@ const PIECE_CAPTURES: usize = 64;
 const BUILD_BATCH: usize = 1024;
 const ROW_GROUP_ROWS: usize = 64 * 1024;
 
-pub(crate) fn rows_folder_name(segment: &SegmentName) -> String {
+fn rows_folder_name(segment: &SegmentName) -> String {
     format!("rows-v{PARSER_VERSION}-{}", segment.stem())
 }
 
@@ -538,24 +538,13 @@ pub fn build_rows_folder(
     program: &ParseProgram,
     stop: &AtomicBool,
 ) -> io::Result<()> {
-    let dir = segment
-        .parent()
-        .ok_or_else(|| io::Error::other("a segment is in a folder"))?;
-    build_rows_from(part, segment, program, stop, &pieces_in(dir)?)
-}
-
-pub(crate) fn build_rows_from(
-    part: &Part,
-    segment: &Path,
-    program: &ParseProgram,
-    stop: &AtomicBool,
-    pieces: &[Piece],
-) -> io::Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Err(stopped());
     }
     let name = segment_name(segment)?;
-    let dir = segment.parent().unwrap();
+    let dir = segment
+        .parent()
+        .ok_or_else(|| io::Error::other("a segment is in a folder"))?;
     let folder_name = rows_folder_name(&name);
     let unfinished = dir.join(format!("{folder_name}.tmp"));
     if unfinished.exists() {
@@ -567,7 +556,7 @@ pub(crate) fn build_rows_from(
         rows.push(row);
     }
     let index = |sequence: u64| (sequence - name.first) as usize;
-    let run = run_from(pieces, name.first, name.last + 1);
+    let run = run_from(&pieces_in(dir)?, name.first, name.last + 1);
     let mut usable = run
         .iter()
         .take_while(|piece| {

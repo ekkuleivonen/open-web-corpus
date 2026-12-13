@@ -58,9 +58,8 @@ fn keep(store: &mut Store, at: usize, (path, format, document): (&str, &str, Opt
     );
     record.http_status = Some(200);
     record.format = Some(format.to_owned());
-    store
-        .record(&part(), record, document.map(str::as_bytes))
-        .unwrap();
+    let body = document.map(str::as_bytes);
+    store.record_response(&part(), record, body, body).unwrap();
 }
 
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

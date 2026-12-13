@@ -13,7 +13,7 @@ use warc::{RawRecordHeader, WarcHeader as H, WarcWriter};
 
 use crate::Part;
 use crate::record::{CaptureRecord, Header, sha256, signed_message};
-use crate::segment::{Archive, hex};
+use crate::segment::Archive;
 use crate::store::{Stored, corrupt};
 
 const MAX_METADATA: u64 = 4 << 20;
@@ -48,7 +48,7 @@ impl<W: Write> Write for FullWrites<W> {
 }
 
 impl Metadata {
-    pub fn check(&self, part: &Part, sequence: u64) -> io::Result<CaptureRecord> {
+    fn check(&self, part: &Part, sequence: u64) -> io::Result<CaptureRecord> {
         let at = format!("{part} capture {sequence}");
         if self.part != part.to_string() || self.sequence != sequence {
             return Err(corrupt(format!("{at} is in the wrong place")));
@@ -60,6 +60,11 @@ impl Metadata {
             .ok_or_else(|| corrupt(format!("{at} cannot be read")))?;
         if record.version != 1 || record.encode() != self.record {
             return Err(corrupt(format!("{at} has an unsupported encoding")));
+        }
+        if record.fingerprint.is_some() && record.body_sha256.is_none() {
+            return Err(corrupt(format!(
+                "{at} has a document without a response body"
+            )));
         }
         if !signature_holds(&record.peer, &signed_message(&self.record), &self.signature) {
             return Err(corrupt(format!("{at} has a signature that does not hold")));
@@ -79,7 +84,6 @@ impl Metadata {
         let content_type = match kind {
             "request" => "application/http; msgtype=request",
             "response" => "application/http; msgtype=response",
-            "resource" => "application/octet-stream",
             _ => "application/cbor",
         };
         let mut header = RawRecordHeader {
@@ -98,20 +102,8 @@ impl Metadata {
             "metadata" if record.body_sha256.is_some() => {
                 header.headers.insert(H::RefersTo, self.id("response"));
             }
-            "metadata" if record.fingerprint.is_some() => {
-                header.headers.insert(H::RefersTo, self.id("resource"));
-            }
             "request" => {
                 header.headers.insert(H::ConcurrentTo, self.id("response"));
-            }
-            "resource" => {
-                header.headers.insert(
-                    H::TargetURI,
-                    format!("urn:owc:decoded:{}", hex(&self.capture_id)).into_bytes(),
-                );
-                header
-                    .headers
-                    .insert(H::from("OWC-Content-Decoded"), b"true".to_vec());
             }
             _ => {}
         }
@@ -139,21 +131,17 @@ impl Metadata {
         &mut self,
         file: &mut impl Write,
         record: &CaptureRecord,
-        payload: Option<&[u8]>,
+        body: Option<&[u8]>,
     ) -> io::Result<()> {
         let mut following = Vec::new();
-        if let Some(body) = payload {
+        if let Some(body) = body {
             if body.len() as u64 > MAX_BODY {
                 return Err(io::ErrorKind::FileTooLarge.into());
             }
-            if record.body_sha256.is_some() {
-                self.member(&mut following, record, "request", &request(record)?)?;
-                let mut response = response_head(record)?;
-                response.extend_from_slice(body);
-                self.member(&mut following, record, "response", &response)?;
-            } else {
-                self.member(&mut following, record, "resource", body)?;
-            }
+            self.member(&mut following, record, "request", &request(record)?)?;
+            let mut response = response_head(record)?;
+            response.extend_from_slice(body);
+            self.member(&mut following, record, "response", &response)?;
         }
         self.following = following.len() as u64;
         let mut metadata = Vec::new();
@@ -219,7 +207,7 @@ fn limited(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
 
 fn member_limit(kind: &str) -> u64 {
     match kind {
-        "response" | "resource" => MAX_METADATA + MAX_BODY,
+        "response" => MAX_METADATA + MAX_BODY,
         _ => MAX_METADATA,
     }
 }
@@ -283,40 +271,35 @@ fn document(
     metadata: &Metadata,
     record: &CaptureRecord,
 ) -> io::Result<(Option<Vec<u8>>, u64)> {
-    let mut size = record.byte_length.unwrap_or(0);
-    let bytes = if let Some(hash) = &record.body_sha256 {
-        let sent = Member::read(file, "request")?.check(metadata, record, "request")?;
-        if sent != request(record)? {
-            return Err(corrupt("request does not match its signed visit".into()));
-        }
-        let mut response = Member::read(file, "response")?.check(metadata, record, "response")?;
-        let head = response_head(record)?;
-        let body = response
-            .strip_prefix(head.as_slice())
-            .ok_or_else(|| corrupt("response does not match its signed headers".into()))?;
-        if sha256(body) != **hash {
-            return Err(corrupt(
-                "response body does not match its signed hash".into(),
-            ));
-        }
-        size = size.max(body.len() as u64);
-        if record.fingerprint.is_none() {
-            return Ok((None, size));
-        }
-        if let Some(bytes) = decompress(record, body)? {
-            bytes
-        } else {
-            response.advance(head.len());
-            response.into()
-        }
-    } else if record.fingerprint.is_some() {
-        Member::read(file, "resource")?
-            .check(metadata, record, "resource")?
-            .into()
-    } else {
+    let size = record.byte_length.unwrap_or(0);
+    let Some(hash) = &record.body_sha256 else {
         return Ok((None, size));
     };
-    if record.fingerprint.as_deref() != Some(&sha256(&bytes)) {
+    let sent = Member::read(file, "request")?.check(metadata, record, "request")?;
+    if sent != request(record)? {
+        return Err(corrupt("request does not match its signed visit".into()));
+    }
+    let mut response = Member::read(file, "response")?.check(metadata, record, "response")?;
+    let head = response_head(record)?;
+    let body = response
+        .strip_prefix(head.as_slice())
+        .ok_or_else(|| corrupt("response does not match its signed headers".into()))?;
+    if sha256(body) != **hash {
+        return Err(corrupt(
+            "response body does not match its signed hash".into(),
+        ));
+    }
+    let size = size.max(body.len() as u64);
+    let Some(fingerprint) = &record.fingerprint else {
+        return Ok((None, size));
+    };
+    let bytes = if let Some(bytes) = decompress(record, body)? {
+        bytes
+    } else {
+        response.advance(head.len());
+        response.into()
+    };
+    if sha256(&bytes) != **fingerprint {
         return Err(corrupt("document does not match its fingerprint".into()));
     }
     Ok((Some(bytes), size))
@@ -470,6 +453,9 @@ mod tests {
         changed = good.clone();
         changed.signature = other.sign(&signed_message(&good.record));
         assert!(changed.check(&part, 1).is_err());
+        let mut without_body = record.clone();
+        without_body.fingerprint = Some(sha256(b"text").into());
+        assert!(sign(without_body.encode()).check(&part, 1).is_err());
         record.fetch_country = Some(("FI".into(), "operator".into()));
         let mut changed = sign(record.encode());
         changed.signature = good.signature;

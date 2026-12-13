@@ -27,7 +27,7 @@ impl SegmentName {
         format!("segment-{}.warc.gz", self.stem())
     }
 
-    pub fn parse(stem: &str) -> Option<SegmentName> {
+    fn parse(stem: &str) -> Option<SegmentName> {
         let mut pieces = stem.split('-');
         let first = pieces.next()?.parse().ok()?;
         let last = pieces.next()?.parse().ok()?;
@@ -62,8 +62,8 @@ pub(crate) fn segments_in(dir: &Path) -> io::Result<Vec<(SegmentName, PathBuf)>>
         let file = file.to_string_lossy();
         if file.ends_with(".arrows") || file.ends_with(".parquet") {
             return Err(corrupt(format!(
-                "{} contains an older archive; stop the peer and use `owc peer convert` on a copy",
-                dir.display()
+                "unsupported archive {}; use `owc network create <name>` to start a separate collection",
+                entry.path().display()
             )));
         }
         if file.starts_with("segment-") && !file.ends_with(".tmp") {
