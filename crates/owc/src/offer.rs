@@ -21,7 +21,7 @@ const ROLES: [&str; 5] = [
 ];
 const VERSION: u8 = 1;
 
-#[derive(Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Limits {
     offered_roles: Option<Vec<String>>,
@@ -72,17 +72,21 @@ fn memory() -> Option<u64> {
         return None;
     }
     let mut available = system.available_memory();
-    if let Some(group) = system.cgroup_limits() {
+    let pid = sysinfo::get_current_pid().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    let process = system.process(pid);
+    if let Some(group) = process
+        .and_then(|p| p.cgroup_limits())
+        .or_else(|| system.cgroup_limits())
+    {
         available = available.min(group.free_memory);
     }
     if let Some(limit) = getrlimit(Resource::As).current {
-        let pid = sysinfo::get_current_pid().ok()?;
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing().with_memory(),
-        );
-        available = available.min(limit.saturating_sub(system.process(pid)?.virtual_memory()));
+        available = available.min(limit.saturating_sub(process?.virtual_memory()));
     }
     Some(available)
 }

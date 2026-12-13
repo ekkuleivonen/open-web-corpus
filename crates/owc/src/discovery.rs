@@ -53,6 +53,7 @@ pub(crate) struct Discovery {
     network: Network,
     router: Router,
     gossip: Gossip,
+    initial_limits: Limits,
     own: Mutex<Offer>,
     neighbours: Mutex<Neighbours>,
 }
@@ -63,8 +64,6 @@ fn next_refresh() -> Instant {
 
 impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
-        let limits = Limits::read(dir)?;
-        let own = Capacity::measure(dir).offer(&limits, None);
         let lookup = MemoryLookup::new();
         if let Some(inviter) = &network.bootstrap {
             lookup.add_endpoint_info(inviter.endpoint_addr().clone());
@@ -75,6 +74,12 @@ impl Discovery {
             .bind()
             .await
             .map_err(|e| format!("binding peer endpoint: {e}"))?;
+        Self::with_endpoint(dir, network, endpoint)
+    }
+
+    fn with_endpoint(dir: &Path, network: Network, endpoint: Endpoint) -> Result<Self, String> {
+        let limits = Limits::read(dir)?;
+        let own = Capacity::measure(dir).offer(&limits, None);
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let router = Router::builder(endpoint)
             .accept(iroh_gossip::ALPN, gossip.clone())
@@ -83,6 +88,7 @@ impl Discovery {
             network,
             router,
             gossip,
+            initial_limits: limits,
             own: Mutex::new(own),
             neighbours: Mutex::default(),
         })
@@ -128,7 +134,7 @@ impl Discovery {
         });
         tokio::pin!(countries);
         let mut config = interval(Duration::from_secs(2));
-        let mut limits = Limits::read(dir);
+        let mut limits = Ok(self.initial_limits.clone());
         let mut country = None;
         let mut refresh = next_refresh();
         loop {
@@ -193,35 +199,4 @@ impl Discovery {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
-        let now = Instant::now();
-        let at = |secs| now + Duration::from_secs(secs);
-        let peer = SecretKey::generate().public();
-        let id = peer.to_string();
-        let offer = Offer {
-            cpu_millicores: Some(1000),
-            ..Default::default()
-        };
-        let bytes = offer::encode(&offer);
-        let mut peers = Neighbours::default();
-        peers.receive(peer, DeliveryScope::Neighbors, &bytes, now);
-        assert!(peers.current(now).is_empty());
-        peers.0.insert(peer, None);
-        for t in [0, 60, 180] {
-            peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(t));
-            assert_eq!(peers.current(at(t)).len(), 1);
-            assert_eq!(peers.current(at(t))[&id], Some(offer.clone()));
-        }
-        peers.receive(peer, DeliveryScope::Swarm(1), &bytes, at(230));
-        peers.receive(peer, DeliveryScope::Swarm(0), &bytes, at(250));
-        peers.receive(peer, DeliveryScope::Neighbors, b"bad", at(300));
-        assert!(peers.current(at(359))[&id].is_some());
-        assert!(peers.current(at(360))[&id].is_none());
-        peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(361));
-        assert_eq!(peers.current(at(361))[&id], Some(offer));
-    }
-}
+mod tests;
