@@ -66,7 +66,7 @@ To offer only SQL and index storage, for example, save this as `peer/offer.json`
 }
 ```
 
-Caps can only reduce the automatic share. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. Invalid settings prevent startup; if introduced while running, the peer offers no roles until corrected. Removing the file restores the defaults.
+Caps can only reduce the automatic share. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. Local crawls and SQL still work. Removing the file restores the defaults.
 
 ### Optional IP country
 

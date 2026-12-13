@@ -57,9 +57,16 @@ pub(crate) struct Discovery {
     network: Network,
     router: Router,
     gossip: Gossip,
-    initial_limits: Limits,
+    initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
     neighbours: Mutex<Neighbours>,
+}
+
+fn local_offer(dir: &Path, limits: &Result<Limits, String>, country: Option<String>) -> Offer {
+    match limits {
+        Ok(limits) => Capacity::measure(dir).offer(limits, country),
+        Err(_) => Offer::default(),
+    }
 }
 
 fn next_refresh() -> Instant {
@@ -127,24 +134,27 @@ impl Discovery {
                 .address_lookup(lookup.clone())
         })
         .await?;
-        Self::with_endpoint(dir, network, endpoint)
+        Ok(Self::with_endpoint(dir, network, endpoint))
     }
 
-    fn with_endpoint(dir: &Path, network: Network, endpoint: Endpoint) -> Result<Self, String> {
-        let limits = Limits::read(dir)?;
-        let own = Capacity::measure(dir).offer(&limits, None);
+    fn with_endpoint(dir: &Path, network: Network, endpoint: Endpoint) -> Self {
+        let limits = Limits::read(dir);
+        if let Err(error) = &limits {
+            eprintln!("owc: {error}; offering no roles");
+        }
+        let own = local_offer(dir, &limits, None);
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let router = Router::builder(endpoint)
             .accept(iroh_gossip::ALPN, gossip.clone())
             .spawn();
-        Ok(Self {
+        Self {
             network,
             router,
             gossip,
             initial_limits: limits,
             own: Mutex::new(own),
             neighbours: Mutex::default(),
-        })
+        }
     }
 
     pub fn invite(&self) -> String {
@@ -187,7 +197,7 @@ impl Discovery {
         });
         tokio::pin!(countries);
         let mut config = interval(Duration::from_secs(2));
-        let mut limits = Ok(self.initial_limits.clone());
+        let mut limits = self.initial_limits.clone();
         let mut country = None;
         let mut refresh = next_refresh();
         loop {
@@ -236,10 +246,7 @@ impl Discovery {
                         }
                     }
                 }
-                let own = match &limits {
-                    Ok(limits) => Capacity::measure(dir).offer(limits, country.clone()),
-                    Err(_) => Offer::default(),
-                };
+                let own = local_offer(dir, &limits, country.clone());
                 *self.own.lock().unwrap() = own.clone();
                 if events.is_joined() {
                     sender

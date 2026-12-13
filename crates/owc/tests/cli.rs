@@ -591,6 +591,38 @@ impl Computer {
 }
 
 #[tokio::test]
+async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available() {
+    let peer = Computer(short_dir());
+    create_stopped(peer.0.path().to_str().unwrap()).await;
+    let dir = peer_dir(peer.0.path());
+    let limits = dir.join("offer.json");
+    fs::write(&limits, r#"{"offered_roles":["unknown"]}"#).unwrap();
+    peer.run(&["peer", "start"]).await;
+    let status = peer.status().await;
+    assert_eq!(status["offer"]["offered_roles"], serde_json::json!([]));
+    assert!(status["offer"]["cpu_millicores"].is_null());
+    assert!(
+        fs::read_to_string(dir.join("run/peer.log"))
+            .unwrap()
+            .contains("offering no roles")
+    );
+    let answer = peer
+        .run(&["sql", "SELECT count(*) AS n FROM captures"])
+        .await;
+    assert_eq!(answer.lines().nth(1).unwrap().trim(), "0");
+    fs::write(limits, r#"{"offered_roles":["compute:sql"]}"#).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        wait::until("the corrected offer", || async {
+            (peer.status().await["offer"]["offered_roles"] == serde_json::json!(["compute:sql"]))
+                .then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn invitation_links_distinct_identities_and_exchanges_only_current_offers() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());

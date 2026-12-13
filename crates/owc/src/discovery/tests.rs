@@ -99,9 +99,9 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
             .spawn();
         let network = Network::new(None).unwrap();
         let topic = TopicId::from_bytes(network.topic);
-        let hub = Discovery::with_endpoint(dir.path(), network, endpoint).unwrap();
+        let hub = Discovery::with_endpoint(dir.path(), network, endpoint);
         let invite = Network::join(&hub.invite()).unwrap();
-        let edge = Discovery::with_endpoint(leaf_dir.path(), invite, leaf).unwrap();
+        let edge = Discovery::with_endpoint(leaf_dir.path(), invite, leaf);
         let edge_id = edge.status(0).peer_id;
         let check = async {
             let mut seen = gossip
