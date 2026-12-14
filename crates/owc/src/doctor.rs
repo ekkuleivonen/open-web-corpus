@@ -11,6 +11,7 @@ pub(crate) async fn examine(
     store: Arc<CrawlStore>,
     replication: Arc<Replication>,
     readers: Arc<Readers>,
+    one: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<DoctorReport, String> {
     let mut report = DoctorReport {
         peer_id,
@@ -19,7 +20,8 @@ pub(crate) async fn examine(
     };
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
-    let (visits, sql_parts, sealed, mut problems) = tokio::task::spawn_blocking(move || {
+    let (visits, sql_parts, sealed, databases, problems) = tokio::task::spawn_blocking(move || {
+        let _one = one;
         let mut problems = Vec::new();
         let visits = visits(&store, &mut problems);
         let sql_parts = {
@@ -40,14 +42,14 @@ pub(crate) async fn examine(
                 .sealed_parts(&mut problems)
                 .map_err(|error| format!("listing sealed parsed files: {error:#}"))?,
         );
-        Ok::<_, String>((visits, sql_parts, sealed, problems))
+        let databases = files
+            .check_databases(&mut problems)
+            .map_err(|error| format!("checking SQLite files: {error:#}"))?;
+        Ok::<_, String>((visits, sql_parts, sealed, databases, problems))
     })
     .await
     .map_err(|error| error.to_string())??;
-    report.databases = replication
-        .check_databases(&mut problems)
-        .await
-        .map_err(|error| format!("checking SQLite files: {error:#}"))?;
+    report.databases = databases;
     report.visits = visits;
     report.sql_parts = sql_parts;
     report.sealed = sealed;

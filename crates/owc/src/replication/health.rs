@@ -140,35 +140,35 @@ impl Replication {
         Ok(files)
     }
 
-    pub(crate) async fn check_databases(&self, problems: &mut Vec<Problem>) -> Result<u64> {
+    pub(crate) fn check_databases(&self, problems: &mut Vec<Problem>) -> Result<u64> {
         let mut checked = 0;
-        let folder = self.dir.join("index");
-        let mut paths = Vec::new();
-        if folder.try_exists()? {
-            for item in std::fs::read_dir(&folder)? {
-                let path = item?.path();
-                if path.extension().is_some_and(|e| e == "sqlite") {
-                    paths.push(path);
-                }
+        for name in [
+            super::parsed::DATABASE,
+            super::records::DIRECTORY,
+            owc_crawl::index::DATABASE,
+        ] {
+            let path = self.dir.join(name);
+            if !path.try_exists()? {
+                continue;
             }
-        }
-        paths.sort();
-        for path in paths {
-            let permit = Arc::clone(&self.database).lock_owned().await;
-            let file = path.clone();
-            let answer = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let db = rusqlite::Connection::open_with_flags(
-                    &file,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )?;
+            let copy = tempfile::Builder::new()
+                .prefix(".doctor-")
+                .tempfile_in(path.parent().unwrap())?;
+            let answer = (|| {
+                let mut db = rusqlite::Connection::open(copy.path())?;
+                {
+                    let _permit = self.database.blocking_lock();
+                    let source = rusqlite::Connection::open_with_flags(
+                        &path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )?;
+                    rusqlite::backup::Backup::new(&source, &mut db)?.step(-1)?;
+                }
                 let mut statement = db.prepare("PRAGMA integrity_check")?;
-                let lines = statement
+                statement
                     .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok::<_, rusqlite::Error>(lines)
-            })
-            .await?;
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })();
             checked += 1;
             match answer {
                 Ok(lines) if lines == ["ok"] => {}

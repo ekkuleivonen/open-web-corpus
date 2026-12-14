@@ -553,17 +553,23 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         COMMAND_DOCTOR => {
             let (mut reader, mut writer) = stream.split();
             let examining = async {
-                let _one = doctor.lock().await;
-                let response = match crate::doctor::examine(
-                    peer_id.to_string(),
-                    crawl_store,
-                    Arc::clone(&discovery.replication),
-                    readers,
-                )
-                .await
-                {
-                    Ok(report) => Response::doctor(report),
-                    Err(error) => Response::error(ErrorCode::Internal, error),
+                let response = match doctor.try_lock_owned() {
+                    Err(_) => Response::error(
+                        ErrorCode::InvalidRequest,
+                        "another check is still running; try again when it finishes",
+                    ),
+                    Ok(one) => match crate::doctor::examine(
+                        peer_id.to_string(),
+                        crawl_store,
+                        Arc::clone(&discovery.replication),
+                        readers,
+                        one,
+                    )
+                    .await
+                    {
+                        Ok(report) => Response::doctor(report),
+                        Err(error) => Response::error(ErrorCode::Internal, error),
+                    },
                 };
                 write_bounded(&mut writer, &response, write_timeout).await
             };

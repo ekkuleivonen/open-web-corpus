@@ -982,6 +982,7 @@ impl Replication {
             self.copies.dirty.notified().await;
             if let Err(error) = self.maintain_parts(&offers(), now() / 1_000_000_000).await {
                 *self.copies.status.lock().unwrap() = None;
+                self.copies.checks.lock().unwrap().clear();
                 eprintln!("owc: parsed protection: {error:#}");
             }
         }

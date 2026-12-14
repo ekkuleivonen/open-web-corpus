@@ -205,6 +205,11 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
             "CREATE TABLE entries (holder BLOB NOT NULL, source BLOB NOT NULL, level INTEGER NOT NULL, position INTEGER NOT NULL, issued INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID",
         )
         .unwrap();
+    fs::write(
+        peer.join("index/visits-v1.sqlite"),
+        b"left by an older build",
+    )
+    .unwrap();
 
     let mut running = Command::new(owc_bin())
         .args(["--data", data, "peer", "run"])
