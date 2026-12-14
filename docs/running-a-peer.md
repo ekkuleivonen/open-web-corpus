@@ -149,7 +149,7 @@ owc crawl https://example.com/terms --limit 1
 owc peer diary --json --limit 20
 ```
 
-When another peer takes the original, the fetcher temporarily keeps signed metadata and decoded text to resume an interrupted crawl. This isn’t a searchable copy. It removes this temporary input when the crawl finishes. Check `owc status` **on the archive peer** for later copies.
+When another peer takes the original, the fetcher keeps signed metadata and compressed text to resume an interrupted crawl. This isn’t a searchable copy. Recovery files have a separate 1 GiB allowance across unfinished crawls, outside `disk_bytes`. If there isn’t room, the crawl reports an archive failure before sending the visit. Resume interrupted crawls with the same command to finish them and free their space. OWC removes recovery files on completion or failure, and clears leftovers for finished or missing crawls at startup. Check `owc status` **on the archive peer** for later copies.
 
 Archiving doesn’t wait for indexing. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the fetching peer’s diary:
 
@@ -165,11 +165,11 @@ Look for `index` entries with the same `crawl` and `capture_id` in the fetcher�
 - **Accepted**: `peer` identifies the writer that saved the SQL input. It still needs to build the rows. On that computer, [query the headings](#read-headings-while-a-crawl-runs) for this crawl. You don’t need to wait for the WARC to seal. Check the capture ID as well as the URL: a later visit has a new ID.
 - **Unconfirmed**: the writer may have accepted the visit. Check that peer for the ID. OWC doesn’t try a second writer after losing a receipt. Repeating a finished crawl fetches again, not just reindexing the earlier visit.
 
-The fetcher signs once. It looks for the writer of the matching [parsed history](#find-parsed-parts-before-running-sql) for this parser version, not just a peer with a readable copy. With no match it prefers a willing local writer, then neighbours with enough space, favouring past confirmations. Concurrent arrivals in one crawl share the first choice. A split can change it. Separate crawls can create overlapping histories on different peers.
+The fetcher signs once. It looks for the writer of the matching [parsed history](#find-parsed-parts-before-running-sql) for this parser version, not just a peer with a readable copy. With no match it prefers a willing local writer, then neighbours with enough space, favouring past confirmations. Concurrent arrivals in one crawl share the first choice. A split can change it. A refusal can send a visit elsewhere without displacing the history writer for later visits. A new member that can’t reach the directory leaves indexing pending rather than assuming there’s no history. Separate crawls can create overlapping histories on different peers.
 
-A remote writer receives the signed response directly, checks it and saves the metadata and decoded text. It doesn’t need the WARC. The fetcher still looks for links to follow. There’s no network transfer for a local write. If both jobs go to the same remote computer it receives the signed visit twice, once for each purpose.
+A remote writer receives the signed response directly, checks it and saves the metadata and compressed text. It doesn’t need the WARC. The fetcher still looks for links to follow. There’s no network transfer for a local write. When the fetcher keeps both jobs for the same site, the index reads the original through a checked WARC offset instead of storing the text twice. If both jobs go to the same remote computer it receives the signed visit twice, once for each purpose.
 
-Up to 32 live deliveries share a 128 MiB allowance for visits in flight. A lookup has ten seconds. OWC tries at most three eligible writers, one at a time, moving on only after a clear refusal or failure before transfer. Each writer can take up to five seconds to become available. A stalled transfer has a one-minute limit. A peer stopping with work still queued can leave visits pending.
+Up to 32 live deliveries share a 128 MiB allowance for visits in flight. A lookup has ten seconds. OWC tries at most three eligible writers, one at a time, moving on only after a clear refusal or failure before transfer. Each writer can take up to five seconds to become available. A stalled transfer has a one-minute limit. A peer stopping with work still queued can leave visits pending. If it stops while waiting for a receipt, it reports the visit as unconfirmed.
 
 ## Check for another copy
 

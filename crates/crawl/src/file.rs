@@ -63,6 +63,15 @@ fn crawls_dir(data: &Path) -> PathBuf {
     data.join("crawls")
 }
 
+fn valid_id(name: &str) -> bool {
+    name.split_once('p').is_some_and(|(time, process)| {
+        !time.is_empty()
+            && time.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !process.is_empty()
+            && process.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 impl CrawlFile {
     pub fn write(&self, data: &Path) -> io::Result<()> {
         let dir = crawls_dir(data);
@@ -122,6 +131,37 @@ impl CrawlFile {
         })
     }
 
+    pub fn recover(data: &Path, store: &mut owc_store::Store) -> io::Result<()> {
+        let pending: std::collections::HashSet<_> = Self::all(data)?
+            .into_iter()
+            .filter(|file| matches!(file.state, State::Running | State::Unconfirmed { .. }))
+            .map(|file| file.id)
+            .collect();
+        let dir = crawls_dir(data);
+        if dir.is_dir() {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.strip_prefix("-crawl-"))
+                        .and_then(|id| id.strip_suffix(".retired"))
+                        .is_some_and(valid_id)
+                    && fs::read_dir(entry.path())?.all(|item| {
+                        item.is_ok_and(|file| {
+                            file.file_name() == "head"
+                                || file.path().extension().is_some_and(|e| e == "offsets")
+                        })
+                    })
+                {
+                    fs::remove_dir_all(entry.path())?;
+                }
+            }
+        }
+        store.retain_progress(|id| !valid_id(id) || pending.contains(id))
+    }
+
     pub fn all(data: &Path) -> io::Result<Vec<CrawlFile>> {
         let dir = crawls_dir(data);
         if !dir.is_dir() {
@@ -133,18 +173,10 @@ impl CrawlFile {
             if path.extension().is_some_and(|extension| extension == "tmp") {
                 fs::remove_file(path)?;
             } else {
-                let looks_like_a_crawl = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.split_once('p').is_some_and(|(time, process)| {
-                            !time.is_empty()
-                                && time.bytes().all(|byte| byte.is_ascii_hexdigit())
-                                && !process.is_empty()
-                                && process.bytes().all(|byte| byte.is_ascii_digit())
-                        })
-                    });
-                if looks_like_a_crawl {
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if valid_id(name) {
                     files.push(CrawlFile::read(&path)?);
                 }
             }
@@ -175,6 +207,50 @@ mod tests {
         fs::write(data.path().join("crawls/.DS_Store"), b"\0\x01").unwrap();
         fs::write(data.path().join("crawls/notes"), b"mine").unwrap();
         assert_eq!(CrawlFile::all(data.path()).unwrap(), [crawl("18eea1p7")]);
+    }
+
+    #[test]
+    fn recovery_only_keeps_input_for_unfinished_crawls_and_obeys_available_space() {
+        use owc_store::{CaptureRecord, Store};
+        let data = tempfile::tempdir().unwrap();
+        let mut store = Store::open(data.path()).unwrap();
+        for id in ["18p1", "18p2", "18p3", "18p4"] {
+            let mut file = crawl(id);
+            file.state = match id {
+                "18p1" => State::Finished,
+                "18p2" => State::Failed,
+                _ => State::Running,
+            };
+            if id != "18p3" {
+                file.write(data.path()).unwrap();
+            }
+            let capture = store
+                .prepare(
+                    CaptureRecord::new("https://example.com/", 1, id),
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert!(store.stage(&capture).unwrap());
+        }
+        drop(store);
+        let mut store = Store::open(data.path()).unwrap();
+        let old = data.path().join("crawls/-crawl-18p5.retired");
+        fs::create_dir(&old).unwrap();
+        CrawlFile::recover(data.path(), &mut store).unwrap();
+        assert!(!old.exists());
+        assert_eq!(store.parts().len(), 1);
+        assert_eq!(store.parts()[0].prefix, "crawl-18p4");
+        store.measure_resources(|| (None, Some(1)));
+        let extra = store
+            .prepare(
+                CaptureRecord::new("https://example.com/", 2, "18p4"),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!store.stage(&extra).unwrap());
+        assert_eq!(store.records(&store.parts()[0]).unwrap().len(), 1);
     }
 
     #[test]

@@ -686,14 +686,16 @@ async fn archive_capture(
                     peer: addr.into(),
                     id,
                 });
-            store.with_state(|store, _, _| {
+            let staged = store.with_state(|store, _, _| {
                 file.write(data)?;
                 if destination.is_some() {
-                    store.stage(signed)?;
+                    store.stage(signed)
+                } else {
+                    Ok(false)
                 }
-                Ok::<_, io::Error>(())
             })?;
             let result = match destination {
+                Some(_) if !staged => WriteResult::Failed("not enough space for crawl recovery"),
                 Some(addr) => network.send(addr, signed).await,
                 None => WriteResult::Failed("no peer offers enough archive space"),
             };
@@ -908,9 +910,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         }
     };
     store.with_state(|store, _, _| -> io::Result<()> {
-        if indexing.is_none() {
-            store.finish_index(&archive_part)?;
-        }
+        store.finish_index(&archive_part)?;
         file.state = match ending {
             Ending::Finished => State::Finished,
             Ending::Capped => State::Capped,
