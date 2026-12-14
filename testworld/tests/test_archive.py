@@ -31,7 +31,7 @@ class OriginalResponse(WorldTest):
     def index_check(self, archive, outcome):
         deadline = time.monotonic() + 90
         while True:
-            events = self.world.owc(archive, "peer", "diary", "--json", "--limit", "30")
+            events = self.world.owc(archive, "logs", "--json", "--limit", "30")
             fields = (entry["fields"] for entry in json.loads(events)["entries"])
             if any(e["what"] == "index_check" and e["outcome"] == outcome for e in fields):
                 break

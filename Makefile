@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-diaries world-kill world-start world-cut world-mend world-test
+WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
 .PHONY: run-test-server test lint version-check slow-test fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 

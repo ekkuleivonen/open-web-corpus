@@ -28,7 +28,7 @@ CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
-DIARIES = 'cd "$HOME/.local/share/owc/peer" 2>/dev/null && cat diary.older.jsonl diary.jsonl 2>/dev/null; true'
+EVENTS = 'cd "$HOME/.local/share/owc/peer" 2>/dev/null && cat logs.older.jsonl logs.jsonl 2>/dev/null; true'
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
@@ -610,15 +610,15 @@ class World:
             visits[service] = [line for line in printed.splitlines() if line.startswith("VISIT ")]
         return visits
 
-    def diary(self, peer):
+    def events_on(self, peer):
         lines = []
-        for text in run("docker", "exec", self.container(peer), "sh", "-c", DIARIES).splitlines():
+        for text in run("docker", "exec", self.container(peer), "sh", "-c", EVENTS).splitlines():
             with contextlib.suppress(json.JSONDecodeError):
                 lines.append({"on": peer, **json.loads(text)})
         return lines
 
-    def diaries(self):
-        return sorted((line for peer in self.peers for line in self.diary(peer)), key=lambda line: line["time"])
+    def events(self):
+        return sorted((line for peer in self.peers for line in self.events_on(peer)), key=lambda line: line["time"])
 
     def logs(self, peer):
         self.known(peer)
@@ -657,9 +657,9 @@ class World:
         lines = []
         for peer in self.peers:
             with contextlib.suppress(CommandFailed):
-                lines.extend(self.diary(peer))
+                lines.extend(self.events_on(peer))
         lines.sort(key=lambda line: line["time"])
-        (self.folder / "diaries.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        (self.folder / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         for peer in self.peers:
             with contextlib.suppress(CommandFailed):
                 (self.folder / f"{peer}.peer.log").write_text(

@@ -38,7 +38,7 @@ make world-status                             # the test server, the router and 
 make world-owc ARGS="crawl 'http://big.test/*' --limit 5"
 make world-logs                               # what owc printed on each peer
 make world-requests                           # what the test server saw
-make world-diaries                            # every peer's diary, joined in time order
+make world-events                             # every peer's logs, joined in time order
 make world-kill PEER=laptop-1                 # owc on that peer dies at once, as if the power went
 make world-start PEER=laptop-1                # start it again, as it was started before
 make world-cut SIDE=laptop-1,open-1           # cut those peers off from every other peer
@@ -134,7 +134,7 @@ What a test can use:
 | `captured(printed)` | The addresses that `owc crawl` got an answer from, read from what it printed |
 | `expected(pattern)` | The addresses a crawl of that pattern must capture, from the test server |
 | `requests()` | The test server's request log, one entry per request |
-| `diaries()` | Every line of every peer's diary, joined in time order, each with `on` set to the peer that wrote it |
+| `events()` | Every line of every peer's logs, joined in time order, each with `on` set to the peer that wrote it |
 | `hosts()` | The test server's `GET /hosts`: its names, and the private addresses it knows |
 | `canary_visits()` | The visits each canary logged, by peer and router |
 | `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |
@@ -159,13 +159,13 @@ Choose a world test when the mistake needs the shipped program, real name lookup
 
 ## Breaking things
 
-**Killing a peer kills its `owc` processes, not its container.** `kill_peer` sends `SIGKILL` to every `owc` process on the peer, so `owc peer run` gets no chance to stop: no `peer_stopped` line in its diary, and a control socket left behind. The container stays, with the peer's data folder, its keys, its route to its router and its hosts file, so `start_again` brings back the same peer. Killing the container instead would lose the route and the hosts file, which the world sets when it starts, and would have to set them again. One difference from a machine that loses power: the peer's kernel is still there, so it may answer a packet for the dead peer with an ICMP "port unreachable".
+**Killing a peer kills its `owc` processes, not its container.** `kill_peer` sends `SIGKILL` to every `owc` process on the peer, so `owc peer run` gets no chance to stop: no `peer_stopped` line in its logs, and a control socket left behind. The container stays, with the peer's data folder, its keys, its route to its router and its hosts file, so `start_again` brings back the same peer. Killing the container instead would lose the route and the hosts file, which the world sets when it starts, and would have to set them again. One difference from a machine that loses power: the peer's kernel is still there, so it may answer a packet for the dead peer with an ICMP "port unreachable".
 
 **A cut marks each packet with its side.** On every peer of a cut, a table of nftables rules (`owc_cut`) sets the DSCP field of each packet it sends to its side's mark, and drops each packet that arrives with the other side's mark. Routers and Docker's networks pass the field on untouched, so the cut holds however the packet travelled: on one home network, through a home router of any mode and its port mappings, through the carrier NAT, or between open peers. It drops packets, not new connections only, so a connection that was open stops carrying anything at once, and the program finds out the way it would on a real network. The test server sends no mark, so both sides still reach it, unless a peer is in `without_server`, which drops its packets to and from the test server too. A peer on neither side sends no mark and still reaches both sides. For a network truly split in two, put every peer on a side, which is what leaving `other_side` out does. The rules are set on one peer after another, so for a moment during `cut` some peers are cut and others are not: a test waits for what it expects after `cut` returns and does not count from the moment it was called. The rules are set from a helper container with `NET_ADMIN`, as the route is, so a peer itself has no extra rights. `mend` removes the table on every peer.
 
 ## When a test fails
 
-- **What its world printed is kept** in `target/test-world/_failed/<the test's full name>/`: what `owc` printed on each peer, the test server's request log, every peer's diary joined in `diaries.jsonl`, and what each container printed. CI keeps that folder with the run. A world that fails to start leaves the same files in `target/test-world/<name>/`, and is taken down.
+- **What its world printed is kept** in `target/test-world/_failed/<the test's full name>/`: what `owc` printed on each peer, the test server's request log, every peer's logs joined in `events.jsonl`, and what each container printed. CI keeps that folder with the run. A world that fails to start leaves the same files in `target/test-world/<name>/`, and is taken down.
 - **With `KEEP=1` the world itself stays up.** The test prints the commands to look around in it, such as `make world-status WORLD=refuses-private-addresses`. Take it down when you are done. It is replaced when that test runs again.
 
 A world's name is its test class's name, in small letters with hyphens.

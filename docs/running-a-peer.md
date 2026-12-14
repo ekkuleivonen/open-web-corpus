@@ -18,7 +18,7 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 | Invite someone from a running peer | `owc network invite` |
 | Join someone else’s network and start a peer | `owc network join <ticket>` in a fresh data folder |
 | Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
-| Check on it | `owc status` or `owc peer diary --json --limit 20` for recent events |
+| Check on it | `owc status`, or [`owc logs`](#read-the-logs) for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
 | [Save a signed visit](#find-one-signed-visit) | `owc visit <capture_id> --output terms.warc.gz` |
@@ -28,6 +28,21 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
 Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl. To cancel, press **Ctrl-C** while `owc crawl` is still connected. With `--file`, this cancels the unfinished crawls from that command, not other people’s work.
+
+### Read the logs
+
+`owc logs` asks the running peer for its recent events and prints one line each, oldest first (IDs shortened here):
+
+```text
+2026-12-14 12:58:41.605  crawl_started crawl=18f120311cc03095p3807787 pattern=https://example.com/ limit=1
+2026-12-14 12:58:41.677  archive       crawl=18f120311cc03095p3807787 peer=7b79b6f7… capture_id=a4c5a080… outcome=confirmed
+2026-12-14 12:58:41.673  fetch         crawl=18f120311cc03095p3807787 address=https://example.com/ site=example.com status=200 parse_ms=23.209 took_ms=52.635 waited_ms=0.071
+2026-12-14 12:58:41.700  crawl_ended   crawl=18f120311cc03095p3807787 ending=finished captured=1 took_ms=95.266
+```
+
+Lines that involve another peer name it, so you can follow a visit across computers by reading each peer’s logs. `--limit` chooses how many events, from 1 to 250 (default 250). `--json` prints the same events newest first, as `{"version":1,"peerId":…,"entries":[{"id":…,"fields":{…}}]}`. Each entry’s `id` stays the same while the entry is kept. If the peer is stopped, start it first; the logs are read through its private control socket.
+
+The peer keeps its logs in `peer/logs.jsonl` and `peer/logs.older.jsonl`, readable only by you. Each file holds at most 16 MiB; when the newest is full it replaces the older one. A long value is cut to 4 KiB. Peers upgraded from a build that kept a diary carry `diary.jsonl` and `diary.older.jsonl` over on first start.
 
 ## Share a crawl
 
@@ -45,9 +60,9 @@ A helper takes one address at a time. It needs a positive CPU offer, at least 1,
 
 The fetching peer signs the visit with the shared crawl ID. It sends the starter the outcome and compressed matching links, not the page for a second round of parsing. [Archiving](#where-the-first-copy-goes) and [indexing for SQL](#where-to-query-a-visit) can each transfer the full visit separately. The starter checks the links against the pattern, the queue and the limit. An address already assigned reserves a place. Only confirmed saves count towards the result. SQL can still be catching up.
 
-If a helper disappears or sends a broken or oversized result, the starter waits until **120 seconds from assignment** before making that address available again. A late reply can’t count or add links twice. Both attempts can leave genuine signed visits, so SQL can show more visits than the crawl counted. Look for `crawl_interrupted` and `crawl_retry` in the starter’s diary.
+If a helper disappears or sends a broken or oversized result, the starter waits until **120 seconds from assignment** before making that address available again. A late reply can’t count or add links twice. Both attempts can leave genuine signed visits, so SQL can show more visits than the crawl counted. Look for `crawl_interrupted` and `crawl_retry` in the starter’s logs.
 
-A large page is different from a broken reply. Reports are limited to 1 MiB with at most 100,000 candidates, 64 KiB per candidate and 8 MiB of expanded links. If the links don’t fit, the fetcher still saves the visit and reports that it left some links out. The starter follows the links that fit, writes `crawl_links_capped` in its diary and reports **capped** even if it collected fewer pages than you asked for. These limits also apply when working alone.
+A large page is different from a broken reply. Reports are limited to 1 MiB with at most 100,000 candidates, 64 KiB per candidate and 8 MiB of expanded links. If the links don’t fit, the fetcher still saves the visit and reports that it left some links out. The starter follows the links that fit, writes `crawl_links_capped` in its logs and reports **capped** even if it collected fewer pages than you asked for. These limits also apply when working alone.
 
 If the starter stops, nobody takes over. Restart it and **repeat the same command on that peer**, including the same `--from` and limit. Keep its `peer/crawls` folder intact. It can resume from its saved queue without collecting the other peers’ pages or waiting for all of them to return. A reported [unconfirmed archive write](#where-the-first-copy-goes) needs a check with that receiver instead of a timed retry. Repeating a finished crawl starts a new one.
 
@@ -178,7 +193,7 @@ The joining peer saves the inviter’s contact details and retries about once a 
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
-Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, capture IDs, byte ranges, the original archive day, file hash and signed holder details, which can include contact addresses. Index peers can see the IDs you ask for. Those helping with indexing can also see the parser version, the writer chosen for a visit and which peer is checking a sealed file. Parsed descriptions can reveal sites, boundary URLs including query strings, times, capture IDs, sizes, progress and holder addresses. A directory lookup can reveal the site, URL or range you want, but doesn’t include your SQL. A holder serving a range can see which part of which file you requested. Membership gives no access to the private control socket or diary and no permission to start a separate crawl.
+Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, capture IDs, byte ranges, the original archive day, file hash and signed holder details, which can include contact addresses. Index peers can see the IDs you ask for. Those helping with indexing can also see the parser version, the writer chosen for a visit and which peer is checking a sealed file. Parsed descriptions can reveal sites, boundary URLs including query strings, times, capture IDs, sizes, progress and holder addresses. A directory lookup can reveal the site, URL or range you want, but doesn’t include your SQL. A holder serving a range can see which part of which file you requested. Membership gives no access to the private control socket or logs and no permission to start a separate crawl.
 
 Other members can see crawl patterns, limits, times, progress and the starter’s ID. Holders and members checking coverage can also read the confirmed capture IDs. The queue, separate `--from` address and reasons for failure aren’t part of the replicated record.
 
@@ -217,7 +232,7 @@ OWC checks Iroh’s public direct addresses when they change, not the relay’s 
 
 ## Use the desktop app
 
-In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its ID and save the connection. Old saved selections aren’t imported or deleted. If your default folder contains older collections, stop those peers with their original program, back up the whole folder and move it aside before setting up a local peer. To join an existing network, use the command line before connecting; setting up a new peer creates a network of one. The **Peer** screen shows IDs and offers. You can request crawls, export results as CSV, read the diary and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
+In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its ID and save the connection. Old saved selections aren’t imported or deleted. If your default folder contains older collections, stop those peers with their original program, back up the whole folder and move it aside before setting up a local peer. To join an existing network, use the command line before connecting; setting up a new peer creates a network of one. The **Peer** screen shows IDs and offers. You can request crawls, export results as CSV, read the **Logs** and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
 
 For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Install a matching build there first: the v0.1.0 download doesn’t support this protocol. Check any custom data folders before updating.
 
@@ -233,20 +248,20 @@ For example, on a computer with room for SQL but not an archive, set `peer/offer
 
 ```sh
 owc crawl https://example.com/terms --limit 1
-owc peer diary --json --limit 20
+owc logs --limit 20
 ```
 
 Leave space for the starter’s queue and temporary files outside `disk_bytes`. The queue records progress and any archive checks still due, not a second copy of the pages. OWC removes it on completion or if the starter cannot place its own visit with an archive receiver. Check `owc status` **on the archive peer** for later copies.
 
-Archiving doesn’t wait for indexing. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the starter’s diary. `fetcher` tells you whose diary to check for the request and indexing:
+Archiving doesn’t wait for indexing. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the starter’s logs. `fetcher` tells you whose logs to check for the request and indexing:
 
-- **Confirmed**: the crawl counts the visit. The diary gives its `capture_id` and the ID of the peer that kept it.
+- **Confirmed**: the crawl counts the visit. The logs give its `capture_id` and the ID of the peer that kept it.
 - **Failed**: the crawl stops without counting the visit. After a local write error or a helper’s failed save, fix the problem and repeat the command to carry on from the saved queue. If the starter itself needs a receiver and nobody offers space or the receiver refuses, repeating the command starts a new crawl.
 - **Unconfirmed**: a write may have succeeded but the reply was lost. Bring the same receiver back online, then repeat the identical crawl command. The starter checks the same `capture_id` with that receiver, even after a restart. A helper that reported the lost receipt needn’t be online unless it is also the receiver. It doesn’t fetch the page again to resolve the write. If the receiver never returns, that command remains blocked. A different pattern, starting address or limit starts a separate crawl, not a retry of this visit. Repeating a *finished* crawl makes a new visit instead.
 
 ### Where to query a visit
 
-Look for `index` entries with the same `crawl` and `capture_id` in the fetcher’s diary. The archive and index peers can differ. You can [ask from either](#ask-from-any-peer).
+Look for `index` entries with the same `crawl` and `capture_id` in the fetcher’s logs. The archive and index peers can differ. You can [ask from either](#ask-from-any-peer).
 
 - **Pending**: work is queued or no writer accepted the visit. Check `problem` for a full queue, an incomplete lookup or a refusal. An archived visit can stay missing from SQL until a peer [checks the sealed file](#fill-gaps-from-sealed-archives).
 - **Accepted**: `peer` identifies the writer that saved the SQL input. It still needs to build the rows. From any member, [query the headings](#read-headings-while-a-crawl-runs) for this crawl. You don’t need to wait for the WARC to seal. Check the capture ID as well as the URL: a later visit has a new ID.
@@ -264,7 +279,7 @@ In builds from `main`, leave a peer with the original or a verified replica runn
 
 Suppose you saved 1,000 visits but the live writer indexed only 997. Once the file seals, its holder checks capture IDs, not URLs or counts of headings. It sends just the three missing signed visits to a writer if one is needed elsewhere. The writer verifies the fetching peer’s signature, ID and body, then builds the same tables as for a live visit. Neither the fetcher nor the website needs to be online.
 
-Run `owc peer diary --json --limit 30` on the archive holder. Look in `fields` for:
+Run `owc logs --json --limit 30` on the archive holder. Look in `fields` for:
 
 - `index_check`: `segment` is the sealed file hash. `checked`, `confirmed` and `accepted` describe **this batch**, not the whole crawl. An `accepted` input is not a confirmed result. `outcome` stays `pending` until every visit has a published result for this `parser`. A recorded `documents.parse_error` and a page with no `h2` both count as results.
 - `index_repair`: look up `capture_id`, `crawl` and `peer` to find the writer and [query the visit](#where-to-query-a-visit). A missing receipt is `unconfirmed`. A stale description, unreachable holder or incomplete reply leaves the affected visits for another check, not another copy. Check connectivity, roles and free space if progress stops.
@@ -333,7 +348,7 @@ Peers keep a small address book of index peers. Up to two willing index peers pe
 
 ## Find one signed visit
 
-In builds from `main`, keep the `capture_id` from the diary or a query such as:
+In builds from `main`, keep the `capture_id` from the logs or a query such as:
 
 ```sh
 owc sql "SELECT capture_id, observed_at FROM captures WHERE url = 'https://example.com/terms' ORDER BY observed_at"
