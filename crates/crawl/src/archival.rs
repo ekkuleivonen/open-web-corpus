@@ -19,14 +19,20 @@ pub trait Indexing: Send + Sync {
     fn submit(&self, capture: SignedCapture, diary: &owc_diary::Diary);
 }
 
+pub type Invitation = (EndpointId, Pending<'static, anyhow::Result<()>>);
+
+pub trait Fetchers: Send {
+    fn recruit(
+        &mut self,
+        wanted: usize,
+        eligible: &mut dyn FnMut(&EndpointId) -> bool,
+    ) -> Vec<Invitation>;
+    fn discovery(&mut self) -> Pending<'_, ()>;
+    fn can_assign(&self, processing: Option<std::time::Duration>) -> bool;
+}
+
 pub trait Archival: Send + Sync {
-    fn helpers(&self) -> Vec<EndpointId>;
-    fn invite_fetcher(
-        self: std::sync::Arc<Self>,
-        peer: EndpointId,
-        site: String,
-        pulls: tokio::sync::mpsc::Sender<Pull>,
-    ) -> Pending<'static, anyhow::Result<()>>;
+    fn fetchers(&self, site: &str, pulls: tokio::sync::mpsc::Sender<Pull>) -> Box<dyn Fetchers>;
     fn indexing(self: std::sync::Arc<Self>) -> Box<dyn Indexing>;
     fn country(&self) -> Option<(String, String)>;
     fn local<'a>(

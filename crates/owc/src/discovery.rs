@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use iroh::{
-    Endpoint, EndpointId, SecretKey, Watcher,
+    Endpoint, EndpointAddr, EndpointId, SecretKey, Watcher,
     address_lookup::memory::MemoryLookup,
     endpoint::{BindError, Builder, presets},
     protocol::Router,
@@ -17,23 +17,34 @@ use owc_control::{Offer, PROTOCOL_VERSION, StatusInfo};
 use tokio::time::{Instant, interval, sleep_until};
 
 use crate::network::Network;
-use crate::offer::{self, Capacity, Limits};
+use crate::offer::{self, Limits};
 use crate::replication::{self, Replication};
 
-const LIFETIME: Duration = Duration::from_secs(180);
+pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
-pub(crate) struct Neighbours(BTreeMap<EndpointId, Option<(Instant, Offer)>>);
+pub(crate) struct Neighbours {
+    direct: BTreeMap<EndpointId, Option<(Instant, Offer)>>,
+    pub(crate) recommended: BTreeMap<EndpointId, Candidate>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Candidate {
+    pub addr: EndpointAddr,
+    pub offer: Offer,
+    pub expires: Instant,
+}
 
 impl Neighbours {
     #[cfg(test)]
     pub(crate) fn offer(&mut self, id: EndpointId, offer: Offer) {
-        self.0.insert(id, Some((Instant::now(), offer)));
+        self.recommended.remove(&id);
+        self.direct.insert(id, Some((Instant::now(), offer)));
     }
 
     fn receive(&mut self, from: EndpointId, scope: DeliveryScope, bytes: &[u8], now: Instant) {
         if scope == DeliveryScope::Neighbors
-            && let Some(entry) = self.0.get_mut(&from)
+            && let Some(entry) = self.direct.get_mut(&from)
             && let Some(offer) = offer::decode(bytes)
         {
             *entry = Some((now, offer));
@@ -41,7 +52,8 @@ impl Neighbours {
     }
 
     fn expire(&mut self, now: Instant) {
-        for entry in self.0.values_mut() {
+        self.recommended.retain(|_, c| c.expires > now);
+        for entry in self.direct.values_mut() {
             if entry
                 .as_ref()
                 .is_some_and(|(when, _)| now.duration_since(*when) >= LIFETIME)
@@ -53,7 +65,7 @@ impl Neighbours {
 
     fn current(&mut self, now: Instant) -> BTreeMap<String, Option<Offer>> {
         self.expire(now);
-        self.0
+        self.direct
             .iter()
             .map(|(id, entry)| {
                 (
@@ -64,15 +76,44 @@ impl Neighbours {
             .collect()
     }
 
+    pub(crate) fn direct(&self, id: &EndpointId) -> bool {
+        self.direct.contains_key(id)
+    }
+
+    pub(crate) fn contacts(&mut self) -> impl Iterator<Item = EndpointAddr> + '_ {
+        self.expire(Instant::now());
+        self.direct
+            .keys()
+            .copied()
+            .map(Into::into)
+            .chain(self.recommended.values().map(|c| c.addr.clone()))
+    }
+
+    pub(crate) fn candidates(&mut self, role: &str) -> impl Iterator<Item = Candidate> {
+        self.expire(Instant::now());
+        self.direct
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let (seen, offer) = entry.as_ref()?;
+                Some(Candidate {
+                    addr: id.into(),
+                    offer: offer.clone(),
+                    expires: *seen + LIFETIME,
+                })
+            })
+            .chain(self.recommended.values().cloned())
+            .filter(move |c| c.offer.offered_roles.iter().any(|s| s == role))
+    }
+
     pub(crate) fn unheard(&self) -> impl Iterator<Item = EndpointId> + '_ {
-        self.0
+        self.direct
             .iter()
             .filter_map(|(id, offer)| offer.is_none().then_some(*id))
     }
 
     pub(crate) fn offers(&mut self) -> BTreeMap<EndpointId, Offer> {
         self.expire(Instant::now());
-        self.0
+        self.direct
             .iter()
             .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
             .collect()
@@ -87,13 +128,6 @@ pub(crate) struct Discovery {
     gossip: Gossip,
     initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
-}
-
-fn local_offer(dir: &Path, limits: &Result<Limits, String>, country: Option<String>) -> Offer {
-    match limits {
-        Ok(limits) => Capacity::measure(dir).offer(limits, country),
-        Err(_) => Offer::default(),
-    }
 }
 
 fn next_refresh() -> Instant {
@@ -182,8 +216,7 @@ impl Discovery {
         if let Err(error) = &limits {
             eprintln!("owc: {error}; offering no roles");
         }
-        let own = local_offer(
-            dir,
+        let own = replication.local_offer(
             &limits.clone().map(|l| l.after_storing(replication.used())),
             None,
         );
@@ -240,7 +273,7 @@ impl Discovery {
 
     pub(crate) fn neighbour(&self, skip: &BTreeSet<EndpointId>) -> Option<EndpointId> {
         self.neighbours()
-            .0
+            .direct
             .iter()
             .filter(|(id, _)| !skip.contains(*id))
             .max_by_key(|(_, offer)| offer.as_ref().map(|(seen, _)| *seen))
@@ -301,10 +334,12 @@ impl Discovery {
                                 if let Err(e) = self.replication.shared() {
                                     eprintln!("owc: recording network membership: {e}");
                                 }
-                                self.neighbours().0.entry(id).or_default();
+                                let mut peers = self.neighbours();
+                                peers.recommended.remove(&id);
+                                peers.direct.entry(id).or_default();
                             }
                             Event::NeighborDown(id) => {
-                                self.neighbours().0.remove(&id);
+                                self.neighbours().direct.remove(&id);
                                 self.replication.changed.notify_one();
                                 continue;
                             }
@@ -314,7 +349,7 @@ impl Discovery {
                                 continue;
                             }
                             Event::Lagged => {
-                                self.neighbours().0.clear();
+                                self.neighbours().direct.clear();
                                 break;
                             }
                             _ => continue,
@@ -337,8 +372,7 @@ impl Discovery {
                         }
                     }
                 }
-                let mut own = local_offer(
-                    dir,
+                let mut own = self.replication.local_offer(
                     &limits
                         .clone()
                         .map(|l| l.after_storing(self.replication.used())),

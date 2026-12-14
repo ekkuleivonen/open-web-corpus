@@ -30,6 +30,7 @@ pub(super) enum Request {
     ForwardV1(usize, usize, super::capture::Live, iroh::EndpointId),
     Confirm(String, [u8; 32]),
     ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
+    RecommendV1(String),
     CrawlV1(String),
     Index(Segment, Statements),
     AnnounceRecord(Box<super::records::Notice>),
@@ -74,6 +75,7 @@ pub(super) enum Reply {
     State(Statement),
     Replacement(super::parsed::PartKey, Statement),
     Candidate(EndpointAddr),
+    Recommendations(Vec<super::recommend::Suggestion>),
     Ready,
     Saved([u8; 32]),
     Accepted([u8; 32]),
@@ -150,7 +152,9 @@ impl Replication {
             "peer unreachable this round"
         );
         let (conn, mut rx) = self.begin(peer, &request).await.inspect_err(|_| {
-            self.unreachable.lock().unwrap().insert(id);
+            if !matches!(request, Request::RecommendV1(..)) {
+                self.unreachable.lock().unwrap().insert(id);
+            }
         })?;
         let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
@@ -189,10 +193,14 @@ impl Replication {
         };
         *remaining -= bytes.len();
         #[cfg(test)]
-        self.traffic
-            .lock()
-            .unwrap()
-            .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
+        if matches!(request, Request::RecommendV1(..)) {
+            &self.lookups
+        } else {
+            &self.traffic
+        }
+        .lock()
+        .unwrap()
+        .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         Ok(serde_json::from_slice(&bytes)?)
     }
 
@@ -228,6 +236,7 @@ impl Replication {
                 self.receive_capture(&conn, &mut tx, record, body, Some(job), Some(signer))
                     .await?
             }
+            Request::RecommendV1(role) => self.recommend(conn.remote_id(), &role).await,
             Request::CrawlV1(site) => return self.help(&conn, &mut tx, site).await,
             Request::ConfirmForV1(site, id, fetcher, permission) => {
                 self.check_for(conn.remote_id(), site, id, fetcher, permission)
@@ -341,7 +350,10 @@ impl Replication {
             return Ok(());
         }
         #[cfg(test)]
-        if matches!(reply, Reply::ParsedHeads { .. } | Reply::Accepted(_)) {
+        if matches!(
+            reply,
+            Reply::ParsedHeads { .. } | Reply::Accepted(_) | Reply::Recommendations(_)
+        ) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }

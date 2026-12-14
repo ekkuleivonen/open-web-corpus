@@ -1,29 +1,35 @@
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    EndpointId, Signature,
+    EndpointAddr, EndpointId, Signature,
     endpoint::{Connection, SendStream},
 };
 use owc_control::Offer;
 use owc_crawl::{
     CrawlStore,
-    archival::{Indexing, Pending},
-    work::{Archive, Job, MAX_HELPERS, MAX_LINKS, MAX_REPORT, Pull, ResultPage, SILENCE},
+    archival::{Fetchers, Indexing, Invitation, Pending},
+    work::{Archive, Job, MAX_LINKS, MAX_REPORT, Pull, ResultPage, SILENCE},
 };
 use owc_diary::Diary;
 use owc_fetcher::{AddressCheck, Fetcher, Lookup, site};
+use rand::seq::IteratorRandom;
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{OwnedSemaphorePermit, mpsc, oneshot},
     time::{Instant, timeout, timeout_at},
 };
 
 use super::{
     ARCHIVE, Limits, Replication, Reply, Request,
     protocol::{HANDSHAKE, MAX_METADATA, send},
+    recommend::Search,
 };
 
-const ROLE: &str = "compute:crawl";
+pub(super) const ROLE: &str = "compute:crawl";
 const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
 
 pub(super) trait Helper: Send + Sync {
@@ -55,7 +61,7 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
     }
 }
 
-fn willing(offer: &Offer) -> bool {
+pub(super) fn willing(offer: &Offer) -> bool {
     offer.offered_roles.iter().any(|s| s == ROLE)
         && offer.cpu_millicores.is_some_and(|n| n > 0)
         && offer.memory_bytes.is_some_and(|n| n >= FETCH_MEMORY)
@@ -63,6 +69,223 @@ fn willing(offer: &Offer) -> bool {
 
 fn receipt(starter: EndpointId, receiver: EndpointId, id: [u8; 32]) -> Vec<u8> {
     serde_json::to_vec(&("owc:check-crawl-write:v1", starter, receiver, id)).unwrap()
+}
+
+const REPORT_MEMORY: u64 = (3 * MAX_REPORT + MAX_LINKS) as u64;
+
+#[derive(Default)]
+pub(super) struct Load {
+    pub(super) active: BTreeMap<EndpointId, u64>,
+    next_team: u64,
+    waiting: BTreeSet<u64>,
+    pub(super) processing: Option<Duration>,
+    sample: Option<(Instant, Offer)>,
+    #[cfg(test)]
+    pub(super) invitations: Vec<EndpointId>,
+    #[cfg(test)]
+    pub(super) peak: usize,
+    #[cfg(test)]
+    pub(super) next_decode: Option<Duration>,
+}
+
+impl Load {
+    fn allowance(&mut self, service: &Replication) -> usize {
+        let now = Instant::now();
+        if self.sample.as_ref().is_none_or(|(at, _)| *at <= now) {
+            self.sample = Some((now + Duration::from_millis(250), service.capacity()));
+        }
+        let capacity = self.capacity(&self.sample.as_ref().unwrap().1);
+        if self.waiting.is_empty() || capacity <= self.active.len() {
+            return capacity;
+        }
+        let free = service
+            .neighbours
+            .lock()
+            .unwrap()
+            .candidates(ROLE)
+            .filter(|c| willing(&c.offer) && !self.active.contains_key(&c.addr.id))
+            .count();
+        capacity.min(self.active.len() + free)
+    }
+
+    fn capacity(&self, offered: &Offer) -> usize {
+        let (Some(cpu), Some(memory)) = (offered.cpu_millicores, offered.memory_bytes) else {
+            return 0;
+        };
+        let cost = self.processing.unwrap_or(Duration::from_millis(50));
+        let per_second = Duration::from_millis(cpu).as_nanos() / cost.as_nanos().max(1);
+        let reports = (memory / REPORT_MEMORY) as u128;
+        reports.min(per_second.max(u128::from(cpu > 0))) as usize
+    }
+
+    fn processed(&mut self, elapsed: Duration) {
+        self.processing = Some(
+            self.processing
+                .map_or(elapsed, |old| (old * 3 + elapsed) / 4),
+        );
+    }
+}
+
+struct Slot {
+    service: Arc<Replication>,
+    peer: EndpointId,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.service
+            .load
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .remove(&self.peer);
+    }
+}
+
+struct Team {
+    id: u64,
+    service: Arc<Replication>,
+    site: String,
+    pulls: mpsc::Sender<Pull>,
+    search: Search,
+    short: bool,
+    paused: bool,
+}
+
+impl Drop for Team {
+    fn drop(&mut self) {
+        self.service
+            .load
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .remove(&self.id);
+    }
+}
+
+impl Fetchers for Team {
+    fn recruit(
+        &mut self,
+        wanted: usize,
+        eligible: &mut dyn FnMut(&EndpointId) -> bool,
+    ) -> Vec<Invitation> {
+        let service = &self.service;
+        self.short = false;
+        self.paused = false;
+        let mut load = service.load.lock().unwrap();
+        load.waiting.remove(&self.id);
+        if wanted == 0
+            || service
+                .neighbours
+                .lock()
+                .unwrap()
+                .contacts()
+                .next()
+                .is_none()
+        {
+            return Vec::new();
+        }
+        let capacity = load.allowance(service);
+        let has_help = load.active.values().any(|&team| team == self.id);
+        let reserved = if has_help { load.waiting.len() } else { 0 };
+        let mut left = wanted.min(capacity.saturating_sub(load.active.len() + reserved));
+        if left == 0 {
+            if !has_help
+                && capacity > 0
+                && service
+                    .neighbours
+                    .lock()
+                    .unwrap()
+                    .candidates(ROLE)
+                    .any(|c| willing(&c.offer) && eligible(&c.addr.id))
+            {
+                load.waiting.insert(self.id);
+            }
+            self.paused = true;
+            return Vec::new();
+        }
+        let mut invites: Vec<Invitation> = Vec::new();
+        let mut busy = false;
+        let candidates = service
+            .neighbours
+            .lock()
+            .unwrap()
+            .candidates(ROLE)
+            .filter(|c| {
+                c.addr.id != service.endpoint.id() && willing(&c.offer) && eligible(&c.addr.id)
+            })
+            .filter(|c| {
+                let occupied = load.active.contains_key(&c.addr.id);
+                busy |= occupied;
+                !occupied
+            })
+            .sample(
+                &mut rand::rng(),
+                left.min(service.dials.available_permits()),
+            );
+        for candidate in candidates {
+            let peer = candidate.addr.id;
+            let Ok(dial) = service.dials.clone().try_acquire_owned() else {
+                break;
+            };
+            load.active.insert(peer, self.id);
+            #[cfg(test)]
+            {
+                load.invitations.push(peer);
+                load.peak = load.peak.max(load.active.len());
+            }
+            let slot = Slot {
+                service: service.clone(),
+                peer,
+            };
+            let site = self.site.clone();
+            let pulls = self.pulls.clone();
+            invites.push((
+                peer,
+                Box::pin(
+                    async move { slot.service.share(candidate.addr, site, pulls, dial).await },
+                ),
+            ));
+            left -= 1;
+        }
+        if !has_help && busy && invites.is_empty() {
+            load.waiting.insert(self.id);
+        }
+        self.short = left > 0;
+        self.paused =
+            invites.len() < wanted && (busy || left == 0 || service.dials.available_permits() == 0);
+        invites
+    }
+
+    fn discovery(&mut self) -> Pending<'_, ()> {
+        Box::pin(async {
+            if self.search.step(&self.service, ROLE, self.short).await {
+                return;
+            }
+            if self.paused {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else {
+                std::future::pending().await
+            }
+        })
+    }
+
+    fn can_assign(&self, processing: Option<Duration>) -> bool {
+        let mut load = self.service.load.lock().unwrap();
+        if let Some(elapsed) = processing {
+            load.processed(elapsed);
+        }
+        let capacity = load.allowance(&self.service);
+        load.active.len() <= capacity
+            && (processing.is_none()
+                || load.active.len() + load.waiting.len() <= capacity
+                || load
+                    .active
+                    .values()
+                    .filter(|&&team| team == self.id)
+                    .count()
+                    <= 1)
+    }
 }
 
 impl Replication {
@@ -74,49 +297,49 @@ impl Replication {
         assert!(self.helper.set(Box::new(Local { fetcher, diary })).is_ok());
     }
 
-    pub(super) fn helpers(&self) -> Vec<EndpointId> {
-        self.neighbours
-            .lock()
-            .unwrap()
-            .offers()
-            .into_iter()
-            .filter_map(|(id, offer)| willing(&offer).then_some(id))
-            .collect()
-    }
-
-    fn crawl_allowance(&self, limits: &Limits) -> u64 {
-        #[cfg(test)]
-        if let Some(memory) = self.crawl_memory.get() {
-            return limits.share_of(Some(*memory));
-        }
-        limits.memory_allowance()
-    }
-
-    fn can_help(&self) -> bool {
-        Limits::read(&self.dir).is_ok_and(|limits| {
-            let minimum = owc_store::SignedCapture::space_for(1, 0).unwrap();
-            limits.allows_fetch(FETCH_MEMORY)
-                && self.crawl_allowance(&limits) >= FETCH_MEMORY
-                && (self.admits(ARCHIVE, minimum)
-                    || self.preferred(self.endpoint.id(), minimum).is_some())
+    pub(super) fn fetchers(
+        self: &Arc<Self>,
+        site: &str,
+        pulls: mpsc::Sender<Pull>,
+    ) -> Box<dyn Fetchers> {
+        let mut load = self.load.lock().unwrap();
+        load.next_team += 1;
+        Box::new(Team {
+            id: load.next_team,
+            service: self.clone(),
+            site: site.into(),
+            pulls,
+            search: Search::default(),
+            short: false,
+            paused: false,
         })
     }
 
-    pub(super) async fn share(
+    fn capacity(&self) -> Offer {
+        self.local_offer(&Limits::read(&self.dir), None)
+    }
+
+    fn can_help(&self) -> bool {
+        let minimum = owc_store::SignedCapture::space_for(1, 0).unwrap();
+        willing(&self.capacity())
+            && (self.admits(ARCHIVE, minimum)
+                || self.preferred(self.endpoint.id(), minimum).is_some())
+    }
+
+    async fn share(
         &self,
-        peer: EndpointId,
+        addr: EndpointAddr,
         site: String,
         pulls: mpsc::Sender<Pull>,
+        dial: OwnedSemaphorePermit,
     ) -> Result<()> {
-        let _permit = self.replies.try_acquire()?;
-        let allowance = self.crawl_allowance(&Limits::read(&self.dir).map_err(anyhow::Error::msg)?);
-        let busy = MAX_HELPERS - self.replies.available_permits();
-        ensure!(allowance >= (busy * (3 * MAX_REPORT + MAX_LINKS)) as u64);
-        let (conn, mut rx) = self.begin(peer.into(), &Request::CrawlV1(site)).await?;
+        let peer = addr.id;
+        let (conn, mut rx) = self.begin(addr, &Request::CrawlV1(site)).await?;
         ensure!(matches!(
             serde_json::from_slice(&timeout(HANDSHAKE, rx.read_to_end(256)).await??)?,
             Reply::Ready
         ));
+        drop(dial);
         let mut first = true;
         loop {
             let wait = if first { HANDSHAKE } else { SILENCE };
@@ -125,6 +348,7 @@ impl Replication {
             let bytes = timeout_at(deadline, rx.read_to_end(MAX_REPORT + 1)).await??;
             let (&ready, bytes) = bytes.split_first().context("incomplete pull")?;
             ensure!(ready <= 1 && bytes.is_empty() == first);
+            let received = (!first).then(Instant::now);
             let page = if first {
                 None
             } else {
@@ -150,12 +374,17 @@ impl Replication {
                 ));
                 Some(page)
             };
+            let decode = received.map(|at| at.elapsed());
+            #[cfg(test)]
+            let decode =
+                decode.map(|time| self.load.lock().unwrap().next_decode.take().unwrap_or(time));
             let (reply, job) = oneshot::channel();
             pulls
                 .send(Pull {
                     peer,
                     page,
                     ready: ready == 1,
+                    decode,
                     reply,
                 })
                 .await
@@ -245,5 +474,30 @@ impl Replication {
     ) -> Result<Reply> {
         fetcher.verify(&receipt(starter, self.endpoint.id(), id), &permission)?;
         self.confirm(fetcher, site, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_processing_reduces_admission_even_with_spare_memory() {
+        let mut load = Load::default();
+        let mut resources = Offer::default();
+        assert_eq!(load.capacity(&resources), 0);
+        resources.memory_bytes = Some(30 * REPORT_MEMORY);
+        assert_eq!(load.capacity(&resources), 0);
+        resources.cpu_millicores = Some(500);
+        load.processed(Duration::from_millis(10));
+        assert_eq!(load.capacity(&resources), 30);
+        load.processed(Duration::from_millis(500));
+        assert!(load.capacity(&resources) < 5);
+        for _ in 0..15 {
+            load.processed(Duration::from_millis(10));
+        }
+        assert_eq!(load.capacity(&resources), 30);
+        resources.memory_bytes = None;
+        assert_eq!(load.capacity(&resources), 0);
     }
 }
