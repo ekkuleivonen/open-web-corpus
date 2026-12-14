@@ -1,3 +1,4 @@
+mod crawling;
 mod delivery;
 mod planning;
 mod sealed;

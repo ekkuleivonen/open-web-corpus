@@ -1,5 +1,6 @@
 mod capture;
 mod catchup;
+mod crawl;
 mod disk;
 mod index;
 mod live;
@@ -91,6 +92,13 @@ pub(crate) struct Replication {
     policy: Protection,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
+    helper: OnceLock<Box<dyn crawl::Helper>>,
+    #[cfg(test)]
+    crawl_memory: OnceLock<u64>,
+    #[cfg(test)]
+    edit_report: OnceLock<fn(&mut Vec<u8>)>,
+    fetching: tokio::sync::Mutex<()>,
+    replies: Semaphore,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
@@ -129,6 +137,8 @@ pub(crate) struct Replication {
     payloads: Mutex<Vec<(EndpointId, usize)>>,
     #[cfg(test)]
     traffic: Mutex<Vec<(EndpointId, usize)>>,
+    #[cfg(test)]
+    reports: Mutex<Vec<(EndpointId, usize, usize)>>,
 }
 
 impl fmt::Debug for Replication {
@@ -149,6 +159,13 @@ impl Replication {
             secret: *blake3::keyed_hash(&network.topic, &serde_json::to_vec(&network.protection)?)
                 .as_bytes(),
             cache: OnceCell::new(),
+            helper: OnceLock::new(),
+            #[cfg(test)]
+            crawl_memory: OnceLock::new(),
+            #[cfg(test)]
+            edit_report: OnceLock::new(),
+            fetching: tokio::sync::Mutex::new(()),
+            replies: Semaphore::new(owc_crawl::work::MAX_HELPERS),
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
             inviter: network
@@ -190,6 +207,8 @@ impl Replication {
             payloads: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
+            #[cfg(test)]
+            reports: Mutex::default(),
         })
     }
 

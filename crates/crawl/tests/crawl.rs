@@ -223,6 +223,55 @@ async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
     assert_eq!(loop_hops, 2);
 }
 
+#[tokio::test]
+async fn repairing_a_local_write_error_keeps_the_earlier_visits() -> anyhow::Result<()> {
+    let server = TestServer::start().await;
+    let Peer { data, mut store } = Peer::new();
+    let parts = data.path().join("parts");
+    let moved = data.path().join("unavailable");
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&server.pattern("feeds.test/*"))?,
+        from: None,
+        limit: 3,
+    };
+    let program = parse_program(ParseLimits::default());
+    let mut id = None;
+    let error = owc_crawl::crawl(
+        &server.fetcher(),
+        &mut store,
+        data.path(),
+        &request,
+        &program,
+        |v| {
+            if id.is_none() {
+                id = Some(v.crawl.clone());
+                std::fs::rename(&parts, &moved).unwrap();
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    drop(store);
+    std::fs::rename(&moved, &parts)?;
+    assert!(error.to_string().contains("archive failed"), "{error}");
+    let mut store = owc_store::Store::open(data.path())?;
+    let resumed = owc_crawl::crawl(
+        &server.fetcher(),
+        &mut store,
+        data.path(),
+        &request,
+        &program,
+        |v| {
+            assert_ne!(v.address.path(), "/");
+        },
+    )
+    .await?;
+    assert!(resumed.carried_on);
+    assert_eq!(Some(resumed.crawl), id);
+    assert_eq!((resumed.captured, store.verify()?), (3, 3));
+    Ok(())
+}
+
 fn reopen_with_limit(data: &std::path::Path, limit: u64) {
     let mut file = owc_crawl::file::CrawlFile::all(data)
         .unwrap()

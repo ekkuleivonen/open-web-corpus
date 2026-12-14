@@ -160,6 +160,9 @@ where
         .set(Arc::downgrade(&crawl_store))
         .unwrap();
     let fetcher = Arc::new(fetcher);
+    discovery
+        .replication
+        .enable_crawling(fetcher.clone(), diary.clone());
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
 

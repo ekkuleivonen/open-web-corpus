@@ -77,6 +77,14 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         }
     }
 
+    pub fn ready(&self, site: &str) -> bool {
+        self.sites.ready(site)
+    }
+
+    pub async fn wait_ready(&self, site: &str) {
+        self.sites.slot(site).await.unused();
+    }
+
     pub async fn fetch(&self, url: &Url) -> Capture {
         let asked = Instant::now();
         let mut capture = Capture::new(url, request_headers());

@@ -216,7 +216,6 @@ pub struct Store {
     replay_filter: Option<(Part, Sbbf)>,
     broken: bool,
     broken_rows: BTreeSet<Part>,
-    recovery_bytes: u64,
     unconfirmed: bool,
 }
 
@@ -378,15 +377,11 @@ impl Store {
             replay_filter: None,
             broken: false,
             broken_rows: BTreeSet::new(),
-            recovery_bytes: 0,
             unconfirmed: false,
         };
         let mut latest: Option<Commit> = None;
         for part in parts {
             let state = store.recover(&part)?;
-            if recovery_id(&part).is_some() {
-                store.recovery_bytes += offsets(&store.part_dir(&part))?;
-            }
             if let Some(commit) = state.latest
                 && store.writer.as_ref().is_some_and(|w| w.id == commit.id)
                 && latest.is_none_or(|last| last.end < commit.end)
@@ -632,6 +627,10 @@ impl Store {
             .find(peer, id, true, |_| {})?;
         self.parts.get_mut(part).unwrap().newest = newest;
         Ok(found)
+    }
+
+    pub fn has_original(&mut self, part: &Part, id: [u8; 32]) -> io::Result<bool> {
+        Ok(self.find(part, self.peer(), id)?.is_some())
     }
 
     pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
@@ -899,21 +898,6 @@ impl Store {
         })
     }
 
-    pub fn stage(&mut self, signed: &SignedCapture) -> io::Result<bool> {
-        let text = signed.compress()?;
-        let needed = 4096 + signed.encoded().len() as u64 + text.len() as u64;
-        if self.recovery_bytes + needed > 1 << 30
-            || (self.policy.resources)()
-                .1
-                .is_some_and(|free| needed > free / 2)
-        {
-            return Ok(false);
-        }
-        let kept = self.commit(&progress(&signed.record.crawl), signed, Some(&text))?;
-        self.recovery_bytes += kept.input_bytes;
-        Ok(true)
-    }
-
     pub fn retain_progress(&mut self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
         let retired: Vec<_> = self
             .parts
@@ -937,7 +921,6 @@ impl Store {
                 ));
             }
             let dir = self.part_dir(&part);
-            let bytes = offsets(&dir)?;
             let crawls = self.dir.join("crawls");
             make_dirs(&crawls)?;
             let retired = crawls
@@ -946,7 +929,6 @@ impl Store {
             fs::rename(&dir, &retired)?;
             self.parts.remove(&part);
             fs::remove_dir_all(retired)?;
-            self.recovery_bytes = self.recovery_bytes.saturating_sub(bytes);
         }
         Ok(())
     }
@@ -1075,33 +1057,6 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
             .sequence,
         2
     );
-}
-
-#[cfg(test)]
-#[test]
-fn interrupted_crawls_share_the_same_recovery_allowance_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
-    let visit = |store: &Store, id| {
-        store
-            .prepare(
-                CaptureRecord::new("https://example.com/", 1, id),
-                None,
-                None,
-            )
-            .unwrap()
-    };
-    assert!(store.stage(&visit(&store, "1p1")).unwrap());
-    let bytes = store.recovery_bytes;
-    assert!(bytes > 0);
-    drop(store);
-    let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.recovery_bytes, bytes);
-    let next = visit(&store, "2p1");
-    store.recovery_bytes = (1 << 30) - 4096 - next.encoded().len() as u64 + 1;
-    assert!(!store.stage(&next).unwrap());
-    store.clear_progress("1p1").unwrap();
-    assert!(store.stage(&next).unwrap());
 }
 
 #[cfg(test)]

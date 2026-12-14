@@ -62,6 +62,19 @@ impl Live {
 }
 
 impl Archival for Discovery {
+    fn helpers(&self) -> Vec<EndpointId> {
+        self.replication.helpers()
+    }
+
+    fn invite_fetcher(
+        self: Arc<Self>,
+        peer: EndpointId,
+        site: String,
+        pulls: tokio::sync::mpsc::Sender<owc_crawl::work::Pull>,
+    ) -> Pending<'static, Result<()>> {
+        Box::pin(async move { self.replication.share(peer, site, pulls).await })
+    }
+
     fn indexing(self: Arc<Self>) -> Box<dyn owc_crawl::archival::Indexing> {
         Box::new(super::live::Crawl::new(self))
     }
@@ -120,14 +133,28 @@ impl Archival for Discovery {
         &'a self,
         peer: EndpointAddr,
         site: &'a str,
+        permission: Option<(EndpointId, iroh::Signature)>,
         id: [u8; 32],
     ) -> Pending<'a, WriteResult> {
         Box::pin(async move {
-            match self
-                .replication
-                .ask(peer, Request::Confirm(site.to_owned(), id))
-                .await
-            {
+            let service = &self.replication;
+            let reply = match permission {
+                Some((fetcher, permission)) if peer.id == service.endpoint.id() => {
+                    service
+                        .check_for(peer.id, site.into(), id, fetcher, permission)
+                        .await
+                }
+                Some((fetcher, permission)) => {
+                    service
+                        .ask(
+                            peer,
+                            Request::ConfirmForV1(site.into(), id, fetcher, permission),
+                        )
+                        .await
+                }
+                None => service.ask(peer, Request::Confirm(site.into(), id)).await,
+            };
+            match reply {
                 Ok(Reply::Saved(saved)) if saved == id => WriteResult::Confirmed,
                 Ok(Reply::Missing) => WriteResult::Failed("the receiver did not save this visit"),
                 _ => WriteResult::Unconfirmed,

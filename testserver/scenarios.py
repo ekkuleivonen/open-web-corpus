@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import os
 import time
 import zlib
@@ -296,6 +297,13 @@ async def size(request, conn):
                  ("/bomb", "A small compressed body that unpacks to a large one")]
         return Response(body=page("Size and compression", links,
                                   "Sizes can be set with ?bytes= on the large bodies and the last one."), content_type=HTML)
+    if path in ("/links/count/start", "/links/bytes/start"):
+        return Response(body=page("Branches", [("/terms", "Leaf"), (path.removesuffix("/start"), "Links")]), content_type=HTML)
+    if path in ("/links/count", "/links/bytes"):
+        names = (str(i) for i in range(100_001)) if path.endswith("count") else (
+            hashlib.sha256(str(i).encode()).hexdigest() for i in range(60_000))
+        body = "".join(f'<a href="/{name}">x</a>' for name in names)
+        return Response(body=body.encode(), content_type=HTML)
     if path in ("/over-limit/stated", "/over-limit/unstated"):
         total = max(0, request.query_value("bytes", 50 * 1024 * 1024))
         stated = path.endswith("/stated")

@@ -1,10 +1,13 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iroh_base::EndpointId;
+use crate::queue::Queue;
+use crate::work::{Archive, Job, MAX_HELPERS, Pull, ResultPage, SILENCE, Visit};
+use anyhow::{Context, Result, ensure};
+use iroh_base::{EndpointAddr, EndpointId};
 use minicbor::bytes::ByteArray;
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
@@ -13,9 +16,11 @@ use owc_store::{
     first_header, header, hex, readable,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant as Tick, sleep_until};
 use url::Url;
 
-use crate::archival::{Archival, ArchiveError, WriteResult};
+use crate::archival::{Archival, ArchiveError, Indexing, WriteResult};
 use crate::file::{CrawlFile, State};
 use crate::pattern::Pattern;
 use owc_parse::{LinkKind, ParseProgram, Rows, normal_form, refresh_address, resolve};
@@ -43,44 +48,9 @@ pub struct Report {
     pub carried_on: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Start,
-    Fallback,
-    Link,
-}
-
-struct Queued {
-    address: Url,
-    linked: Url,
-    follows: Option<[u8; 32]>,
-    keep: bool,
-    role: Role,
-}
-
 struct Found {
     links: Vec<Url>,
     jumps: Vec<Url>,
-}
-
-struct Crawl<'a> {
-    request: &'a CrawlRequest,
-    start: Url,
-    seen: HashSet<String>,
-    queue: VecDeque<Queued>,
-    kept: u64,
-    left_out: bool,
-}
-
-fn other_scheme(address: &Url) -> Option<Url> {
-    let mut other = address.clone();
-    let scheme = if address.scheme() == "http" {
-        "https"
-    } else {
-        "http"
-    };
-    other.set_scheme(scheme).ok()?;
-    Some(other)
 }
 
 fn nanoseconds(time: SystemTime) -> i64 {
@@ -88,236 +58,11 @@ fn nanoseconds(time: SystemTime) -> i64 {
         .map_or(0, |since| since.as_nanos() as i64)
 }
 
-impl Crawl<'_> {
-    fn known(&self, address: &Url) -> bool {
-        self.seen.contains(address.as_str())
-            || other_scheme(address).is_some_and(|other| self.seen.contains(other.as_str()))
-    }
-
-    fn queue_link(&mut self, linked: Url) {
-        let address = normal_form(&linked);
-        if !self.known(&address) {
-            self.queue(address, linked, None);
-        }
-    }
-
-    fn queue_jump(&mut self, target: Url, follows: Option<[u8; 32]>) {
-        let address = normal_form(&target);
-        if !self.seen.contains(address.as_str()) {
-            self.queue(address, target, follows);
-        }
-    }
-
-    fn queue(&mut self, address: Url, linked: Url, follows: Option<[u8; 32]>) {
-        if !self.request.pattern.matches(&address) {
-            return;
-        }
-        if self.kept + (self.queue.len() as u64) >= self.request.limit {
-            self.left_out = true;
-            return;
-        }
-        self.seen.insert(address.to_string());
-        self.queue.push_back(Queued {
-            address,
-            linked,
-            follows,
-            keep: true,
-            role: Role::Link,
-        });
-    }
-
-    fn queue_found(&mut self, found: Found, capture_id: Option<[u8; 32]>) {
-        for link in found.links {
-            self.queue_link(link);
-        }
-        for target in found.jumps {
-            self.queue_jump(target, capture_id);
-        }
-    }
-
-    async fn carry_on(
-        &mut self,
-        snapshot: Option<PartSnapshot>,
-        crawl_id: &str,
-        program: &ParseProgram,
-        cancel: &mut Option<watch::Receiver<bool>>,
-    ) -> io::Result<bool> {
-        let start_address = normal_form(&self.start);
-        let mut start_flagged = None;
-        if let Some(snapshot) = snapshot {
-            let records_snapshot = snapshot.clone();
-            let records_crawl = crawl_id.to_owned();
-            let records_start = start_address.to_string();
-            let records_cancel = cancel.clone();
-            let summary = tokio::task::spawn_blocking(move || {
-                let mut kept = 0u64;
-                let mut start_flagged = None;
-                let mut seen = HashSet::new();
-                let mut checked = 0u64;
-                let mut stopped = false;
-                let result = records_snapshot.each_record(|stored| {
-                    if checked.is_multiple_of(64) && is_cancelled(&records_cancel) {
-                        stopped = true;
-                        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
-                    }
-                    checked += 1;
-                    if stored.record.crawl == records_crawl {
-                        kept += 1;
-                        if stored.record.url == records_start {
-                            start_flagged = Some(stored.record.flag.is_some());
-                        }
-                        seen.insert(stored.record.url);
-                    }
-                    Ok(())
-                });
-                match result {
-                    Ok(_) => Ok(Some((kept, start_flagged, seen))),
-                    Err(_) if stopped => Ok(None),
-                    Err(error) => Err(error),
-                }
-            })
-            .await
-            .map_err(io::Error::other)??;
-            let Some((kept, flagged, seen)) = summary else {
-                return Ok(false);
-            };
-            self.kept += kept;
-            start_flagged = flagged;
-            self.seen.extend(seen);
-            if kept > 0 {
-                if is_cancelled(cancel) {
-                    return Ok(false);
-                }
-                let (tx, mut rx) = mpsc::channel(8);
-                let captures_crawl = crawl_id.to_owned();
-                let captures_cancel = cancel.clone();
-                let reader = tokio::task::spawn_blocking(move || {
-                    let mut checked = 0u64;
-                    let mut stopped = false;
-                    let result = snapshot.each_capture(|stored| {
-                        if checked.is_multiple_of(16) && is_cancelled(&captures_cancel) {
-                            stopped = true;
-                            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
-                        }
-                        checked += 1;
-                        if stored.record.crawl == captures_crawl
-                            && tx.blocking_send(Ok(stored)).is_err()
-                        {
-                            stopped = true;
-                            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
-                        }
-                        Ok(())
-                    });
-                    if let Err(error) = result
-                        && !stopped
-                    {
-                        let _ = tx.blocking_send(Err(error));
-                    }
-                });
-                let mut outcome = Ok(true);
-                loop {
-                    let next = tokio::select! {
-                        biased;
-                        _ = wait_cancelled(cancel) => {
-                            outcome = Ok(false);
-                            break;
-                        }
-                        next = rx.recv() => next,
-                    };
-                    let Some(stored) = next else {
-                        break;
-                    };
-                    let stored = match stored {
-                        Ok(stored) => stored,
-                        Err(error) => {
-                            outcome = Err(error);
-                            break;
-                        }
-                    };
-                    let page = match page_of(&stored.record) {
-                        Ok(page) => page,
-                        Err(error) => {
-                            outcome = Err(error);
-                            break;
-                        }
-                    };
-                    let rows = match parse_page(
-                        program,
-                        &stored.record,
-                        stored.document.as_deref(),
-                        &page,
-                        cancel,
-                    )
-                    .await
-                    {
-                        Parsed::Rows(rows) => rows,
-                        Parsed::Cancelled => {
-                            outcome = Ok(false);
-                            break;
-                        }
-                    };
-                    self.queue_found(found(&stored.record, &page, rows), Some(stored.capture_id));
-                }
-                drop(rx);
-                let reader_ended = reader.await;
-                if !outcome? {
-                    return Ok(false);
-                }
-                reader_ended.map_err(io::Error::other)?;
-            }
-        }
-        match start_flagged {
-            Some(false) => {}
-            Some(true) if self.request.pattern.has_wildcard() => self.queue_front_page(),
-            Some(true) => {}
-            None => self.queue_start(),
-        }
-        Ok(true)
-    }
-
-    fn queue_front_page(&mut self) {
-        let mut front = self.start.clone();
-        front.set_path("/");
-        front.set_query(None);
-        front.set_fragment(None);
-        let address = normal_form(&front);
-        if address == normal_form(&self.start) || self.known(&address) {
-            return;
-        }
-        let keep = self.request.pattern.matches(&address);
-        if keep {
-            self.seen.insert(address.to_string());
-        }
-        self.queue.push_front(Queued {
-            address,
-            linked: front,
-            follows: None,
-            keep,
-            role: Role::Fallback,
-        });
-    }
-
-    fn queue_start(&mut self) {
-        let address = normal_form(&self.start);
-        let keep = self.request.pattern.matches(&address);
-        if keep {
-            self.seen.insert(address.to_string());
-        }
-        self.queue.push_front(Queued {
-            address,
-            linked: self.start.clone(),
-            follows: None,
-            keep,
-            role: Role::Start,
-        });
-    }
-}
-
-fn record_of(capture: &Capture, item: &Queued, crawl: &str) -> CaptureRecord {
+fn record_of(capture: &Capture, item: &Job) -> CaptureRecord {
     let mut record = CaptureRecord::new(
         item.address.as_str(),
         nanoseconds(capture.observed_at),
-        crawl,
+        &item.crawl,
     );
     record.requested_url = item.linked.to_string();
     record.http_status = capture.http_status;
@@ -594,115 +339,562 @@ fn fetch_line(crawl: &str, site: &str, capture: &Capture) -> Line {
     line.millis("waited_ms", capture.waited).took(capture.took)
 }
 
-fn report_write(
-    store: &mut impl StoreLock,
-    data: &Path,
-    file: &mut CrawlFile,
-    diary: &Diary,
-    id: [u8; 32],
-    peer: Option<EndpointId>,
-    result: WriteResult,
-) -> io::Result<()> {
-    let id = hex(&id);
-    let mut line = Line::new("archive")
-        .text("crawl", &file.id)
-        .text("capture_id", &id);
-    if let Some(peer) = peer {
-        line = line.text("peer", peer);
+impl Found {
+    fn candidates(self) -> impl Iterator<Item = (Url, bool)> {
+        self.links
+            .into_iter()
+            .map(|url| (url, false))
+            .chain(self.jumps.into_iter().map(|url| (url, true)))
     }
-    let (outcome, problem, state) = match result {
-        WriteResult::Confirmed => ("confirmed", None, State::Running),
-        WriteResult::Failed(reason) => ("failed", Some(reason), State::Failed),
-        WriteResult::Unconfirmed => (
-            "unconfirmed",
-            Some("repeat this crawl to check the same visit"),
-            file.state.clone(),
+}
+
+fn log_discovery(diary: &Diary, visit: &Visit) {
+    if visit.truncated {
+        diary.write(
+            Line::new("crawl_links_capped")
+                .text("crawl", &visit.crawl)
+                .text("address", &visit.address)
+                .number("candidates", visit.count as u64)
+                .text("problem", "not all candidate links could be returned"),
+        );
+    }
+}
+
+fn log_archive(diary: &Diary, fetcher: EndpointId, visit: &Visit) {
+    let Some(id) = visit.id else { return };
+    let line = Line::new("archive")
+        .text("fetcher", fetcher)
+        .text("address", &visit.address)
+        .text("crawl", &visit.crawl)
+        .text("capture_id", hex(&id));
+    diary.write(match &visit.archive {
+        Archive::NotKept => return,
+        Archive::Confirmed(peer) => line.text("peer", peer).text("outcome", "confirmed"),
+        Archive::Unconfirmed(peer) => line
+            .text("peer", peer.id)
+            .text("outcome", "unconfirmed")
+            .text("problem", "repeat this crawl to check the same visit"),
+        Archive::Failed(reason) => line.text("outcome", "failed").text("problem", reason),
+    });
+}
+
+fn check_archive(visit: &Visit, queue: &mut Queue, helper: Option<EndpointId>) -> Result<()> {
+    let Some(id) = visit.id else { return Ok(()) };
+    let outcome = match &visit.archive {
+        Archive::Failed(problem) => {
+            if let Some(peer) = helper {
+                queue.retry(peer)?;
+            }
+            format!("failed for {}: {problem}", hex(&id))
+        }
+        Archive::Unconfirmed(_) => format!(
+            "unconfirmed for {}: repeat this crawl to check the same visit",
+            hex(&id)
         ),
+        _ => return Ok(()),
     };
-    if let Some(reason) = problem {
-        line = line.text("problem", reason);
+    Err(ArchiveError {
+        retire: helper.is_none() && matches!(visit.archive, Archive::Failed(_)),
+        message: format!("archive {outcome} ({} confirmed)", queue.saved),
     }
-    diary.write(line.text("outcome", outcome));
-    if file.state != state {
-        file.state = state;
-        store.with_state(|_, _, _| file.write(data))?;
+    .into())
+}
+
+fn write_outcome(peer: EndpointAddr, result: WriteResult) -> Archive {
+    match result {
+        WriteResult::Confirmed => Archive::Confirmed(peer.id),
+        WriteResult::Failed(reason) => Archive::Failed(reason.into()),
+        WriteResult::Unconfirmed => Archive::Unconfirmed(peer),
     }
-    if matches!(result, WriteResult::Failed(_)) {
-        store.with_state(|store, _, _| store.clear_progress(&file.id))?;
+}
+
+struct Worker<'a, L, C, S> {
+    fetcher: &'a Fetcher<L, C>,
+    store: &'a mut S,
+    diary: &'a Diary,
+    program: &'a ParseProgram,
+    queue: Option<&'a Mutex<Queue>>,
+    indexing: Option<&'a dyn Indexing>,
+}
+
+impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
+    async fn archive(
+        &mut self,
+        part: &Part,
+        signed: &mut SignedCapture,
+        page: &mut ResultPage,
+    ) -> Result<Archive> {
+        let own = self.store.with_state(|s, _, _| s.peer());
+        page.visit.id = Some(signed.id());
+        page.visit.archive = Archive::Unconfirmed(own.into());
+        if let Some(queue) = self.queue {
+            queue.lock().unwrap().stage(own, page)?;
+        }
+        let network = self.store.network();
+        let local = match &network {
+            Some(network) => network.local(part, signed).await,
+            None => self
+                .store
+                .with_state(|store, _, _| store.archive(part, signed).map(|_| true)),
+        };
+        match local {
+            Ok(true) => Ok(Archive::Confirmed(own)),
+            Err(error) if self.store.with_state(|s, _, _| s.unconfirmed()) => {
+                self.diary
+                    .write(Line::new("archive_error").text("problem", error));
+                Ok(Archive::Unconfirmed(own.into()))
+            }
+            Err(error) => {
+                let Some(queue) = self.queue else {
+                    return Ok(Archive::Failed(error.to_string()));
+                };
+                page.visit.archive = Archive::Failed(error.to_string());
+                log_archive(self.diary, own, &page.visit);
+                Err(ArchiveError {
+                    retire: false,
+                    message: format!(
+                        "local archive failed for {}: {error} ({} confirmed)",
+                        hex(&signed.id()),
+                        queue.lock().unwrap().saved
+                    ),
+                }
+                .into())
+            }
+            Ok(false) => {
+                let network = network.unwrap();
+                let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
+                let Some(destination) = network.destination(bytes).await else {
+                    return Ok(Archive::Failed(
+                        "no peer offers enough archive space".into(),
+                    ));
+                };
+                if let Some(queue) = self.queue {
+                    page.visit.archive = Archive::Unconfirmed(destination.clone());
+                    queue.lock().unwrap().stage(own, page)?;
+                }
+                Ok(write_outcome(
+                    destination.clone(),
+                    network.send(destination, signed).await,
+                ))
+            }
+        }
     }
-    if let Some(reason) = problem {
-        return Err(io::Error::other(ArchiveError(format!(
-            "archive {outcome} for {id}: {reason}"
-        ))));
+
+    async fn visit(&mut self, job: Job) -> Result<ResultPage> {
+        let pattern = Pattern::parse(&job.pattern)?;
+        let site =
+            site(&pattern.start()).ok_or_else(|| anyhow::anyhow!("the pattern has no host"))?;
+        let keep = pattern.matches(&job.address);
+        ensure!(normal_form(&job.linked) == job.address);
+        if self.queue.is_none() {
+            ensure!(keep && crate::file::valid_id(&job.crawl) && job.crawl.len() <= 64);
+        }
+        let capture = self.fetcher.fetch(&job.address).await;
+        let mut record = record_of(&capture, &job);
+        let parse_started = Instant::now();
+        let Parsed::Rows(rows) = parse_page(
+            self.program,
+            &record,
+            capture.document.as_deref(),
+            &job.address,
+            &mut None,
+        )
+        .await
+        else {
+            unreachable!()
+        };
+        let mut line =
+            fetch_line(&job.crawl, &site, &capture).millis("parse_ms", parse_started.elapsed());
+        if rows.is_none() && page_readable(&record, capture.document.as_deref()).is_some() {
+            line = line.text("parse_error", "no links from document parser");
+        }
+        self.diary.write(line);
+        let links = found(&record, &job.address, rows);
+        let visit = Visit {
+            crawl: job.crawl,
+            attempt: job.attempt,
+            address: job.address,
+            observed_at_millis: record.observed_at.max(0) as u64 / 1_000_000,
+            status: record.http_status,
+            flag: record.flag.clone(),
+            id: None,
+            archive: Archive::NotKept,
+            count: 0,
+            truncated: false,
+            permission: None,
+        };
+        let mut page = ResultPage::new(visit, &pattern, links.candidates())?;
+        if keep {
+            record.fetch_country = self.store.network().and_then(|network| network.country());
+            let mut signed = self
+                .store
+                .with_state(|s, _, _| s.prepare_bytes(record, capture.body, capture.document))?;
+            let outcome = self
+                .archive(&Part::whole_site(&site), &mut signed, &mut page)
+                .await;
+            if let Some(indexing) = self.indexing {
+                indexing.submit(signed, self.diary);
+            }
+            page.visit.archive = outcome?;
+            log_archive(
+                self.diary,
+                self.store.with_state(|s, _, _| s.peer()),
+                &page.visit,
+            );
+        }
+        Ok(page)
+    }
+}
+
+impl CrawlStore {
+    pub fn indexing(&self) -> Option<Box<dyn Indexing>> {
+        self.network.clone().map(|network| network.indexing())
+    }
+
+    pub async fn help<L: Lookup, C: AddressCheck>(
+        &self,
+        fetcher: &Fetcher<L, C>,
+        job: Job,
+        diary: &Diary,
+        indexing: &dyn Indexing,
+    ) -> Result<ResultPage> {
+        let mut lock = SharedLock {
+            store: self,
+            active_id: None,
+        };
+        Worker {
+            fetcher,
+            store: &mut lock,
+            program: &self.program,
+            queue: None,
+            diary,
+            indexing: Some(indexing),
+        }
+        .visit(job)
+        .await
+    }
+}
+
+async fn recover_checks(
+    store: &mut impl StoreLock,
+    queue: &mut Queue,
+    part: &Part,
+    diary: &Diary,
+) -> Result<()> {
+    let own = store.with_state(|s, _, _| s.peer());
+    while let Some((fetcher, mut page)) = queue.checking()? {
+        let (Some(id), Archive::Unconfirmed(peer)) = (page.visit.id, &page.visit.archive) else {
+            anyhow::bail!("invalid pending visit");
+        };
+        let result = if fetcher != own || peer.id != own {
+            let site = site(&page.visit.address).ok_or_else(|| anyhow::anyhow!("missing site"))?;
+            let permission = page.visit.permission.map(|signature| (fetcher, signature));
+            let result = match store.network() {
+                Some(network) if fetcher == own || permission.is_some() => {
+                    network.check(peer.clone(), &site, permission, id).await
+                }
+                _ => WriteResult::Unconfirmed,
+            };
+            write_outcome(peer.clone(), result)
+        } else {
+            let network = store.network().is_some();
+            let present = store.with_state(|s, _, _| {
+                if network {
+                    s.has_received(&part.site, own, id)
+                } else {
+                    s.has_original(part, id)
+                }
+            })?;
+            if !present {
+                queue.retry(own)?;
+                continue;
+            }
+            Archive::Confirmed(own)
+        };
+        page.visit.archive = result;
+        log_archive(diary, fetcher, &page.visit);
+        check_archive(&page.visit, queue, (fetcher != own).then_some(fetcher))?;
+        ensure!(queue.accept(fetcher, &page)?);
+        log_discovery(diary, &page.visit);
     }
     Ok(())
 }
 
-async fn archive_capture(
-    store: &mut impl StoreLock,
-    data: &Path,
-    file: &mut CrawlFile,
+async fn import_unfinished(
+    snapshot: PartSnapshot,
+    file: &CrawlFile,
     diary: &Diary,
-    part: &Part,
-    signed: &mut SignedCapture,
-) -> io::Result<()> {
-    let network = store.network();
-    let own = store.with_state(|store, _, _| store.peer());
-    let id = signed.id();
-    let local = match &network {
-        Some(network) => network.local(part, signed).await,
-        None => store.with_state(|store, _, _| store.archive(part, signed).map(|_| true)),
-    };
-    let (peer, result) = match local {
-        Err(error) => {
-            let outcome = store.with_state(|store, _, _| {
-                if store.unconfirmed() {
-                    "unconfirmed"
-                } else {
-                    "failed"
+    queue: &mut Queue,
+    store: &mut impl StoreLock,
+    program: &ParseProgram,
+    cancel: &mut Option<watch::Receiver<bool>>,
+) -> Result<bool> {
+    let own = store.with_state(|s, _, _| s.peer());
+    let (tx, mut rx) = mpsc::channel(1);
+    let id = file.id.clone();
+    let reader = tokio::task::spawn_blocking(move || {
+        snapshot.each_capture(|stored| {
+            if stored.record.crawl == id {
+                tx.blocking_send(stored)
+                    .map_err(|_| io::Error::other("cancelled"))?;
+            }
+            Ok(())
+        })
+    });
+    let pattern = Pattern::parse(&file.pattern)?;
+    let mut checked = matches!(file.state, State::Running);
+    loop {
+        let stored = tokio::select! {
+            _ = wait_cancelled(cancel) => return Ok(false),
+            stored = rx.recv() => stored,
+        };
+        let Some(stored) = stored else { break };
+        let record = stored.record;
+        let address = page_of(&record)?;
+        let mut archive = Archive::Confirmed(own);
+        if let State::Unconfirmed { peer, id } = &file.state
+            && stored.capture_id == *id
+        {
+            let site = site(&address).ok_or_else(|| anyhow::anyhow!("missing site"))?;
+            let result = match store.network() {
+                Some(network) => {
+                    network
+                        .check(peer.endpoint_addr().clone(), &site, None, *id)
+                        .await
                 }
-            });
-            diary.write(
-                Line::new("archive")
-                    .text("crawl", &file.id)
-                    .text("capture_id", hex(&id))
-                    .text("outcome", outcome)
-                    .text("problem", &error),
-            );
-            return Err(io::Error::new(
-                error.kind(),
-                format!("local archive {outcome}: {error}"),
-            ));
-        }
-        Ok(true) => (Some(own), WriteResult::Confirmed),
-        Ok(false) => {
-            let network = network.unwrap();
-            let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
-            let destination = network.destination(bytes).await;
-            let peer = destination.as_ref().map(|addr| addr.id);
-            file.state = destination
-                .clone()
-                .map_or(State::Failed, |addr| State::Unconfirmed {
-                    peer: addr.into(),
-                    id,
-                });
-            let staged = store.with_state(|store, _, _| {
-                file.write(data)?;
-                if destination.is_some() {
-                    store.stage(signed)
-                } else {
-                    Ok(false)
-                }
-            })?;
-            let result = match destination {
-                Some(_) if !staged => WriteResult::Failed("not enough space for crawl recovery"),
-                Some(addr) => network.send(addr, signed).await,
-                None => WriteResult::Failed("no peer offers enough archive space"),
+                None => WriteResult::Unconfirmed,
             };
-            (peer, result)
+            archive = write_outcome(peer.endpoint_addr().clone(), result);
+            checked = true;
         }
-    };
-    report_write(store, data, file, diary, id, peer, result)
+        let Parsed::Rows(rows) = parse_page(
+            program,
+            &record,
+            stored.document.as_deref(),
+            &address,
+            cancel,
+        )
+        .await
+        else {
+            return Ok(false);
+        };
+        let links = found(&record, &address, rows);
+        let visit = Visit {
+            crawl: file.id.clone(),
+            attempt: 0,
+            address,
+            observed_at_millis: record.observed_at.max(0) as u64 / 1_000_000,
+            status: record.http_status,
+            flag: record.flag,
+            id: Some(stored.capture_id),
+            archive,
+            count: 0,
+            truncated: false,
+            permission: None,
+        };
+        if !matches!(visit.archive, Archive::Confirmed(_)) {
+            log_archive(diary, own, &visit);
+        }
+        check_archive(&visit, queue, None)?;
+        let page = ResultPage::new(visit, &pattern, links.candidates())?;
+        queue.import(own, &page)?;
+        log_discovery(diary, &page.visit);
+    }
+    reader.await??;
+    if !checked && let State::Unconfirmed { id, .. } = file.state {
+        let message = format!(
+            "archive failed for {}: interrupted before sending the visit",
+            hex(&id)
+        );
+        diary.write(
+            Line::new("archive")
+                .text("crawl", &file.id)
+                .text("capture_id", hex(&id))
+                .text("outcome", "failed")
+                .text("problem", &message),
+        );
+        return Err(ArchiveError {
+            retire: true,
+            message,
+        }
+        .into());
+    }
+    Ok(true)
+}
+
+#[derive(Default)]
+struct Invitations {
+    delays: HashMap<EndpointId, (Tick, Duration)>,
+    interrupted: HashSet<EndpointId>,
+}
+
+impl Invitations {
+    fn postpone(&mut self, peer: EndpointId, declined: bool) {
+        let delay = match self.delays.get(&peer) {
+            Some((_, delay)) if declined => (*delay * 2).min(SILENCE),
+            _ => Duration::from_secs(1),
+        };
+        self.delays.insert(peer, (Tick::now() + delay, delay));
+    }
+
+    fn ready(&self, peer: &EndpointId, now: Tick, wake: &mut Option<Tick>) -> bool {
+        if self.interrupted.contains(peer) {
+            return false;
+        }
+        if let Some(&(at, _)) = self.delays.get(peer)
+            && at > now
+        {
+            *wake = Some(wake.map_or(at, |current| current.min(at)));
+            return false;
+        }
+        true
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
+    worker: &mut Worker<'_, L, C, S>,
+    queue: &Mutex<Queue>,
+    own: EndpointId,
+    site: &str,
+    cancel: &mut Option<watch::Receiver<bool>>,
+    ended: &mut Ended<'_>,
+    mut log: impl FnMut(&Visit),
+) -> Result<Option<Ending>> {
+    let network = worker.store.network();
+    let (pulls, mut incoming) = mpsc::channel::<Pull>(MAX_HELPERS);
+    let mut sessions = JoinSet::new();
+    let mut connected = HashSet::new();
+    let mut invitations = Invitations::default();
+    let mut waited = false;
+    loop {
+        if is_cancelled(cancel) {
+            return Ok(None);
+        }
+        let fetcher = worker.fetcher;
+        let (mine, cooling) = {
+            let mut q = queue.lock().unwrap();
+            q.expire(Tick::now(), ended.diary)?;
+            if let Some(ending) = q.ending()? {
+                return Ok(Some(ending));
+            }
+            let cooling = !waited
+                && q.ready > 0
+                && q.saved > 0
+                && !fetcher.ready(site)
+                && network.as_ref().is_some_and(|n| !n.helpers().is_empty());
+            waited = false;
+            let mine = if cooling { None } else { q.assign(own, false)? };
+            (mine, cooling)
+        };
+        let busy = mine.is_some();
+        let local = async {
+            match mine {
+                Some(job) => worker.visit(job).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(local);
+        loop {
+            if is_cancelled(cancel) {
+                return Ok(None);
+            }
+            let deadline = {
+                let q = queue.lock().unwrap();
+                if !busy && ((q.ready > 0 && !cooling) || (q.ready == 0 && q.due.is_empty())) {
+                    break;
+                }
+                let mut wake = q.due.values().min().copied();
+                if let Some(network) = &network
+                    && q.ready > 0
+                    && connected.len() < MAX_HELPERS
+                {
+                    let starting = connected.iter().filter(|p| !q.due.contains_key(*p)).count();
+                    let slots = MAX_HELPERS
+                        .saturating_sub(q.due.len() + starting)
+                        .min(q.ready.saturating_sub(starting));
+                    let now = Tick::now();
+                    for peer in network
+                        .helpers()
+                        .into_iter()
+                        .filter(|p| !q.due.contains_key(p) && invitations.ready(p, now, &mut wake))
+                        .filter(|p| connected.insert(*p))
+                        .take(slots)
+                    {
+                        let run = network
+                            .clone()
+                            .invite_fetcher(peer, site.into(), pulls.clone());
+                        sessions.spawn(async move { (peer, run.await) });
+                    }
+                }
+                wake
+            };
+            let expiry = async {
+                match deadline {
+                    Some(at) => sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let (peer, page, pull) = tokio::select! {
+                biased;
+                _ = wait_cancelled(cancel) => return Ok(None),
+                _ = fetcher.wait_ready(site), if cooling => {
+                    waited = true;
+                    break;
+                }
+                result = &mut local => (own,Some(result?),None),
+                Some(mut pull) = incoming.recv() => (pull.peer,pull.page.take(),Some(pull)),
+                _ = expiry => {
+                    queue.lock().unwrap().expire(Tick::now(), ended.diary)?;
+                    continue;
+                }
+                Some(joined) = sessions.join_next(), if !sessions.is_empty() => {
+                    let (peer, result) = joined?;
+                    connected.remove(&peer);
+                    if let Err(error) = &result && queue.lock().unwrap().due.contains_key(&peer) {
+                        invitations.interrupted.insert(peer);
+                        ended.diary.write(Line::new("crawl_interrupted")
+                            .text("crawl", &ended.crawl).text("fetcher", peer).text("problem", error));
+                    } else {
+                        invitations.postpone(peer, result.is_err());
+                    }
+                    continue;
+                }
+            };
+            let mut q = queue.lock().unwrap();
+            if let Some(page) = page {
+                if !q.accept(peer, &page).with_context(|| {
+                    format!(
+                        "incomplete crawl report from {peer} for {}",
+                        page.visit.address
+                    )
+                })? {
+                    continue;
+                }
+                ended.captured = q.saved;
+                log_discovery(ended.diary, &page.visit);
+                log(&page.visit);
+                if peer != own {
+                    log_archive(ended.diary, peer, &page.visit);
+                }
+                check_archive(&page.visit, &mut q, (peer != own).then_some(peer))?;
+            }
+            let Some(pull) = pull else { break };
+            let job = if pull.ready
+                && !is_cancelled(cancel)
+                && q.ready > usize::from(!busy && !cooling)
+                && q.due.len() < MAX_HELPERS
+                && network
+                    .as_ref()
+                    .is_some_and(|n| n.helpers().contains(&peer))
+            {
+                q.assign(peer, true)?
+            } else {
+                None
+            };
+            let _ = pull.reply.send(job);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -714,15 +906,11 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     program: &ParseProgram,
     mut cancel: Option<watch::Receiver<bool>>,
     diary: &Diary,
-    mut log: impl FnMut(&Capture),
-) -> io::Result<CrawlOutcome> {
+    log: impl FnMut(&Visit),
+) -> Result<CrawlOutcome> {
     if is_cancelled(&cancel) {
         return Ok(CrawlOutcome::Cancelled);
     }
-    let start = request
-        .from
-        .clone()
-        .unwrap_or_else(|| request.pattern.start());
     let site = site(&request.pattern.start())
         .ok_or_else(|| io::Error::other("the pattern has no host"))?;
     let archive_part = Part::whole_site(&site);
@@ -733,16 +921,8 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         limit: request.limit,
         state: State::Running,
     };
-    let mut crawl = Crawl {
-        request,
-        start,
-        seen: HashSet::new(),
-        queue: VecDeque::new(),
-        kept: 0,
-        left_out: false,
-    };
     let reader_guard = store.enter_reader();
-    let (mut file, carried_on, snapshot) =
+    let (mut file, carried_on, snapshot, path, own) =
         store.with_state(|store, active, last_id| -> io::Result<_> {
             if store.is_broken() {
                 return Err(io::Error::other(
@@ -771,13 +951,14 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                     file
                 }
             };
-            let snapshot = if carried_on {
+            let path = data.join("crawls").join(format!("{}.sqlite", file.id));
+            let snapshot = if carried_on && !path.try_exists()? {
                 Some(store.crawl_snapshot(&archive_part, &file.id)?)
             } else {
                 None
             };
             active.insert(file.id.clone());
-            Ok((file, carried_on, snapshot))
+            Ok((file, carried_on, snapshot, path, store.peer()))
         })?;
     store.mark_active(file.id.clone());
     let started = Line::new(if carried_on {
@@ -799,114 +980,84 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         ending: "stopped",
         captured: 0,
     };
-    if let State::Unconfirmed { peer, id } = &file.state {
-        let id = *id;
-        let peer = peer.endpoint_addr();
-        let receiver = peer.id;
-        let records = snapshot.clone();
-        let crawl_id = file.id.clone();
-        let original_site = tokio::task::spawn_blocking(move || {
-            let mut original = None;
-            if let Some(records) = records {
-                records.each_record(|stored| {
-                    if stored.capture_id == id && stored.record.crawl == crawl_id {
-                        original = owc_fetcher::site(&page_of(&stored.record)?);
-                    }
-                    Ok(())
-                })?;
-            }
-            Ok::<_, io::Error>(original)
-        })
-        .await
-        .map_err(io::Error::other)??;
-        let result = match (store.network(), original_site) {
-            (Some(network), Some(original)) => network.check(peer.clone(), &original, id).await,
-            (_, None) => WriteResult::Failed("interrupted before sending the visit"),
-            _ => WriteResult::Unconfirmed,
-        };
-        report_write(store, data, &mut file, diary, id, Some(receiver), result)?;
-    }
-    if carried_on {
-        let ready = crawl
-            .carry_on(snapshot, &file.id, program, &mut cancel)
-            .await;
-        drop(reader_guard);
-        ended.captured = crawl.kept;
-        if !ready? {
-            return Ok(CrawlOutcome::Cancelled);
-        }
-    } else {
-        drop(reader_guard);
-        crawl.queue_start();
-    }
-    let indexing = store.network().map(|network| network.indexing());
-    let ending = loop {
-        if is_cancelled(&cancel) {
-            return Ok(CrawlOutcome::Cancelled);
-        }
-        if crawl.queue.is_empty() {
-            break if crawl.left_out {
-                Ending::Capped
-            } else {
-                Ending::Finished
-            };
-        }
-        let item = crawl.queue.pop_front().expect("the queue is not empty");
-        if item.keep && crawl.kept >= request.limit {
-            break Ending::Capped;
-        }
-        let capture = tokio::select! {
-            biased;
-            _ = wait_cancelled(&mut cancel) => return Ok(CrawlOutcome::Cancelled),
-            capture = fetcher.fetch(&item.address) => capture,
-        };
-        log(&capture);
-        let line = fetch_line(&file.id, &site, &capture);
-        let mut record = record_of(&capture, &item, &file.id);
-        let page = page_of(&record)?;
-        let capture_id = if item.keep {
-            record.fetch_country = store.network().and_then(|network| network.country());
-            let mut signed = store.with_state(|store, _, _| {
-                store.prepare_bytes(
-                    record.clone(),
-                    capture.body.clone(),
-                    capture.document.clone(),
+    let run = async {
+        if !carried_on || snapshot.is_some() {
+            let dir = path.parent().unwrap();
+            let building = tempfile::Builder::new()
+                .prefix(&format!(".queue-{}-", file.id))
+                .tempdir_in(dir)?;
+            let importing = building.path().join("queue");
+            let mut queue = Queue::open(&importing, &file.id, request, SystemTime::now())?;
+            if let Some(snapshot) = snapshot
+                && !import_unfinished(
+                    snapshot,
+                    &file,
+                    diary,
+                    &mut queue,
+                    store,
+                    program,
+                    &mut cancel,
                 )
-            })?;
-            let id = signed.id();
-            let result =
-                archive_capture(store, data, &mut file, diary, &archive_part, &mut signed).await;
-            if let Some(indexing) = &indexing {
-                indexing.submit(signed, diary);
+                .await?
+            {
+                return Ok(None);
             }
-            if let Err(error) = result {
-                diary.write(line);
-                return Err(error);
-            }
-            crawl.kept += 1;
-            ended.captured = crawl.kept;
-            Some(id)
-        } else {
-            None
-        };
-        let parse_started = Instant::now();
-        let rows = match parse_page(
+            drop(queue);
+            ensure!(
+                !path.try_exists()?,
+                "queue already exists for crawl {}",
+                file.id
+            );
+            std::fs::rename(importing, &path)?;
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        drop(reader_guard);
+        let mut queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
+        file.state = State::Running;
+        store.with_state(|_, _, _| file.with_queue(data))?;
+        ended.captured = queue.saved;
+        recover_checks(store, &mut queue, &archive_part, diary).await?;
+        ended.captured = queue.saved;
+        let queue = Mutex::new(queue);
+        let indexing = store.network().map(|network| network.indexing());
+        let mut worker = Worker {
+            fetcher,
+            store,
+            diary,
             program,
-            &record,
-            capture.document.as_deref(),
-            &page,
+            queue: Some(&queue),
+            indexing: indexing.as_deref(),
+        };
+        drive(
+            &mut worker,
+            &queue,
+            own,
+            &site,
             &mut cancel,
+            &mut ended,
+            log,
         )
         .await
-        {
-            Parsed::Rows(rows) => rows,
-            Parsed::Cancelled => return Ok(CrawlOutcome::Cancelled),
-        };
-        diary.write(line.millis("parse_ms", parse_started.elapsed()));
-        let found = found(&record, &page, rows);
-        crawl.queue_found(found, capture_id);
-        if item.role == Role::Start && capture.is_flagged() && request.pattern.has_wildcard() {
-            crawl.queue_front_page();
+    }
+    .await;
+    let ending = match run {
+        Ok(Some(ending)) => ending,
+        Ok(None) => return Ok(CrawlOutcome::Cancelled),
+        Err(error) => {
+            if error
+                .downcast_ref::<ArchiveError>()
+                .is_some_and(|e| e.retire)
+            {
+                file.state = State::Failed;
+                store.with_state(|s, _, _| {
+                    file.write(data)?;
+                    s.clear_progress(&file.id)
+                })?;
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?;
+                }
+            }
+            return Err(error);
         }
     };
     store.with_state(|store, _, _| -> io::Result<()> {
@@ -918,17 +1069,24 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         file.write(data)?;
         store.clear_progress(&file.id)
     })?;
+    std::fs::remove_file(path)?;
     ended.ending = match ending {
         Ending::Finished => "finished",
         Ending::Capped => "capped",
     };
-    drop(ended);
     Ok(CrawlOutcome::Finished(Report {
         crawl: file.id,
-        captured: crawl.kept,
+        captured: ended.captured,
         ending,
         carried_on,
     }))
+}
+
+fn crawl_error(error: anyhow::Error) -> io::Error {
+    match error.downcast::<ArchiveError>() {
+        Ok(error) => io::Error::other(error),
+        Err(error) => io::Error::other(error),
+    }
 }
 
 pub async fn crawl<L: Lookup, C: AddressCheck>(
@@ -937,7 +1095,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
     data: &Path,
     request: &CrawlRequest,
     program: &ParseProgram,
-    log: impl FnMut(&Capture),
+    log: impl FnMut(&Visit),
 ) -> io::Result<Report> {
     let mut lock = ExclusiveLock {
         store,
@@ -954,7 +1112,8 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         &Diary::default(),
         log,
     )
-    .await?
+    .await
+    .map_err(crawl_error)?
     {
         CrawlOutcome::Finished(report) => Ok(report),
         CrawlOutcome::Cancelled => unreachable!(),
@@ -968,7 +1127,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
     request: &CrawlRequest,
     cancel: watch::Receiver<bool>,
     diary: &Diary,
-    log: impl FnMut(&Capture),
+    log: impl FnMut(&Visit),
 ) -> io::Result<CrawlOutcome> {
     let mut lock = SharedLock {
         store,
@@ -985,6 +1144,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
         log,
     )
     .await
+    .map_err(crawl_error)
 }
 
 #[cfg(test)]
@@ -995,89 +1155,26 @@ mod tests {
 
     use super::*;
 
-    fn crawl_of<'a>(request: &'a CrawlRequest, start: &str) -> Crawl<'a> {
-        Crawl {
-            request,
-            start: Url::parse(start).unwrap(),
-            seen: HashSet::new(),
-            queue: VecDeque::new(),
-            kept: 0,
-            left_out: false,
+    #[tokio::test(start_paused = true)]
+    async fn a_declining_peer_gets_fewer_invitations_and_a_lost_report_stops_them() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = Store::open(data.path())?.peer();
+        let mut invites = Invitations::default();
+        for seconds in [1, 2, 4, 8, 16, 32, 64, 120, 120] {
+            invites.postpone(peer, true);
+            let mut wake = None;
+            assert!(!invites.ready(&peer, Tick::now(), &mut wake));
+            let wait = Duration::from_secs(seconds);
+            assert_eq!(wake, Some(Tick::now() + wait));
+            tokio::time::advance(wait).await;
+            assert!(invites.ready(&peer, Tick::now(), &mut None));
         }
-    }
-
-    #[test]
-    fn nothing_is_queued_beyond_the_limit() {
-        let request = CrawlRequest {
-            pattern: Pattern::parse("example.com/*").unwrap(),
-            from: None,
-            limit: 3,
-        };
-        let mut crawl = crawl_of(&request, "https://example.com/");
-        crawl.kept = 1;
-        for page in ["a", "b", "c", "d"] {
-            crawl.queue_link(Url::parse(&format!("https://example.com/{page}")).unwrap());
-        }
-        assert_eq!(crawl.queue.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn links_skip_the_other_scheme_but_a_redirect_to_it_is_followed_once() {
-        let data = tempfile::tempdir().unwrap();
-        let mut store = Store::open(data.path()).unwrap();
-        let part = Part::whole_site("example.com");
-        let mut page = CaptureRecord::new("http://example.com/a", 1, "c");
-        page.format = Some(Format::Html.as_str().to_owned());
-        let links =
-            br#"<a href="https://example.com/a">a</a> <a href="https://example.com/b">b</a>"#;
-        page.http_status = Some(200);
-        store
-            .record_response(&part, page, Some(links), Some(links))
-            .unwrap();
-        let mut upgrade = CaptureRecord::new("http://example.com/c", 2, "c");
-        upgrade.redirect_url = Some("https://example.com/c".to_owned());
-        upgrade.http_status = Some(301);
-        store.record_response(&part, upgrade, None, None).unwrap();
-        let mut moved = CaptureRecord::new("http://example.com/d", 3, "c");
-        moved.format = Some(Format::Html.as_str().to_owned());
-        let refresh = br#"<meta http-equiv="refresh" content="0; url=https://example.com/d">"#;
-        moved.http_status = Some(200);
-        store
-            .record_response(&part, moved, Some(refresh), Some(refresh))
-            .unwrap();
-        let request = CrawlRequest {
-            pattern: Pattern::parse("example.com/*").unwrap(),
-            from: None,
-            limit: 10,
-        };
-        let mut crawl = crawl_of(&request, "http://example.com/a");
-        let snapshot = store.part_snapshot(&part).unwrap();
-        assert!(
-            crawl
-                .carry_on(
-                    snapshot,
-                    "c",
-                    &parse_program(ParseLimits::default()),
-                    &mut None,
-                )
-                .await
-                .unwrap()
-        );
-        crawl.queue_link(Url::parse("http://example.com/b").unwrap());
-        crawl.queue_jump(Url::parse("http://example.com/c").unwrap(), None);
-        let queued: Vec<&str> = crawl
-            .queue
-            .iter()
-            .map(|item| item.address.as_str())
-            .collect();
-        assert_eq!(
-            queued,
-            [
-                "https://example.com/b",
-                "https://example.com/c",
-                "https://example.com/d"
-            ]
-        );
+        invites.postpone(peer, false);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(invites.ready(&peer, Tick::now(), &mut None));
+        invites.interrupted.insert(peer);
+        assert!(!invites.ready(&peer, Tick::now() + SILENCE, &mut None));
+        Ok(())
     }
 
     #[tokio::test]

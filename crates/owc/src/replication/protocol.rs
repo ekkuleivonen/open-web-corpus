@@ -28,6 +28,8 @@ pub(super) enum Request {
     LiveV2(usize, usize, super::capture::Live),
     ForwardV1(usize, usize, super::capture::Live, iroh::EndpointId),
     Confirm(String, [u8; 32]),
+    ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
+    CrawlV1(String),
     Index(Segment, Statements),
     Check(Segment),
     CheckPart(super::parsed::PartKey),
@@ -129,7 +131,7 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(
-            matches!(request, Request::Confirm(..))
+            matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
                 || !self.unreachable.lock().unwrap().contains(&id),
             "peer unreachable this round"
         );
@@ -154,7 +156,7 @@ impl Replication {
                 bytes = &mut read => bytes?,
             }
         } else {
-            let wait = if matches!(request, Request::Confirm(..)) {
+            let wait = if matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..)) {
                 super::capture::CAPTURE
             } else {
                 HANDSHAKE
@@ -202,6 +204,11 @@ impl Replication {
             }
             Request::ForwardV1(record, body, job, signer) => {
                 self.receive_capture(&conn, &mut tx, record, body, Some(job), Some(signer))
+                    .await?
+            }
+            Request::CrawlV1(site) => return self.help(&conn, &mut tx, site).await,
+            Request::ConfirmForV1(site, id, fetcher, permission) => {
+                self.check_for(conn.remote_id(), site, id, fetcher, permission)
                     .await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
@@ -283,8 +290,10 @@ impl Replication {
             reply => reply,
         };
         #[cfg(test)]
-        if matches!(reply, Reply::Accepted(_) | Reply::State(_))
-            && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
+        if matches!(
+            reply,
+            Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_)
+        ) && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");
             return Ok(());

@@ -2,8 +2,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, QueryAnswer, Value};
+use owc_crawl::work::Visit;
 use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
-use owc_fetcher::Capture;
 use url::Url;
 
 pub fn start_command_hint(data_flag: Option<&Path>) -> String {
@@ -138,17 +138,12 @@ pub fn utc_millis(millis: u64) -> String {
     )
 }
 
-pub fn capture_event(capture: &Capture) -> CaptureEvent {
-    let observed_at_millis = capture
-        .observed_at
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_millis() as u64;
+pub fn capture_event(capture: &Visit) -> CaptureEvent {
     CaptureEvent {
-        observed_at_millis,
-        http_status: capture.http_status,
-        flag: capture.flag.map(|flag| flag.as_str().to_owned()),
-        url: capture.url.to_string(),
+        observed_at_millis: capture.observed_at_millis,
+        http_status: capture.status,
+        flag: capture.flag.clone(),
+        url: capture.address.to_string(),
     }
 }
 

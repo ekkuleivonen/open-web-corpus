@@ -3827,15 +3827,20 @@ dependencies = [
 name = "owc-crawl"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "flate2",
  "iroh-base",
  "iroh-tickets",
  "libtest-mimic",
  "minicbor",
+ "owc-body",
  "owc-diary",
  "owc-fetcher",
  "owc-parse",
  "owc-store",
  "reqwest",
+ "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

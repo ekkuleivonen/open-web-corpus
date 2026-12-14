@@ -178,7 +178,10 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
             )
             .await
             .unwrap();
-        (!plan.incomplete && !plan.indexes.is_empty()).then_some(plan)
+        (!plan.incomplete
+            && !plan.indexes.is_empty()
+            && plan.views.first().is_some_and(|view| view.parsed == 5))
+        .then_some(plan)
     })
     .await;
     assert_eq!(shared.views[0].parsed, 5);
@@ -255,8 +258,11 @@ async fn same_pattern_concurrent_crawl_does_not_resume_active_crawl() {
             .unwrap()
     });
 
-    let report_a = crawl_a.await.unwrap();
-    let report_b = crawl_b.await.unwrap();
+    let (report_a, report_b) = tokio::time::timeout(Duration::from_secs(20), async {
+        (crawl_a.await.unwrap(), crawl_b.await.unwrap())
+    })
+    .await
+    .expect("both crawls should take turns on the same site");
     assert_ne!(report_a.crawl, report_b.crawl);
     assert!(!report_a.carried_on);
     assert!(!report_b.carried_on);
