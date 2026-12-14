@@ -701,3 +701,37 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
     assert!(open_parts() <= 1);
     assert_eq!(receiver.verify().unwrap(), 64);
 }
+
+#[test]
+fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut visits = Vec::new();
+    for n in 1..=3 {
+        let mut record = CaptureRecord::new("https://example.com/terms", n, "r1");
+        record.http_status = Some(200);
+        let body = [n as u8; 512];
+        let mut visit = store.prepare(record, Some(&body), Some(&body)).unwrap();
+        store.original(&part(), &mut visit).unwrap();
+        visits.push(visit);
+    }
+    store.keep_rows(&part(), &visits[2]).unwrap();
+    store.seal().unwrap();
+    store.keep_rows(&part(), &visits[0]).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.keep_rows(&part(), &visits[2]).unwrap().input_bytes, 0);
+    assert_eq!(store.verify().unwrap(), 3);
+    let rows = store.captures(&part()).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, n) in rows.iter().zip([3, 1]) {
+        assert_eq!(row.capture_id, visits[n - 1].id());
+        assert_eq!(row.document.as_deref(), Some([n as u8; 512].as_slice()));
+    }
+    let path = &files(dir.path(), "open-")[0];
+    let mut bytes = fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 80);
+    bytes[8] ^= 1;
+    fs::write(path, bytes).unwrap();
+    assert!(store.verify().is_err());
+}

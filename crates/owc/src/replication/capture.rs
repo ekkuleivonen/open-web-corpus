@@ -66,7 +66,7 @@ impl Archival for Discovery {
     fn local<'a>(
         &'a self,
         part: &'a Part,
-        capture: &'a SignedCapture,
+        capture: &'a mut SignedCapture,
     ) -> Pending<'a, io::Result<bool>> {
         Box::pin(async move {
             let service = &self.replication;

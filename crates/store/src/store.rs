@@ -139,7 +139,7 @@ fn progress(crawl: &str) -> Part {
     }
 }
 
-fn received(site: &str) -> Part {
+pub(crate) fn received(site: &str) -> Part {
     Part {
         site: site.into(),
         prefix: RECEIVED.into(),
@@ -588,7 +588,15 @@ impl Store {
             position.end - position.start
         } else {
             let before = file.metadata()?.len();
-            meta.write_rows(&mut file, signed.document.as_deref())?;
+            if let Some((site, sequence, location)) = &signed.original
+                && part.prefix.is_empty()
+                && site == &part.site
+                && *signed.record.peer == *self.key.public().as_bytes()
+            {
+                location.reference(&mut file, *sequence)?;
+            } else {
+                meta.write_rows(&mut file, signed.document.as_deref())?;
+            }
             input_bytes = file.stream_position()? - before;
             0
         };
@@ -743,8 +751,17 @@ impl Store {
         Ok(())
     }
 
-    pub fn original(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
-        self.archive(&received(&part.site), signed)
+    pub fn original(&mut self, part: &Part, signed: &mut SignedCapture) -> io::Result<Kept> {
+        let archive = received(&part.site);
+        let kept = self.archive(&archive, signed)?;
+        let commit = self.parts[&archive].latest.unwrap();
+        let location = crate::writer::Location {
+            id: commit.id,
+            start: commit.end - kept.warc_bytes,
+            end: commit.end,
+        };
+        signed.original = Some((part.site.clone(), kept.sequence, location));
+        Ok(kept)
     }
 
     pub fn part_snapshot(&self, part: &Part) -> io::Result<Option<PartSnapshot>> {

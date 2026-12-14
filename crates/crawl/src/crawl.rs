@@ -644,7 +644,7 @@ async fn archive_capture(
     file: &mut CrawlFile,
     diary: &Diary,
     part: &Part,
-    signed: &SignedCapture,
+    signed: &mut SignedCapture,
 ) -> io::Result<()> {
     let network = store.network();
     let own = store.with_state(|store, _, _| store.peer());
@@ -864,7 +864,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         let page = page_of(&record)?;
         let capture_id = if item.keep {
             record.fetch_country = store.network().and_then(|network| network.country());
-            let signed = store.with_state(|store, _, _| {
+            let mut signed = store.with_state(|store, _, _| {
                 store.prepare_bytes(
                     record.clone(),
                     capture.body.clone(),
@@ -873,7 +873,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             })?;
             let id = signed.id();
             let result =
-                archive_capture(store, data, &mut file, diary, &archive_part, &signed).await;
+                archive_capture(store, data, &mut file, diary, &archive_part, &mut signed).await;
             if let Some(indexing) = &indexing {
                 indexing.submit(signed, diary);
             }

@@ -43,8 +43,21 @@ pub(crate) struct Location {
     pub end: u64,
 }
 
+pub(crate) enum Input {
+    Original(Location),
+    Reference(Location, u64),
+    Rows,
+}
+
 impl Location {
     pub const ROWS: u64 = u64::MAX;
+    const REFERENCE: u64 = u64::MAX - 1;
+
+    pub fn reference(&self, out: &mut File, sequence: u64) -> io::Result<()> {
+        out.write_all(&Self::REFERENCE.to_le_bytes())?;
+        out.write_all(&sequence.to_le_bytes())?;
+        self.write(out)
+    }
 
     pub fn write(&self, out: &mut File) -> io::Result<()> {
         for n in [self.id, self.start, self.end] {
@@ -53,16 +66,17 @@ impl Location {
         Ok(())
     }
 
-    pub fn read(input: &mut impl Read) -> io::Result<Option<Self>> {
+    pub fn read(input: &mut impl Read) -> io::Result<Input> {
         let mut next = || {
             let mut bytes = [0; 8];
             input.read_exact(&mut bytes)?;
             Ok::<_, io::Error>(u64::from_le_bytes(bytes))
         };
-        let id = next()?;
-        if id == Self::ROWS {
-            return Ok(None);
-        }
+        let (sequence, id) = match next()? {
+            Self::ROWS => return Ok(Input::Rows),
+            Self::REFERENCE => (Some(next()?), next()?),
+            id => (None, id),
+        };
         let position = Self {
             id,
             start: next()?,
@@ -71,7 +85,10 @@ impl Location {
         if position.start >= position.end || position.id > i64::MAX as u64 {
             return Err(corrupt("invalid WARC offset".into()));
         }
-        Ok(Some(position))
+        Ok(match sequence {
+            Some(sequence) => Input::Reference(position, sequence),
+            None => Input::Original(position),
+        })
     }
 }
 

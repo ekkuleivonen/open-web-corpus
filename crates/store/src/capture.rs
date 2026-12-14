@@ -13,6 +13,7 @@ use crate::store::corrupt;
 pub struct SignedCapture {
     pub(crate) record: CaptureRecord,
     pub(crate) meta: Metadata,
+    pub(crate) original: Option<(String, u64, crate::writer::Location)>,
     pub(crate) body: Option<Bytes>,
     pub(crate) document: Option<Bytes>,
 }
@@ -50,6 +51,7 @@ impl SignedCapture {
         let encoded = record.encode();
         let signature = key.sign(&signed_message(&encoded)).to_bytes();
         Ok(Self {
+            original: None,
             record,
             meta: Metadata::signed(encoded, signature),
             body,
@@ -116,6 +118,7 @@ impl SignedCapture {
             None
         };
         Ok(Self {
+            original: None,
             record,
             meta,
             body,

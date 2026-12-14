@@ -1,4 +1,4 @@
-use crate::writer::{Location, resolve};
+use crate::writer::{Input, Location, resolve};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -475,8 +475,14 @@ impl Records {
             return Ok(None);
         }
         let stored = match Location::read(&mut self.reader)? {
-            Some(position) => self.read_warc(position)?,
-            None => self.rows()?,
+            Input::Original(position) => self.read_warc(position, None)?,
+            Input::Reference(position, sequence) => {
+                let mut stored = self.read_warc(position, Some(sequence))?;
+                stored.sequence = self.cursor.next;
+                stored.archived = false;
+                stored
+            }
+            Input::Rows => self.rows()?,
         };
         self.cursor.offset = self.reader.stream_position()?;
         self.cursor.next += 1;
@@ -520,7 +526,7 @@ impl Records {
         Ok(meta.stored(record, document, false))
     }
 
-    fn read_warc(&mut self, position: Location) -> io::Result<Stored> {
+    fn read_warc(&mut self, position: Location, original: Option<u64>) -> io::Result<Stored> {
         if self
             .source
             .as_ref()
@@ -538,13 +544,17 @@ impl Records {
         let (_, path, source) = self.source.as_mut().unwrap();
         source.seek(SeekFrom::Start(position.start))?;
         let limit = source.get_ref().metadata()?.len();
-        let stored = visit(
-            source,
-            Some((&self.part, self.cursor.next)),
-            self.bodies,
-            limit,
-        )
-        .map_err(|error| {
+        let archive;
+        let expected = if let Some(sequence) = original {
+            if !self.part.prefix.is_empty() {
+                return Err(corrupt("unexpected archive reference".into()));
+            }
+            archive = crate::store::received(&self.part.site);
+            (&archive, sequence)
+        } else {
+            (&self.part, self.cursor.next)
+        };
+        let stored = visit(source, Some(expected), self.bodies, limit).map_err(|error| {
             corrupt(format!(
                 "{} at byte {}: {error}",
                 path.display(),

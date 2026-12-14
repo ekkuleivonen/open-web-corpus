@@ -24,7 +24,7 @@ pub trait Archival: Send + Sync {
     fn local<'a>(
         &'a self,
         part: &'a Part,
-        capture: &'a SignedCapture,
+        capture: &'a mut SignedCapture,
     ) -> Pending<'a, io::Result<bool>>;
     fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointAddr>>;
     fn send<'a>(
