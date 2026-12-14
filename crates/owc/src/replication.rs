@@ -1,3 +1,4 @@
+mod capture;
 mod disk;
 mod maintain;
 mod protocol;
@@ -7,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Mutex,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -15,6 +16,7 @@ use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use iroh::{Endpoint, EndpointAddr, EndpointId, Signature};
 use iroh_blobs::{Hash, store::fs::FsStore};
+use owc_crawl::CrawlStore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OnceCell};
 
@@ -72,6 +74,8 @@ pub(crate) struct Replication {
     policy: Protection,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
+    pub writer: OnceLock<Weak<CrawlStore>>,
+    pub neighbours: Arc<Mutex<crate::discovery::Neighbours>>,
     book: Mutex<Book>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
@@ -102,6 +106,8 @@ impl Replication {
             secret: *blake3::keyed_hash(&network.topic, &serde_json::to_vec(&network.protection)?)
                 .as_bytes(),
             cache: OnceCell::new(),
+            writer: OnceLock::new(),
+            neighbours: Arc::default(),
             book: Mutex::new(disk::read(&dir.join("archive-days.json"))?),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),

@@ -443,7 +443,7 @@ impl Records {
             return Ok(None);
         }
         let stored = match Location::read(&mut self.reader)? {
-            Some(position) => self.from_warc(position)?,
+            Some(position) => self.read_warc(position)?,
             None => self.rows()?,
         };
         self.cursor.offset = self.reader.stream_position()?;
@@ -485,7 +485,7 @@ impl Records {
         Ok(meta.stored(record, document, false))
     }
 
-    fn from_warc(&mut self, position: Location) -> io::Result<Stored> {
+    fn read_warc(&mut self, position: Location) -> io::Result<Stored> {
         if self
             .source
             .as_ref()

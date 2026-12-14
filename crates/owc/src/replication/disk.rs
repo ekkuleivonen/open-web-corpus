@@ -86,7 +86,16 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<Segment, bool>> {
 
 pub(super) fn stored(dir: &Path) -> Result<u64> {
     let mut total = 0;
-    for area in ["replicas", "index/archive"] {
+    let archive = dir.join("archive");
+    if archive.try_exists()? {
+        for file in fs::read_dir(archive)? {
+            let file = file?;
+            if file.file_name().as_encoded_bytes().ends_with(b".warc.gz") {
+                total += file.metadata()?.len();
+            }
+        }
+    }
+    for area in ["archive", "replicas", "index/archive"] {
         for file in files(&dir.join(area))? {
             if area == "replicas"
                 && file

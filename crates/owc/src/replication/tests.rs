@@ -450,3 +450,96 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
     assert_eq!(next.await?.protected, 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_restart()
+-> Result<()> {
+    use owc_crawl::archival::WriteResult;
+    use owc_store::{CaptureRecord, Readers, Store};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let attach = |b: &Peer| -> Result<_> {
+        let store = Arc::new(CrawlStore::new(
+            Store::open(b.dir.path())?,
+            owc_parse::ParseProgram::new("unused", Default::default()),
+            Readers::new(),
+        ));
+        b.service.writer.set(Arc::downgrade(&store)).unwrap();
+        Ok(store)
+    };
+    let writer = attach(&b)?;
+    fs::write(
+        a.dir.path().join("peer.key"),
+        a.service.endpoint.secret_key().to_bytes(),
+    )?;
+    let store = Store::open(a.dir.path())?;
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "one");
+    record.fetch_country = Some(("FI".into(), "operator".into()));
+    record.http_status = Some(200);
+    let body = b"terms";
+    let visit = store.prepare(record, Some(body), Some(body))?;
+    let limits = b.dir.path().join("offer.json");
+    for setting in [
+        r#"{"offered_roles":[]}"#,
+        r#"{"disk_bytes":1}"#,
+        r#"{"memory_bytes":0}"#,
+    ] {
+        fs::write(&limits, setting)?;
+        assert!(matches!(
+            a.service.send_capture(b.id(), &visit).await,
+            WriteResult::Failed(_)
+        ));
+    }
+    fs::remove_file(limits)?;
+    let request = || Request::Capture(visit.encoded().len(), body.len());
+    for payload in [b"te".as_slice(), b"Terms", body] {
+        let (conn, mut ready) = a.service.begin(b.id().into(), &request()).await?;
+        assert!(matches!(
+            serde_json::from_slice(&ready.read_to_end(256).await?)?,
+            Reply::Ready
+        ));
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        tx.write_all(visit.signature()).await?;
+        tx.write_all(visit.encoded()).await?;
+        tx.write_all(payload).await?;
+        tx.finish()?;
+        if payload != body {
+            assert!(matches!(
+                serde_json::from_slice(&rx.read_to_end(256).await?)?,
+                Reply::Refused
+            ));
+            assert_eq!(writer.with_store(|s| s.verify())?, 0);
+        } else {
+            let _permit = timeout(Duration::from_secs(5), b.service.write.lock()).await?;
+            assert_eq!(writer.with_store(|s| s.verify())?, 1);
+            drop(rx);
+        }
+    }
+    let charged = b.service.used();
+    assert!(charged > 0);
+    drop(writer);
+    let b = b.restart(&net, &lookup).await;
+    let writer = attach(&b)?;
+    assert_eq!(charged, b.service.used());
+    let check = Request::Confirm("example.com".into(), visit.id());
+    assert!(
+        matches!(a.service.ask(b.id().into(), check).await?, Reply::Saved(id) if id == visit.id())
+    );
+    assert_eq!(
+        a.service.send_capture(b.id(), &visit).await,
+        WriteResult::Confirmed
+    );
+    assert_eq!(charged, b.service.used());
+    let path = writer.with_store(|store| store.seal())?.unwrap();
+    let mut visits = Vec::new();
+    owc_store::read_warc(&path, |stored| {
+        visits.push(stored);
+        Ok(())
+    })?;
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0].record, *visit.record());
+    assert_eq!(&visits[0].signature, visit.signature());
+    Ok(())
+}

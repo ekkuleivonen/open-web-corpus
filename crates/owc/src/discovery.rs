@@ -23,7 +23,7 @@ use crate::replication::{self, Replication};
 const LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
-struct Neighbours(BTreeMap<EndpointId, Option<(Instant, Offer)>>);
+pub(crate) struct Neighbours(BTreeMap<EndpointId, Option<(Instant, Offer)>>);
 
 impl Neighbours {
     fn receive(&mut self, from: EndpointId, scope: DeliveryScope, bytes: &[u8], now: Instant) {
@@ -35,21 +35,35 @@ impl Neighbours {
         }
     }
 
+    fn expire(&mut self, now: Instant) {
+        for entry in self.0.values_mut() {
+            if entry
+                .as_ref()
+                .is_some_and(|(when, _)| now.duration_since(*when) >= LIFETIME)
+            {
+                *entry = None;
+            }
+        }
+    }
+
     fn current(&mut self, now: Instant) -> BTreeMap<String, Option<Offer>> {
+        self.expire(now);
         self.0
-            .iter_mut()
+            .iter()
             .map(|(id, entry)| {
-                if entry
-                    .as_ref()
-                    .is_some_and(|(when, _)| now.duration_since(*when) >= LIFETIME)
-                {
-                    *entry = None;
-                }
                 (
                     id.to_string(),
                     entry.as_ref().map(|(_, offer)| offer.clone()),
                 )
             })
+            .collect()
+    }
+
+    pub(crate) fn offers(&mut self) -> BTreeMap<EndpointId, Offer> {
+        self.expire(Instant::now());
+        self.0
+            .iter()
+            .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
             .collect()
     }
 }
@@ -61,7 +75,7 @@ pub(crate) struct Discovery {
     gossip: Gossip,
     initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
-    neighbours: Mutex<Neighbours>,
+    neighbours: Arc<Mutex<Neighbours>>,
 }
 
 fn local_offer(dir: &Path, limits: &Result<Limits, String>, country: Option<String>) -> Offer {
@@ -165,12 +179,12 @@ impl Discovery {
             .spawn();
         Ok(Self {
             network,
+            neighbours: replication.neighbours.clone(),
             replication,
             router,
             gossip,
             initial_limits: limits,
             own: Mutex::new(own),
-            neighbours: Mutex::default(),
         })
     }
 
@@ -196,17 +210,18 @@ impl Discovery {
         let _ = self.router.shutdown().await;
     }
 
+    pub(crate) fn neighbour(&self) -> Option<EndpointId> {
+        self.neighbours.lock().unwrap().0.keys().next().copied()
+    }
+
+    pub(crate) fn country(&self) -> Option<String> {
+        self.own.lock().unwrap().ip_country.clone()
+    }
+
     pub async fn replicate(&self) {
         self.replication
             .run(|| {
-                let mut neighbours = self.neighbours.lock().unwrap();
-                neighbours.current(Instant::now());
-                let mut offers: BTreeMap<_, _> = neighbours
-                    .0
-                    .iter()
-                    .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
-                    .collect();
-                drop(neighbours);
+                let mut offers = self.neighbours.lock().unwrap().offers();
                 offers.insert(
                     self.router.endpoint().id(),
                     self.own.lock().unwrap().clone(),

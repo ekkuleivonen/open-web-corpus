@@ -143,7 +143,14 @@ where
         }
         replication.open.store(when.is_some(), Ordering::Relaxed);
     });
-    let crawl_store = Arc::new(CrawlStore::new(store, program, Arc::clone(&readers)));
+    let crawl_store = Arc::new(
+        CrawlStore::new(store, program, Arc::clone(&readers)).with_network(discovery.clone()),
+    );
+    discovery
+        .replication
+        .writer
+        .set(Arc::downgrade(&crawl_store))
+        .unwrap();
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
@@ -399,7 +406,15 @@ async fn run_crawl_worker<L, C>(
                 }
                 let _ = fatal_tx.send(message);
             } else if let Some(done) = done {
-                let _ = done.send(Err(ControlError::new(ErrorCode::Internal, message)));
+                let code = if error
+                    .get_ref()
+                    .is_some_and(|e| e.is::<owc_crawl::archival::ArchiveError>())
+                {
+                    ErrorCode::StorageFailed
+                } else {
+                    ErrorCode::Internal
+                };
+                let _ = done.send(Err(ControlError::new(code, message)));
             }
         }
     }

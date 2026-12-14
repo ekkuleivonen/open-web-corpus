@@ -657,16 +657,23 @@ async fn archive_capture(
     });
     let (peer, result) = match local {
         Err(error) => {
+            let outcome = store.with_state(|store, _, _| {
+                if store.unconfirmed() {
+                    "unconfirmed"
+                } else {
+                    "failed"
+                }
+            });
             diary.write(
                 Line::new("archive")
                     .text("crawl", &file.id)
                     .text("capture_id", hex(&id))
-                    .text("outcome", "unconfirmed")
+                    .text("outcome", outcome)
                     .text("problem", &error),
             );
             return Err(io::Error::new(
                 error.kind(),
-                format!("local archive unconfirmed: {error}"),
+                format!("local archive {outcome}: {error}"),
             ));
         }
         Ok(Some(peer)) => (Some(peer), WriteResult::Confirmed),
