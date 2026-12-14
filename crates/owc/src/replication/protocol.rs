@@ -233,6 +233,11 @@ impl Replication {
             conn.close(1u8.into(), b"lost acceptance");
             return Ok(());
         }
+        #[cfg(test)]
+        if matches!(reply, Reply::ParsedHeads { .. } | Reply::Accepted(_)) {
+            self.reached_gate.notify_one();
+            drop(self.reply_gate.lock().await);
+        }
         send(&mut tx, &reply).await?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())

@@ -89,6 +89,7 @@ pub(crate) struct Replication {
     cache: OnceCell<FsStore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
+    inviter: Option<EndpointAddr>,
     book: Mutex<Servers>,
     sources: Mutex<BTreeMap<Hash, parsed::LocalSource>>,
     reliable: Mutex<BTreeSet<EndpointId>>,
@@ -97,7 +98,7 @@ pub(crate) struct Replication {
     retry_bytes: Arc<Semaphore>,
     write: tokio::sync::Mutex<()>,
     live_write: tokio::sync::Mutex<()>,
-    live_bytes: Arc<Semaphore>,
+    pub(crate) live_bytes: Arc<Semaphore>,
     database: Arc<tokio::sync::Mutex<()>>,
     receipts: Mutex<()>,
     used: Arc<AtomicU64>,
@@ -108,6 +109,10 @@ pub(crate) struct Replication {
     progress: Mutex<maintain::Progress>,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
+    #[cfg(test)]
+    reply_gate: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    reached_gate: Notify,
     #[cfg(test)]
     attempts: Mutex<Vec<EndpointId>>,
     #[cfg(test)]
@@ -136,6 +141,10 @@ impl Replication {
             cache: OnceCell::new(),
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
+            inviter: network
+                .bootstrap
+                .as_ref()
+                .map(|ticket| ticket.endpoint_addr().clone()),
             book: Mutex::new(book),
             sources: Mutex::default(),
             reliable: Mutex::default(),
@@ -155,6 +164,10 @@ impl Replication {
             progress: Mutex::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
+            #[cfg(test)]
+            reply_gate: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            reached_gate: Notify::new(),
             #[cfg(test)]
             attempts: Mutex::default(),
             #[cfg(test)]

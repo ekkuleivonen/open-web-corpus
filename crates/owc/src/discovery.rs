@@ -64,6 +64,12 @@ impl Neighbours {
             .collect()
     }
 
+    pub(crate) fn unheard(&self) -> impl Iterator<Item = EndpointId> + '_ {
+        self.0
+            .iter()
+            .filter_map(|(id, offer)| offer.is_none().then_some(*id))
+    }
+
     pub(crate) fn offers(&mut self) -> BTreeMap<EndpointId, Offer> {
         self.expire(Instant::now());
         self.0
@@ -216,6 +222,7 @@ impl Discovery {
     }
 
     pub async fn shutdown(&self) {
+        self.replication.live_bytes.close();
         let mut jobs = std::mem::take(&mut *self.indexing.lock().unwrap());
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             while jobs.join_next().await.is_some() {}

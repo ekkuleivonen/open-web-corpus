@@ -194,11 +194,11 @@ impl Replication {
         &self,
         peer: EndpointAddr,
         capture: &SignedCapture,
-        live: Option<Live>,
+        live: Option<(Live, &owc_diary::Diary)>,
     ) -> WriteResult {
         let (record, body) = (capture.encoded().len(), capture.body().len());
         let request = match live {
-            Some(job) => Request::LiveV1(record, body, job),
+            Some((job, _)) => Request::LiveV1(record, body, job),
             None => Request::Capture(record, body),
         };
         let id = peer.id;
@@ -231,7 +231,13 @@ impl Replication {
                 .push((id, capture.signature().len() + record + body));
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
-        let result = timeout(CAPTURE, transfer).await;
+        let result = super::live::awaiting_receipt(
+            live.map(|(_, diary)| diary),
+            capture,
+            id,
+            timeout(CAPTURE, transfer),
+        )
+        .await;
         match (live, result) {
             (None, Ok(Ok(Reply::Saved(saved)))) | (Some(_), Ok(Ok(Reply::Accepted(saved))))
                 if saved == capture.id() =>

@@ -105,6 +105,44 @@ fn report(
     });
 }
 
+pub(super) async fn awaiting_receipt<T>(
+    diary: Option<&Diary>,
+    capture: &SignedCapture,
+    peer: EndpointId,
+    work: impl Future<Output = T>,
+) -> T {
+    struct Pending<'a> {
+        diary: Option<&'a Diary>,
+        capture: &'a SignedCapture,
+        peer: EndpointId,
+        started: Instant,
+    }
+
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            if let Some(diary) = self.diary {
+                report(
+                    diary,
+                    self.capture,
+                    Some(self.peer),
+                    WriteResult::Unconfirmed,
+                    self.started,
+                );
+            }
+        }
+    }
+
+    let mut pending = Pending {
+        diary,
+        capture,
+        peer,
+        started: Instant::now(),
+    };
+    let result = work.await;
+    pending.diary = None;
+    result
+}
+
 impl Indexing for Crawl {
     fn submit(&self, capture: SignedCapture, diary: &Diary) {
         let started = Instant::now();
@@ -139,7 +177,9 @@ impl Indexing for Crawl {
         diary.write(line(&capture).text("outcome", "pending"));
         jobs.spawn(async move {
             let _permit = permit;
-            let (peer, result) = service.index_visit(&choices, &capture, live, space).await;
+            let (peer, result) = service
+                .index_visit(&choices, &capture, live, space, &diary)
+                .await;
             report(&diary, &capture, peer, result, started);
         });
     }
@@ -172,7 +212,7 @@ impl Replication {
         site: &str,
         url: &str,
         space: u64,
-    ) -> Result<(String, Vec<EndpointAddr>)> {
+    ) -> Result<(String, usize, Vec<EndpointAddr>)> {
         let own = self.endpoint.id();
         let offers = self.neighbours.lock().unwrap().offers();
         let mut roots = self.roots();
@@ -183,7 +223,17 @@ impl Replication {
                 }
             }
         }
-        let writers = if roots.keys().all(|id| *id == own) {
+        if roots.keys().all(|id| *id == own) {
+            for id in self.neighbours.lock().unwrap().unheard() {
+                roots.entry(id).or_insert_with(|| id.into());
+            }
+            if let Some(addr) = &self.inviter
+                && !offers.contains_key(&addr.id)
+            {
+                roots.insert(addr.id, addr.clone());
+            }
+        }
+        let writers = if roots.is_empty() {
             Vec::new()
         } else {
             let cell = choices.discovery(site);
@@ -194,9 +244,6 @@ impl Replication {
                 .context("parsed lookup unavailable")?;
             heads.writers(self, url).await?
         };
-        let range = writers
-            .first()
-            .map_or_else(|| site.to_owned(), |(id, _)| id.clone());
         let mut candidates = BTreeMap::new();
         if self.admits(INDEX, space) {
             candidates.insert(own, own.into());
@@ -222,15 +269,20 @@ impl Replication {
             .into_values()
             .filter(|a| !unreachable.contains(&a.id))
             .collect();
+        let matching = |addr: &EndpointAddr| writers.iter().any(|(_, a)| a.id == addr.id);
         candidates.sort_by_key(|addr| {
             (
-                !writers.iter().any(|(_, a)| a.id == addr.id),
+                !matching(addr),
                 addr.id != own,
                 !reliable.contains(&addr.id),
                 Reverse(offers.get(&addr.id).and_then(|o| o.disk_bytes)),
             )
         });
-        Ok((range, candidates))
+        let (range, preferred) = match writers.first() {
+            Some((id, _)) => (id.clone(), candidates.partition_point(matching)),
+            None => (site.into(), candidates.len()),
+        };
+        Ok((range, preferred, candidates))
     }
 
     pub(super) async fn index_visit(
@@ -239,19 +291,23 @@ impl Replication {
         capture: &SignedCapture,
         live: Live,
         space: u64,
+        diary: &Diary,
     ) -> (Option<EndpointId>, WriteResult) {
         let url = &capture.record().url;
         let Some(site) = Url::parse(url).ok().and_then(|url| owc_fetcher::site(&url)) else {
             return (None, WriteResult::Failed("no site for live indexing"));
         };
-        let Ok(Ok((range, mut candidates))) =
+        let Ok(Ok((range, mut preferred, mut candidates))) =
             timeout(HANDSHAKE * 2, self.candidates(choices, &site, url, space)).await
         else {
             return (None, WriteResult::Failed("parsed lookup unavailable"));
         };
         let mut last = (None, WriteResult::Failed("no willing index writer"));
         for _ in 0..ATTEMPTS {
-            let Some(addr) = choices.choose(&range, &candidates) else {
+            let next = choices
+                .choose(&range, &candidates[..preferred])
+                .or_else(|| candidates.first().cloned());
+            let Some(addr) = next else {
                 break;
             };
             let id = addr.id;
@@ -261,13 +317,12 @@ impl Replication {
                 match self.admit(INDEX, space).await {
                     Some((_guard, writer, space)) => {
                         let dir = self.dir.clone();
-                        let capture = capture.clone();
+                        let signed = capture.clone();
                         let site = site.clone();
-                        match tokio::task::spawn_blocking(move || {
-                            writer.with_store(|store| accept(&dir, store, &site, &capture, space))
-                        })
-                        .await
-                        {
+                        let saving = tokio::task::spawn_blocking(move || {
+                            writer.with_store(|store| accept(&dir, store, &site, &signed, space))
+                        });
+                        match awaiting_receipt(Some(diary), capture, id, saving).await {
                             Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,
                             Err(_) | Ok(Err(_)) => WriteResult::Unconfirmed,
                             _ => WriteResult::Failed("local writer refused the visit"),
@@ -276,13 +331,14 @@ impl Replication {
                     None => WriteResult::Failed("local writer unavailable"),
                 }
             } else {
-                self.deliver(addr, capture, Some(live)).await
+                self.deliver(addr, capture, Some((live, diary))).await
             };
             last = (Some(id), outcome);
             if !matches!(outcome, WriteResult::Failed(_)) {
                 break;
             }
             choices.refused(&range, id);
+            preferred = preferred.saturating_sub(1);
             candidates.retain(|addr| addr.id != id);
         }
         last
