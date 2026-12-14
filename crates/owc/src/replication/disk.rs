@@ -155,7 +155,7 @@ impl Segment {
 
     pub(super) fn check(&self, path: &Path) -> Result<Stamp> {
         let stamp = Stamp::read(path)?;
-        owc_store::read_warc(path, |_| Ok(()))?;
+        owc_store::read_warc(path, |_, _| Ok(()))?;
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(File::open(path)?)?;
         ensure!(

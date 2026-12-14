@@ -298,7 +298,7 @@ async fn disconnecting_mid_blob_leaves_no_holder_and_the_same_file_can_be_retrie
     let offers = [a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])].into();
     assert_eq!(a.service.maintain(&offers, 1).await?.protected, 1);
     let mut visits = Vec::new();
-    owc_store::read_warc(&replica, |stored| {
+    owc_store::read_warc(&replica, |stored, _| {
         visits.push(stored);
         Ok(())
     })?;
@@ -591,7 +591,7 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     assert_eq!(charged, b.service.used());
     let path = writer.with_store(|store| store.seal())?.unwrap();
     let mut visits = Vec::new();
-    owc_store::read_warc(&path, |stored| {
+    owc_store::read_warc(&path, |stored, _| {
         visits.push(stored);
         Ok(())
     })?;
