@@ -351,11 +351,11 @@ pub(crate) fn decompress(
     decoder.finish().map(Some)
 }
 
-fn document(
+fn response_body(
     file: &mut impl BufRead,
     metadata: &Metadata,
     record: &CaptureRecord,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<Option<Bytes>> {
     let Some(hash) = &record.body_sha256 else {
         return Ok(None);
     };
@@ -373,14 +373,25 @@ fn document(
             "response body does not match its signed hash".into(),
         ));
     }
+    response.advance(head.len());
+    Ok(Some(response))
+}
+
+fn document(
+    file: &mut impl BufRead,
+    metadata: &Metadata,
+    record: &CaptureRecord,
+) -> io::Result<Option<Vec<u8>>> {
+    let Some(body) = response_body(file, metadata, record)? else {
+        return Ok(None);
+    };
     let Some(fingerprint) = &record.fingerprint else {
         return Ok(None);
     };
-    let bytes = if let Some(bytes) = decompress(record, body, MAX_BODY)? {
+    let bytes = if let Some(bytes) = decompress(record, &body, MAX_BODY)? {
         bytes
     } else {
-        response.advance(head.len());
-        response.into()
+        body.into()
     };
     if sha256(&bytes) != **fingerprint {
         return Err(corrupt("document does not match its fingerprint".into()));
@@ -574,12 +585,11 @@ impl Records {
     }
 }
 
-pub(crate) fn visit(
+fn metadata(
     reader: &mut (impl BufRead + Seek),
     expected: Option<(&Part, u64)>,
-    bodies: Bodies,
     limit: u64,
-) -> io::Result<Stored> {
+) -> io::Result<(Metadata, CaptureRecord, u64)> {
     let member = Member::read(reader, "metadata")?;
     let meta = Metadata::decode(&member.block)?;
     let record = meta.check(expected)?;
@@ -591,6 +601,36 @@ pub(crate) fn visit(
     if end > limit {
         return Err(corrupt("visit extends past the archive".into()));
     }
+    Ok((meta, record, end))
+}
+
+pub fn signed_visit(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCapture> {
+    let mut reader = io::Cursor::new(bytes);
+    let (meta, record, end) = metadata(&mut reader, None, bytes.len() as u64)?;
+    let body = response_body(&mut reader, &meta, &record)?.unwrap_or_default();
+    if reader.position() != end || end != bytes.len() as u64 || id != meta.capture_id {
+        return Err(corrupt(
+            "range does not contain exactly the requested visit".into(),
+        ));
+    }
+    let peer = EndpointId::from_bytes(&record.peer).map_err(io::Error::other)?;
+    let size = record.fingerprint.and(record.byte_length).unwrap_or(0);
+    crate::SignedCapture::from_peer(
+        peer,
+        meta.record,
+        meta.signature,
+        body,
+        Some((id, size as usize)),
+    )
+}
+
+pub(crate) fn visit(
+    reader: &mut (impl BufRead + Seek),
+    expected: Option<(&Part, u64)>,
+    bodies: Bodies,
+    limit: u64,
+) -> io::Result<Stored> {
+    let (meta, record, end) = metadata(reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
@@ -620,16 +660,30 @@ pub fn read_warc(
     path: &Path,
     mut take: impl FnMut(Stored, std::ops::Range<u64>) -> io::Result<()>,
 ) -> io::Result<()> {
+    scan_warc(path, 0, Bodies::All, |stored, range| {
+        take(stored, range)?;
+        Ok(true)
+    })
+}
+
+pub fn scan_warc(
+    path: &Path,
+    mut start: u64,
+    bodies: Bodies,
+    mut take: impl FnMut(Stored, std::ops::Range<u64>) -> io::Result<bool>,
+) -> io::Result<()> {
     let mut reader = BufReader::new(File::open(path)?);
     let end = reader.get_ref().metadata()?.len();
     if end == 0 {
         return Err(corrupt("empty WARC".into()));
     }
-    let mut start = 0;
+    reader.seek(SeekFrom::Start(start))?;
     while start < end {
-        let stored = visit(&mut reader, None, Bodies::All, end)?;
+        let stored = visit(&mut reader, None, bodies, end)?;
         let next = reader.stream_position()?;
-        take(stored, start..next)?;
+        if !take(stored, start..next)? {
+            break;
+        }
         start = next;
     }
     Ok(())
