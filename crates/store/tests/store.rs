@@ -735,3 +735,54 @@ fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() 
     fs::write(path, bytes).unwrap();
     assert!(store.verify().is_err());
 }
+
+#[test]
+fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut first = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", 1, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut next = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", 2, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.original(&part(), &mut first).unwrap();
+    let stale = store.plan_rows(&part(), &first).prepare().unwrap();
+    store.keep_rows(&part(), &first).unwrap();
+    assert!(store.commit_rows(stale).is_err());
+    let replay = store.plan_rows(&part(), &first);
+    store.original(&part(), &mut next).unwrap();
+    assert_eq!(
+        store
+            .commit_rows(replay.prepare().unwrap())
+            .unwrap()
+            .input_bytes,
+        0
+    );
+    fs::write(part_dir(dir.path()).join("head.tmp"), b"occupied").unwrap();
+    assert!(store.keep_rows(&part(), &next).is_err());
+    assert!(store.unconfirmed());
+    assert!(store.keep_rows(&part(), &next).is_err());
+    let mut last = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", 3, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.original(&part(), &mut last).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.verify().unwrap(), 3);
+    assert_eq!(store.records(&part()).unwrap().len(), 1);
+    store.keep_rows(&part(), &next).unwrap();
+    assert_eq!(store.records(&part()).unwrap().len(), 2);
+}

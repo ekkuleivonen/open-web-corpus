@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Indexing, WriteResult};
 use owc_diary::{Diary, Line};
-use owc_store::{Part, SignedCapture, Store, hex};
+use owc_store::{Part, SignedCapture, hex};
 use tokio::{sync::OnceCell, time::timeout};
 use url::Url;
 
@@ -187,22 +187,30 @@ impl Indexing for Crawl {
 
 pub(super) fn accept(
     dir: &Path,
-    store: &mut Store,
+    writer: &owc_crawl::CrawlStore,
     site: &str,
     capture: &SignedCapture,
     space: Reservation,
 ) -> Result<Reply> {
-    if !space.fits_capture(dir, INDEX) {
+    let plan = writer.with_store(|store| store.plan_rows(&Part::whole_site(site), capture));
+    let Ok(rows) = plan.prepare() else {
         return Ok(Reply::Refused);
-    }
-    match store.keep_rows(&Part::whole_site(site), capture) {
-        Ok(kept) => {
-            space.commit(kept.input_bytes);
-            Ok(Reply::Accepted(kept.capture_id))
+    };
+    writer.with_store(|store| {
+        if !space.fits_capture(dir, INDEX) {
+            return Ok(Reply::Refused);
         }
-        Err(error) if store.unconfirmed() => Err(error.into()),
-        Err(_) => Ok(Reply::Refused),
-    }
+        match store.commit_rows(rows) {
+            Ok(kept) => {
+                space.commit(kept.input_bytes);
+                Ok(Reply::Accepted(kept.capture_id))
+            }
+            Err(error) if store.unconfirmed() || error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(error.into())
+            }
+            Err(_) => Ok(Reply::Refused),
+        }
+    })
 }
 
 impl Replication {
@@ -320,7 +328,7 @@ impl Replication {
                         let signed = capture.clone();
                         let site = site.clone();
                         let saving = tokio::task::spawn_blocking(move || {
-                            writer.with_store(|store| accept(&dir, store, &site, &signed, space))
+                            accept(&dir, &writer, &site, &signed, space)
                         });
                         match awaiting_receipt(Some(diary), capture, id, saving).await {
                             Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,

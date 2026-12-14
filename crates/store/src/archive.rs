@@ -52,6 +52,18 @@ impl<W: Write> Write for FullWrites<W> {
     }
 }
 
+impl crate::SignedCapture {
+    pub(crate) fn compress(&self) -> io::Result<Vec<u8>> {
+        let mut text = Vec::new();
+        if let Some(bytes) = self.document.as_deref() {
+            let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
+            compressor.write_all(bytes)?;
+            compressor.finish()?;
+        }
+        Ok(text)
+    }
+}
+
 impl Metadata {
     pub fn signed(record: Vec<u8>, signature: [u8; 64]) -> Self {
         Self {
@@ -185,19 +197,13 @@ impl Metadata {
         Ok(())
     }
 
-    pub fn write_rows(&mut self, file: &mut File, document: Option<&[u8]>) -> io::Result<()> {
-        let mut text = Vec::new();
-        if let Some(bytes) = document {
-            let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
-            compressor.write_all(bytes)?;
-            compressor.finish()?;
-        }
+    pub fn write_rows(&mut self, file: &mut File, text: &[u8]) -> io::Result<()> {
         self.following = text.len() as u64;
         let metadata = minicbor::to_vec(self).map_err(io::Error::other)?;
         file.write_all(&Location::ROWS.to_le_bytes())?;
         file.write_all(&(metadata.len() as u64).to_le_bytes())?;
         file.write_all(&metadata)?;
-        file.write_all(&text)
+        file.write_all(text)
     }
 
     pub fn write(

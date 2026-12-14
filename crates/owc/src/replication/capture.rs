@@ -316,10 +316,10 @@ impl Replication {
             let Some(site) = site(&Url::parse(&capture.record().url)?) else {
                 return Ok(Reply::Refused);
             };
+            if live.is_some() {
+                return super::live::accept(&dir, &writer, &site, &capture, reservation);
+            }
             writer.with_store(|store| {
-                if live.is_some() {
-                    return super::live::accept(&dir, store, &site, &capture, reservation);
-                }
                 if !reservation.fits_capture(&dir, ARCHIVE) {
                     return Ok(Reply::Refused);
                 }

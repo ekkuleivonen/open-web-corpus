@@ -908,7 +908,9 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         }
     };
     store.with_state(|store, _, _| -> io::Result<()> {
-        store.finish_index(&archive_part)?;
+        if indexing.is_none() {
+            store.finish_index(&archive_part)?;
+        }
         file.state = match ending {
             Ending::Finished => State::Finished,
             Ending::Capped => State::Capped,

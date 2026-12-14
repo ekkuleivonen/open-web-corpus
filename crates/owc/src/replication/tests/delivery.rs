@@ -372,13 +372,7 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     let (_permit, local, reservation) = a.service.admit(INDEX, space).await.unwrap();
     settings(&a.service, r#"{"offered_roles":[]}"#);
     assert!(matches!(
-        local.with_store(|s| live::accept(
-            &a.service.dir,
-            s,
-            "example.com",
-            &capture,
-            reservation
-        ))?,
+        live::accept(&a.service.dir, &local, "example.com", &capture, reservation)?,
         Reply::Refused
     ));
     assert!(local.with_store(|s| s.parts()).is_empty());
