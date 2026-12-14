@@ -16,7 +16,7 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 - **`router-1`** is a home router. It passes its peers' traffic on to the fake internet under its own address, and drops what nobody inside asked for.
 - **`laptop-1`** is a peer. It holds `owc` as built from your working tree, creates a network of one with `owc network create --no-start` on first start, runs `owc peer run`, and reaches the fake internet only through its router.
 
-The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. The archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL visits.
+The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. One archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL visits. Another test gives only the open peer archive space. The laptop fetches `/terms` once and queries its heading while the open peer’s WARC is still open. After sealing, the laptop offers space and receives a replica of that file.
 
 ## What you need
 

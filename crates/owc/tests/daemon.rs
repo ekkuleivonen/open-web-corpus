@@ -874,3 +874,197 @@ async fn a_peer_that_fails_to_start_says_why_in_its_diary() {
     assert_eq!(what, ["peer_started", "peer_stopped"]);
     assert_eq!(lines[1]["problem"], error.as_str());
 }
+
+async fn running(server: &TestServer, data: &Path) -> JoinHandle<Result<(), String>> {
+    let peer = tokio::spawn(serve(
+        data.to_owned(),
+        server.fetcher(),
+        parse_program(),
+        std::future::pending(),
+    ));
+    wait::peer_answers(data, &peer).await;
+    peer
+}
+
+#[tokio::test]
+async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() {
+    use owc::network::{Membership, Network};
+    let server = TestServer::start().await;
+    let b = short_dir();
+    let a = tempfile::tempdir_in("/tmp").unwrap();
+    let client = async |path: &Path| Client::connect(path).await.unwrap();
+    let receiver = running(&server, b.path()).await;
+    let ticket = client(b.path()).await.invite().await.unwrap();
+    let alice = Network::join(&ticket)
+        .unwrap()
+        .initialise(a.path())
+        .unwrap()
+        .peer;
+    let bob = Membership::load(b.path()).unwrap().0.peer;
+    fs::write(a.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
+    let args = CrawlArgs {
+        pattern: pattern_for(&server, "*.test/terms"),
+        from: Some(pattern_for(&server, "size.test/terms")),
+        limit: Some(1),
+    };
+    let fetcher = running(&server, a.path()).await;
+    let connected = async || {
+        wait::until("B’s offer", || async {
+            let status = client(a.path()).await.status().await.unwrap();
+            status.neighbours.get(&bob.to_string())?.clone()
+        })
+        .await
+    };
+    connected().await;
+    let report = client(a.path())
+        .await
+        .crawl(args.clone(), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(report.captured, 1);
+    assert_eq!(server.log().await.len(), 1);
+    let headings = async || {
+        let mut rows = Vec::new();
+        let sql = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'";
+        client(a.path())
+            .await
+            .sql(sql.into(), |batch| rows.extend(batch.rows))
+            .await
+            .unwrap();
+        rows
+    };
+    wait::until("local heading", || async {
+        (!headings().await.is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(
+        headings().await,
+        [vec![
+            Value::Text(alice.to_string()),
+            Value::Text("Cancellation".into())
+        ]]
+    );
+    assert_eq!(
+        client(b.path())
+            .await
+            .status()
+            .await
+            .unwrap()
+            .archives
+            .unwrap()
+            .open,
+        1
+    );
+    assert!(!a.path().join("archive").exists());
+    stop(a.path(), fetcher).await;
+    stop(b.path(), receiver).await;
+    let local = Store::open(a.path()).unwrap();
+    let input = local
+        .captures(&Part::whole_site("test"))
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(!input.archived);
+    drop(local);
+    let original = Store::open(b.path()).unwrap();
+    let saved = original
+        .captures(&original.parts()[0])
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(input.capture_id, saved.capture_id);
+    assert_eq!(input.signature, saved.signature);
+    assert_eq!(input.record, saved.record);
+    assert_eq!(saved.record.crawl, report.crawl);
+    assert_eq!(*saved.record.peer, *alice.as_bytes());
+    assert_eq!(
+        saved.document.as_deref(),
+        Some(b"<h2>Cancellation</h2>".as_slice())
+    );
+    println!(
+        "{} signed payload bytes ({} metadata, 64 signature, 40 gzip)",
+        saved.record.encode().len() + 104,
+        saved.record.encode().len()
+    );
+    drop(original);
+    let mut interrupted = CrawlFile::all(a.path()).unwrap().pop().unwrap();
+    interrupted.state = State::Unconfirmed {
+        peer: iroh_tickets::endpoint::EndpointTicket::new(bob.into()),
+        id: input.capture_id,
+    };
+    interrupted.write(a.path()).unwrap();
+    let fetcher = running(&server, a.path()).await;
+    let unknown = client(a.path())
+        .await
+        .crawl(args.clone(), |_| panic!("refetched"))
+        .await
+        .unwrap_err();
+    assert!(
+        unknown.to_string().contains("archive unconfirmed"),
+        "{unknown}"
+    );
+    stop(a.path(), fetcher).await;
+    let receiver = running(&server, b.path()).await;
+    let fetcher = running(&server, a.path()).await;
+    connected().await;
+    let resumed = client(a.path())
+        .await
+        .crawl(args.clone(), |_| panic!("refetched"))
+        .await
+        .unwrap();
+    assert_eq!(resumed.crawl, report.crawl);
+    assert_eq!(resumed.captured, 1);
+    assert!(resumed.carried_on);
+    assert_eq!(server.log().await.len(), 1);
+    let again = client(a.path()).await.crawl(args, |_| {}).await.unwrap();
+    assert_ne!(again.crawl, report.crawl);
+    assert_eq!(server.log().await.len(), 2);
+    stop(a.path(), fetcher).await;
+    stop(b.path(), receiver).await;
+    assert_eq!(Store::open(b.path()).unwrap().verify().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn without_an_archive_offer_the_visit_is_fetched_but_not_counted_as_saved() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let data = dir.path();
+    let offer = data.join("offer.json");
+    fs::write(&offer, r#"{"offered_roles":["compute:crawl"]}"#).unwrap();
+    let peer = running(&server, data).await;
+    let crawl = async || {
+        Client::connect(data)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: pattern_for(&server, "size.test/terms"),
+                    from: None,
+                    limit: Some(1),
+                },
+                |_| {},
+            )
+            .await
+    };
+    let error = crawl().await.unwrap_err();
+    assert!(matches!(&error, ClientError::Remote(e) if e.error_code() == ErrorCode::StorageFailed));
+    assert!(error.to_string().contains("archive failed"), "{error}");
+    assert_eq!(server.log().await.len(), 1);
+    assert!(!data.join("archive").exists());
+    fs::remove_file(offer).unwrap();
+    assert_eq!(crawl().await.unwrap().captured, 1);
+    stop(data, peer).await;
+    assert_eq!(Store::open(data).unwrap().verify().unwrap(), 1);
+    let diary = fs::read_to_string(data.join(owc_diary::NEWEST)).unwrap();
+    let writes: Vec<serde_json::Value> = diary
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|entry: &serde_json::Value| entry["what"] == "archive")
+        .collect();
+    assert_eq!(writes[0]["outcome"], "failed");
+    assert_eq!(writes[1]["outcome"], "confirmed");
+    assert_eq!(
+        writes[1]["peer"],
+        Store::open(data).unwrap().peer().to_string()
+    );
+}

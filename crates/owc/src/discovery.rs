@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -23,7 +23,7 @@ use crate::replication::{self, Replication};
 const LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
-struct Neighbours(BTreeMap<EndpointId, Option<(Instant, Offer)>>);
+pub(crate) struct Neighbours(BTreeMap<EndpointId, Option<(Instant, Offer)>>);
 
 impl Neighbours {
     fn receive(&mut self, from: EndpointId, scope: DeliveryScope, bytes: &[u8], now: Instant) {
@@ -35,21 +35,35 @@ impl Neighbours {
         }
     }
 
+    fn expire(&mut self, now: Instant) {
+        for entry in self.0.values_mut() {
+            if entry
+                .as_ref()
+                .is_some_and(|(when, _)| now.duration_since(*when) >= LIFETIME)
+            {
+                *entry = None;
+            }
+        }
+    }
+
     fn current(&mut self, now: Instant) -> BTreeMap<String, Option<Offer>> {
+        self.expire(now);
         self.0
-            .iter_mut()
+            .iter()
             .map(|(id, entry)| {
-                if entry
-                    .as_ref()
-                    .is_some_and(|(when, _)| now.duration_since(*when) >= LIFETIME)
-                {
-                    *entry = None;
-                }
                 (
                     id.to_string(),
                     entry.as_ref().map(|(_, offer)| offer.clone()),
                 )
             })
+            .collect()
+    }
+
+    pub(crate) fn offers(&mut self) -> BTreeMap<EndpointId, Offer> {
+        self.expire(Instant::now());
+        self.0
+            .iter()
+            .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
             .collect()
     }
 }
@@ -61,7 +75,6 @@ pub(crate) struct Discovery {
     gossip: Gossip,
     initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
-    neighbours: Mutex<Neighbours>,
 }
 
 fn local_offer(dir: &Path, limits: &Result<Limits, String>, country: Option<String>) -> Offer {
@@ -170,7 +183,6 @@ impl Discovery {
             gossip,
             initial_limits: limits,
             own: Mutex::new(own),
-            neighbours: Mutex::default(),
         })
     }
 
@@ -188,7 +200,7 @@ impl Discovery {
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
             archives: self.replication.status(Instant::now()),
-            neighbours: self.neighbours.lock().unwrap().current(Instant::now()),
+            neighbours: self.neighbours().current(Instant::now()),
         }
     }
 
@@ -196,17 +208,27 @@ impl Discovery {
         let _ = self.router.shutdown().await;
     }
 
+    fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
+        self.replication.neighbours.lock().unwrap()
+    }
+
+    pub(crate) fn neighbour(&self, skip: &BTreeSet<EndpointId>) -> Option<EndpointId> {
+        self.neighbours()
+            .0
+            .iter()
+            .filter(|(id, _)| !skip.contains(*id))
+            .max_by_key(|(_, offer)| offer.as_ref().map(|(seen, _)| *seen))
+            .map(|(id, _)| *id)
+    }
+
+    pub(crate) fn country(&self) -> Option<String> {
+        self.own.lock().unwrap().ip_country.clone()
+    }
+
     pub async fn replicate(&self) {
         self.replication
             .run(|| {
-                let mut neighbours = self.neighbours.lock().unwrap();
-                neighbours.current(Instant::now());
-                let mut offers: BTreeMap<_, _> = neighbours
-                    .0
-                    .iter()
-                    .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
-                    .collect();
-                drop(neighbours);
+                let mut offers = self.neighbours().offers();
                 offers.insert(
                     self.router.endpoint().id(),
                     self.own.lock().unwrap().clone(),
@@ -250,20 +272,20 @@ impl Discovery {
                         let Some(event) = event else { return Ok(()) };
                         match event? {
                             Event::NeighborUp(id) => {
-                                self.neighbours.lock().unwrap().0.entry(id).or_default();
+                                self.neighbours().0.entry(id).or_default();
                             }
                             Event::NeighborDown(id) => {
-                                self.neighbours.lock().unwrap().0.remove(&id);
+                                self.neighbours().0.remove(&id);
                                 self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Received(msg) => {
-                                self.neighbours.lock().unwrap().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
+                                self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
                                 self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Lagged => {
-                                self.neighbours.lock().unwrap().0.clear();
+                                self.neighbours().0.clear();
                                 break;
                             }
                             _ => continue,

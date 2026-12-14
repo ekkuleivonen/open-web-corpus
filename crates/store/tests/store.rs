@@ -609,3 +609,88 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
         ["https://example.com/a", "https://example.com/c"]
     );
 }
+
+#[test]
+fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
+    use owc_store::SignedCapture;
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let fetcher = Store::open(a.path()).unwrap();
+    let mut receiver = Store::open(b.path()).unwrap();
+    let visit = |at| {
+        let mut record = CaptureRecord::new("https://example.com/terms", at, "crawl-1");
+        record.http_status = Some(200);
+        record.fetch_country = Some(("FI".into(), "operator".into()));
+        fetcher
+            .prepare(record, Some(b"terms"), Some(b"terms"))
+            .unwrap()
+    };
+    let first = visit(1);
+    let decode = |peer, signature, body| {
+        SignedCapture::from_peer(peer, first.encoded().into(), signature, body)
+    };
+    let sig = *first.signature();
+    let mut changed = sig;
+    changed[0] ^= 1;
+    assert!(decode(receiver.peer(), sig, b"terms").is_err());
+    let impostor = owc_keys::load(b.path()).unwrap();
+    let forgery = impostor.sign(&owc_store::record::signed_message(first.encoded()));
+    assert!(decode(impostor.public(), forgery.to_bytes(), b"terms").is_err());
+    assert!(decode(fetcher.peer(), changed, b"terms").is_err());
+    assert!(decode(fetcher.peer(), sig, b"Terms").is_err());
+    let original = decode(fetcher.peer(), sig, b"terms").unwrap();
+    assert!(receiver.receive("example.com", &original).unwrap() > 0);
+    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
+    let part = receiver.parts().pop().unwrap();
+    receiver.finish_index(&part).unwrap();
+    let path = receiver.seal().unwrap().unwrap();
+    drop(receiver);
+    let mut receiver = Store::open(b.path()).unwrap();
+    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
+    assert!(receiver.receive("example.com", &visit(2)).unwrap() > 0);
+    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
+    assert_eq!(receiver.verify().unwrap(), 2);
+    let captures = receiver.captures(&part).unwrap();
+    assert_eq!(captures[0].signature, sig);
+    assert_eq!(captures[0].record, *first.record());
+    assert_ne!(captures[0].capture_id, captures[1].capture_id);
+    assert!(owc_store::snapshot(b.path()).unwrap().is_empty());
+    let mut damaged = fs::read(&path).unwrap();
+    let crc = damaged.len() - 8;
+    damaged[crc] ^= 1;
+    fs::write(path, damaged).unwrap();
+    assert!(receiver.receive("example.com", &original).is_err());
+    assert!(
+        receiver
+            .has_received("example.com", fetcher.peer(), visit(2).id())
+            .unwrap()
+    );
+    assert!(receiver.verify().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let fetcher = Store::open(a.path()).unwrap();
+    let mut receiver = Store::open(b.path()).unwrap();
+    for n in 0..64 {
+        let site = format!("company{n}.test");
+        let record = CaptureRecord::new(&format!("https://{site}/terms"), n, "terms");
+        let visit = fetcher.prepare(record, None, None).unwrap();
+        receiver.receive(&site, &visit).unwrap();
+    }
+    let open_parts = || {
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .filter(|path| path.starts_with(b.path().join("parts")))
+            .count()
+    };
+    assert!(open_parts() <= 1);
+    drop(receiver);
+    let receiver = Store::open(b.path()).unwrap();
+    assert!(open_parts() <= 1);
+    assert_eq!(receiver.verify().unwrap(), 64);
+}

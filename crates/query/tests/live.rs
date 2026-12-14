@@ -382,6 +382,11 @@ async fn a_cancelled_query_still_keeps_what_its_workers_have_yet_to_read() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_terms_heading_has_one_signed_visit_while_open_after_sealing_and_offline() {
+    terms_heading(true).await;
+    terms_heading(false).await;
+}
+
+async fn terms_heading(local: bool) {
     use owc_store::header;
     use owc_store::record::sha256;
     let dir = tempfile::tempdir().unwrap();
@@ -408,12 +413,21 @@ async fn the_terms_heading_has_one_signed_visit_while_open_after_sealing_and_off
         header(b"set-cookie", b"a=1"),
         header(b"set-cookie", b"b=2"),
     ];
-    let kept = store
-        .record_response(&part(), record.clone(), Some(&gzip), Some(text))
+    let signed = store
+        .prepare(record.clone(), Some(&gzip), Some(text))
         .unwrap();
+    let kept = if local {
+        store.archive(&part(), &signed).unwrap()
+    } else {
+        let kept = store.keep_rows(&part(), &signed).unwrap();
+        assert!(!dir.path().join("archive").exists());
+        assert_eq!(store.verify().unwrap(), 0);
+        kept
+    };
     keep(&mut store, 1, ("/other", "html", Some("<p>other</p>")));
     wait_until("the terms rows", || pieced_through(dir.path()) == 2).await;
     let original = store.captures(&part()).unwrap();
+    assert_eq!(original[0].archived, local);
     let saved = &original[0].record;
     assert_eq!(saved.fetch_country, record.fetch_country);
     assert_eq!(saved.requested_url, record.requested_url);
@@ -426,13 +440,14 @@ async fn the_terms_heading_has_one_signed_visit_while_open_after_sealing_and_off
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let check = async || {
-        let query = "SELECT c.capture_id, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'";
+        let query = "SELECT c.capture_id, d.text, docs.text FROM captures c JOIN dom d USING (capture_id) JOIN documents docs USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'";
         let answer = ask(dir.path(), query, limits(), &readers).await.unwrap();
         assert_eq!(
             rows_of(answer).await,
             [vec![
                 Value::Text(id.clone()),
-                Value::Text("Cancellation".into())
+                Value::Text("Cancellation".into()),
+                Value::Text("<h2>Cancellation</h2>".into())
             ]]
         );
     };

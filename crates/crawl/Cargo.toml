@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+iroh-base = { version = "1.7.0", features = ["key"] }
+iroh-tickets = "1.0.0"
 minicbor = { version = "2", features = ["alloc"] }
 owc-diary = { path = "../diary" }
 owc-fetcher = { path = "../fetcher" }

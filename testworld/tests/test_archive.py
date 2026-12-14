@@ -53,6 +53,48 @@ class OriginalResponse(WorldTest):
         for start in (0, 3):
             self.check_response(url, *records[start:start + 3])
 
+    def test_the_home_peer_queries_before_the_archive_peer_seals_and_replicates(self):
+        a, b = "laptop-1", "open-1"
+        url = "http://size.test/terms"
+        root = "/root/.local/share/owc/peer"
+        self.world.owc(b, "network", "create", "--max-age-seconds", "20")
+        ticket = self.world.owc(b, "network", "invite").strip()
+        self.world.owc(a, "network", "join", ticket, "--no-start")
+        run("docker", "exec", "-i", self.world.container(a), "tee", f"{root}/offer.json", input='{"disk_bytes":0}')
+        self.world.owc(a, "peer", "start")
+        deadline = time.monotonic() + 30
+        while True:
+            peer = json.loads(self.world.owc(a, "status", "--json"))["peer"]
+            if any(peer["neighbours"].values()):
+                break
+            self.assertLess(time.monotonic(), deadline, "No archive offer")
+            time.sleep(0.5)
+        self.world.owc(a, "crawl", url, "--limit", "1")
+        query = "SELECT d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
+        while True:
+            rows = self.world.owc(a, "sql", query).splitlines()[1:-1]
+            if rows:
+                break
+            self.assertLess(time.monotonic(), deadline, "No heading")
+            time.sleep(0.5)
+        self.assertEqual([row.strip() for row in rows], ["Cancellation"])
+        self.assertEqual(self.wait_for("open")["protected"], 0)
+        run("docker", "exec", self.world.container(a), "test", "!", "-e", f"{root}/archive")
+        requests = self.world.requests()
+        self.assertEqual(len(requests), 1)
+        self.world.owc(a, "peer", "stop")
+        self.world.owc(b, "peer", "stop")
+        self.assertIn("verified 1 capture", self.world.owc(b, "peer", "verify"))
+        output = run("docker", "exec", self.world.container(b), "python3", "/opt/read_warc.py", f"{root}/archive")
+        self.check_response(url, *(json.loads(line) for line in output.splitlines()))
+        self.world.owc(b, "peer", "start")
+        self.wait_for("under_replicated")
+        run("docker", "exec", self.world.container(a), "rm", f"{root}/offer.json")
+        self.world.owc(a, "peer", "start")
+        self.wait_for("protected")
+        self.assertEqual(self.digest(a, "replicas"), self.digest(b, "archive"))
+        self.assertEqual(self.world.requests(), requests)
+
     def check_response(self, url, metadata, request, response):
         self.assertEqual([metadata["type"], request["type"], response["type"]], ["metadata", "request", "response"])
         self.assertLess(metadata["offset"], request["offset"])

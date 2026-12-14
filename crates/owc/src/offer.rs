@@ -50,6 +50,10 @@ impl Limits {
             .is_none_or(|roles| roles.iter().any(|s| s == role))
     }
 
+    pub fn fits_in_memory(&self, bytes: u64) -> bool {
+        self.memory_bytes.is_none_or(|n| n >= bytes) && memory().is_none_or(|n| n / 2 >= bytes)
+    }
+
     pub fn space(&self, dir: &Path) -> Option<u64> {
         disk(dir).map(|bytes| (bytes / 2).min(self.disk_bytes.unwrap_or(u64::MAX)))
     }

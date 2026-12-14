@@ -4,16 +4,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use iroh_base::EndpointId;
 use minicbor::bytes::ByteArray;
 use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
 use owc_store::{
-    CaptureRecord, Part, PartSnapshot, Readable, ReaderGuard, Readers, Store, first_header, header,
-    readable,
+    CaptureRecord, Part, PartSnapshot, Readable, ReaderGuard, Readers, SignedCapture, Store,
+    first_header, header, hex, readable,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use url::Url;
 
+use crate::archival::{Archival, ArchiveError, WriteResult};
 use crate::file::{CrawlFile, State};
 use crate::pattern::Pattern;
 use owc_parse::{LinkKind, ParseProgram, Rows, normal_form, refresh_address, resolve};
@@ -419,6 +421,7 @@ struct SharedState {
 }
 
 pub struct CrawlStore {
+    network: Option<Arc<dyn Archival>>,
     inner: Mutex<SharedState>,
     program: ParseProgram,
     readers: Arc<Readers>,
@@ -427,6 +430,7 @@ pub struct CrawlStore {
 impl CrawlStore {
     pub fn new(store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
         CrawlStore {
+            network: None,
             inner: Mutex::new(SharedState {
                 store,
                 active: HashSet::new(),
@@ -435,6 +439,15 @@ impl CrawlStore {
             program,
             readers,
         }
+    }
+
+    pub fn with_network(mut self, network: Arc<dyn Archival>) -> Self {
+        self.network = Some(network);
+        self
+    }
+
+    pub fn with_store<R>(&self, action: impl FnOnce(&mut Store) -> R) -> R {
+        action(&mut self.lock().store)
     }
 
     fn lock(&self) -> MutexGuard<'_, SharedState> {
@@ -453,6 +466,9 @@ impl CrawlStore {
 }
 
 trait StoreLock {
+    fn network(&self) -> Option<Arc<dyn Archival>> {
+        None
+    }
     fn with_state<R>(
         &mut self,
         action: impl FnOnce(&mut Store, &mut HashSet<String>, &mut u64) -> R,
@@ -498,6 +514,10 @@ impl Drop for SharedLock<'_> {
 }
 
 impl StoreLock for SharedLock<'_> {
+    fn network(&self) -> Option<Arc<dyn Archival>> {
+        self.store.network.clone()
+    }
+
     fn with_state<R>(
         &mut self,
         action: impl FnOnce(&mut Store, &mut HashSet<String>, &mut u64) -> R,
@@ -569,6 +589,116 @@ fn fetch_line(crawl: &str, site: &str, capture: &Capture) -> Line {
     line.millis("waited_ms", capture.waited).took(capture.took)
 }
 
+fn report_write(
+    store: &mut impl StoreLock,
+    data: &Path,
+    file: &mut CrawlFile,
+    diary: &Diary,
+    id: [u8; 32],
+    peer: Option<EndpointId>,
+    result: WriteResult,
+) -> io::Result<()> {
+    let id = hex(&id);
+    let mut line = Line::new("archive")
+        .text("crawl", &file.id)
+        .text("capture_id", &id);
+    if let Some(peer) = peer {
+        line = line.text("peer", peer);
+    }
+    let (outcome, problem, state) = match result {
+        WriteResult::Confirmed => ("confirmed", None, State::Running),
+        WriteResult::Failed(reason) => ("failed", Some(reason), State::Failed),
+        WriteResult::Unconfirmed => (
+            "unconfirmed",
+            Some("repeat this crawl to check the same visit"),
+            file.state.clone(),
+        ),
+    };
+    if let Some(reason) = problem {
+        line = line.text("problem", reason);
+    }
+    diary.write(line.text("outcome", outcome));
+    if file.state != state {
+        file.state = state;
+        store.with_state(|_, _, _| file.write(data))?;
+    }
+    if let Some(reason) = problem {
+        return Err(io::Error::other(ArchiveError(format!(
+            "archive {outcome} for {id}: {reason}"
+        ))));
+    }
+    Ok(())
+}
+
+async fn archive_capture(
+    store: &mut impl StoreLock,
+    data: &Path,
+    file: &mut CrawlFile,
+    diary: &Diary,
+    part: &Part,
+    mut record: CaptureRecord,
+    capture: &Capture,
+) -> io::Result<[u8; 32]> {
+    let network = store.network();
+    record.fetch_country = network.as_ref().and_then(|network| network.country());
+    let (signed, own) = store.with_state(|store, _, _| {
+        store
+            .prepare(record, capture.body.as_deref(), capture.document.as_deref())
+            .map(|signed| (signed, store.peer()))
+    })?;
+    let id = signed.id();
+    let local = match &network {
+        Some(network) => network.local(part, &signed).await,
+        None => store.with_state(|store, _, _| store.archive(part, &signed).map(|_| true)),
+    };
+    let (peer, result) = match local {
+        Err(error) => {
+            let outcome = store.with_state(|store, _, _| {
+                if store.unconfirmed() {
+                    "unconfirmed"
+                } else {
+                    "failed"
+                }
+            });
+            diary.write(
+                Line::new("archive")
+                    .text("crawl", &file.id)
+                    .text("capture_id", hex(&id))
+                    .text("outcome", outcome)
+                    .text("problem", &error),
+            );
+            return Err(io::Error::new(
+                error.kind(),
+                format!("local archive {outcome}: {error}"),
+            ));
+        }
+        Ok(true) => (Some(own), WriteResult::Confirmed),
+        Ok(false) => {
+            let network = network.unwrap();
+            let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
+            let destination = network.destination(bytes).await;
+            let peer = destination.as_ref().map(|addr| addr.id);
+            file.state = destination
+                .clone()
+                .map_or(State::Failed, |addr| State::Unconfirmed {
+                    peer: addr.into(),
+                    id,
+                });
+            store.with_state(|store, _, _| {
+                file.write(data)?;
+                store.keep_rows(part, &signed)
+            })?;
+            let result = match destination {
+                Some(addr) => network.send(addr, &signed).await,
+                None => WriteResult::Failed("no peer offers enough archive space"),
+            };
+            (peer, result)
+        }
+    };
+    report_write(store, data, file, diary, id, peer, result)?;
+    Ok(id)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     fetcher: &Fetcher<L, C>,
@@ -614,7 +744,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 ));
             }
             let unfinished = CrawlFile::all(data)?.into_iter().find(|file| {
-                file.state == State::Running
+                matches!(file.state, State::Running | State::Unconfirmed { .. })
                     && !active.contains(&file.id)
                     && file.pattern == wanted.pattern
                     && file.from == wanted.from
@@ -663,6 +793,33 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         ending: "stopped",
         captured: 0,
     };
+    if let State::Unconfirmed { peer, id } = &file.state {
+        let id = *id;
+        let peer = peer.endpoint_addr();
+        let receiver = peer.id;
+        let records = snapshot.clone();
+        let crawl_id = file.id.clone();
+        let original_site = tokio::task::spawn_blocking(move || {
+            let mut original = None;
+            if let Some(records) = records {
+                records.each_record(|stored| {
+                    if stored.capture_id == id && stored.record.crawl == crawl_id {
+                        original = owc_fetcher::site(&page_of(&stored.record)?);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok::<_, io::Error>(original)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let result = match (store.network(), original_site) {
+            (Some(network), Some(original)) => network.check(peer.clone(), &original, id).await,
+            (_, None) => WriteResult::Failed("interrupted before sending the visit"),
+            _ => WriteResult::Unconfirmed,
+        };
+        report_write(store, data, &mut file, diary, id, Some(receiver), result)?;
+    }
     if carried_on {
         let ready = crawl
             .carry_on(snapshot, &file.id, program, &mut cancel)
@@ -716,17 +873,11 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         diary.write(line.millis("parse_ms", parse_started.elapsed()));
         let found = found(&record, &page, rows);
         let capture_id = if item.keep {
-            let kept = store.with_state(|store, _, _| {
-                store.record_response(
-                    &part,
-                    record,
-                    capture.body.as_deref(),
-                    capture.document.as_deref(),
-                )
-            })?;
+            let id =
+                archive_capture(store, data, &mut file, diary, &part, record, &capture).await?;
             crawl.kept += 1;
             ended.captured = crawl.kept;
-            Some(kept.capture_id)
+            Some(id)
         } else {
             None
         };

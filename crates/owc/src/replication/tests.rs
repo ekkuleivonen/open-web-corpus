@@ -75,6 +75,16 @@ impl Peer {
         Segment::parse(&store.seal().unwrap().unwrap()).unwrap()
     }
 
+    fn attach(&self) -> Result<Arc<CrawlStore>> {
+        let store = Arc::new(CrawlStore::new(
+            owc_store::Store::open(self.dir.path())?,
+            owc_parse::ParseProgram::new("unused", Default::default()),
+            owc_store::Readers::new(),
+        ));
+        self.service.writer.set(Arc::downgrade(&store)).unwrap();
+        Ok(store)
+    }
+
     async fn enable_gc(&self) -> Result<()> {
         let cache = transfer::cache(self.dir.path(), Duration::from_millis(100)).await?;
         self.service.cache.set(cache).unwrap();
@@ -448,5 +458,146 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
     assert_eq!(expired.protected, 0);
     assert_eq!(expired.unknown, 2);
     assert_eq!(next.await?.protected, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_writer_times_out_without_reporting_the_visit_missing() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let _writer = peer.attach()?;
+    let service = &peer.service;
+    let _busy = service.admit(8192).await.unwrap();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let (admission, check) = timeout(Duration::from_secs(6), async {
+        tokio::join!(
+            service.admit(8192),
+            service.confirm(peer.id(), "example.com".into(), [0; 32])
+        )
+    })
+    .await?;
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert!(admission.is_none());
+    assert!(check.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_restart()
+-> Result<()> {
+    use owc_crawl::archival::WriteResult;
+    use owc_store::{CaptureRecord, Store};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let writer = b.attach()?;
+    fs::write(
+        a.dir.path().join("peer.key"),
+        a.service.endpoint.secret_key().to_bytes(),
+    )?;
+    let store = Store::open(a.dir.path())?;
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "one");
+    record.fetch_country = Some(("FI".into(), "operator".into()));
+    record.http_status = Some(200);
+    record.requested_url = "https://example.com/terms#policy".into();
+    record.format = Some("html".into());
+    record.response_headers = vec![
+        owc_store::header(b"content-encoding", b"gzip"),
+        owc_store::header(b"set-cookie", b"a=1"),
+        owc_store::header(b"set-cookie", b"b=2"),
+    ];
+    let body = [
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 179, 201, 48, 178, 115, 78, 204, 75, 78, 205, 201, 73,
+        44, 201, 204, 207, 179, 209, 7, 10, 0, 0, 38, 208, 147, 116, 21, 0, 0, 0,
+    ];
+    let text = b"<h2>Cancellation</h2>";
+    let visit = store.prepare(record, Some(&body), Some(text))?;
+    let request = || Request::Capture(visit.encoded().len(), body.len());
+    let limits = b.dir.path().join("offer.json");
+    for setting in [
+        r#"{"offered_roles":[]}"#,
+        r#"{"disk_bytes":1}"#,
+        r#"{"memory_bytes":0}"#,
+    ] {
+        fs::write(&limits, setting)?;
+        assert!(matches!(
+            a.service.ask(b.id().into(), request()).await?,
+            Reply::Refused
+        ));
+    }
+    fs::remove_file(limits)?;
+    assert!(matches!(
+        a.service
+            .ask(b.id().into(), Request::Capture(1, usize::MAX))
+            .await?,
+        Reply::Refused
+    ));
+    {
+        let (conn, mut ready) = a.service.begin(b.id().into(), &request()).await?;
+        assert!(matches!(
+            serde_json::from_slice(&ready.read_to_end(256).await?)?,
+            Reply::Ready
+        ));
+        let mut check = std::pin::pin!(b.service.confirm(a.id(), "example.com".into(), visit.id()));
+        assert!(futures::poll!(&mut check).is_pending());
+        let (mut tx, _rx) = conn.open_bi().await?;
+        tx.write_all(visit.signature()).await?;
+        tx.reset(1u8.into())?;
+        assert!(matches!(
+            timeout(Duration::from_secs(5), check).await??,
+            Reply::Missing
+        ));
+    }
+    let mut damaged = body;
+    damaged[4] ^= 1;
+    for payload in [&body[..2], &damaged, &body] {
+        let (conn, mut ready) = a.service.begin(b.id().into(), &request()).await?;
+        assert!(matches!(
+            serde_json::from_slice(&ready.read_to_end(256).await?)?,
+            Reply::Ready
+        ));
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        tx.write_all(visit.signature()).await?;
+        tx.write_all(visit.encoded()).await?;
+        tx.write_all(payload).await?;
+        tx.finish()?;
+        if payload != body {
+            assert!(matches!(
+                serde_json::from_slice(&rx.read_to_end(256).await?)?,
+                Reply::Refused
+            ));
+            assert_eq!(writer.with_store(|s| s.verify())?, 0);
+        } else {
+            let _permit = timeout(Duration::from_secs(5), b.service.write.lock()).await?;
+            assert_eq!(writer.with_store(|s| s.verify())?, 1);
+            drop(rx);
+        }
+    }
+    let charged = b.service.used();
+    assert!(charged > 0);
+    drop(writer);
+    let b = b.restart(&net, &lookup).await;
+    let writer = b.attach()?;
+    assert_eq!(charged, b.service.used());
+    let check = Request::Confirm("example.com".into(), visit.id());
+    assert!(
+        matches!(a.service.ask(b.id().into(), check).await?, Reply::Saved(id) if id == visit.id())
+    );
+    assert_eq!(
+        a.service.send_capture(b.id().into(), &visit).await,
+        WriteResult::Confirmed
+    );
+    assert_eq!(charged, b.service.used());
+    let path = writer.with_store(|store| store.seal())?.unwrap();
+    let mut visits = Vec::new();
+    owc_store::read_warc(&path, |stored| {
+        visits.push(stored);
+        Ok(())
+    })?;
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0].record, *visit.record());
+    assert_eq!(&visits[0].signature, visit.signature());
+    assert_eq!(visits[0].document.as_deref(), Some(text.as_slice()));
     Ok(())
 }

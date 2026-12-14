@@ -22,7 +22,7 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use url::Url;
 
-use crate::archive::{Cursor, Records};
+use crate::archive::{Bodies, Cursor, Records};
 use crate::disk::sync_dir;
 use crate::part::Part;
 use crate::readers::Readers;
@@ -550,7 +550,7 @@ pub fn build_rows_folder(
     if unfinished.exists() {
         fs::remove_dir_all(&unfinished)?;
     }
-    let mut records = Records::open(part, &Archive::sealed(segment)?, true)?;
+    let mut records = Records::open(part, &Archive::sealed(segment)?, Bodies::All)?;
     let mut rows = Vec::new();
     while let Some(row) = records.read()? {
         rows.push(row);
@@ -732,7 +732,7 @@ impl Builder {
         archive: &Archive,
         stop: &AtomicBool,
     ) -> io::Result<bool> {
-        let mut records = Records::open(part, archive, true)?;
+        let mut records = Records::open(part, archive, Bodies::All)?;
         if let Some(cursor) = self.cursors.get(&archive.path) {
             records.resume(cursor)?;
         } else {

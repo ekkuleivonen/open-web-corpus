@@ -11,7 +11,7 @@ use super::*;
 
 type Offers = BTreeMap<EndpointId, Offer>;
 
-fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
+pub(super) fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
     offer.offered_roles.iter().any(|s| s == role)
         && offer.disk_bytes.is_some_and(|space| space >= bytes)
 }

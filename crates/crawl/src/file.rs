@@ -1,27 +1,52 @@
+use iroh_tickets::endpoint::EndpointTicket;
+use owc_store::hex;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Running,
     Finished,
     Capped,
+    Failed,
+    Unconfirmed { peer: EndpointTicket, id: [u8; 32] },
 }
 
 impl State {
-    fn as_str(self) -> &'static str {
+    fn encode(&self) -> String {
         match self {
-            State::Running => "running",
-            State::Finished => "finished",
-            State::Capped => "capped",
+            State::Running => "running".into(),
+            State::Finished => "finished".into(),
+            State::Capped => "capped".into(),
+            State::Failed => "failed".into(),
+            State::Unconfirmed { peer, id } => format!("unconfirmed {peer} {}", hex(id)),
         }
     }
 
     fn parse(text: &str) -> Option<State> {
-        [State::Running, State::Finished, State::Capped]
-            .into_iter()
-            .find(|state| state.as_str() == text)
+        if let Some(pending) = text.strip_prefix("unconfirmed ") {
+            let (peer, hash) = pending.split_once(' ')?;
+            let mut id = [0; 32];
+            if hash.len() != 64 {
+                return None;
+            }
+            for (i, byte) in id.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(hash.get(2 * i..2 * i + 2)?, 16).ok()?;
+            }
+            return Some(Self::Unconfirmed {
+                peer: peer.parse().ok()?,
+                id,
+            });
+        }
+        [
+            State::Running,
+            State::Finished,
+            State::Capped,
+            State::Failed,
+        ]
+        .into_iter()
+        .find(|state| state.encode() == text)
     }
 }
 
@@ -49,7 +74,7 @@ impl CrawlFile {
             "pattern {}\nlimit {}\nstate {}\n",
             self.pattern,
             self.limit,
-            self.state.as_str()
+            self.state.encode()
         );
         if let Some(from) = &self.from {
             text.push_str(&format!("from {from}\n"));
