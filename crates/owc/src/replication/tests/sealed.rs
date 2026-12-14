@@ -896,9 +896,9 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
     archive.service.routes(routes)?;
     let (id, offer) = first.offer(ROLES);
     archive.service.neighbours.lock().unwrap().offer(id, offer);
-    let diary = owc_diary::Diary::default();
+    let logs = owc_logs::Logs::default();
     settings(&first, "{}")?;
-    let local = first.service.check_segment(segment, &diary).await?;
+    let local = first.service.check_segment(segment, &logs).await?;
     assert_eq!(
         (local.confirmed, local.accepted, local.complete),
         (1, 0, false)
@@ -912,7 +912,7 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
             .service
             .publish_parsed(&mut parsed::Publications::default())
             .await?;
-        let batch = archive.service.check_segment(segment, &diary).await?;
+        let batch = archive.service.check_segment(segment, &logs).await?;
         assert_eq!(
             (batch.confirmed, batch.accepted, batch.complete),
             (n, 0, n == 2)

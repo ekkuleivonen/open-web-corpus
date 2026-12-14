@@ -241,7 +241,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
                 limit: 1,
             },
             active.clone(),
-            &owc_diary::Diary::default(),
+            &owc_logs::Logs::default(),
             |_| {},
         )
         .await
@@ -395,7 +395,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
             a_dir.path(),
             &request,
             active.clone(),
-            &owc_diary::Diary::default(),
+            &owc_logs::Logs::default(),
             |_| {},
         )
         .await

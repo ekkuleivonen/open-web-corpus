@@ -1471,3 +1471,9 @@ fn retiring_the_day_book_keeps_contacts_and_requires_a_durable_replacement() -> 
     assert_eq!(disk::read::<Servers>(&new)?, servers);
     Ok(())
 }
+
+fn written(folder: &std::path::Path) -> String {
+    let mut entries = owc_logs::recent(folder, usize::MAX).unwrap_or_default();
+    entries.reverse();
+    entries.into_iter().map(|entry| entry.line + "\n").collect()
+}

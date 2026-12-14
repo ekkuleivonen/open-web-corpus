@@ -48,7 +48,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             data.path(),
             &request,
             active,
-            &owc_diary::Diary::default(),
+            &owc_logs::Logs::default(),
             |_| {
                 seen += 1;
                 if seen == stop_after {

@@ -47,6 +47,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show this peer's recent events, oldest first.
+    Logs {
+        /// Print JSON instead, newest first.
+        #[arg(long)]
+        json: bool,
+        /// How many recent events to show, from 1 to 250.
+        #[arg(long, default_value_t = owc_control::MAX_LOG_ENTRIES, value_parser = clap::value_parser!(u16).range(1..=i64::from(owc_control::MAX_LOG_ENTRIES)))]
+        limit: u16,
+    },
     #[command(about = "Save one verified visit from a sealed archive as a WARC file")]
     Visit {
         capture_id: String,
@@ -105,12 +114,6 @@ enum Command {
 enum PeerCommand {
     #[command(about = "Recover a stopped collection and check every signed visit and body")]
     Verify,
-    Diary {
-        #[arg(long, required = true)]
-        json: bool,
-        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u16).range(1..=250))]
-        limit: u16,
-    },
 
     /// Resume the existing peer in the background and wait until it is ready.
     Start,
@@ -343,6 +346,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
+        Command::Logs { json, limit } => {
+            let logs = Client::connect(&peer_dir)
+                .await
+                .map_err(client_error)?
+                .logs(limit)
+                .await
+                .map_err(client_error)?;
+            reads::logs(logs, json).map(Some)
+        }
         Command::Visit {
             capture_id,
             output,
@@ -445,9 +457,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(None)
         }
         Command::Peer { command } => match command {
-            PeerCommand::Diary { limit, .. } => {
-                reads::diary(&peer_dir, usize::from(limit)).map(Some)
-            }
             PeerCommand::Verify => {
                 let (saved, _, store) = Membership::open_store(&peer_dir)?;
                 let id = saved.peer;

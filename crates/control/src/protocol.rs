@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -15,6 +15,7 @@ pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
 pub const COMMAND_VISIT: u32 = 7;
 pub const COMMAND_PARSED: u32 = 8;
+pub const COMMAND_LOGS: u32 = 9;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -26,6 +27,9 @@ pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
 pub const RESPONSE_VISIT: u32 = 9;
 pub const RESPONSE_PARSED: u32 = 10;
+pub const RESPONSE_LOGS: u32 = 11;
+
+pub const MAX_LOG_ENTRIES: u16 = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -324,6 +328,8 @@ pub struct Request {
     pub visit: Option<([u8; 32], bool)>,
     #[n(5)]
     pub parsed: Option<(crate::parsed::Selection, bool)>,
+    #[n(6)]
+    pub logs: Option<u16>,
 }
 
 impl Request {
@@ -335,7 +341,14 @@ impl Request {
             sql: None,
             visit: None,
             parsed: None,
+            logs: None,
         }
+    }
+
+    pub fn logs(limit: u16) -> Request {
+        let mut req = Request::base(COMMAND_LOGS);
+        req.logs = Some(limit);
+        req
     }
 
     pub fn visit(id: [u8; 32], local: bool) -> Request {
@@ -383,6 +396,24 @@ impl Request {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct LogEntry {
+    #[n(0)]
+    pub id: String,
+    #[n(1)]
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct RecentLogs {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub entries: Vec<LogEntry>,
+}
+
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct Visit {
     #[cbor(n(0), with = "minicbor::bytes")]
@@ -418,6 +449,8 @@ pub struct Response {
     pub parsed: Option<crate::parsed::Plan>,
     #[n(10)]
     pub local_index_pending: Option<bool>,
+    #[n(11)]
+    pub logs: Option<RecentLogs>,
 }
 
 impl Response {
@@ -434,7 +467,14 @@ impl Response {
             visit: None,
             parsed: None,
             local_index_pending: None,
+            logs: None,
         }
+    }
+
+    pub fn logs(logs: RecentLogs) -> Response {
+        let mut resp = Response::base(RESPONSE_LOGS);
+        resp.logs = Some(logs);
+        resp
     }
 
     pub fn status(info: StatusInfo) -> Response {

@@ -1,19 +1,12 @@
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::io;
 use std::path::Path;
 
 use owc::format::start_command_hint;
 use owc::network::Membership;
-use owc_control::StatusInfo;
-use owc_diary::{NEWEST, OLDER};
-use serde_json::{Value, json};
+use owc_control::{RecentLogs, StatusInfo};
+use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
-
-fn identity(folder: &Path) -> Result<String, String> {
-    Ok(Membership::load(folder)?.0.peer.to_string())
-}
 
 fn describe(info: &StatusInfo, copies: u8) -> String {
     let mut lines = vec![format!("network {}", info.network_id)];
@@ -107,57 +100,64 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     Ok(result.to_string())
 }
 
-pub fn diary(folder: &Path, limit: usize) -> Result<String, String> {
-    let peer = identity(folder)?;
-    let entries = recent(folder, limit).map_err(|e| format!("{}: {e}", folder.display()))?;
-    if identity(folder)? != peer {
-        return Err("peer changed while reading its diary".into());
+const FIRST: [&str; 11] = [
+    "crawl",
+    "address",
+    "site",
+    "pattern",
+    "peer",
+    "capture_id",
+    "status",
+    "outcome",
+    "ending",
+    "problem",
+    "error",
+];
+
+pub fn logs(logs: RecentLogs, json: bool) -> Result<String, String> {
+    let mut entries = Vec::with_capacity(logs.entries.len());
+    for entry in logs.entries {
+        let fields: Map<String, Value> = serde_json::from_str(&entry.line)
+            .map_err(|error| format!("peer sent an unreadable log entry: {error}"))?;
+        entries.push((entry.id, fields));
     }
-    Ok(json!({"version": 1, "peerId": peer, "entries": entries}).to_string())
+    if json {
+        let entries: Vec<Value> = entries
+            .into_iter()
+            .map(|(id, fields)| json!({"id": id, "fields": fields}))
+            .collect();
+        return Ok(json!({"version": 1, "peerId": logs.peer_id, "entries": entries}).to_string());
+    }
+    Ok(entries
+        .iter()
+        .rev()
+        .map(|(_, fields)| readable(fields))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
-fn recent(folder: &Path, limit: usize) -> io::Result<Vec<Value>> {
-    let mut entries = Vec::new();
-    let mut previous = None;
-    for name in [NEWEST, OLDER] {
-        let mut file = match File::open(folder.join(name)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let metadata = file.metadata()?;
-        let inode = metadata.ino();
-        if previous == Some(inode) {
-            break;
-        }
-        previous = Some(inode);
-        let mut end = metadata.len();
-        let mut tail = Vec::<u8>::new();
-        while end > 0 {
-            let start = end.saturating_sub((64 * 1024).max(tail.len() as u64));
-            let mut bytes = vec![0; (end - start) as usize];
-            file.seek(SeekFrom::Start(start))?;
-            file.read_exact(&mut bytes)?;
-            bytes.append(&mut tail);
-            let mut offset = bytes.len();
-            for line in bytes.split_inclusive(|byte| *byte == b'\n').rev() {
-                offset -= line.len();
-                if offset == 0 && start != 0 {
-                    tail.extend_from_slice(line);
-                } else if line.ends_with(b"\n")
-                    && let Ok(fields) = serde_json::from_slice::<Value>(line)
-                    && fields["time"].is_string()
-                    && fields["what"].is_string()
-                {
-                    let id = format!("{inode}:{}", start + offset as u64);
-                    entries.push(json!({"id": id, "fields": fields}));
-                    if entries.len() == limit {
-                        return Ok(entries);
-                    }
-                }
+fn readable(fields: &Map<String, Value>) -> String {
+    let text = |key| fields.get(key).and_then(Value::as_str).unwrap_or_default();
+    let time: String = text("time")
+        .replacen('T', " ", 1)
+        .chars()
+        .take(23)
+        .collect();
+    let mut line = format!("{time}  {:<13}", text("what"));
+    let rest = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !FIRST.contains(key) && *key != "time" && *key != "what");
+    for key in FIRST.into_iter().chain(rest) {
+        match fields.get(key) {
+            Some(Value::String(said))
+                if !said.is_empty() && !said.chars().any(|c| c.is_whitespace() || c == '"') =>
+            {
+                line.push_str(&format!(" {key}={said}"));
             }
-            end = start;
+            Some(other) => line.push_str(&format!(" {key}={other}")),
+            None => {}
         }
     }
-    Ok(entries)
+    line.trim_end().to_owned()
 }

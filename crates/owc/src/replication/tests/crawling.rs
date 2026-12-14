@@ -5,8 +5,8 @@ use crate::{
     test_server::{OnlyThis, TestLookup, TestServer},
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, Ending, Pattern, crawl_shared};
-use owc_diary::Diary;
 use owc_fetcher::{Fetcher, Lookup, Pace};
+use owc_logs::Logs;
 use owc_store::{Readers, Store, Stored};
 use std::{io, net::SocketAddr, sync::atomic::AtomicUsize};
 use tokio::sync::{Barrier, watch};
@@ -89,7 +89,7 @@ impl Member {
         let service = &discovery.replication;
         service.crawl_memory.set(4 << 30).unwrap();
         service.writer.set(Arc::downgrade(&store)).unwrap();
-        service.enable_crawling(fetcher.clone(), Diary::default());
+        service.enable_crawling(fetcher.clone(), Logs::default());
         Ok(Self {
             discovery,
             store,
@@ -144,7 +144,7 @@ impl Member {
                 self.dir.path(),
                 request,
                 rx,
-                &Diary::default(),
+                &Logs::default(),
                 log,
             ),
         )
@@ -412,7 +412,7 @@ async fn an_interrupted_crawl_keeps_the_helpers_links_not_its_original() -> Resu
             first.dir.path(),
             &request,
             rx,
-            &Diary::default(),
+            &Logs::default(),
             |v| {
                 if matches!(v.archive,owc_crawl::work::Archive::Confirmed(id) if id==helper.id()) {
                     stop.send(owc_crawl::Signal::Shutdown).unwrap();
@@ -750,7 +750,7 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
     let hold = helper.service().reply_gate.lock().await;
     let request = request(&server, "big.test", 100);
     let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
-    let diary = Diary::open(first.dir.path());
+    let logs = Logs::open(first.dir.path());
     let ready = tokio::sync::Notify::new();
     let mut seen = BTreeSet::new();
     let mut crawl = Box::pin(crawl_shared(
@@ -759,7 +759,7 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
         first.dir.path(),
         &request,
         rx,
-        &diary,
+        &logs,
         |v| {
             assert!(seen.insert(v.address.clone()));
             if seen.len() == 99 {
@@ -790,11 +790,10 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
         helper.service().endpoint.close().await;
     }
     drop(hold);
-    let log = first.dir.path().join(owc_diary::NEWEST);
     tokio::select! {
         result = &mut crawl => panic!("interrupted report ended the crawl: {result:?}"),
         result = timeout(Duration::from_secs(10), async {
-            while !fs::read_to_string(&log).is_ok_and(|lines| lines.contains("crawl_interrupted")) {
+            while !written(first.dir.path()).contains("crawl_interrupted") {
                 tokio::task::yield_now().await;
             }
         }) => result?,
@@ -822,8 +821,8 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
     };
     assert_eq!(report.captured, 100);
     assert_eq!(seen.len(), 100);
-    diary.close();
-    assert!(fs::read_to_string(log)?.contains("crawl_retry"));
+    logs.close();
+    assert!(written(first.dir.path()).contains("crawl_retry"));
     let originals = first.originals()?;
     assert_eq!(originals.len(), 100);
     let retried = originals
@@ -889,7 +888,7 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
             first.dir.path(),
             &request,
             rx,
-            &Diary::default(),
+            &Logs::default(),
             |visit| {
                 expected.push(visit.id.unwrap());
                 if expected.len() == 3 {
@@ -991,7 +990,7 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     );
     let mut delivered = 0;
     for _ in 0..1000usize.div_ceil(parsed::BATCH) {
-        delivered += a.check_segment(segment, &Diary::default()).await?.accepted;
+        delivered += a.check_segment(segment, &Logs::default()).await?.accepted;
     }
     assert_eq!(delivered, 3);
     a.maintain_records(&offers, 1, true).await?;
@@ -1102,14 +1101,14 @@ async fn running_cancelled_and_failed_crawls_do_not_need_a_page_index() -> Resul
     let writing = a.write.lock().await;
     let (cancel, rx) = watch::channel(owc_crawl::Signal::Running);
     let request = request(&server, "feeds.test", 50);
-    let diary = Diary::default();
+    let logs = Logs::default();
     let mut crawl = Box::pin(crawl_shared(
         &first.fetcher,
         &first.store,
         dir,
         &request,
         rx,
-        &diary,
+        &logs,
         |_| {
             cancel.send(owc_crawl::Signal::Cancel).unwrap();
         },

@@ -16,7 +16,7 @@ pub enum WriteResult {
 }
 
 pub trait Indexing: Send + Sync {
-    fn submit(&self, capture: SignedCapture, diary: &owc_diary::Diary);
+    fn submit(&self, capture: SignedCapture, logs: &owc_logs::Logs);
 }
 
 pub trait Archival: Send + Sync {

@@ -288,7 +288,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
         let result = super::live::awaiting_receipt(
-            live.and_then(|delivery| delivery.source.diary()),
+            live.and_then(|delivery| delivery.source.logs()),
             capture,
             id,
             timeout(CAPTURE, transfer),
