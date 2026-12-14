@@ -73,7 +73,7 @@ To offer SQL and up to 64 MiB for indexes without accepting originals or sharing
 }
 ```
 
-Caps can only reduce the automatic share. The receiver checks its own limits, not just the last offer. Open and sealed WARCs, replicas and daily index entries count against `disk_bytes`. Leave extra room for local SQL data, bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
+Caps can only reduce the automatic share. **The archive limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas and daily index entries count against `disk_bytes`. Leave extra room for local SQL data, bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
 
 ### Optional IP country
 
@@ -91,7 +91,9 @@ Remote control doesn’t copy pages home. Queries run on the selected computer. 
 
 ## Where the first copy goes
 
-In builds from `main`, your peer fetches first. It keeps the original if it would accept the same visit from a neighbour: it offers `storage:archive`, has enough disk space and memory, and its writer is free. Otherwise it checks current offers for `storage:archive` and enough space, preferring peers that have confirmed earlier writes. If none qualify, it can ask one neighbour for a suggestion. It sends the signed visit to **one** receiver. That peer checks permission, space, the fetching peer’s signature and the original body before confirming a durable write. This isn’t a backup yet.
+In builds from `main`, your peer fetches first. It keeps the original if it would accept the same visit from a neighbour: it offers `storage:archive`, has enough disk space and memory, and its writer becomes available within five seconds. A low memory estimate can rule out a local save even if the disk has room.
+
+Otherwise it checks current offers for `storage:archive` and enough space, preferring peers that have confirmed earlier writes. If none qualify, it can ask one neighbour for a suggestion. It sends the signed visit to **one** receiver. That peer also waits up to five seconds for its writer. It checks permission, space, the fetching peer’s signature and the original body before confirming a durable write. This isn’t a backup yet.
 
 For example, on a computer with room for SQL but not an archive, set `peer/offer.json` to `{"disk_bytes":0}`. [Invite or join](#invite-another-computer) a trusted computer with archive space. Wait for its offer in `owc status`, then try a page you may share:
 
@@ -103,11 +105,11 @@ owc sql "SELECT d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.url
 
 When another peer takes the original, the fetching computer keeps signed metadata and the decoded text for SQL, not a WARC or a separate copy of the original HTTP body. Parsed rows appear as they are built, even while the other computer’s file is open. The receiver doesn’t build SQL rows from your visit. Check `owc status` **on the receiver** for later copies.
 
-A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the fetching peer’s diary:
+The fetching peer can keep the decoded text and build SQL rows even if archiving fails. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the fetching peer’s diary:
 
 - **Confirmed**: the crawl counts the visit. The diary gives its `capture_id` and the ID of the peer that kept it.
 - **Failed**: the crawl stops without counting the visit, for example if nobody offers space. Correct the problem before starting a new visit.
-- **Unconfirmed**: a write may have succeeded but the reply was lost. Bring the same receiver back online, then repeat the identical crawl command. The fetching peer checks the same `capture_id` with that receiver, even after a restart. It doesn’t fetch the page again to resolve the write. Repeating a *finished* crawl makes a new visit instead.
+- **Unconfirmed**: a write may have succeeded but the reply was lost. Bring the same receiver back online, then repeat the identical crawl command. The fetching peer checks the same `capture_id` with that receiver, even after a restart. It doesn’t fetch the page again to resolve the write. If the receiver never returns, that command remains blocked. A different pattern, starting address or limit starts a separate crawl, not a retry of this visit. Repeating a *finished* crawl makes a new visit instead.
 
 ## Check for another copy
 
