@@ -82,7 +82,7 @@ impl Summary {
         ensure!(valid_id(&self.crawl) && self.crawl.len() <= 64);
         self.site()?;
         ensure!(
-            self.capture_limit <= crate::CEILING
+            (1..=crate::CEILING).contains(&self.capture_limit)
                 && self.indexed <= self.archived
                 && self.archived <= self.capture_limit
         );
@@ -118,7 +118,8 @@ fn initialise(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS records (
         number INTEGER PRIMARY KEY, crawl TEXT UNIQUE NOT NULL, summary BLOB NOT NULL,
         signature BLOB, start_url TEXT, reason TEXT, evidence BLOB,
-        site TEXT NOT NULL, started INTEGER NOT NULL);
+        site TEXT NOT NULL, started INTEGER NOT NULL, receipts BLOB, dirty INTEGER NOT NULL DEFAULT 1);
+        CREATE INDEX IF NOT EXISTS changed ON records(number) WHERE dirty=1;
         CREATE INDEX IF NOT EXISTS recent ON records(started DESC,crawl);
         CREATE INDEX IF NOT EXISTS site_records ON records(site,started DESC,crawl);
         CREATE TABLE IF NOT EXISTS members (
@@ -150,27 +151,74 @@ impl Index {
     }
 
     pub fn summaries(&self) -> Result<Vec<Summary>> {
-        self.list(None, None)
+        self.read_summaries("SELECT summary FROM records")
     }
 
-    pub fn list(&self, site: Option<&str>, recent: Option<usize>) -> Result<Vec<Summary>> {
-        let query = if site.is_some() {
-            "SELECT summary FROM records WHERE site=?2 ORDER BY started DESC,crawl LIMIT ?1"
-        } else {
-            "SELECT summary FROM records ORDER BY started DESC,crawl LIMIT ?1"
-        };
+    pub fn changes(&self) -> Result<Vec<Summary>> {
+        self.read_summaries("SELECT summary FROM records WHERE dirty=1")
+    }
+
+    fn read_summaries(&self, query: &str) -> Result<Vec<Summary>> {
         let mut stmt = self.0.prepare(query)?;
-        let limit = recent.map_or(-1, |n| n as i64);
-        let mut rows = if let Some(site) = site {
-            stmt.query(params![limit, site])?
-        } else {
-            stmt.query([limit])?
-        };
+        let mut rows = stmt.query([])?;
         let mut summaries = Vec::new();
         while let Some(row) = rows.next()? {
             summaries.push(serde_json::from_slice(row.get_ref(0)?.as_blob()?)?);
         }
         Ok(summaries)
+    }
+
+    pub fn list(
+        &self,
+        site: Option<&str>,
+        limit: usize,
+        mut visit: impl FnMut(Summary, Option<Signature>) -> Result<()>,
+    ) -> Result<()> {
+        let query = if site.is_some() {
+            "SELECT summary,signature FROM records WHERE site=?2 ORDER BY started DESC,crawl LIMIT ?1"
+        } else {
+            "SELECT summary,signature FROM records ORDER BY started DESC,crawl LIMIT ?1"
+        };
+        let mut stmt = self.0.prepare(query)?;
+        let mut rows = if let Some(site) = site {
+            stmt.query(params![limit, site])?
+        } else {
+            stmt.query([limit])?
+        };
+        while let Some(row) = rows.next()? {
+            visit(
+                serde_json::from_slice(row.get_ref(0)?.as_blob()?)?,
+                row.get_ref(1)?
+                    .as_blob_or_null()?
+                    .map(serde_json::from_slice)
+                    .transpose()?,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn receipts(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .0
+            .query_row("SELECT receipts FROM records WHERE crawl=?", [id], |r| {
+                r.get(0)
+            })?)
+    }
+
+    pub fn protect(dir: &Path, s: &Summary, receipts: &[u8]) -> Result<()> {
+        let db =
+            Connection::open_with_flags(dir.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute(
+            "UPDATE records SET receipts=?1, dirty=(summary!=?2 OR (signature IS NULL AND ?3))
+            WHERE crawl=?4 AND (signature IS NULL OR summary=?2)",
+            params![
+                receipts,
+                serde_json::to_vec(s)?,
+                s.archived != s.indexed,
+                s.crawl
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn record(&self, id: &str) -> Result<Option<(Summary, Option<Signature>)>> {
@@ -282,7 +330,7 @@ impl Index {
             summary.changed();
             ensure!(summary.succeeds(&old), "invalid crawl transition");
             tx.execute(
-                "UPDATE records SET summary=? WHERE number=?",
+                "UPDATE records SET summary=?,dirty=1 WHERE number=?",
                 params![serde_json::to_vec(&summary)?, number],
             )?;
         }
@@ -379,6 +427,15 @@ impl Index {
         if left == 0 {
             return Ok(true);
         }
+        if parts
+            .iter()
+            .flat_map(|p| &p.archives)
+            .map(owc_store::DocumentsOf::count)
+            .sum::<u64>()
+            < left as u64
+        {
+            return Ok(false);
+        }
         let mut find = self.0.prepare(
             "SELECT ordinal FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND capture=?",
         )?;
@@ -444,6 +501,7 @@ pub fn install(
     tx: &Transaction<'_>,
     summary: &Summary,
     signature: Signature,
+    receipts: &[u8],
     start: u64,
     mut input: impl Read,
 ) -> Result<()> {
@@ -490,8 +548,8 @@ pub fn install(
         "invalid crawl membership"
     );
     tx.execute(
-        "UPDATE records SET summary=?,signature=? WHERE number=?",
-        params![bytes, signature, number],
+        "UPDATE records SET summary=?,signature=?,receipts=?,dirty=1 WHERE number=?",
+        params![bytes, signature, receipts, number],
     )?;
     Ok(())
 }

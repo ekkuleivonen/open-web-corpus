@@ -463,6 +463,41 @@ mod tests {
         )
     }
 
+    #[test]
+    fn restart_reconciles_an_accepted_visit_but_not_a_substituted_queue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let peer = store.peer();
+        let file = CrawlFile {
+            id: "1p1".into(),
+            pattern: request().pattern.to_string(),
+            from: None,
+            limit: 100,
+            state: crate::file::State::Running,
+        };
+        let path = dir.path().join("crawls/1p1.sqlite");
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let mut queue = Queue::open(&path, &file.id, &request(), SystemTime::now())?;
+        Index::open(dir.path())?.start(&file, peer)?;
+        let job = queue.assign(peer, false)?.unwrap();
+        let page = answer(&job, &mut store, &[])?;
+        assert!(queue.accept(peer, &page)?);
+        assert!(!queue.accept(peer, &page)?);
+        drop(queue);
+        CrawlFile::recover(dir.path(), &mut store)?;
+        let index = Index::read(dir.path())?.unwrap();
+        let expected = index.record(&file.id)?.unwrap().0;
+        assert_eq!(
+            index.batch(&expected, 0, 1, false)?,
+            [(0, page.visit.id.unwrap())]
+        );
+        Connection::open(&path)?.execute("UPDATE pages SET capture=?", [[99u8; 32]])?;
+        assert!(CrawlFile::recover(dir.path(), &mut store).is_err());
+        assert_eq!(index.record(&file.id)?.unwrap().0, expected);
+        index.verify(&expected)?;
+        Ok(())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_last_missing_fetch_can_be_replaced_after_two_minutes_but_neither_visit_is_lost()
     -> Result<()> {

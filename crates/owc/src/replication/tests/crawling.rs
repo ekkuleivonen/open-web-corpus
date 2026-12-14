@@ -1114,3 +1114,62 @@ async fn running_cancelled_and_failed_crawls_do_not_need_a_page_index() -> Resul
     assert!(fs::read_dir(dir.join("crawls"))?.next().is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn another_peer_can_see_a_pending_last_archive_write_without_counting_it() -> Result<()> {
+    use owc_query::Value::{Integer, Null, Text};
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let reader = Peer::new(&net, &lookup).await;
+    let a = first.service();
+    reader
+        .service
+        .routes([(first.id(), a.endpoint.addr())].into())?;
+    let writing = a.write.lock().await;
+    let mut request = request(&server, "size.test", 10);
+    request.pattern = Pattern::parse(&format!("http://size.test:{}/terms", server.main))?;
+    let mut crawl = Box::pin(first.run(&request, |_| {}));
+    let observed = async {
+        loop {
+            if let Some(db) = owc_crawl::index::Index::read(first.dir.path())?
+                && db.summaries()?.iter().any(|s| s.status() == "archiving")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let mut answer = reader
+            .service
+            .crawl_answer(
+                PROGRESS,
+                owc_query::QueryLimits::of_this_machine().unwrap(),
+                &Readers::new(),
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let rows = answer.next_rows().await.unwrap().unwrap();
+        assert_eq!(
+            rows[0][4..7],
+            [Text("archiving".into()), Integer(0), Integer(0)]
+        );
+        assert_eq!(rows[0][9], Null);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result=&mut crawl=>panic!("unexpected end: {result:?}"),
+        result=timeout(Duration::from_secs(10),observed)=>result??,
+    }
+    drop(writing);
+    assert_eq!(crawl.await?.captured, 1);
+    Ok(())
+}

@@ -143,13 +143,14 @@ impl Replication {
         let count = recent.unwrap_or(usize::MAX).min(left / 128 + 1);
         let mut notices = Vec::new();
         if let Some(db) = Index::read(&self.dir)? {
-            for s in db.list(site, Some(count))? {
-                let n = self.notice(self.signed_record(&s.crawl)?.context("missing crawl")?);
+            db.list(site, count, |s, signature| {
+                let n = self.notice(self.sign_record(s, signature)?);
                 left = left
                     .checked_sub(serde_json::to_vec(&n)?.len() + 1)
                     .context("crawl lookup limit exceeded")?;
                 notices.push(n);
-            }
+                Ok(())
+            })?;
         }
         let path = self.dir.join(DIRECTORY);
         if path.try_exists()? {

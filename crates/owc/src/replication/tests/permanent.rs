@@ -84,6 +84,18 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         b.service.signed_record("1p1")?.unwrap().summary
     );
     Index::read(b.dir.path())?.unwrap().verify(&new.summary)?;
+    let wrong = rusqlite::Connection::open(b.dir.path().join(owc_crawl::index::DATABASE))?;
+    wrong.execute("UPDATE members SET capture=? WHERE ordinal=0", [[0u8; 32]])?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    let changed = a.service.signed_record("1p1")?.unwrap();
+    assert!(matches!(
+        a.service.ask(b.id().into(), keep(&changed)).await?,
+        Reply::Refused
+    ));
+    assert_eq!(
+        b.service.signed_record("1p1")?.unwrap().summary,
+        new.summary
+    );
     Ok(())
 }
 
@@ -245,5 +257,52 @@ async fn recent_summaries_are_bounded_even_on_a_peer_with_more_than_one_frame_of
         .await,
         None
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_progress_neither_resets_grace_nor_spreads_the_queue_to_spares() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    let mut peers = Vec::new();
+    for _ in 0..3 {
+        peers.push(Peer::new(&net, &lookup).await);
+    }
+    let offers = peers.iter().map(|p| p.offer(&[INDEX])).collect();
+    a.service.maintain_records(&offers, 0, false).await?;
+    let copies = || {
+        peers
+            .iter()
+            .filter(|p| p.service.signed_record("1p1").unwrap().is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(copies().len(), 1);
+    let holder = copies()[0];
+    let spare = peers
+        .iter()
+        .filter(|p| p.id() != holder.id())
+        .map(|p| p.offer(&[INDEX]))
+        .collect();
+    a.service.unreachable.lock().unwrap().insert(holder.id());
+    db.append("1p1", [Ok([1; 32])])?;
+    a.service.maintain_records(&spare, 1, false).await?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    a.service.maintain_records(&spare, 86400, false).await?;
+    assert_eq!(copies().len(), 1);
+    a.service.maintain_records(&spare, 86401, true).await?;
+    assert_eq!(copies().len(), 2);
+    let replacement = copies()
+        .into_iter()
+        .find(|p| p.id() != holder.id())
+        .unwrap();
+    assert_eq!(
+        replacement.service.signed_record("1p1")?.unwrap().summary,
+        db.summaries()?[0]
+    );
+    for p in &peers {
+        assert!(!p.dir.path().join("crawls").exists());
+    }
     Ok(())
 }

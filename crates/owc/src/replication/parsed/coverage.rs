@@ -370,9 +370,7 @@ impl WriterHeads {
         }
         Ok(batch.results)
     }
-}
 
-impl WriterHeads {
     pub(in crate::replication) async fn confirmed(
         &self,
         peer: &Replication,
@@ -385,7 +383,7 @@ impl WriterHeads {
             ids: ids.to_vec(),
             results: (0..ids.len()).map(|_| Coverage::default()).collect(),
         };
-        for contribution in self.all.values().take(CONTACTS) {
+        for contribution in self.all.values() {
             let which = (0..ids.len())
                 .filter(|i| !batch.results[*i].ready)
                 .collect::<Vec<_>>();

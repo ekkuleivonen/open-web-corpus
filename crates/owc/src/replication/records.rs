@@ -2,7 +2,6 @@ mod catalogue;
 pub(super) use catalogue::{DIRECTORY, Notice};
 use std::{
     io::BufReader,
-    path::PathBuf,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -18,7 +17,7 @@ use tokio::{
 };
 
 use super::{
-    History, INDEX, Limits, Replication, Reply, Statements, disk, index,
+    History, INDEX, Limits, Replication, Reply, Statements, index,
     maintain::{Offers, Work},
     parsed::{self, Operation, Outcome},
     protocol::MAX_METADATA,
@@ -67,6 +66,10 @@ impl Replication {
         let Some((summary, signature)) = db.record(id)? else {
             return Ok(None);
         };
+        self.sign_record(summary, signature).map(Some)
+    }
+
+    fn sign_record(&self, summary: Summary, signature: Option<Signature>) -> Result<Signed> {
         let signature = match signature {
             None => {
                 ensure!(summary.peer == self.endpoint.id());
@@ -78,11 +81,7 @@ impl Replication {
         };
         let signed = Signed { summary, signature };
         self.verify_record(&signed)?;
-        Ok(Some(signed))
-    }
-
-    fn record_history(&self, signed: &Signed) -> PathBuf {
-        self.dir.join("crawl-receipts").join(&signed.summary.crawl)
+        Ok(signed)
     }
 
     pub(super) fn offers_records(&self) -> bool {
@@ -215,38 +214,52 @@ impl Replication {
             .space(&dir)
             .context("cannot check space")?;
         let record = signed.clone();
-        let path = self.record_history(&signed);
+        let receipts = serde_json::to_vec(&Receipts {
+            version: Some(record.version()),
+            history: History {
+                statements,
+                ..Default::default()
+            },
+        })?;
         tokio::task::spawn_blocking(move || {
             index::transaction(&dir, &used, records::DATABASE, space, |tx| {
                 records::install(
                     tx,
                     &record.summary,
                     record.signature,
+                    &receipts,
                     start,
                     BufReader::new(stage),
                 )?;
                 ensure!(Limits::read(&dir).is_ok_and(|l| l.allows(INDEX)));
-                disk::save(
-                    &path,
-                    &Receipts {
-                        version: Some(record.version()),
-                        history: History {
-                            statements,
-                            ..Default::default()
-                        },
-                    },
-                )
+                Ok(())
             })
         })
         .await??;
         Ok(Reply::State(self.statement(&signed, true)))
     }
 
-    async fn protect_record(&self, signed: &Signed, offers: &Offers, now: u64) -> Result<()> {
-        let path = self.record_history(signed);
-        let mut receipts: Receipts = disk::read(&path)?;
+    async fn protect_record(
+        &self,
+        previous: Option<Vec<u8>>,
+        signed: &Signed,
+        offers: &Offers,
+        now: u64,
+        full: bool,
+    ) -> Result<bool> {
+        let mut receipts: Receipts = previous
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()?
+            .unwrap_or_default();
         let version = signed.version();
         let history = &mut receipts.history;
+        if !full
+            && receipts.version == Some(version)
+            && history.statements.contains_key(&self.endpoint.id())
+        {
+            return Ok(false);
+        }
         if receipts.version != Some(version) {
             history
                 .previous
@@ -278,14 +291,11 @@ impl Replication {
             &Default::default(),
         )
         .await?;
-        if signed.summary.peer == own
-            || self
-                .signed_record(&signed.summary.crawl)?
-                .is_some_and(|s| s.version() == version)
-        {
-            disk::save(&path, &receipts)?;
+        let bytes = serde_json::to_vec(&receipts)?;
+        if previous.as_ref() != Some(&bytes) {
+            Index::protect(&self.dir, &signed.summary, &bytes)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn progress_record(&self, summary: &Summary, offers: &Offers) -> Result<()> {
@@ -350,14 +360,12 @@ impl Replication {
         };
         let mut directory = super::routes::Directory::default();
         let roots = self.offered_roots(offers);
-        for summary in index.summaries()? {
-            if !full
-                && self.record_versions.lock().unwrap().get(&summary.crawl)
-                    == Some(&summary.updated_at)
-                && (summary.archived == summary.indexed || summary.peer != self.endpoint.id())
-            {
-                continue;
-            }
+        let records = if full {
+            index.summaries()?
+        } else {
+            index.changes()?
+        };
+        for summary in records {
             if let Err(error) = self.progress_record(&summary, offers).await {
                 eprintln!("owc: checking crawl {}: {error:#}", summary.crawl);
             }
@@ -367,17 +375,16 @@ impl Replication {
             if !self.can_send_record(&signed) {
                 continue;
             }
-            if let Err(error) = self.protect_record(&signed, offers, now).await {
-                eprintln!("owc: protecting crawl {}: {error:#}", summary.crawl);
-                continue;
+            match self
+                .protect_record(index.receipts(&summary.crawl)?, &signed, offers, now, full)
+                .await
+            {
+                Ok(true) if self.offers_records() => {
+                    self.publish_record(&signed, &roots, &mut directory).await?
+                }
+                Ok(_) => (),
+                Err(error) => eprintln!("owc: protecting crawl {}: {error:#}", summary.crawl),
             }
-            if self.offers_records() {
-                self.publish_record(&signed, &roots, &mut directory).await?;
-            }
-            self.record_versions
-                .lock()
-                .unwrap()
-                .insert(summary.crawl, signed.summary.updated_at);
         }
         Ok(())
     }
@@ -386,17 +393,24 @@ impl Replication {
         let mut periodic = interval(Duration::from_secs(2));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last = None;
+        let mut holders = Vec::new();
         loop {
             tokio::select! {
                 _ = periodic.tick() => (),
-                _ = self.records_changed.notified() => last = None,
+                _ = self.records_changed.notified() => (),
             }
+            let offers = offers();
+            let available = offers
+                .iter()
+                .filter_map(|(id, offer)| super::maintain::willing(offer, INDEX, 1).then_some(*id))
+                .collect::<Vec<_>>();
             let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-            let full = last.is_none_or(|t| now.saturating_sub(t) >= 60);
+            let full = holders != available || last.is_none_or(|t| now.saturating_sub(t) >= 60);
             if full {
-                last = Some(now)
+                holders = available;
+                last = Some(now);
             }
-            if let Err(e) = self.maintain_records(&offers(), now, full).await {
+            if let Err(e) = self.maintain_records(&offers, now, full).await {
                 eprintln!("owc: crawl index: {e:#}");
             }
         }
