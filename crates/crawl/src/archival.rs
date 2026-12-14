@@ -28,7 +28,7 @@ pub trait Fetchers: Send {
         eligible: &mut dyn FnMut(&EndpointId) -> bool,
     ) -> Vec<Invitation>;
     fn discovery(&mut self) -> Pending<'_, ()>;
-    fn can_assign(&self, peer: EndpointId, received: Option<tokio::time::Instant>) -> bool;
+    fn can_assign(&self, processing: Option<std::time::Duration>) -> bool;
 }
 
 pub trait Archival: Send + Sync {

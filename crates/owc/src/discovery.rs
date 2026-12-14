@@ -89,14 +89,6 @@ impl Neighbours {
             .chain(self.recommended.values().map(|c| c.addr.clone()))
     }
 
-    pub(crate) fn known_offer(&mut self, id: &EndpointId) -> Option<&Offer> {
-        self.expire(Instant::now());
-        match self.direct.get(id) {
-            Some(entry) => Some(&entry.as_ref()?.1),
-            None => Some(&self.recommended.get(id)?.offer),
-        }
-    }
-
     pub(crate) fn candidates(&mut self, role: &str) -> impl Iterator<Item = Candidate> {
         self.expire(Instant::now());
         self.direct

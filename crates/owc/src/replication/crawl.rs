@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
@@ -13,6 +17,7 @@ use owc_crawl::{
 };
 use owc_diary::Diary;
 use owc_fetcher::{AddressCheck, Fetcher, Lookup, site};
+use rand::seq::IteratorRandom;
 use tokio::{
     sync::{OwnedSemaphorePermit, mpsc, oneshot},
     time::{Instant, timeout, timeout_at},
@@ -24,7 +29,7 @@ use super::{
     recommend::Search,
 };
 
-const ROLE: &str = "compute:crawl";
+pub(super) const ROLE: &str = "compute:crawl";
 const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
 
 pub(super) trait Helper: Send + Sync {
@@ -56,7 +61,7 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
     }
 }
 
-fn willing(offer: &Offer) -> bool {
+pub(super) fn willing(offer: &Offer) -> bool {
     offer.offered_roles.iter().any(|s| s == ROLE)
         && offer.cpu_millicores.is_some_and(|n| n > 0)
         && offer.memory_bytes.is_some_and(|n| n >= FETCH_MEMORY)
@@ -70,15 +75,39 @@ const REPORT_MEMORY: u64 = (3 * MAX_REPORT + MAX_LINKS) as u64;
 
 #[derive(Default)]
 pub(super) struct Load {
-    pub(super) active: BTreeSet<EndpointId>,
-    processing: Option<Duration>,
+    pub(super) active: BTreeMap<EndpointId, u64>,
+    next_team: u64,
+    waiting: BTreeSet<u64>,
+    pub(super) processing: Option<Duration>,
+    sample: Option<(Instant, Offer)>,
     #[cfg(test)]
     pub(super) invitations: Vec<EndpointId>,
     #[cfg(test)]
     pub(super) peak: usize,
+    #[cfg(test)]
+    pub(super) next_decode: Option<Duration>,
 }
 
 impl Load {
+    fn allowance(&mut self, service: &Replication) -> usize {
+        let now = Instant::now();
+        if self.sample.as_ref().is_none_or(|(at, _)| *at <= now) {
+            self.sample = Some((now + Duration::from_millis(250), service.capacity()));
+        }
+        let capacity = self.capacity(&self.sample.as_ref().unwrap().1);
+        if self.waiting.is_empty() || capacity <= self.active.len() {
+            return capacity;
+        }
+        let free = service
+            .neighbours
+            .lock()
+            .unwrap()
+            .candidates(ROLE)
+            .filter(|c| willing(&c.offer) && !self.active.contains_key(&c.addr.id))
+            .count();
+        capacity.min(self.active.len() + free)
+    }
+
     fn capacity(&self, offered: &Offer) -> usize {
         let (Some(cpu), Some(memory)) = (offered.cpu_millicores, offered.memory_bytes) else {
             return 0;
@@ -114,12 +143,24 @@ impl Drop for Slot {
 }
 
 struct Team {
+    id: u64,
     service: Arc<Replication>,
     site: String,
     pulls: mpsc::Sender<Pull>,
     search: Search,
-    query: Option<Pending<'static, ()>>,
+    short: bool,
     paused: bool,
+}
+
+impl Drop for Team {
+    fn drop(&mut self) {
+        self.service
+            .load
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .remove(&self.id);
+    }
 }
 
 impl Fetchers for Team {
@@ -129,7 +170,10 @@ impl Fetchers for Team {
         eligible: &mut dyn FnMut(&EndpointId) -> bool,
     ) -> Vec<Invitation> {
         let service = &self.service;
+        self.short = false;
         self.paused = false;
+        let mut load = service.load.lock().unwrap();
+        load.waiting.remove(&self.id);
         if wanted == 0
             || service
                 .neighbours
@@ -139,29 +183,52 @@ impl Fetchers for Team {
                 .next()
                 .is_none()
         {
-            self.query = None;
             return Vec::new();
         }
-        let capacity = service.capacity();
-        let mut load = service.load.lock().unwrap();
-        let mut left = wanted.min(load.capacity(&capacity).saturating_sub(load.active.len()));
-        let mut invites: Vec<Invitation> = Vec::new();
-        for candidate in service.neighbours.lock().unwrap().candidates(ROLE) {
-            if left == 0 {
-                break;
-            }
-            let peer = candidate.addr.id;
-            if peer == service.endpoint.id()
-                || !willing(&candidate.offer)
-                || !eligible(&peer)
-                || load.active.contains(&peer)
+        let capacity = load.allowance(service);
+        let has_help = load.active.values().any(|&team| team == self.id);
+        let reserved = if has_help { load.waiting.len() } else { 0 };
+        let mut left = wanted.min(capacity.saturating_sub(load.active.len() + reserved));
+        if left == 0 {
+            if !has_help
+                && capacity > 0
+                && service
+                    .neighbours
+                    .lock()
+                    .unwrap()
+                    .candidates(ROLE)
+                    .any(|c| willing(&c.offer) && eligible(&c.addr.id))
             {
-                continue;
+                load.waiting.insert(self.id);
             }
+            self.paused = true;
+            return Vec::new();
+        }
+        let mut invites: Vec<Invitation> = Vec::new();
+        let mut busy = false;
+        let candidates = service
+            .neighbours
+            .lock()
+            .unwrap()
+            .candidates(ROLE)
+            .filter(|c| {
+                c.addr.id != service.endpoint.id() && willing(&c.offer) && eligible(&c.addr.id)
+            })
+            .filter(|c| {
+                let occupied = load.active.contains_key(&c.addr.id);
+                busy |= occupied;
+                !occupied
+            })
+            .sample(
+                &mut rand::rng(),
+                left.min(service.dials.available_permits()),
+            );
+        for candidate in candidates {
+            let peer = candidate.addr.id;
             let Ok(dial) = service.dials.clone().try_acquire_owned() else {
                 break;
             };
-            load.active.insert(peer);
+            load.active.insert(peer, self.id);
             #[cfg(test)]
             {
                 load.invitations.push(peer);
@@ -181,44 +248,43 @@ impl Fetchers for Team {
             ));
             left -= 1;
         }
-        drop(load);
-        if left == 0 {
-            self.query = None;
-            self.paused = invites.len() < wanted;
-        } else if self.query.is_none() {
-            self.query = self.search.next(service, ROLE);
-            self.paused = self.query.is_none() && service.dials.available_permits() == 0;
+        if !has_help && busy && invites.is_empty() {
+            load.waiting.insert(self.id);
         }
+        self.short = left > 0;
+        self.paused =
+            invites.len() < wanted && (busy || left == 0 || service.dials.available_permits() == 0);
         invites
     }
 
     fn discovery(&mut self) -> Pending<'_, ()> {
         Box::pin(async {
-            match &mut self.query {
-                Some(query) => query.await,
-                None if self.paused => tokio::time::sleep(Duration::from_secs(1)).await,
-                None => std::future::pending().await,
+            if self.search.step(&self.service, ROLE, self.short).await {
+                return;
             }
-            self.query = None;
+            if self.paused {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else {
+                std::future::pending().await
+            }
         })
     }
 
-    fn can_assign(&self, peer: EndpointId, received: Option<Instant>) -> bool {
-        let capacity = self.service.capacity();
+    fn can_assign(&self, processing: Option<Duration>) -> bool {
         let mut load = self.service.load.lock().unwrap();
-        if let Some(received) = received {
-            load.processed(received.elapsed());
+        if let Some(elapsed) = processing {
+            load.processed(elapsed);
         }
-        if load.active.len() > load.capacity(&capacity) {
-            return false;
-        }
-        drop(load);
-        self.service
-            .neighbours
-            .lock()
-            .unwrap()
-            .known_offer(&peer)
-            .is_some_and(willing)
+        let capacity = load.allowance(&self.service);
+        load.active.len() <= capacity
+            && (processing.is_none()
+                || load.active.len() + load.waiting.len() <= capacity
+                || load
+                    .active
+                    .values()
+                    .filter(|&&team| team == self.id)
+                    .count()
+                    <= 1)
     }
 }
 
@@ -236,12 +302,15 @@ impl Replication {
         site: &str,
         pulls: mpsc::Sender<Pull>,
     ) -> Box<dyn Fetchers> {
+        let mut load = self.load.lock().unwrap();
+        load.next_team += 1;
         Box::new(Team {
+            id: load.next_team,
             service: self.clone(),
             site: site.into(),
             pulls,
             search: Search::default(),
-            query: None,
+            short: false,
             paused: false,
         })
     }
@@ -305,13 +374,17 @@ impl Replication {
                 ));
                 Some(page)
             };
+            let decode = received.map(|at| at.elapsed());
+            #[cfg(test)]
+            let decode =
+                decode.map(|time| self.load.lock().unwrap().next_decode.take().unwrap_or(time));
             let (reply, job) = oneshot::channel();
             pulls
                 .send(Pull {
                     peer,
                     page,
                     ready: ready == 1,
-                    received,
+                    decode,
                     reply,
                 })
                 .await

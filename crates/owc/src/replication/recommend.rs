@@ -2,11 +2,12 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
 use iroh::{EndpointAddr, EndpointId};
+use rand::seq::IteratorRandom;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    Replication, Reply, Request,
+    Replication, Reply, Request, crawl,
     protocol::{HANDSHAKE, MAX_METADATA},
     routes::MAX_ADDRESS,
 };
@@ -17,6 +18,8 @@ use crate::{
 
 const SHORTLIST: usize = 8;
 const MAX_REPLY: usize = 32 << 10;
+const SEARCH_BUDGET: usize = MAX_METADATA / MAX_REPLY;
+const CACHE_BUDGET: usize = MAX_METADATA / MAX_ADDRESS;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Suggestion {
@@ -67,7 +70,7 @@ impl Suggestion {
                 expires,
             },
         );
-        if cache.len() > MAX_METADATA / MAX_ADDRESS {
+        if cache.len() > CACHE_BUDGET {
             let oldest = *cache.iter().min_by_key(|(_, c)| c.expires).unwrap().0;
             cache.remove(&oldest);
         }
@@ -82,8 +85,8 @@ impl Replication {
             .unwrap()
             .candidates(role)
             .filter(|c| c.addr.id != requester && c.addr.id != self.endpoint.id())
-            .take(SHORTLIST)
-            .collect();
+            .filter(|c| role != crawl::ROLE || crawl::willing(&c.offer))
+            .sample(&mut rand::rng(), SHORTLIST);
         for candidate in &mut selected {
             if candidate.addr.addrs.is_empty() {
                 candidate.addr = self.address(candidate.addr.id).await;
@@ -102,39 +105,63 @@ impl Replication {
 #[derive(Default)]
 pub(super) struct Search {
     started: Option<Instant>,
+    spent: Duration,
     tried: BTreeSet<EndpointId>,
+    query: Option<BoxFuture<'static, Duration>>,
 }
 
 impl Search {
-    pub(super) fn next(
+    pub(super) async fn step(
         &mut self,
         service: &Arc<Replication>,
         role: &'static str,
-    ) -> Option<BoxFuture<'static, ()>> {
+        needed: bool,
+    ) -> bool {
+        if needed && self.query.is_none() {
+            self.query = self.next(service, role);
+        }
+        let Some(query) = &mut self.query else {
+            return false;
+        };
+        self.spent += query.await;
+        self.query = None;
+        true
+    }
+
+    fn next(
+        &mut self,
+        service: &Arc<Replication>,
+        role: &'static str,
+    ) -> Option<BoxFuture<'static, Duration>> {
         if self.started.is_some_and(|at| at.elapsed() >= LIFETIME) {
             *self = Self::default();
         }
         let own = service.endpoint.id();
-        if self.tried.len() >= MAX_METADATA / MAX_REPLY {
-            return None;
-        }
-        let deadline = *self.started.get_or_insert_with(Instant::now) + HANDSHAKE;
-        if deadline <= Instant::now() {
+        let budget = HANDSHAKE.saturating_sub(self.spent);
+        if self.tried.len() >= SEARCH_BUDGET || budget.is_zero() {
             return None;
         }
         let dial = service.dials.clone().try_acquire_owned().ok()?;
-        let addr = service
-            .neighbours
-            .lock()
-            .unwrap()
-            .contacts()
-            .find(|peer| peer.id != own && !self.tried.contains(&peer.id))?;
+        let (addr, wait) = {
+            let mut peers = service.neighbours.lock().unwrap();
+            let mut contacts = peers
+                .contacts()
+                .filter(|peer| peer.id != own && !self.tried.contains(&peer.id));
+            let addr = contacts.next()?;
+            let wait = if contacts.next().is_some() {
+                budget.min(Duration::from_secs(1))
+            } else {
+                budget
+            };
+            (addr, wait)
+        };
+        self.started.get_or_insert_with(Instant::now);
         self.tried.insert(addr.id);
         let service = service.clone();
         Some(Box::pin(async move {
             let _dial = dial;
             let sent = Instant::now();
-            let deadline = deadline.min(sent + Duration::from_secs(1));
+            let deadline = sent + wait;
             let mut remaining = MAX_REPLY;
             let request = Request::RecommendV1(role.into());
             if let Ok(Ok(Reply::Recommendations(list))) =
@@ -146,6 +173,7 @@ impl Search {
                     hint.remember(&mut peers, own, role, sent);
                 }
             }
+            sent.elapsed()
         }))
     }
 }

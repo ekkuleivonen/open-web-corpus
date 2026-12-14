@@ -805,10 +805,11 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 if let Some(helpers) = &mut helpers {
                     let starting = connected.iter().filter(|p| !q.due.contains_key(*p)).count();
                     let wanted = q.ready.saturating_sub(starting);
+                    drop(q);
                     let now = Tick::now();
                     for (peer, run) in helpers.recruit(wanted, &mut |p| {
-                        !q.due.contains_key(p)
-                            && !connected.contains(p)
+                        !connected.contains(p)
+                            && !queue.lock().unwrap().due.contains_key(p)
                             && invitations.ready(p, now, &mut wake)
                     }) {
                         connected.insert(peer);
@@ -856,6 +857,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 }
             };
             let mut q = queue.lock().unwrap();
+            let accepting = Tick::now();
             if let Some(page) = page {
                 if !q.accept(peer, &page).with_context(|| {
                     format!(
@@ -874,15 +876,12 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 check_archive(&page.visit, &mut q, (peer != own).then_some(peer))?;
             }
             let Some(pull) = pull else { break };
-            let capacity = helpers
-                .as_ref()
-                .is_some_and(|h| h.can_assign(peer, pull.received));
-            let job = if capacity
-                && pull.ready
-                && !is_cancelled(cancel)
-                && q.ready > usize::from(!busy && !cooling)
-            {
-                q.assign(peer, true)?
+            let ready = q.ready > usize::from(!busy && !cooling);
+            drop(q);
+            let processing = pull.decode.map(|elapsed| elapsed + accepting.elapsed());
+            let capacity = helpers.as_ref().is_some_and(|h| h.can_assign(processing));
+            let job = if capacity && pull.ready && !is_cancelled(cancel) && ready {
+                queue.lock().unwrap().assign(peer, true)?
             } else {
                 None
             };

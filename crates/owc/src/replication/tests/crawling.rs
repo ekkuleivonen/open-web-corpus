@@ -4,6 +4,7 @@ use crate::{
     parse_program,
     test_server::{OnlyThis, TestLookup, TestServer},
 };
+use futures::{StreamExt, stream::FuturesUnordered};
 use owc_crawl::{CrawlOutcome, CrawlRequest, Ending, Pattern, crawl_shared};
 use owc_diary::Diary;
 use owc_fetcher::{Fetcher, Lookup, Pace};
@@ -355,6 +356,14 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
     assert!(service.reports.lock().unwrap().is_empty());
     assert!(service.load.lock().unwrap().invitations.is_empty());
     assert!(service.lookups.lock().unwrap().is_empty());
+    let small = first.run(&request(&server, "big.test", 3), |_| {}).await?;
+    assert_eq!(small.captured, 3);
+    assert!(service.lookups.lock().unwrap().is_empty());
+    assert_eq!(service.reports.lock().unwrap().drain(..).count(), 1);
+    assert_eq!(
+        service.load.lock().unwrap().invitations.drain(..).count(),
+        1
+    );
     let mut peak = 0;
     let mut disk = 0;
     let mut db = None;
@@ -391,7 +400,7 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
     let reserved = service.load.lock().unwrap().peak
         * (3 * owc_crawl::work::MAX_REPORT + owc_crawl::work::MAX_LINKS);
     println!(
-        "100 Gossip peers: seed alone, no lookups or invitations; 100 visits, {} direct neighbours, {contacts} recommendation contacts ({discovery} application bytes), {invitations} invitations, peak {peak} simultaneous remote assignments, peak starter report budget {reserved} bytes",
+        "100 Gossip peers: seed alone, no lookups or invitations; 3 visits, one invitation and no lookups; 100 visits, {} direct neighbours, {contacts} recommendation contacts ({discovery} application bytes), {invitations} invitations, peak {peak} simultaneous remote assignments, peak starter report budget {reserved} bytes",
         neighbours.len()
     );
     assert!(contacts > 0 && contacts < 100);
@@ -716,6 +725,37 @@ async fn a_missing_pre_queue_write_fails_once_instead_of_blocking_the_command() 
 }
 
 #[tokio::test]
+async fn a_later_crawl_can_take_a_spare_session_after_its_current_report() -> Result<()> {
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (first, _helper) = pair(&server, &net, &lookup).await?;
+    let other = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    first.offer(&other, &["compute:crawl"]);
+    let team = |site| {
+        first
+            .discovery
+            .replication
+            .fetchers(site, tokio::sync::mpsc::channel(1).0)
+    };
+    let mut early = team("big.test");
+    let mut later = team("feeds.test");
+    let mut jobs = early.recruit(2, &mut |_| true);
+    assert_eq!(jobs.len(), 2);
+    assert!(later.recruit(2, &mut |_| true).is_empty());
+    assert!(early.can_assign(None));
+    let cost = Some(Duration::from_millis(5));
+    assert!(!early.can_assign(cost));
+    drop(jobs.pop());
+    assert!(early.recruit(1, &mut |_| true).is_empty());
+    assert!(early.can_assign(cost));
+    let shared = later.recruit(2, &mut |_| true);
+    assert_eq!(shared.len(), 1);
+    assert_ne!(jobs[0].0, shared[0].0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn two_crawls_share_one_budget_drain_reports_and_resume() -> Result<()> {
     let server = TestServer::start().await;
     let net = Network::new(None).unwrap();
@@ -727,20 +767,37 @@ async fn two_crawls_share_one_budget_drain_reports_and_resume() -> Result<()> {
         first.offer(&helper, &["compute:crawl"]);
         helpers.push(helper);
     }
-    helpers.sort_by_key(Member::id);
     let mut held = Vec::new();
     for h in &helpers {
         held.push(h.service().reply_gate.lock().await);
     }
     let limits = first.dir.path().join("offer.json");
-    fs::write(&limits, r#"{"memory_bytes":23068672}"#)?;
+    fs::write(&limits, r#"{"memory_bytes":23068672,"cpu_millicores":200}"#)?;
     let service = first.service();
     let pressure = async {
-        for h in &helpers[..2] {
-            h.service().reached_gate.notified().await;
+        let mut replies: FuturesUnordered<_> = helpers
+            .iter()
+            .enumerate()
+            .map(|(index, h)| async move {
+                h.service().reached_gate.notified().await;
+                index
+            })
+            .collect();
+        let first = replies.next().await.unwrap();
+        replies.next().await.unwrap();
+        assert_eq!(service.load.lock().unwrap().invitations.len(), 2);
+        service.load.lock().unwrap().next_decode = Some(Duration::from_millis(500));
+        drop(held.remove(first));
+        while service.load.lock().unwrap().active.len() == 2 {
+            tokio::task::yield_now().await;
         }
+        assert_eq!(service.reports.lock().unwrap().len(), 1);
+        assert!(service.load.lock().unwrap().processing.unwrap() >= Duration::from_millis(500));
         assert_eq!(service.load.lock().unwrap().invitations.len(), 2);
         fs::write(&limits, r#"{"cpu_millicores":0}"#)?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::time::resume();
         drop(held);
         while !service.load.lock().unwrap().active.is_empty() {
             tokio::task::yield_now().await;
@@ -794,9 +851,28 @@ async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_no
         .connect(bob.service().endpoint.addr(), ALPN)
         .await?;
     let service = first.service();
-    for host in ["feeds.test", "big.test"] {
-        let report = first.run(&request(&server, host, 3), |_| {}).await?;
-        assert_eq!(report.captured, 3);
+    fs::write(
+        first.dir.path().join("offer.json"),
+        r#"{"memory_bytes":11534336}"#,
+    )?;
+    for (host, limit) in [("feeds.test", 3), ("big.test", 7)] {
+        let mut expired = false;
+        let report = first
+            .run(&request(&server, host, limit), |_| {
+                if !expired && service.reports.lock().unwrap().len() >= 2 {
+                    let mut peers = service.neighbours.lock().unwrap();
+                    peers.recommended.get_mut(&bob.id()).unwrap().expires =
+                        tokio::time::Instant::now();
+                    assert!(peers.candidates("compute:crawl").next().is_none());
+                    expired = true;
+                }
+            })
+            .await?;
+        assert_eq!(report.captured, limit);
+        if limit > 3 {
+            assert!(expired);
+            assert!(service.reports.lock().unwrap().len() >= 3);
+        }
         assert_eq!(service.lookups.lock().unwrap().len(), 1);
         assert_eq!(service.lookups.lock().unwrap()[0].0, hub.id());
         assert!(!service.neighbours.lock().unwrap().direct(&bob.id()));
@@ -814,7 +890,7 @@ async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_no
         [bob.id(), bob.id()]
     );
     assert!(hub.originals()?.is_empty());
-    assert_eq!(server.log().await.len(), 6);
+    assert_eq!(server.log().await.len(), 10);
     Ok(())
 }
 
@@ -860,6 +936,89 @@ async fn a_direct_offer_avoids_search_until_refusal_and_a_vanished_alternative_d
 }
 
 #[tokio::test]
+async fn busy_dials_and_a_lull_do_not_use_up_the_only_route_to_a_helper() -> Result<()> {
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
+    let hub = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    let bob = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    first.offer(&hub, &[]);
+    hub.offer(&bob, &["compute:crawl"]);
+    let service = &first.discovery.replication;
+    let busy = service
+        .dials
+        .try_acquire_many(service.dials.available_permits() as u32)?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let mut team = service.fetchers("feeds.test", tx);
+    tokio::time::pause();
+    assert!(team.recruit(1, &mut |_| true).is_empty());
+    assert!(futures::poll!(team.discovery()).is_pending());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::resume();
+    drop(busy);
+    let held = hub.service().reply_gate.lock().await;
+    assert!(team.recruit(1, &mut |_| true).is_empty());
+    timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            _ = team.discovery() => panic!("lookup ended before the hub replied"),
+            _ = hub.service().reached_gate.notified() => (),
+        }
+    })
+    .await?;
+    assert!(team.recruit(0, &mut |_| true).is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1200)).await;
+    tokio::time::resume();
+    assert!(futures::poll!(team.discovery()).is_pending());
+    assert!(team.recruit(1, &mut |_| true).is_empty());
+    drop(held);
+    timeout(Duration::from_secs(2), team.discovery()).await?;
+    assert_eq!(team.recruit(1, &mut |_| true)[0].0, bob.id());
+    assert_eq!(service.lookups.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unusable_shortlist_cannot_hide_a_candidate_or_grant_it_membership() -> Result<()> {
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
+    let hub = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    first.offer(&hub, &[]);
+    let mut keys: Vec<_> = (0..9).map(|_| SecretKey::generate()).collect();
+    keys.sort_by_key(SecretKey::public);
+    let outsider = Peer::open(
+        &Network::new(None).unwrap(),
+        &lookup,
+        tempfile::tempdir()?,
+        keys.pop().unwrap(),
+    )
+    .await;
+    let (_, mut offer) = outsider.offer(&["compute:crawl"]);
+    offer.cpu_millicores = Some(1000);
+    {
+        let mut peers = hub.service().neighbours.lock().unwrap();
+        for key in keys {
+            peers.offer(key.public(), offer.clone());
+        }
+        offer.memory_bytes = Some(2 << 30);
+        peers.offer(outsider.id(), offer);
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let mut team = first.discovery.replication.fetchers("feeds.test", tx);
+    assert!(team.recruit(1, &mut |_| true).is_empty());
+    timeout(Duration::from_secs(2), team.discovery()).await?;
+    let (peer, invite) = team.recruit(1, &mut |_| true).pop().unwrap();
+    assert_eq!(peer, outsider.id());
+    assert!(invite.await.is_err());
+    assert!(rx.try_recv().is_err());
+    assert!(server.log().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn overlapping_cycles_stop_and_only_the_requester_makes_invitations() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -887,10 +1046,9 @@ async fn overlapping_cycles_stop_and_only_the_requester_makes_invitations() -> R
             .await
             .is_err()
     );
+    assert!(outsider.service.unreachable.lock().unwrap().is_empty());
     let mut search = recommend::Search::default();
-    while let Some(query) = search.next(&first.service, role) {
-        query.await;
-    }
+    while search.step(&first.service, role, true).await {}
     assert_eq!(first.service.lookups.lock().unwrap().len(), 3);
     assert_eq!(
         first
@@ -951,6 +1109,9 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
         first.dir.path().join("offer.json"),
         r#"{"memory_bytes":1024}"#,
     )?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(250)).await;
+    tokio::time::resume();
     let (tx, _) = tokio::sync::mpsc::channel(1);
     let mut team = first.discovery.replication.fetchers("feeds.test", tx);
     assert!(team.recruit(1, &mut |_| true).is_empty());

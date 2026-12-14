@@ -62,7 +62,7 @@ pub struct Pull {
     pub peer: EndpointId,
     pub page: Option<ResultPage>,
     pub ready: bool,
-    pub received: Option<tokio::time::Instant>,
+    pub decode: Option<Duration>,
     pub reply: oneshot::Sender<Option<Job>>,
 }
 

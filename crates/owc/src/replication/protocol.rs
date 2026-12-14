@@ -142,7 +142,9 @@ impl Replication {
             "peer unreachable this round"
         );
         let (conn, mut rx) = self.begin(peer, &request).await.inspect_err(|_| {
-            self.unreachable.lock().unwrap().insert(id);
+            if !matches!(request, Request::RecommendV1(..)) {
+                self.unreachable.lock().unwrap().insert(id);
+            }
         })?;
         let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
@@ -312,7 +314,10 @@ impl Replication {
             return Ok(());
         }
         #[cfg(test)]
-        if matches!(reply, Reply::ParsedHeads { .. } | Reply::Accepted(_)) {
+        if matches!(
+            reply,
+            Reply::ParsedHeads { .. } | Reply::Accepted(_) | Reply::Recommendations(_)
+        ) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
