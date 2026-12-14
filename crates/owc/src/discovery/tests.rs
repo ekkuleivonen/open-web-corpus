@@ -278,10 +278,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
 #[tokio::test]
 async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restarts()
 -> anyhow::Result<()> {
-    use owc_crawl::{
-        CrawlOutcome,
-        file::{CrawlFile, State},
-    };
+    use owc_crawl::{CrawlOutcome, file::CrawlFile};
     use owc_store::ArchivePolicy;
 
     #[derive(Debug)]
@@ -295,8 +292,22 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
         async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
             if conn.remote_id() == self.receiver {
                 let file = CrawlFile::all(&self.source).unwrap().pop().unwrap();
+                let db = rusqlite::Connection::open(
+                    self.source
+                        .join("crawls")
+                        .join(format!("{}.sqlite", file.id)),
+                )
+                .unwrap();
+                let staged: Vec<u8> = db
+                    .query_row(
+                        "SELECT checking FROM pages WHERE checking IS NOT NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let page = owc_crawl::work::ResultPage::decode(&staged).unwrap();
                 assert!(
-                    matches!(file.state, State::Unconfirmed {peer, ..} if peer.endpoint_addr().id == self.receiver)
+                    matches!(page.visit.archive, owc_crawl::work::Archive::Unconfirmed(peer) if peer.id==self.receiver)
                 );
                 *self.connection.lock().unwrap() = Some(conn.clone());
             }

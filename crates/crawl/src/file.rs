@@ -63,7 +63,7 @@ fn crawls_dir(data: &Path) -> PathBuf {
     data.join("crawls")
 }
 
-fn valid_id(name: &str) -> bool {
+pub(crate) fn valid_id(name: &str) -> bool {
     name.split_once('p').is_some_and(|(time, process)| {
         !time.is_empty()
             && time.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -74,6 +74,14 @@ fn valid_id(name: &str) -> bool {
 
 impl CrawlFile {
     pub fn write(&self, data: &Path) -> io::Result<()> {
+        self.save(data, false)
+    }
+
+    pub(crate) fn with_queue(&self, data: &Path) -> io::Result<()> {
+        self.save(data, true)
+    }
+
+    fn save(&self, data: &Path, queued: bool) -> io::Result<()> {
         let dir = crawls_dir(data);
         if !dir.is_dir() {
             fs::create_dir_all(&dir)?;
@@ -87,6 +95,9 @@ impl CrawlFile {
         );
         if let Some(from) = &self.from {
             text.push_str(&format!("from {from}\n"));
+        }
+        if queued {
+            text.push_str("queue sqlite\n");
         }
         let unfinished = dir.join(format!("{}.tmp", self.id));
         let mut file = OpenOptions::new()
@@ -113,6 +124,18 @@ impl CrawlFile {
                 format!("{} cannot be read", path.display()),
             )
         };
+        if let Some(kind) = field("queue")
+            && (kind != "sqlite"
+                || !path
+                    .with_extension("sqlite")
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() > 0))
+        {
+            return Err(io::Error::other(format!(
+                "missing queue for {}",
+                path.display()
+            )));
+        }
         Ok(CrawlFile {
             id: path
                 .file_name()
@@ -210,8 +233,8 @@ mod tests {
     }
 
     #[test]
-    fn recovery_only_keeps_input_for_unfinished_crawls_and_obeys_available_space() {
-        use owc_store::{CaptureRecord, Store};
+    fn recovery_only_keeps_old_input_for_unfinished_crawls() {
+        use owc_store::{CaptureRecord, Part, Store};
         let data = tempfile::tempdir().unwrap();
         let mut store = Store::open(data.path()).unwrap();
         for id in ["18p1", "18p2", "18p3", "18p4"] {
@@ -231,7 +254,11 @@ mod tests {
                     None,
                 )
                 .unwrap();
-            assert!(store.stage(&capture).unwrap());
+            let part = Part {
+                site: String::new(),
+                prefix: format!("crawl-{id}"),
+            };
+            store.keep_rows(&part, &capture).unwrap();
         }
         drop(store);
         let mut store = Store::open(data.path()).unwrap();
@@ -241,16 +268,17 @@ mod tests {
         assert!(!old.exists());
         assert_eq!(store.parts().len(), 1);
         assert_eq!(store.parts()[0].prefix, "crawl-18p4");
-        store.measure_resources(|| (None, Some(1)));
-        let extra = store
-            .prepare(
-                CaptureRecord::new("https://example.com/", 2, "18p4"),
-                None,
-                None,
-            )
-            .unwrap();
-        assert!(!store.stage(&extra).unwrap());
         assert_eq!(store.records(&store.parts()[0]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_lost_queue_is_not_an_invitation_to_recreate_a_crawl_from_local_pages() {
+        let data = tempfile::tempdir().unwrap();
+        crawl("18eea1p7").with_queue(data.path()).unwrap();
+        assert!(CrawlFile::all(data.path()).is_err());
+        let queue = data.path().join("crawls/18eea1p7.sqlite");
+        fs::write(queue, []).unwrap();
+        assert!(CrawlFile::all(data.path()).is_err());
     }
 
     #[test]

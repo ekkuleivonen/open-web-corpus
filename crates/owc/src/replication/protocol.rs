@@ -27,6 +27,8 @@ pub(super) enum Request {
     Capture(usize, usize),
     LiveV1(usize, usize, super::capture::Live),
     Confirm(String, [u8; 32]),
+    ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
+    CrawlV1(String),
     Index(Segment, Statements),
     Check(Segment),
     Keep(Segment, u64, Statements, Servers),
@@ -115,7 +117,7 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(
-            matches!(request, Request::Confirm(..))
+            matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
                 || !self.unreachable.lock().unwrap().contains(&id),
             "peer unreachable this round"
         );
@@ -133,7 +135,7 @@ impl Replication {
                 bytes = &mut read => bytes?,
             }
         } else {
-            let wait = if matches!(request, Request::Confirm(..)) {
+            let wait = if matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..)) {
                 super::capture::CAPTURE
             } else {
                 HANDSHAKE
@@ -177,6 +179,11 @@ impl Replication {
             }
             Request::LiveV1(record, body, live) => {
                 self.receive_capture(&conn, &mut tx, record, body, Some(live))
+                    .await?
+            }
+            Request::CrawlV1(site) => return self.help(&conn, &mut tx, site).await,
+            Request::ConfirmForV1(site, id, fetcher, permission) => {
+                self.check_for(conn.remote_id(), site, id, fetcher, permission)
                     .await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
@@ -227,7 +234,7 @@ impl Replication {
             }
         };
         #[cfg(test)]
-        if matches!(reply, Reply::Accepted(_))
+        if matches!(reply, Reply::Accepted(_) | Reply::Saved(_))
             && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");

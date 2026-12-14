@@ -151,15 +151,22 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
-    let plan = Client::connect(dir.path())
-        .await
-        .unwrap()
-        .parsed(
-            owc_control::parsed::Selection::Site("small.co.uk".into()),
-            true,
-        )
-        .await
-        .unwrap();
+    let plan = wait::until("five visits committed to the SQL writer", || async {
+        let plan = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .parsed(
+                owc_control::parsed::Selection::Site("small.co.uk".into()),
+                true,
+            )
+            .await
+            .unwrap();
+        plan.views
+            .first()
+            .is_some_and(|view| view.committed == 5)
+            .then_some(plan)
+    })
+    .await;
     assert!(plan.indexes.is_empty());
     assert_eq!(plan.views.len(), 1);
     assert_eq!(plan.views[0].committed, 5);
@@ -174,7 +181,10 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
             )
             .await
             .unwrap();
-        (!plan.incomplete && !plan.indexes.is_empty()).then_some(plan)
+        (!plan.incomplete
+            && !plan.indexes.is_empty()
+            && plan.views.first().is_some_and(|view| view.parsed == 5))
+        .then_some(plan)
     })
     .await;
     assert_eq!(shared.views[0].parsed, 5);
@@ -251,8 +261,11 @@ async fn same_pattern_concurrent_crawl_does_not_resume_active_crawl() {
             .unwrap()
     });
 
-    let report_a = crawl_a.await.unwrap();
-    let report_b = crawl_b.await.unwrap();
+    let (report_a, report_b) = tokio::time::timeout(Duration::from_secs(20), async {
+        (crawl_a.await.unwrap(), crawl_b.await.unwrap())
+    })
+    .await
+    .expect("both crawls should take turns on the same site");
     assert_ne!(report_a.crawl, report_b.crawl);
     assert!(!report_a.carried_on);
     assert!(!report_b.carried_on);
@@ -836,17 +849,20 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         )
         .await
         .unwrap();
-    let mut rows = 0;
-    Client::connect(dir.path())
-        .await
-        .unwrap()
-        .sql(
-            "SELECT 'asked-in-secret' AS x, url FROM captures".to_owned(),
-            |answer| rows += answer.rows.len(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(rows, 2);
+    wait::until("both visits in SQL", || async {
+        let mut rows = 0;
+        Client::connect(dir.path())
+            .await
+            .unwrap()
+            .sql(
+                "SELECT 'asked-in-secret' AS x, url FROM captures".to_owned(),
+                |answer| rows += answer.rows.len(),
+            )
+            .await
+            .unwrap();
+        (rows == 2).then_some(())
+    })
+    .await;
     let refused = Client::connect(dir.path())
         .await
         .unwrap()
