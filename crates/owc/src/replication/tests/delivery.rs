@@ -573,7 +573,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     publish(&b).await?;
     let heads = async || {
         a.service
-            .writer_heads("example.com", a.service.roots())
+            .writer_heads("example.com", a.service.roots(), true)
             .await
     };
     let parent = heads().await?.writers(&a.service, &overlap).await?;

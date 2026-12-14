@@ -263,7 +263,7 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) fn writer_roots(&self, offers: &Offers) -> Servers {
+    pub(super) fn offered_roots(&self, offers: &Offers) -> Servers {
         let own = self.endpoint.id();
         let mut roots = self.roots();
         if roots.keys().all(|id| *id == own) {
@@ -273,7 +273,12 @@ impl Replication {
                 }
             }
         }
-        if roots.keys().all(|id| *id == own) {
+        super::routes::bounded(own, roots)
+    }
+
+    fn writer_roots(&self, offers: &Offers) -> Servers {
+        let mut roots = self.offered_roots(offers);
+        if roots.keys().all(|id| *id == self.endpoint.id()) {
             for id in self.neighbours.lock().unwrap().unheard() {
                 roots.entry(id).or_insert_with(|| id.into());
             }
@@ -361,7 +366,7 @@ impl Replication {
         let cell = choices.discovery(&site);
         let lookup = async {
             let heads = cell
-                .get_or_init(|| async { self.writer_heads(&site, roots).await.ok() })
+                .get_or_init(|| async { self.writer_heads(&site, roots, false).await.ok() })
                 .await
                 .as_ref()
                 .context("parsed lookup unavailable")?;

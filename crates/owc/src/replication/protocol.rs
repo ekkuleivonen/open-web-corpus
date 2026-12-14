@@ -38,6 +38,8 @@ pub(super) enum Reply {
     Routes(Servers),
     ParsedHeads {
         claims: Vec<super::parsed::Claim>,
+        #[serde(default)]
+        expired: Vec<super::parsed::Claim>,
         damaged: bool,
         limited: bool,
     },

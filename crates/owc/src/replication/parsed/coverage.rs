@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
@@ -11,6 +11,23 @@ use serde::{Deserialize, Serialize};
 use super::{CONTACTS, Operation, Replication, Reply, WriterHeads};
 
 pub(in crate::replication) const BATCH: usize = 128;
+pub(in crate::replication) type Known = BTreeMap<Hash, Vec<usize>>;
+
+fn possible(root: &super::Root, keys: &[ParsedKey]) -> Result<Vec<usize>> {
+    if root.revision.ready < root.revision.committed {
+        return Ok((0..keys.len()).collect());
+    }
+    let Some(top) = &root.top else {
+        return Ok(Vec::new());
+    };
+    let first = super::tree::key(&top.first)?;
+    let last = super::tree::key(&top.last)?;
+    Ok(keys
+        .iter()
+        .enumerate()
+        .filter_map(|(i, key)| (first <= *key && *key <= last).then_some(i))
+        .collect())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::replication) enum Outcome {
@@ -82,13 +99,7 @@ impl Batch<'_> {
             return;
         }
         let ids = which.iter().map(|&i| self.ids[i]).collect::<Vec<_>>();
-        for addr in holders {
-            if addr.id != lookup.peer.endpoint.id() {
-                if lookup.checks >= CONTACTS {
-                    continue;
-                }
-                lookup.checks += 1;
-            }
+        for addr in holders.take(CONTACTS) {
             let op = Operation::Outcomes(PARSER_VERSION, self.site.to_owned(), view, ids.clone());
             if let Ok(Reply::Outcomes(answer)) = lookup
                 .peer
@@ -115,24 +126,44 @@ impl WriterHeads {
         peer: &Replication,
         site: &str,
         keys: &[ParsedKey],
-        known: &mut BTreeSet<Hash>,
+        known: &mut Known,
     ) -> Result<Vec<Coverage>> {
         ensure!((1..=BATCH).contains(&keys.len()) && !self.indexes.is_empty());
         let mut lookup = peer.parsed_lookup(Selection::Site(site.into()), self.roots.clone())?;
         lookup.budget = lookup.budget.min(self.budget);
         lookup.filter.visits = keys.to_vec();
-        let missing_source = known.iter().any(|source| !self.all.contains_key(source));
+        for (source, root) in &self.expired {
+            if self
+                .all
+                .get(source)
+                .is_none_or(|c| c.root.revision.committed < root.revision.committed)
+            {
+                let which = possible(root, keys)?;
+                if !which.is_empty() {
+                    known.insert(*source, which);
+                }
+            }
+        }
         let mut batch = Batch {
             site,
             ids: keys.iter().map(|k| *k.visit.unwrap().1).collect(),
-            results: keys
-                .iter()
-                .map(|_| Coverage {
-                    unresolved: missing_source,
-                    ..Coverage::default()
-                })
-                .collect(),
+            results: keys.iter().map(|_| Coverage::default()).collect(),
         };
+        for (source, which) in known.iter() {
+            if !self.all.contains_key(source)
+                || self.expired.get(source).is_some_and(|root| {
+                    root.revision.committed > self.all[source].root.revision.committed
+                })
+            {
+                for &i in which {
+                    batch
+                        .results
+                        .get_mut(i)
+                        .context("invalid saved batch")?
+                        .unresolved = true;
+                }
+            }
+        }
         let all = (0..keys.len()).collect::<Vec<_>>();
         batch
             .check(
@@ -147,15 +178,12 @@ impl WriterHeads {
             let pending = root.revision.ready < root.revision.committed;
             let mut parts = Vec::new();
             if lookup.parts(contribution, None, &mut parts).await.is_err() {
-                known.insert(root.source);
-                for (i, key) in keys.iter().enumerate() {
-                    let within = if let Some(top) = &root.top {
-                        super::tree::key(&top.first)? <= *key
-                            && *key <= super::tree::key(&top.last)?
-                    } else {
-                        false
-                    };
-                    batch.results[i].unresolved |= pending || within;
+                let which = possible(root, keys)?;
+                for &i in &which {
+                    batch.results[i].unresolved = true;
+                }
+                if !which.is_empty() {
+                    known.insert(root.source, which);
                 }
                 continue;
             }
@@ -196,7 +224,7 @@ impl WriterHeads {
                 }
             }
             if !which.is_empty() {
-                known.insert(root.source);
+                known.insert(root.source, which.clone());
             }
             let mut holders = contribution.holders.values().cloned().collect::<Vec<_>>();
             holders.sort_by_key(|a| a.id != peer.endpoint.id());

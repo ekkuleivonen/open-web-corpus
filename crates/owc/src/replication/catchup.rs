@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,10 +18,13 @@ use super::{
     capture::Live,
     disk,
     live::{Choices, Placement, Source},
-    parsed::{BATCH, Operation},
+    parsed::{BATCH, Known, Operation},
     protocol::{HANDSHAKE, MAX_METADATA},
     routes::{Directory, prefix},
 };
+
+const CLAIM: Duration = Duration::from_secs(30);
+const PERIOD: Duration = Duration::from_secs(5);
 
 pub(super) type Claims = BTreeMap<(u32, Hash), (EndpointId, Instant)>;
 
@@ -36,7 +39,7 @@ impl Replication {
                 .get(&key)
                 .map_or(builds.len() < 1024, |(owner, _)| *owner == peer)
         );
-        builds.insert(key, (peer, now + Duration::from_secs(30)));
+        builds.insert(key, (peer, now + CLAIM));
         Ok(Reply::Ready)
     }
 }
@@ -45,8 +48,7 @@ impl Replication {
 struct Checkpoint {
     next: u64,
     checked: BTreeMap<u64, u64>,
-    roots: Servers,
-    sources: BTreeMap<u64, BTreeMap<String, BTreeSet<Hash>>>,
+    sources: BTreeMap<u64, BTreeMap<String, Known>>,
 }
 
 impl Checkpoint {
@@ -105,6 +107,63 @@ pub(super) struct Batch {
     pub confirmed: usize,
     pub accepted: usize,
     pub complete: bool,
+    wrapped: bool,
+}
+
+#[derive(Default)]
+struct Retry {
+    delay: Duration,
+    until: Option<Instant>,
+}
+
+impl Retry {
+    fn ready(&self, now: Instant) -> bool {
+        self.until.is_none_or(|until| now >= until)
+    }
+
+    fn checked(&mut self, now: Instant, batch: Option<&Batch>) {
+        if let Some(batch) = batch {
+            if batch.accepted > 0 || batch.confirmed == batch.visits {
+                *self = Self::default();
+                return;
+            }
+            if !batch.wrapped {
+                return;
+            }
+        }
+        self.delay = if self.delay.is_zero() {
+            PERIOD
+        } else {
+            (self.delay * 2).clamp(CLAIM + PERIOD * 2, Duration::from_secs(600))
+        };
+        self.until = Some(now + self.delay);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stalled_pass_yields_the_claim_without_delaying_the_next_batch_or_new_work() {
+    let mut retry = Retry::default();
+    let now = Instant::now();
+    let mut batch = Batch {
+        visits: 128,
+        confirmed: 127,
+        ..Default::default()
+    };
+    retry.checked(now, Some(&batch));
+    assert!(retry.ready(now));
+    batch.wrapped = true;
+    retry.checked(now, Some(&batch));
+    assert!(!retry.ready(now));
+    let later = now + PERIOD;
+    assert!(retry.ready(later));
+    retry.checked(later, Some(&batch));
+    assert!(!retry.ready(later + CLAIM + PERIOD));
+    let resumed = later + CLAIM + PERIOD * 2;
+    assert!(retry.ready(resumed));
+    batch.accepted = 1;
+    retry.checked(resumed, Some(&batch));
+    assert!(retry.ready(resumed));
 }
 
 struct Site {
@@ -168,7 +227,7 @@ impl Replication {
         roots: &Servers,
         site: &str,
         group: Site,
-        known: &mut BTreeSet<Hash>,
+        known: &mut Known,
         batch: &mut Batch,
         diary: &Diary,
     ) -> Result<()> {
@@ -176,7 +235,7 @@ impl Replication {
             self.building(MAX_METADATA as u64),
             "not offering sealed checks"
         );
-        let heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone())).await??;
+        let heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone(), true)).await??;
         let coverage = heads.coverage(self, site, &group.keys, known).await?;
         let choices = Choices::default();
         for ((key, (pointer, document)), result) in
@@ -262,7 +321,7 @@ impl Replication {
         );
         let (path, size) = self.local(segment, false).await?;
         let file = segment.checkpoint(&self.dir, PARSER_VERSION);
-        let mut checkpoint: Checkpoint = disk::read(&file)?;
+        let checkpoint: Checkpoint = disk::read(&file)?;
         if checkpoint.complete(size) {
             return Ok(Batch {
                 complete: true,
@@ -270,18 +329,12 @@ impl Replication {
             });
         }
         let offers = self.neighbours.lock().unwrap().offers();
-        let mut roots = std::mem::take(&mut checkpoint.roots);
-        roots.extend(self.writer_roots(&offers));
-        let roots = super::routes::bounded(self.endpoint.id(), roots);
+        let roots = self.offered_roots(&offers);
         let mut directory = Directory::default();
         let targets = directory
             .targets(self, prefix(segment.hash.as_bytes()), &roots)
             .await;
-        if directory.partial {
-            checkpoint.roots = roots;
-            self.save_check(file, checkpoint).await?;
-            anyhow::bail!("incomplete directory for sealed checks");
-        }
+        ensure!(!directory.partial, "incomplete directory for sealed checks");
         let addr = targets
             .into_iter()
             .next()
@@ -334,9 +387,7 @@ impl Replication {
         }
         checkpoint.advance(end, size, ready);
         batch.complete = checkpoint.complete(size);
-        if !batch.complete {
-            checkpoint.roots = roots;
-        }
+        batch.wrapped = checkpoint.next <= start;
         self.save_check(file, checkpoint).await?;
         diary.write(
             Line::new("index_check")
@@ -358,7 +409,8 @@ impl Replication {
     }
 
     pub(crate) async fn catch_up(&self, diary: Diary) {
-        let mut periodic = interval(Duration::from_secs(5));
+        let mut retries = BTreeMap::<Segment, Retry>::new();
+        let mut periodic = interval(PERIOD);
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! { _ = periodic.tick() => (), _ = self.sealed.notified() => () }
@@ -378,9 +430,25 @@ impl Replication {
                     continue;
                 }
             };
+            retries.retain(|segment, _| segments.contains_key(segment));
             for segment in segments.into_keys() {
+                if retries
+                    .get(&segment)
+                    .is_some_and(|retry| !retry.ready(Instant::now()))
+                {
+                    continue;
+                }
                 tokio::task::yield_now().await;
-                if let Err(error) = self.check_segment(segment, &diary).await {
+                let result = self.check_segment(segment, &diary).await;
+                if result.as_ref().is_ok_and(|batch| batch.complete) {
+                    retries.remove(&segment);
+                    continue;
+                }
+                retries
+                    .entry(segment)
+                    .or_default()
+                    .checked(Instant::now(), result.as_ref().ok());
+                if let Err(error) = result {
                     diary.write(
                         Line::new("index_check")
                             .text("segment", segment.hash)

@@ -94,6 +94,9 @@ async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetche
         }
         warc.seal()?.unwrap()
     };
+    archive
+        .service
+        .routes([(fetcher.id(), fetcher.service.endpoint.addr())].into())?;
     fetcher.router.shutdown().await?;
     drop(fetcher);
     let segment = Segment::parse(&path).unwrap();
@@ -117,6 +120,8 @@ async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetche
     );
     assert_eq!(headings(&index.service, &rows, "terms").await.len(), 997);
     publish(&index).await?;
+    assert!(check(&archive, segment).await.is_err());
+    assert!(archive.service.payloads.lock().unwrap().is_empty());
     let mut batches = Vec::new();
     let mut delivered = 0;
     let mut checked = 0;
@@ -294,6 +299,9 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
         .lock()
         .unwrap()
         .insert(holder.id());
+    let db = rusqlite::Connection::open(index.dir.path().join(parsed::DATABASE))?;
+    db.execute("UPDATE entries SET issued = 0", [])?;
+    index.service.expire_parsed().await?;
     let first = check(&archive, segment).await?;
     assert_eq!(
         (first.confirmed, first.accepted, first.complete),
@@ -304,9 +312,13 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
         headings(&index.service, &new, "terms").await[0][0],
         Value::Text(hex(&visits[2].id()))
     );
-    let db = rusqlite::Connection::open(index.dir.path().join(parsed::DATABASE))?;
-    db.execute("UPDATE entries SET issued = 0", [])?;
-    index.service.expire_parsed().await?;
+    publish(&holder).await?;
+    let offline = check(&archive, segment).await?;
+    assert_eq!(
+        (offline.confirmed, offline.accepted, offline.complete),
+        (1, 0, false)
+    );
+    db.execute("DELETE FROM entries", [])?;
     let vanished = check(&archive, segment).await?;
     assert_eq!(
         (vanished.confirmed, vanished.accepted, vanished.complete),
@@ -489,13 +501,8 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     peer.service.unreachable.lock().unwrap().insert(signer.id());
     assert!(check(&peer, segment).await.is_err());
     assert!(!peer.service.book.lock().unwrap().contains_key(&signer.id()));
-    assert!(check(&peer, segment).await.is_err());
     assert!(attempts(&peer).is_empty());
-    peer.service
-        .unreachable
-        .lock()
-        .unwrap()
-        .remove(&signer.id());
+    signer.router.shutdown().await?;
     let diary = Diary::open(peer.dir.path());
     tokio::select! {
         _ = peer.service.catch_up(diary.clone()) => unreachable!(),

@@ -83,28 +83,30 @@ fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> 
     Ok(())
 }
 
-fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
+fn heads(db: &Connection, filter: &Filter, limits: &Limits, history: bool) -> Result<Reply> {
     let cutoff = now().saturating_sub(LEASE);
+    let since = if history { 0 } else { cutoff };
     if !db
         .prepare("SELECT 1 FROM entries WHERE level = -1 AND issued >= ?")?
-        .exists([cutoff])?
+        .exists([since])?
     {
         return Ok(Reply::Missing);
     }
     let mut statement = db.prepare(if filter.site.is_some() {
-        "SELECT data FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
+        "SELECT data, issued FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
             (SELECT holder,source FROM sites WHERE site IN (?2, ''))"
     } else {
-        "SELECT data FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
+        "SELECT data, issued FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
             (SELECT holder,source FROM sites WHERE lo <= ?3 AND hi >= ?2)"
     })?;
     let mut rows = if let Some(site) = &filter.site {
-        statement.query(params![cutoff, site])?
+        statement.query(params![since, site])?
     } else {
         let (lo, hi) = filter.hosts.clone().unwrap_or_else(|| span(""));
-        statement.query(params![cutoff, lo, hi])?
+        statement.query(params![since, lo, hi])?
     };
     let mut claims = Vec::new();
+    let mut expired = Vec::new();
     let mut damaged = false;
     let mut limited = false;
     let mut left = limits
@@ -127,7 +129,11 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
         match claim.root.matches(filter) {
             Ok(true) => {
                 left -= data.len();
-                claims.push(*claim);
+                if row.get::<_, u64>(1)? < cutoff {
+                    expired.push(*claim);
+                } else {
+                    claims.push(*claim);
+                }
             }
             Ok(false) => (),
             Err(_) => damaged = true,
@@ -135,6 +141,7 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
     }
     Ok(Reply::ParsedHeads {
         claims,
+        expired,
         damaged,
         limited,
     })
@@ -164,7 +171,8 @@ fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
             }
             Ok(Reply::Writers(writers))
         }
-        Operation::Heads(selection) => heads(&db, &Filter::new(&selection)?, limits),
+        Operation::Heads(selection) => heads(&db, &Filter::new(&selection)?, limits, false),
+        Operation::History(selection) => heads(&db, &Filter::new(&selection)?, limits, true),
         Operation::Read(holder, slot) => {
             let data: Vec<u8> = db.query_row(
                 "SELECT data FROM entries WHERE (holder, source, level, position) = (?, ?, ?, ?) AND issued >= ?",
@@ -198,7 +206,7 @@ impl Replication {
             let _permit = permit;
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             db.execute(
-                "DELETE FROM entries WHERE issued < ?",
+                "DELETE FROM entries WHERE level >= 0 AND issued < ?",
                 [now().saturating_sub(LEASE)],
             )?;
             Ok(())

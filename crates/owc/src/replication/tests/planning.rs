@@ -170,7 +170,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
     assert!(!reader.dir.path().join(parsed::DATABASE).exists());
     let writers = reader
         .service
-        .writer_heads("example.com", reader.service.roots())
+        .writer_heads("example.com", reader.service.roots(), true)
         .await?
         .writers(&reader.service, TERMS)
         .await?;
@@ -198,9 +198,14 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         [id, another, [0; 32]].map(|id| owc_store::ParsedKey::new(TERMS, Some((7, id))).unwrap());
     let answers = reader
         .service
-        .writer_heads("example.com", reader.service.roots())
+        .writer_heads("example.com", reader.service.roots(), true)
         .await?
-        .coverage(&reader.service, "example.com", &keys, &mut BTreeSet::new())
+        .coverage(
+            &reader.service,
+            "example.com",
+            &keys,
+            &mut Default::default(),
+        )
         .await?;
     assert!(answers[0].ready && answers[1].ready);
     assert!(!answers[2].ready && !answers[2].unresolved);
@@ -344,6 +349,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert_eq!(across_hosts, parent);
     let Reply::ParsedHeads {
         mut claims,
+        expired: _,
         damaged: false,
         limited: false,
     } = small
@@ -406,9 +412,14 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
         .collect::<Vec<_>>();
     let answers = small
         .service
-        .writer_heads("example.com", small.service.roots())
+        .writer_heads("example.com", small.service.roots(), true)
         .await?
-        .coverage(&small.service, "example.com", &keys, &mut BTreeSet::new())
+        .coverage(
+            &small.service,
+            "example.com",
+            &keys,
+            &mut Default::default(),
+        )
         .await?;
     assert!(answers.iter().all(|a| a.ready));
     let point = |i: usize| Point {
@@ -668,14 +679,11 @@ async fn one_bad_manifest_does_not_stop_healthy_publications_or_force_idle_resen
     let expired = index.service.parsed(site, false).await?;
     assert!(expired.incomplete && expired.views.is_empty());
     index.service.expire_parsed().await?;
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))?,
-        0
+    assert!(
+        !db.prepare("SELECT 1 FROM entries WHERE level >= 0")?
+            .exists([])?
     );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM sites", [], |r| r.get::<_, i64>(0))?,
-        0
-    );
+    assert!(db.prepare("SELECT 1 FROM sites")?.exists([])?);
     Ok(())
 }
 
@@ -686,10 +694,12 @@ async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_ret
     let lookup = MemoryLookup::new();
     let index = Peer::new(&net, &lookup).await;
     let mut writers = Vec::new();
+    let mut keys = Vec::new();
     for n in 0..=routes::CONTACTS {
         let writer = Peer::new(&net, &lookup).await;
         let mut store = holder(&writer, &[address(&index)].into())?;
-        keep(&mut store, TERMS, n)?;
+        let id = keep(&mut store, TERMS, n)?;
+        keys.push(owc_store::ParsedKey::new(TERMS, Some((7, id)))?);
         build(&writer, u64::MAX).await?;
         writer
             .service
@@ -708,6 +718,18 @@ async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_ret
     );
     let last = plan.views.last().unwrap();
     assert_eq!(last.unchecked, last.holders);
+    let exact = index
+        .service
+        .writer_heads("example.com", index.service.roots(), true)
+        .await?
+        .coverage(
+            &index.service,
+            "example.com",
+            &keys,
+            &mut Default::default(),
+        )
+        .await?;
+    assert!(exact.iter().all(|outcome| outcome.ready));
     assert!(last.stale.is_empty() && last.available.is_empty());
     let path = index.dir.path().join(parsed::DATABASE);
     let db = Connection::open(path)?;
