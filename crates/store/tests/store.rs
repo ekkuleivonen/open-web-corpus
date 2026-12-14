@@ -786,3 +786,27 @@ fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
     store.keep_rows(&part(), &next).unwrap();
     assert_eq!(store.records(&part()).unwrap().len(), 2);
 }
+
+#[test]
+fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_replay_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let partner = tempfile::tempdir().unwrap();
+    let visit = |store: &Store, at| {
+        store
+            .prepare(
+                CaptureRecord::new("https://example.com/terms", at, "r1"),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let remote = visit(&Store::open(partner.path()).unwrap(), 2);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(store.receive("example.com", &remote).unwrap() > 0);
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut local = visit(&store, 1);
+    store.original(&part(), &mut local).unwrap();
+    assert_eq!(store.receive("example.com", &remote).unwrap(), 0);
+    assert_eq!(store.verify().unwrap(), 2);
+}

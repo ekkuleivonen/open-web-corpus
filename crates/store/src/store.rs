@@ -758,7 +758,9 @@ impl Store {
             length: file.stream_position()?,
         }
         .publish(&dir)?;
-        state.newest = state.newest.max(Some(signed.record.observed_at));
+        if state.next == 1 || state.newest.is_some() {
+            state.newest = state.newest.max(Some(signed.record.observed_at));
+        }
         state.next += 1;
         if state.next - open.first >= 1024 {
             self.try_finish_index(part)?;
