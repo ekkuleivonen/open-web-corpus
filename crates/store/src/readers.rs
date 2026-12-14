@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 #[derive(Debug, Default)]
 struct State {
     last: u64,
+    generation: u64,
     active: BTreeSet<u64>,
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
@@ -54,6 +55,14 @@ impl Readers {
             readers: Arc::clone(self),
             number,
         })
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.state().generation
+    }
+
+    pub(crate) fn changed(&self) {
+        self.state().generation += 1;
     }
 
     pub(crate) fn set_build_error(&self, error: Option<String>) {

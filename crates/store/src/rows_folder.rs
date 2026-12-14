@@ -815,6 +815,7 @@ impl RowsBuilder {
                 if stopping.load(Ordering::Relaxed) {
                     return;
                 }
+                builder.readers.changed();
                 match builder.pass(&stopping, &mut report) {
                     Ok(true) => continue,
                     Ok(false) => {
@@ -830,6 +831,7 @@ impl RowsBuilder {
                         report(error);
                     }
                 }
+                builder.readers.changed();
                 idle.store(true, Ordering::SeqCst);
                 let woke = woken.recv();
                 idle.store(false, Ordering::SeqCst);

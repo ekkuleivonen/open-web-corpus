@@ -446,6 +446,10 @@ impl CrawlStore {
         self
     }
 
+    pub fn readers(&self) -> &Arc<Readers> {
+        &self.readers
+    }
+
     pub fn with_store<R>(&self, action: impl FnOnce(&mut Store) -> R) -> R {
         action(&mut self.lock().store)
     }

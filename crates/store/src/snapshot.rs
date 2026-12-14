@@ -62,26 +62,33 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
 }
 
 pub fn published(dir: &Path, check: impl Fn(&ParsedRange) -> bool) -> io::Result<Vec<Published>> {
-    let mut views = Vec::new();
-    for part in parts_on_disk(dir)? {
-        let index = Index::load(dir, &part)?;
-        let archives = coverage(dir, &part, &index)?;
-        let committed = archives.last().map_or(0, |a| a.archive.name.last);
-        if committed == 0 {
-            continue;
-        }
-        let ready = archives.iter().map(DocumentsOf::count).sum();
-        let view = index.published(dir, &part, committed, ready)?;
-        for (range, description) in index.ranges.iter().zip(&view.ranges) {
-            if check(description) {
-                for piece in &range.pieces {
-                    piece.folder(&index.root)?;
-                }
+    parts_on_disk(dir)?
+        .into_iter()
+        .filter_map(|part| published_part(dir, &part, &check).transpose())
+        .collect()
+}
+
+pub fn published_part(
+    dir: &Path,
+    part: &Part,
+    check: impl Fn(&ParsedRange) -> bool,
+) -> io::Result<Option<Published>> {
+    let index = Index::load(dir, part)?;
+    let archives = coverage(dir, part, &index)?;
+    let committed = archives.last().map_or(0, |a| a.archive.name.last);
+    if committed == 0 {
+        return Ok(None);
+    }
+    let ready = archives.iter().map(DocumentsOf::count).sum();
+    let view = index.published(dir, part, committed, ready)?;
+    for (range, description) in index.ranges.iter().zip(&view.ranges) {
+        if check(description) {
+            for piece in &range.pieces {
+                piece.folder(&index.root)?;
             }
         }
-        views.push(view);
     }
-    Ok(views)
+    Ok(Some(view))
 }
 
 pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {

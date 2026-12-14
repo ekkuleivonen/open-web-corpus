@@ -530,18 +530,23 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     assert_eq!(parent.source, children.source);
     assert_eq!(children.ranges.len(), 2);
     assert_eq!((children.ready, children.committed), (7, 7));
+    let mut covered = Vec::new();
     for (child, folders) in children.ranges.iter().zip(&split) {
+        assert_ne!(child.id, parent.ranges[0].id);
         assert_ne!(child.version, parent.ranges[0].version);
         let visits = ids(folders);
         assert_eq!(child.visits as usize, visits.len());
         for row in &expected {
-            if let [Value::Text(id), Value::Text(url), ..] = row.as_slice()
-                && visits.contains(id)
-            {
+            let [Value::Text(id), Value::Text(url), ..] = row.as_slice() else {
+                panic!()
+            };
+            if visits.contains(id) {
                 assert!(&child.first.url <= url && url <= &child.last.url);
+                covered.push(row.clone());
             }
         }
     }
+    assert_eq!(covered, expected);
     let first_id = owc_store::hex(&store.records(&part()).unwrap()[6].capture_id);
     assert_eq!(ids(&split[0]), [first_id]);
     assert_eq!(ids(&split[1]).len(), 6);

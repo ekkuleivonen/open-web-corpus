@@ -133,7 +133,7 @@ impl Summary {
                 .clone(),
             last: visits.last().unwrap().key.clone(),
             sites,
-            digest: digest.finalize().as_bytes().to_owned().into(),
+            digest: (*digest.finalize().as_bytes()).into(),
         })
     }
 }
@@ -550,7 +550,7 @@ pub struct ParsedRange {
 
 pub struct Published {
     pub source: [u8; 32],
-    pub site: String,
+    pub part: Part,
     pub committed: u64,
     pub ready: u64,
     pub ranges: Vec<ParsedRange>,
@@ -569,12 +569,13 @@ impl Index {
             None => origin(dir, part)?,
         };
         let mut ranges = Vec::new();
-        for range in &self.ranges {
+        for (i, range) in self.ranges.iter().enumerate() {
             if range.pieces.is_empty() {
                 continue;
             }
             let mut sites = BTreeSet::from([part.site.clone()]);
             let mut version = blake3::Hasher::new();
+            version.update(&PARSER_VERSION.to_be_bytes());
             let mut bounds = None;
             let mut bytes = 0;
             let mut visits = 0;
@@ -592,7 +593,9 @@ impl Index {
                 visits += piece.count as u64;
             }
             let (first, last) = bounds.unwrap();
-            let id = sha256(&minicbor::to_vec((source, &range.lower)).map_err(io::Error::other)?);
+            let upper = self.ranges.get(i + 1).and_then(|r| r.lower.as_ref());
+            let id =
+                sha256(&minicbor::to_vec((source, &range.lower, upper)).map_err(io::Error::other)?);
             ranges.push(ParsedRange {
                 id,
                 version: *version.finalize().as_bytes(),
@@ -608,10 +611,47 @@ impl Index {
         }
         Ok(Published {
             source,
-            site: part.site.clone(),
+            part: part.clone(),
             committed,
             ready,
             ranges,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CaptureRecord, Store, build_missing_rows, published};
+
+    #[test]
+    fn an_existing_manifest_gets_descriptions_without_rebuilding_its_rows() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        let part = Part::whole_site("example.com");
+        let mut store = Store::open(dir)?;
+        let record = CaptureRecord::new("https://example.com/terms", 7, "crawl-1");
+        let id = store.record_response(&part, record, None, None)?.capture_id;
+        let program = ParseProgram::new("unused", Default::default());
+        let stop = AtomicBool::new(false);
+        build_missing_rows(dir, &program, &stop)?;
+        let index = Index::load(dir, &part)?;
+        let piece = &index.ranges[0].pieces[0];
+        let old = (
+            piece.id,
+            piece.archive,
+            piece.through,
+            piece.count,
+            piece.bytes,
+        );
+        write(&index.head, (index.next, [(None::<Key>, [old])]))?;
+        assert_eq!(build_missing_rows(dir, &program, &stop)?, 0);
+        let before = published(dir, |_| true)?.remove(0);
+        fs::remove_file(piece.folder(&index.root)?.join("visits"))?;
+        let after = published(dir, |_| false)?.remove(0);
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.ranges[0].version, before.ranges[0].version);
+        assert_eq!(after.ranges[0].first.visit, Some((7, id.into())));
+        Ok(())
     }
 }
