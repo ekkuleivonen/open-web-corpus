@@ -42,6 +42,18 @@ struct Remote {
     conn: Connection,
     completed: bool,
 }
+fn worker_error(reason: ConnectionError) -> &'static str {
+    match reason {
+        ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 2 => {
+            "worker SQL transfer limit exceeded"
+        }
+        ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 3 => {
+            "worker SQL time limit exceeded"
+        }
+        _ => "required SQL worker disconnected",
+    }
+}
+
 impl Drop for Remote {
     fn drop(&mut self) {
         self.conn
@@ -65,15 +77,14 @@ impl Running {
         let result = tokio::select! {
             biased;
             _ = self.report.budget.exceeded.notified() => Err("coordinator SQL transfer limit exceeded".into()),
-            Some(reason) = failures.next() => Err(match reason {
-                ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 2 => "worker SQL transfer limit exceeded",
-                ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 3 => "worker SQL time limit exceeded",
-                _ => "required SQL worker disconnected",
-            }.into()),
+            Some(reason) = failures.next() => Err(worker_error(reason).into()),
             rows = self.answer.next_rows() => rows.transpose(),
         };
         if self.report.budget.traffic().exhausted {
             return Err("coordinator SQL transfer limit exceeded; discard partial rows".into());
+        }
+        if let Some(reason) = self.remotes.iter().find_map(|r| r.conn.close_reason()) {
+            return Err(format!("{}; discard partial rows", worker_error(reason)));
         }
         let rows = result.map_err(|e| format!("{e}; discard partial rows"))?;
         if let Some(batch) = &rows {
@@ -277,10 +288,12 @@ impl Replication {
             conn,
             completed: false,
         };
-        let response = reply
-            .read_to_end(128)
-            .await
-            .context("SQL holder disconnected")?;
+        let response = reply.read_to_end(128).await.with_context(|| {
+            remote
+                .conn
+                .close_reason()
+                .map_or("SQL holder disconnected", worker_error)
+        })?;
         budget.charge(response.len(), false)?;
         match serde_json::from_slice(&response)? {
             Reply::Ready => (),
@@ -289,7 +302,7 @@ impl Replication {
                 "worker refused SQL: check permission, capacity and supported operations"
             ),
         }
-        let wire = Wire(remote.conn.open_bi().await?, budget);
+        let wire = Wire(remote.conn.open_bi().await?, budget, remote.conn.clone());
         let channel = grpc::channel(wire, buffer).await?;
         Ok((remote, (url, channel)))
     }
@@ -359,6 +372,7 @@ impl Replication {
             let wire = Wire(
                 timeout(HANDSHAKE, conn.accept_bi()).await??,
                 report.budget.clone(),
+                conn.clone(),
             );
             grpc::serve(wire, holder.worker, target(self.endpoint.id()).to_string()).await?;
             std::future::pending::<Result<()>>().await
