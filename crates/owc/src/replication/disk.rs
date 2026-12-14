@@ -155,6 +155,14 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
         .join(super::parsed::DATABASE)
         .metadata()
         .map_or(0, |m| m.len());
+    total += dir
+        .join(owc_crawl::index::DATABASE)
+        .metadata()
+        .map_or(0, |m| m.len());
+    total += dir
+        .join(super::records::DIRECTORY)
+        .metadata()
+        .map_or(0, |m| m.len());
     total += owc_store::index_input_bytes(dir)?;
     total += super::parsed::stored(dir)?;
     let archive = dir.join("archive");

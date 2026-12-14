@@ -279,6 +279,7 @@ fn reopen_with_limit(data: &std::path::Path, limit: u64) {
         .unwrap();
     file.state = owc_crawl::file::State::Running;
     file.limit = limit;
+    std::fs::remove_file(data.join(owc_crawl::index::DATABASE)).unwrap();
     file.write(data).unwrap();
 }
 
@@ -534,7 +535,7 @@ async fn the_diary_gives_both_the_status_and_the_problem_of_a_fetch() {
         from: None,
         limit: CEILING,
     };
-    let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+    let (_cancel, cancelled) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     crawl_shared(
         &server.fetcher(),
         &store,

@@ -229,7 +229,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     for &id in &ids {
         a.neighbours().direct.insert(id, offer(1));
     }
-    let (_cancel, active) = tokio::sync::watch::channel(false);
+    let (_cancel, active) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let crawl = async || {
         crawl_shared(
             &owc_fetcher::Fetcher::new(),
@@ -380,7 +380,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     hub.neighbours()
         .direct
         .insert(receiver, Some((Instant::now(), b.status(0).offer)));
-    let (_cancel, active) = tokio::sync::watch::channel(false);
+    let (_cancel, active) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let server = test_server::TestServer::start().await;
     let request = CrawlRequest {
         pattern: Pattern::parse(&format!("http://*.test:{}/terms", server.main))?,

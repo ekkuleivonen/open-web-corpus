@@ -40,7 +40,7 @@ fn now() -> u64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() as u64
 }
 
-fn heads(site: &str) -> impl Iterator<Item = u64> {
+pub(super) fn heads(site: &str) -> impl Iterator<Item = u64> {
     let bucket = blake3::hash(site.as_bytes()).as_bytes()[0] % SHARDS;
     let shards = if site.is_empty() {
         0..SHARDS
@@ -821,10 +821,15 @@ impl Replication {
             let tree = trees
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
-            if sql {
-                if contribution.root.revision.parser != owc_parse::PARSER_VERSION {
-                    plan.incomplete = true;
-                }
+            if sql && contribution.root.revision.parser != owc_parse::PARSER_VERSION {
+                plan.incomplete = true;
+            }
+            if sql || matches!(lookup.selection, Selection::Site(_)) {
+                coverage
+                    .sites
+                    .entry(contribution.root.site.clone())
+                    .or_default()
+                    .push(plan.views.len());
                 coverage.servers.extend(contribution.holders.clone());
                 if let Some(tree) = tree {
                     coverage.local.insert(source, LocalSource::of(tree));
@@ -844,8 +849,20 @@ impl Replication {
             plan.incomplete |= view.missing_branch || !covered || view.parsed < view.committed;
             plan.views.push(view);
         }
-        plan.limited |= lookup.budget == 0;
-        plan.incomplete |= plan.limited || lookup.directory.partial;
+        if !local && !plan.incomplete && (sql || matches!(lookup.selection, Selection::Site(_))) {
+            coverage.plan.incomplete |= self
+                .cover_records(
+                    lookup.filter.site.as_deref(),
+                    &coverage,
+                    &lookup.roots,
+                    &mut lookup.directory,
+                    &mut lookup.budget,
+                )
+                .await
+                .is_err();
+        }
+        coverage.plan.limited |= lookup.budget == 0;
+        coverage.plan.incomplete |= coverage.plan.limited || lookup.directory.partial;
         Ok(coverage)
     }
 }

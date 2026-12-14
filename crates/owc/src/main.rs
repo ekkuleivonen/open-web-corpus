@@ -388,6 +388,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
+            let summaries = owc_query::references(&sql) == Ok(owc_query::Tables::Crawls);
             let pending = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
@@ -397,7 +398,12 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 })
                 .await
                 .map_err(client_error)?;
-            Ok(Some(answer_table(&answer, started.elapsed(), pending)))
+            Ok(Some(answer_table(
+                &answer,
+                started.elapsed(),
+                pending,
+                summaries,
+            )))
         }
         Command::Crawl {
             pattern,
@@ -425,13 +431,14 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .crawls(
+                .crawls_until(
                     crawls,
-                    |event| eprintln!("{}", log_line(&event)),
+                    |event| eprint!("{}", log_line(&event) + "\n"),
                     |report| {
                         let _ = std::io::stderr().flush();
                         println!("{}", crawl_summary(&report));
                     },
+                    tokio::signal::ctrl_c(),
                 )
                 .await
                 .map_err(client_error)?;

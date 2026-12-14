@@ -297,6 +297,13 @@ async def size(request, conn):
                  ("/bomb", "A small compressed body that unpacks to a large one")]
         return Response(body=page("Size and compression", links,
                                   "Sizes can be set with ?bytes= on the large bodies and the last one."), content_type=HTML)
+    if path == "/progress/":
+        links = [(f"/progress/{n}", str(n)) for n in range(1, 1_001)]
+        return Response(body=page("Crawl progress", links), content_type=HTML)
+    if path == "/progress/1":
+        return Response(body=b"<doc></wrong>", content_type="application/xml")
+    if path.startswith("/progress/"):
+        return Response(body=b"<p>No heading</p>", content_type=HTML)
     if path in ("/links/count/start", "/links/bytes/start"):
         return Response(body=page("Branches", [("/terms", "Leaf"), (path.removesuffix("/start"), "Links")]), content_type=HTML)
     if path in ("/links/count", "/links/bytes"):

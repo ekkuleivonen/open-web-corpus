@@ -141,7 +141,7 @@ impl Member {
         request: &CrawlRequest,
         log: impl FnMut(&owc_crawl::work::Visit),
     ) -> Result<owc_crawl::Report> {
-        let (_tx, rx) = watch::channel(false);
+        let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
         let result = timeout(
             Duration::from_secs(30),
             crawl_shared(
@@ -211,6 +211,18 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
         .await?;
     assert_eq!(report.ending, Ending::Finished);
     assert_eq!(report.captured, 13);
+    let index = owc_crawl::index::Index::read(first.dir.path())?.unwrap();
+    let summary = index.record(&report.crawl)?.unwrap().0;
+    assert_eq!(summary.phase, owc_crawl::index::Phase::Finished);
+    assert_eq!(
+        (summary.capture_limit, summary.archived, summary.indexed),
+        (100, 13, 0)
+    );
+    let mut accepted = index
+        .batch(&summary, 0, 13, false)?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect::<BTreeSet<_>>();
     let mut urls = BTreeSet::new();
     for (i, m) in members.iter().enumerate() {
         let originals = m.originals()?;
@@ -220,11 +232,13 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
             assert!(!m.dir.path().join("crawls").exists());
         }
         for stored in originals {
+            assert!(accepted.remove(&stored.capture_id));
             assert_eq!(*stored.record.peer, *m.id().as_bytes());
             assert_eq!(stored.record.crawl, report.crawl);
             assert!(urls.insert(stored.record.url));
         }
     }
+    assert!(accepted.is_empty());
     assert_eq!(urls, progress);
     assert_eq!(server.log().await.len(), 13);
     assert!(urls.iter().any(|url| url.ends_with("/from/rss2/1")));
@@ -479,7 +493,7 @@ async fn an_interrupted_crawl_keeps_the_helpers_links_not_its_original() -> Resu
     let server = TestServer::start().await;
     let (first, helper) = pair(&server, &Network::new(None).unwrap(), &MemoryLookup::new()).await?;
     let request = request(&server, "feeds.test", 100);
-    let (stop, rx) = watch::channel(false);
+    let (stop, rx) = watch::channel(owc_crawl::Signal::Running);
     let mut reported = Vec::new();
     let outcome = timeout(
         Duration::from_secs(15),
@@ -492,7 +506,7 @@ async fn an_interrupted_crawl_keeps_the_helpers_links_not_its_original() -> Resu
             &Diary::default(),
             |v| {
                 if matches!(v.archive,owc_crawl::work::Archive::Confirmed(id) if id==helper.id()) {
-                    stop.send(true).unwrap();
+                    stop.send(owc_crawl::Signal::Shutdown).unwrap();
                 }
                 reported.push(v.address.clone());
             },
@@ -605,6 +619,14 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
         }
         if let Some(saved) = saved {
             assert!(failure.contains(&owc_store::hex(&saved.capture_id)));
+            let accepted = |dir: &std::path::Path| -> Result<Vec<[u8; 32]>> {
+                let index = owc_crawl::index::Index::read(dir)?.unwrap();
+                let s = index.record(&saved.record.crawl)?.unwrap().0;
+                let ids = index.batch(&s, 0, 3, false)?;
+                assert_eq!(s.archived, ids.len() as u64);
+                Ok(ids.into_iter().map(|(_, id)| id).collect())
+            };
+            assert!(!accepted(first.dir.path())?.contains(&saved.capture_id));
             let path = first
                 .dir
                 .path()
@@ -654,6 +676,9 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 .await?;
             assert_eq!(report.crawl, saved.record.crawl);
             assert_eq!(report.captured, 3);
+            let ids = accepted(restarted.dir.path())?;
+            assert_eq!(ids.len(), 3);
+            assert_eq!(ids.iter().filter(|id| **id == saved.capture_id).count(), 1);
             assert_eq!(
                 server
                     .log()
@@ -1167,7 +1192,7 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
     }
     let hold = helper.service().reply_gate.lock().await;
     let request = request(&server, "big.test", 100);
-    let (_tx, rx) = watch::channel(false);
+    let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
     let diary = Diary::open(first.dir.path());
     let ready = tokio::sync::Notify::new();
     let mut seen = BTreeSet::new();
@@ -1250,5 +1275,374 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
         .unwrap();
     assert_ne!(retried.capture_id, original.capture_id);
     assert_eq!(server.log().await.len(), 101);
+    Ok(())
+}
+
+async fn sql(dir: &std::path::Path, sql: &str) -> Result<(bool, Vec<Vec<owc_query::Value>>)> {
+    let mut answer = owc_query::ask(
+        dir,
+        sql,
+        owc_query::QueryLimits::of_this_machine().unwrap(),
+        &Readers::new(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    let mut rows = Vec::new();
+    while let Some(batch) = answer.next_rows().await {
+        rows.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    Ok((answer.rows_pending, rows))
+}
+
+const PROGRESS: &str = "SELECT crawl, peer, pattern, capture_limit, status, archived, indexed, started_at, updated_at, finished_at FROM crawls ORDER BY started_at DESC LIMIT 10";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site() -> Result<()> {
+    use owc_crawl::index::{DATABASE, Index};
+    use owc_query::Value::{Integer, Null, Text};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let first = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let other = Peer::new(&net, &lookup).await;
+    let mut request = request(&server, "size.test", 1000);
+    request.pattern = Pattern::parse(&format!("http://size.test:{}/progress/*", server.main))?;
+    let a = first.service();
+    let offers = [other.offer(&[INDEX])].into();
+    let mut withheld = Some(
+        a.live_bytes
+            .try_acquire_many(a.live_bytes.available_permits() as u32)?,
+    );
+    let mut expected = Vec::new();
+    let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
+    let result = timeout(
+        Duration::from_secs(180),
+        crawl_shared(
+            &first.fetcher,
+            &first.store,
+            first.dir.path(),
+            &request,
+            rx,
+            &Diary::default(),
+            |visit| {
+                expected.push(visit.id.unwrap());
+                if expected.len() == 3 {
+                    drop(withheld.take());
+                }
+                if expected.len() % 16 == 0 {
+                    let mut jobs = std::mem::take(&mut *first.discovery.indexing.lock().unwrap());
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(async {
+                            while let Some(job) = jobs.join_next().await {
+                                job.unwrap();
+                            }
+                        })
+                    });
+                }
+            },
+        ),
+    )
+    .await??;
+    let CrawlOutcome::Finished(report) = result else {
+        panic!("cancelled")
+    };
+    assert_eq!((report.captured, report.ending), (1000, Ending::Capped));
+    assert_eq!(server.log().await.len(), 1000);
+    drop(server);
+    let mut jobs = std::mem::take(&mut *first.discovery.indexing.lock().unwrap());
+    while let Some(job) = jobs.join_next().await {
+        job?;
+    }
+    let part = owc_store::Part::whole_site("size.test");
+    assert_eq!(first.store.with_store(|s| s.records(&part))?.len(), 997);
+    let path = first.store.with_store(|s| s.seal())?.unwrap();
+    let segment = Segment::parse(&path).unwrap();
+    let program = parse_program::parse_program(Default::default());
+    let build =
+        || owc_store::build_missing_rows(first.dir.path(), &program, &AtomicBool::new(false));
+    build()?;
+    a.maintain_records(&offers, 0, true).await?;
+    let (pending, rows) = sql(other.dir.path(), PROGRESS).await?;
+    assert!(!pending);
+    let reader = Peer::new(&net, &lookup).await;
+    fs::write(
+        reader.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    reader
+        .service
+        .routes([(first.id(), a.endpoint.addr())].into())?;
+    let mut answer = reader
+        .service
+        .sql(
+            PROGRESS,
+            &Readers::new(),
+            owc_query::QueryLimits::of_this_machine().unwrap(),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(answer.pending, Some(false));
+    assert_eq!(answer.next_rows().await.unwrap().unwrap(), rows);
+    assert!(answer.next_rows().await.unwrap().is_none());
+    answer.finish(&Ok(()));
+    let (summary_peers, summary_bytes) = planning::traffic(&reader);
+    assert_eq!(summary_peers.len(), 1);
+    assert!(summary_bytes < 4096);
+    let site = owc_control::parsed::Selection::Site("size.test".into());
+    a.publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    let before = reader.service.parsed(site.clone(), false).await?;
+    let zero = "SELECT count(*) FROM captures WHERE site='size.test' AND http_status=404";
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    assert!(
+        reader
+            .service
+            .sql(zero, &Readers::new(), limits)
+            .await
+            .err()
+            .unwrap()
+            .contains("incomplete SQL coverage")
+    );
+    assert!(before.incomplete && !before.views.is_empty(), "{before:?}");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0][..7],
+        [
+            Text(report.crawl.clone()),
+            Text(first.id().to_string()),
+            Text(request.pattern.to_string()),
+            Integer(1000),
+            Text("indexing".into()),
+            Integer(1000),
+            Integer(997)
+        ]
+    );
+    assert_eq!(rows[0][9], Null);
+    assert!(
+        sql(first.dir.path(), "SELECT count(*) FROM dom WHERE name='h9'")
+            .await?
+            .0
+    );
+    let mut delivered = 0;
+    for _ in 0..1000usize.div_ceil(parsed::BATCH) {
+        delivered += a.check_segment(segment, &Diary::default()).await?.accepted;
+    }
+    assert_eq!(delivered, 3);
+    a.maintain_records(&offers, 1, true).await?;
+    assert_eq!(sql(other.dir.path(), PROGRESS).await?.1, rows);
+    build()?;
+    a.maintain_records(&offers, 2, true).await?;
+    a.publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    planning::traffic(&reader);
+    let plan = reader.service.parsed(site, false).await?;
+    assert!(!plan.incomplete, "{plan:?}");
+    let (coverage_peers, coverage_bytes) = planning::traffic(&reader);
+    assert_eq!(coverage_peers.len(), 1);
+    assert!(coverage_bytes < 32000, "{coverage_bytes} bytes");
+    let mut complete = reader
+        .service
+        .sql(zero, &Readers::new(), limits)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        complete.next_rows().await.unwrap().unwrap(),
+        [vec![Integer(0)]]
+    );
+    assert!(complete.next_rows().await.unwrap().is_none());
+    complete.finish(&Ok(()));
+    assert!(Index::read(reader.dir.path())?.is_none());
+    println!(
+        "summary: {} peer, {summary_bytes} bytes; site coverage: {} peer, {coverage_bytes} bytes",
+        summary_peers.len(),
+        coverage_peers.len()
+    );
+    let (pending, errors) =
+        sql(first.dir.path(), "SELECT count(parse_error) FROM documents").await?;
+    assert!(!pending);
+    assert_eq!(errors, [vec![Integer(1)]]);
+    assert_eq!(
+        sql(first.dir.path(), "SELECT count(*) FROM dom WHERE name='h1'")
+            .await?
+            .1,
+        [vec![Integer(1)]]
+    );
+    first.discovery.shutdown().await;
+    let other = other.restart(&net, &lookup).await;
+    let mut survived = other
+        .service
+        .sql(PROGRESS, &Readers::new(), limits)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let after = survived.next_rows().await.unwrap().unwrap();
+    assert!(survived.next_rows().await.unwrap().is_none());
+    survived.finish(&Ok(()));
+    assert_eq!(
+        after[0][4..7],
+        [Text("completed".into()), Integer(1000), Integer(1000)]
+    );
+    assert_eq!(after[0][7], rows[0][7]);
+    assert_ne!(after[0][9], Null);
+    assert_eq!(sql(other.dir.path(), PROGRESS).await?.1, after);
+    assert!(
+        sql(other.dir.path(), "SELECT count(*) FROM captures")
+            .await?
+            .0
+    );
+    let index = Index::read(other.dir.path())?.unwrap();
+    let s = index.summaries()?.pop().unwrap();
+    index.verify(&s)?;
+    assert_eq!(
+        index
+            .batch(&s, 0, 1000, false)?
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(!other.dir.path().join("crawls").exists());
+    assert!(
+        fs::read_dir(first.dir.path().join("crawls"))?
+            .next()
+            .is_none()
+    );
+    println!(
+        "{rows:?} -> {after:?}; 3 repairs with site stopped, {} bytes on replica, {} summary bytes, {} ID bytes",
+        other.dir.path().join(DATABASE).metadata()?.len(),
+        serde_json::to_vec(&s)?.len(),
+        32 * s.archived
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn running_cancelled_and_failed_crawls_do_not_need_a_page_index() -> Result<()> {
+    use owc_query::Value::{Integer, Null, Text};
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let a = first.service();
+    let dir = first.dir.path();
+    let _held = a.live_write.lock().await;
+    let writing = a.write.lock().await;
+    let (cancel, rx) = watch::channel(owc_crawl::Signal::Running);
+    let request = request(&server, "feeds.test", 50);
+    let diary = Diary::default();
+    let mut crawl = Box::pin(crawl_shared(
+        &first.fetcher,
+        &first.store,
+        dir,
+        &request,
+        rx,
+        &diary,
+        |_| {
+            cancel.send(owc_crawl::Signal::Cancel).unwrap();
+        },
+    ));
+    tokio::select! {
+        biased;
+        result=&mut crawl=>panic!("finished before fetching: {result:?}"),
+        result=sql(dir,PROGRESS)=>{
+            let (pending,rows)=result?;
+            assert!(!pending);
+            assert_eq!(rows[0][4..7],[Text("crawling".into()),Integer(0),Integer(0)]);
+            assert_eq!(rows[0][9],Null);
+        }
+    }
+    drop(writing);
+    assert_eq!(crawl.await?, CrawlOutcome::Cancelled);
+    let cancelled = sql(dir, PROGRESS).await?.1.remove(0);
+    assert_eq!(
+        cancelled[4..7],
+        [Text("cancelled".into()), Integer(1), Integer(0)]
+    );
+    assert_ne!(cancelled[9], Null);
+    fs::write(dir.join("offer.json"), r#"{"offered_roles":[]}"#)?;
+    assert!(first.run(&request, |_| {}).await.is_err());
+    let rows = sql(dir, PROGRESS).await?.1;
+    assert_eq!(
+        rows[0][4..7],
+        [Text("failed".into()), Integer(0), Integer(0)]
+    );
+    assert_ne!(rows[0][9], Null);
+    assert_eq!(rows[1], cancelled);
+    assert!(fs::read_dir(dir.join("crawls"))?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_peer_can_see_a_pending_last_archive_write_without_counting_it() -> Result<()> {
+    use owc_query::Value::{Integer, Null, Text};
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let reader = Peer::new(&net, &lookup).await;
+    let a = first.service();
+    reader
+        .service
+        .routes([(first.id(), a.endpoint.addr())].into())?;
+    let writing = a.write.lock().await;
+    let mut request = request(&server, "size.test", 10);
+    request.pattern = Pattern::parse(&format!("http://size.test:{}/terms", server.main))?;
+    let mut crawl = Box::pin(first.run(&request, |_| {}));
+    let observed = async {
+        loop {
+            if let Some(db) = owc_crawl::index::Index::read(first.dir.path())?
+                && db.summaries()?.iter().any(|s| s.status() == "archiving")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let mut answer = reader
+            .service
+            .sql(
+                PROGRESS,
+                &Readers::new(),
+                owc_query::QueryLimits::of_this_machine().unwrap(),
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let rows = answer.next_rows().await.unwrap().unwrap();
+        assert_eq!(
+            rows[0][4..7],
+            [Text("archiving".into()), Integer(0), Integer(0)]
+        );
+        assert_eq!(rows[0][9], Null);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result=&mut crawl=>panic!("unexpected end: {result:?}"),
+        result=timeout(Duration::from_secs(10),observed)=>result??,
+    }
+    drop(writing);
+    assert_eq!(crawl.await?.captured, 1);
     Ok(())
 }

@@ -8,6 +8,7 @@ mod maintain;
 mod parsed;
 mod protocol;
 mod recommend;
+mod records;
 mod routes;
 mod sql;
 mod transfer;
@@ -124,6 +125,10 @@ pub(crate) struct Replication {
     pub open: AtomicBool,
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
+    records_changed: Notify,
+    record_round: Mutex<records::Round>,
+    verified_crawls: Mutex<BTreeSet<Hash>>,
+    record_write: tokio::sync::Mutex<()>,
     copies: parsed::Copies,
     sql: sql::Service,
     #[cfg(test)]
@@ -198,6 +203,10 @@ impl Replication {
             open: AtomicBool::default(),
             changed: Notify::new(),
             progress: Mutex::default(),
+            records_changed: Notify::new(),
+            record_round: Mutex::default(),
+            verified_crawls: Mutex::default(),
+            record_write: tokio::sync::Mutex::new(()),
             copies: Default::default(),
             sql: Default::default(),
             #[cfg(test)]

@@ -4,7 +4,7 @@ Use `owc sql` or the desktop app for read-only questions. In v0.1.0 these read t
 
 ## Coverage and remote work
 
-A network of one uses the local tables. In a shared network, each question about the collection covers local data and the [published views](running-a-peer.md#find-parsed-parts-before-running-sql) found through the directory. An equality on `captures.site` can narrow the lookup. Otherwise the peer may need all eight directory groups. Zero matches in a successful answer says nothing about unpublished visits, expired descriptions or visits that never reached an index. A known gap, a truncated lookup or isolation from the network is an error.
+A network of one uses the local tables. In a shared network, each question about the collection covers local data and the [published views](running-a-peer.md#find-parsed-parts-before-running-sql) found through the directory. An equality on `captures.site` can narrow the lookup. Otherwise the peer may need all eight directory groups. The peer checks the IDs in the [crawl records](#crawls) it finds against the selected versions. An archived visit missing from the index cannot be replaced by another visit. Zero matches still tells you nothing about unpublished visits for which no record was found. A known gap, a truncated lookup or isolation from the network is an error.
 
 When the whole view is available locally you can use the full local SQL language. Remote work supports a single scan of a base table or joins of different tables on `capture_id`, with column selection and simple comparisons. Holders can filter, join, count and send candidates for `ORDER BY … LIMIT`. The requester applies global ordering, limits, offsets, distinct counts and window functions such as `row_number()` across visits to the same URL. Add a tie-breaker such as `capture_id` for a predictable order. Windows and distinct counts may transfer many more rows than their final answers.
 
@@ -22,7 +22,9 @@ A requester makes at most 12 remote availability requests, each for up to 128 vi
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches in a successful query describe the collection, not the whole web.
 
-On a network of one, **indexing pending** warns of unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. This status describes local progress, not crawl completeness. On a shared network, known gaps in selected published coverage are errors instead.
+On a network of one, **indexing pending** warns of missing visits in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. This status describes local progress, not crawl completeness. On a shared network, known gaps in selected published coverage are errors instead. Damage to the local membership list is an error, not just a backlog.
+
+A holder with the crawl records and the selected page data can check the exact capture IDs there. The peer can reuse a check for unchanged records and the same parsed versions. If the data is split, the first check may need the signed summaries and batches of up to 128 IDs. These checks have a separate reply allowance of up to 320 MiB or half the requester’s memory allowance, whichever is less. Large histories can exceed the time or transfer limits. A `site = 'example.org'` condition can reduce the work.
 
 ## Reading the tables
 
@@ -109,6 +111,27 @@ HAVING count(*) > 1;
 ```
 
 ## Corpus tables
+
+### `crawls`
+
+In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) just about `crawls` reads the local records directly on a network of one. On a shared network it uses the latest signed summaries it can find. It doesn’t need page rows or visit lists. Copies don’t add rows. If the lookup is incomplete, the command warns you or reports an error. `Client::sql` returns `Some(true)` for that warning. On a network of one you can join `crawls` with page tables using `crawl`. On a shared network ask about the two separately. `completed` describes confirmed progress, not whether those pages are available now.
+
+For recent crawls, use `SELECT crawl, status FROM crawls ORDER BY started_at DESC LIMIT 10`. This limits how many summaries each peer needs to return. Filters and aggregates can require the full history. Directory replies are paged, with up to 64 crawls and 512 KiB per reply. A shared lookup has a budget of up to 40 MiB, reduced when memory is limited. These network limits don’t apply to a local collection of one peer.
+
+If two starters claim the same crawl ID, or a newer report contradicts confirmed progress, OWC leaves out that crawl and reports an incomplete lookup. Other crawls can still be inspected. Don’t treat a count from an incomplete lookup as the total.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `crawl` | text | Crawl ID, as in `captures.crawl` |
+| `peer` | text | ID of the peer that started the crawl, not necessarily the fetcher |
+| `pattern` | text | The address pattern as understood by OWC |
+| `capture_limit` | integer | Maximum number of visits to keep, not a predicted total |
+| `status` | text | `crawling`, `archiving`, `indexing`, `completed`, `failed` or `cancelled` |
+| `archived` | integer | Distinct accepted visits with confirmed archive writes |
+| `indexed` | integer | Those visits with confirmed indexing outcomes, including recorded parse errors |
+| `started_at` | timestamp | When the crawl started |
+| `updated_at` | timestamp | Last change of state or confirmed progress, not the last time the starter was seen |
+| `finished_at` | timestamp | When the crawl completed, failed or was cancelled; otherwise `NULL` |
 
 ### `hosts`
 

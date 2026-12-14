@@ -21,7 +21,7 @@ pub struct Membership {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
 pub struct Protection {
-    #[arg(long, default_value_t = Protection::default().copies, help = "Copies per WARC and per sealed parsed part, including the original")]
+    #[arg(long, default_value_t = Protection::default().copies, help = "Copies per WARC, sealed parsed part and crawl record, including the original")]
     pub copies: NonZeroU8,
     #[arg(
         long,

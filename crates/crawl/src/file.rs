@@ -11,6 +11,7 @@ pub enum State {
     Finished,
     Capped,
     Failed,
+    Cancelled,
     Unconfirmed { peer: EndpointTicket, id: [u8; 32] },
 }
 
@@ -20,6 +21,7 @@ impl State {
             State::Running => "running".into(),
             State::Finished => "finished".into(),
             State::Capped => "capped".into(),
+            State::Cancelled => "cancelled".into(),
             State::Failed => "failed".into(),
             State::Unconfirmed { peer, id } => format!("unconfirmed {peer} {}", hex(id)),
         }
@@ -45,6 +47,7 @@ impl State {
             State::Finished,
             State::Capped,
             State::Failed,
+            State::Cancelled,
         ]
         .into_iter()
         .find(|state| state.encode() == text)
@@ -75,14 +78,6 @@ pub(crate) fn valid_id(name: &str) -> bool {
 
 impl CrawlFile {
     pub fn write(&self, data: &Path) -> io::Result<()> {
-        self.save(data, false)
-    }
-
-    pub(crate) fn with_queue(&self, data: &Path) -> io::Result<()> {
-        self.save(data, true)
-    }
-
-    fn save(&self, data: &Path, queued: bool) -> io::Result<()> {
         let dir = crawls_dir(data);
         if !dir.is_dir() {
             fs::create_dir_all(&dir)?;
@@ -96,9 +91,6 @@ impl CrawlFile {
         );
         if let Some(from) = &self.from {
             text.push_str(&format!("from {from}\n"));
-        }
-        if queued {
-            text.push_str("queue sqlite\n");
         }
         let unfinished = dir.join(format!("{}.tmp", self.id));
         let mut file = OpenOptions::new()
@@ -158,7 +150,26 @@ impl CrawlFile {
     pub fn recover(data: &Path, store: &mut owc_store::Store) -> io::Result<()> {
         let mut pending = HashSet::new();
         let mut ended = HashSet::new();
+        let index = crate::index::Index::read(data).map_err(io::Error::other)?;
         for file in Self::all(data)? {
+            let path = crawls_dir(data).join(format!("{}.sqlite", file.id));
+            if file.state == State::Running
+                && let Some(db) = &index
+                && db.record(&file.id).map_err(io::Error::other)?.is_some()
+            {
+                if !path.try_exists()? || path.metadata()?.len() == 0 {
+                    let reason = format!("missing queue for {}", file.id);
+                    crate::index::Index::open(data)
+                        .and_then(|mut index| {
+                            index.phase(&file.id, crate::index::Phase::Failed, Some(&reason), None)
+                        })
+                        .map_err(io::Error::other)?;
+                    eprintln!("owc: {reason}; cannot resume this crawl");
+                    continue;
+                }
+                crate::queue::reconcile(data, &path, &file, store.peer())
+                    .map_err(io::Error::other)?;
+            }
             if matches!(file.state, State::Running | State::Unconfirmed { .. }) {
                 pending.insert(file.id);
             } else {
@@ -216,10 +227,14 @@ impl CrawlFile {
 
     pub fn all(data: &Path) -> io::Result<Vec<CrawlFile>> {
         let dir = crawls_dir(data);
+        let mut files = crate::index::Index::read(data)
+            .and_then(|db| db.map(|db| db.local_files()).transpose())
+            .map_err(io::Error::other)?
+            .unwrap_or_default();
         if !dir.is_dir() {
-            return Ok(Vec::new());
+            return Ok(files);
         }
-        let mut files = Vec::new();
+        let known = files.iter().map(|f| f.id.clone()).collect::<HashSet<_>>();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             if path.extension().is_some_and(|extension| extension == "tmp") {
@@ -228,7 +243,7 @@ impl CrawlFile {
                 let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                if valid_id(name) {
+                if valid_id(name) && !known.contains(name) {
                     files.push(CrawlFile::read(&path)?);
                 }
             }
@@ -320,11 +335,28 @@ mod tests {
     #[test]
     fn a_lost_queue_is_not_an_invitation_to_recreate_a_crawl_from_local_pages() {
         let data = tempfile::tempdir().unwrap();
-        crawl("18eea1p7").with_queue(data.path()).unwrap();
-        assert!(CrawlFile::all(data.path()).is_err());
-        let queue = data.path().join("crawls/18eea1p7.sqlite");
-        fs::write(queue, []).unwrap();
-        assert!(CrawlFile::all(data.path()).is_err());
+        let file = crawl("18eea1p7");
+        let mut index = crate::index::Index::open(data.path()).unwrap();
+        let mut store = owc_store::Store::open(data.path()).unwrap();
+        index.start(&file, store.peer()).unwrap();
+        index.append(&file.id, [Ok([1; 32])]).unwrap();
+        let other = crawl("18eea2p7");
+        index.start(&other, store.peer()).unwrap();
+        let mut done = crawl("18eea3p7");
+        done.state = State::Finished;
+        done.write(data.path()).unwrap();
+        let dir = crawls_dir(data.path());
+        fs::write(dir.join("18eea2p7.sqlite"), []).unwrap();
+        fs::write(dir.join("18eea3p7.sqlite"), b"old").unwrap();
+        CrawlFile::recover(data.path(), &mut store).unwrap();
+        assert!(!dir.join("18eea3p7.sqlite").exists());
+        let files = CrawlFile::all(data.path()).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].state, State::Failed);
+        assert_eq!(files[1].state, State::Failed);
+        let failed = index.record(&file.id).unwrap().unwrap().0;
+        assert_eq!((failed.status(), failed.archived), ("failed", 1));
+        index.verify(&failed).unwrap();
     }
 
     #[test]

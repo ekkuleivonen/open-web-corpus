@@ -326,6 +326,57 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
 }
 
 #[tokio::test]
+async fn interrupting_the_crawl_request_retires_it_without_stopping_the_peer() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let peer = tokio::spawn(serve(
+        dir.path().to_owned(),
+        paced_fetcher(&server, Duration::from_secs(1)),
+        parse_program(),
+        std::future::pending(),
+    ));
+    wait::peer_answers(dir.path(), &peer).await;
+    let (signal, interrupted) = oneshot::channel();
+    let mut signal = Some(signal);
+    let result = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .crawls_until(
+            vec![CrawlArgs {
+                pattern: pattern_for(&server, "big.test/*"),
+                from: None,
+                limit: Some(10),
+            }],
+            |_| {
+                if let Some(signal) = signal.take() {
+                    signal.send(()).unwrap();
+                }
+            },
+            |_| panic!("reported normal completion"),
+            async {
+                interrupted.await.unwrap();
+                Ok(())
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::Cancelled && e.message == "crawl cancelled")
+    );
+    let db = owc_crawl::index::Index::read(dir.path()).unwrap().unwrap();
+    let summary = &db.summaries().unwrap()[0];
+    assert_eq!(summary.status(), "cancelled");
+    assert!((1..10).contains(&summary.archived));
+    assert!(summary.finished_at.is_some());
+    assert!(
+        fs::read_dir(dir.path().join("crawls"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    stop(dir.path(), peer).await;
+}
+
+#[tokio::test]
 async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() {
     let server = TestServer::start().await;
     let dir = short_dir();
@@ -1039,6 +1090,7 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
         peer: iroh_tickets::endpoint::EndpointTicket::new(bob.into()),
         id: input.capture_id,
     };
+    fs::remove_file(a.path().join(owc_crawl::index::DATABASE)).unwrap();
     interrupted.write(a.path()).unwrap();
     let fetcher = running(&server, a.path()).await;
     let unknown = client(a.path())

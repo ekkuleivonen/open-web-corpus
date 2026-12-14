@@ -1,5 +1,6 @@
 mod crawling;
 mod delivery;
+mod permanent;
 mod planning;
 mod sealed;
 
