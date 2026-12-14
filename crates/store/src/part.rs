@@ -3,9 +3,13 @@ use std::path::PathBuf;
 
 const UNVERSIONED_INPUT: u32 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, minicbor::Encode, minicbor::Decode,
+)]
 pub struct Part {
+    #[n(0)]
     pub site: String,
+    #[n(1)]
     pub prefix: String,
 }
 

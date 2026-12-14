@@ -227,7 +227,7 @@ impl Replication {
         if let Operation::Outcomes(parser, site, view, ids) = op {
             ensure!(limits.allows(super::SQL) || peer == self.endpoint.id());
             ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
-            return self.outcomes(site, view, ids).await;
+            return self.outcomes(peer, site, view, ids).await;
         }
         if let Operation::Check(source, version, selection) = op {
             ensure!(limits.allows(super::SQL));
@@ -239,6 +239,19 @@ impl Replication {
                 .get(&source)
                 .cloned()
                 .context("unknown source")?;
+            if local.replica {
+                ensure!(self.shares_parts());
+                let tree = self.replica_tree(source).await?;
+                if tree.root.version() != version || tree.held.is_empty() {
+                    return Ok(Reply::Stale);
+                }
+                if tree.held.len() as u64 == tree.root.revision.parts {
+                    return Ok(Reply::Ready);
+                }
+                let ids: Vec<_> = tree.held.into_iter().collect();
+                ensure!(limits.fits_in_memory(serde_json::to_vec(&ids)?.len() as u64));
+                return Ok(Reply::ReadyParts(ids));
+            }
             let guard = self.readers().map(|r| r.enter());
             let dir = self.dir.clone();
             return tokio::task::spawn_blocking(move || -> Result<Reply> {

@@ -54,14 +54,18 @@ impl<W: Write> Write for FullWrites<W> {
 
 impl crate::SignedCapture {
     pub(crate) fn compress(&self) -> io::Result<Vec<u8>> {
-        let mut text = Vec::new();
-        if let Some(bytes) = self.document.as_deref() {
-            let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
-            compressor.write_all(bytes)?;
-            compressor.finish()?;
-        }
-        Ok(text)
+        compress(self.document.as_deref())
     }
+}
+
+pub(crate) fn compress(document: Option<&[u8]>) -> io::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    if let Some(bytes) = document {
+        let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
+        compressor.write_all(bytes)?;
+        compressor.finish()?;
+    }
+    Ok(text)
 }
 
 impl Metadata {
@@ -197,7 +201,7 @@ impl Metadata {
         Ok(())
     }
 
-    pub fn write_rows(&mut self, file: &mut File, text: &[u8]) -> io::Result<()> {
+    pub fn write_rows(&mut self, file: &mut impl Write, text: &[u8]) -> io::Result<()> {
         self.following = text.len() as u64;
         let metadata = minicbor::to_vec(self).map_err(io::Error::other)?;
         file.write_all(&Location::ROWS.to_le_bytes())?;
@@ -492,6 +496,10 @@ impl Records {
             return Ok(None);
         }
         let stored = match Location::read(&mut self.reader)? {
+            Input::Rows => self.rows()?,
+            _ if self.archive.standalone => {
+                return Err(corrupt("unexpected WARC reference in parsed copy".into()));
+            }
             Input::Original(position) => self.read_warc(position, None)?,
             Input::Reference(position, sequence) => {
                 let mut stored = self.read_warc(position, Some(sequence))?;
@@ -499,7 +507,6 @@ impl Records {
                 stored.archived = false;
                 stored
             }
-            Input::Rows => self.rows()?,
         };
         self.cursor.offset = self.reader.stream_position()?;
         self.cursor.next += 1;

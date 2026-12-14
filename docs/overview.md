@@ -14,7 +14,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 - **Catch up without a recrawl.** In builds from `main`, a peer can [fill gaps in the index](running-a-peer.md#fill-gaps-from-sealed-archives) or build a new parser version from a sealed original or replica, even with the fetching computer offline.
 - **Plan a query.** In builds from `main`, a Rust client can [find parsed parts](running-a-peer.md#find-parsed-parts-before-running-sql) for a site or URL, including which peers have them and what is still pending, without downloading rows.
 - **Find a signed visit.** In builds from `main`, I can [save one visit by capture ID](running-a-peer.md#find-one-signed-visit) from a sealed archive here or on another peer, without fetching the page again.
-- **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. These copies aren’t SQL tables.
+- **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. The archive copy doesn’t include SQL tables. A [separate parsed copy](running-a-peer.md#query-a-copy-offline) lets me query the same visits offline, even without the archive.
 
 [Try a first query](getting-started.md) · [Run a peer](running-a-peer.md) · [Explore the tables](schema.md)
 

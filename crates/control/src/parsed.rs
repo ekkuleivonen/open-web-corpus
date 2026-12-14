@@ -59,6 +59,22 @@ pub struct View {
     pub stale: Vec<String>,
     #[n(10)]
     pub limited: bool,
+    #[n(11)]
+    pub sealed: Option<Sealed>,
+    #[n(12)]
+    pub partial: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    #[n(13)]
+    pub reachable: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct Sealed {
+    #[n(0)]
+    pub version: String,
+    #[n(1)]
+    pub visits: u64,
+    #[n(2)]
+    pub holders: Vec<String>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Encode, Decode)]

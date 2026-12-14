@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use owc_control::parsed::Selection;
 use owc_parse::PARSER_VERSION;
-use owc_store::{ParsedKey, Part};
+use owc_store::{Bodies, ParsedKey, Part, Records, sealed};
 use serde::{Deserialize, Serialize};
 
 use super::{CONTACTS, Operation, Replication, Reply, WriterHeads};
@@ -59,6 +59,7 @@ fn possible(root: &super::Root, keys: &[ParsedKey]) -> Result<Vec<usize>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::replication) enum Outcome {
+    Unknown,
     Absent,
     Pending,
     Ready,
@@ -73,15 +74,63 @@ pub(in crate::replication) struct Coverage {
 }
 
 impl Replication {
+    async fn replica_outcomes(
+        &self,
+        source: Hash,
+        version: Hash,
+        ids: Vec<[u8; 32]>,
+    ) -> Result<Reply> {
+        let guard = self.readers().map(|r| r.enter());
+        let (tree, entries) = self.verified_replica(source).await?;
+        if tree.root.version() != version || entries.is_empty() {
+            return Ok(Reply::Stale);
+        }
+        let revision = tree.root.revision;
+        let complete =
+            tree.held.len() as u64 == revision.parts && revision.ready == revision.committed;
+        let folder = sealed::folder(&self.dir, false, source.as_bytes());
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let mut missing: HashSet<_> = ids.iter().copied().collect();
+            for entry in entries {
+                let files = entry.view.files(&folder)?;
+                for of in files.archives {
+                    let mut input = Records::open(&files.part, &of.archive, Bodies::None)?;
+                    while let Some(row) = input.read()? {
+                        missing.remove(&row.capture_id);
+                    }
+                }
+            }
+            Ok(Reply::Outcomes(
+                ids.iter()
+                    .map(|id| {
+                        if !missing.contains(id) {
+                            Outcome::Ready
+                        } else if complete {
+                            Outcome::Absent
+                        } else {
+                            Outcome::Unknown
+                        }
+                    })
+                    .collect(),
+            ))
+        })
+        .await?
+    }
+
     pub(super) async fn outcomes(
         &self,
+        caller: EndpointId,
         site: String,
         view: Option<(Hash, Hash)>,
         ids: Vec<[u8; 32]>,
     ) -> Result<Reply> {
         let (part, expected) = if let Some((source, version)) = view {
-            let sources = self.sources.lock().unwrap();
-            let local = sources.get(&source).context("unknown parsed source")?;
+            let local = self.sources.lock().unwrap().get(&source).cloned();
+            let Some(local) = local.as_ref().filter(|local| !local.replica) else {
+                ensure!(caller == self.endpoint.id() || (local.is_some() && self.shares_parts()));
+                return self.replica_outcomes(source, version, ids).await;
+            };
             if local.version != version {
                 return Ok(Reply::Stale);
             }
@@ -123,26 +172,32 @@ impl Batch<'_> {
         view: Option<(Hash, Hash)>,
         holders: impl Iterator<Item = EndpointAddr>,
     ) {
-        if which.is_empty() {
-            return;
-        }
-        let ids = which.iter().map(|&i| self.ids[i]).collect::<Vec<_>>();
+        let mut remaining = which.to_vec();
         for addr in holders.take(CONTACTS) {
-            let op = Operation::Outcomes(PARSER_VERSION, self.site.to_owned(), view, ids.clone());
+            if remaining.is_empty() {
+                return;
+            }
+            let ids = remaining.iter().map(|&i| self.ids[i]).collect();
+            let op = Operation::Outcomes(PARSER_VERSION, self.site.to_owned(), view, ids);
             if let Ok(Reply::Outcomes(answer)) = lookup
                 .peer
                 .exchange_parsed(addr, op, &mut lookup.budget)
                 .await
-                && answer.len() == which.len()
+                && answer.len() == remaining.len()
             {
-                for (&i, status) in which.iter().zip(answer) {
-                    self.results[i].ready |= status == Outcome::Ready;
-                    self.results[i].unresolved |= status == Outcome::Pending;
+                let mut unknown = Vec::new();
+                for (i, status) in remaining.into_iter().zip(answer) {
+                    match status {
+                        Outcome::Ready => self.results[i].ready = true,
+                        Outcome::Pending => self.results[i].unresolved = true,
+                        Outcome::Unknown => unknown.push(i),
+                        Outcome::Absent => (),
+                    }
                 }
-                return;
+                remaining = unknown;
             }
         }
-        for &i in which {
+        for i in remaining {
             self.results[i].unresolved = true;
         }
     }
@@ -206,7 +261,8 @@ impl WriterHeads {
             let root = &contribution.root;
             let pending = root.revision.ready < root.revision.committed;
             let mut parts = Vec::new();
-            if lookup.parts(contribution, None, &mut parts).await.is_err() {
+            let local = self.local.get(&root.source).filter(|t| t.root == *root);
+            if lookup.parts(contribution, local, &mut parts).await.is_err() {
                 let which = possible(root, keys)?;
                 for &i in &which {
                     batch.results[i].unresolved = true;

@@ -420,7 +420,7 @@ impl Replication {
         Ok(batch)
     }
 
-    pub(crate) async fn catch_up(&self, diary: Diary) {
+    pub(crate) async fn check_sealed_warcs(&self, diary: Diary) {
         let mut retries = BTreeMap::<Segment, Retry>::new();
         let mut periodic = interval(PERIOD);
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);

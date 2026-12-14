@@ -274,7 +274,7 @@ fn damaged(path: &Path) -> io::Error {
     corrupt(format!("{} is a damaged parsed index", path.display()))
 }
 
-fn checked(path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
+pub(crate) fn checked(path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
     let mut data = fs::read(path).map_err(|e| corrupt(format!("{}: {e}", path.display())))?;
     let end = data.len().saturating_sub(32);
     let digest = sha256(&data[..end]);
@@ -285,7 +285,7 @@ fn checked(path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
     Ok((data, digest))
 }
 
-fn write(path: &Path, value: impl Encode<()>) -> io::Result<()> {
+pub(crate) fn write(path: &Path, value: impl Encode<()>) -> io::Result<()> {
     let bytes = minicbor::to_vec(value).map_err(io::Error::other)?;
     let mut file = File::create(path)?;
     file.write_all(&bytes)?;
@@ -786,13 +786,21 @@ pub fn parsed_source(origin: &[u8; 32], scope: &[u8; 32]) -> [u8; 32] {
     *blake3::keyed_hash(origin, scope).as_bytes()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct ParsedRange {
+    #[n(0)]
     pub id: [u8; 32],
+    #[n(1)]
     pub version: [u8; 32],
+    #[n(2)]
     pub first: Key,
+    #[n(3)]
     pub last: Key,
+    #[n(4)]
     pub sites: BTreeSet<String>,
+    #[n(5)]
     pub bytes: u64,
+    #[n(6)]
     pub visits: u64,
 }
 
@@ -888,3 +896,6 @@ impl Index {
         })
     }
 }
+
+#[path = "sealed.rs"]
+pub mod sealed;

@@ -546,7 +546,7 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     signer.router.shutdown().await?;
     let diary = Diary::open(peer.dir.path());
     tokio::select! {
-        _ = peer.service.catch_up(diary.clone()) => unreachable!(),
+        _ = peer.service.check_sealed_warcs(diary.clone()) => unreachable!(),
         result = ready(&peer.service,1) => result?,
     }
     diary.close();

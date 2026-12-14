@@ -151,7 +151,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
-    let plan = wait::until("five visits to reach the live index", || async {
+    let plan = wait::until("all five visits to reach the local index", || async {
         let plan = Client::connect(dir.path())
             .await
             .unwrap()
@@ -161,7 +161,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
             )
             .await
             .unwrap();
-        plan.views.iter().any(|v| v.committed >= 5).then_some(plan)
+        (plan.views.iter().map(|v| v.committed).sum::<u64>() >= 5).then_some(plan)
     })
     .await;
     assert!(plan.indexes.is_empty());
@@ -840,7 +840,7 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         )
         .await
         .unwrap();
-    let rows = wait::until("both visits to reach the live index", || async {
+    let rows = wait::until("both visits to reach SQL", || async {
         let mut rows = 0;
         Client::connect(dir.path())
             .await
