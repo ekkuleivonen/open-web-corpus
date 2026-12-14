@@ -66,6 +66,7 @@ impl Filter {
 pub(in crate::replication) struct Revision {
     pub parser: u32,
     pub committed: u64,
+    pub build: u64,
     pub ready: u64,
     pub parts: u64,
 }
@@ -238,6 +239,7 @@ impl Tree {
         let revision = Revision {
             parser: owc_parse::PARSER_VERSION,
             committed: view.committed,
+            build: view.build,
             ready: view.ready,
             parts: view.ranges.len() as u64,
         };

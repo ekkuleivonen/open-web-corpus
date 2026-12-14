@@ -199,6 +199,8 @@ pub(crate) struct Index {
     pub ranges: Vec<Range>,
     #[n(2)]
     origin: Option<ByteArray<32>>,
+    #[n(3)]
+    build: Option<u64>,
     #[cbor(skip)]
     pub root: PathBuf,
     #[cbor(skip)]
@@ -252,6 +254,7 @@ impl Index {
                 next: 0,
                 ranges: vec![Range::default()],
                 origin: None,
+                build: None,
                 root,
                 head,
             });
@@ -268,13 +271,23 @@ impl Index {
             return Ok(());
         }
         self.origin = Some(origin(dir, part)?.into());
-        if self.next != 0 {
-            for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
-                piece.summary = Some(Summary::of(&piece.visits(&self.root)?)?);
-            }
-            self.publish()?;
+        for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
+            piece.summary = Some(Summary::of(&piece.visits(&self.root)?)?);
         }
-        Ok(())
+        let counter = self.head.with_file_name("parsed-build");
+        let build = if counter.try_exists()? {
+            read::<u64>(&counter)?
+                .checked_add(1)
+                .ok_or_else(|| corrupt("parsed build number exhausted".into()))?
+        } else {
+            1
+        };
+        let tmp = counter.with_extension("tmp");
+        write(&tmp, build)?;
+        fs::rename(tmp, counter)?;
+        sync_dir(self.head.parent().unwrap())?;
+        self.build = Some(build);
+        self.publish()
     }
 
     pub fn coverage(&self) -> BTreeMap<u64, u64> {
@@ -419,7 +432,6 @@ impl Index {
         stop: &AtomicBool,
     ) -> io::Result<()> {
         if self.next == 0 {
-            self.publish()?;
             make_dirs(&self.root)?;
         }
         if let Some(source) = source {
@@ -550,6 +562,7 @@ pub struct ParsedRange {
 
 pub struct Published {
     pub source: [u8; 32],
+    pub build: u64,
     pub part: Part,
     pub committed: u64,
     pub ready: u64,
@@ -611,6 +624,7 @@ impl Index {
         }
         Ok(Published {
             source,
+            build: self.build.unwrap_or_default(),
             part: part.clone(),
             committed,
             ready,

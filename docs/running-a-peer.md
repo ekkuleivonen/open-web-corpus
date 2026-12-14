@@ -70,7 +70,7 @@ Peers offering `compute:sql` publish descriptions, not rows, and answer availabi
 
 If the error names a missing or damaged parsed file, stop the peer, back up the whole data folder and run `owc peer verify`. If verification fails, keep the data and check your backup. Don’t try to repair the archive by moving index files.
 
-If verification succeeds and only the parsed index is damaged, move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/links.parquet`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
+If verification succeeds and only the parsed index is damaged, move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/links.parquet`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints, `parsed-build` counter and original responses in place. The counter lets a rebuild replace the old description even when the visit and part counts stay the same. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
 
 ## Invite another computer
 

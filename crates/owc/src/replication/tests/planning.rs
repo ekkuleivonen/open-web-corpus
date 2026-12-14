@@ -340,6 +340,39 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
 }
 
 #[tokio::test]
+async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let mut store = holder(&writer, &[address(&index)].into())?;
+    for n in 1..=2 {
+        keep(&mut store, TERMS, n)?;
+        build(&writer, u64::MAX).await?;
+    }
+    let mut known = Publications::default();
+    writer.service.publish_parsed(&mut known).await?;
+    let query = Selection::Url(TERMS.into());
+    let before = index.service.parsed(query.clone(), false).await?;
+    assert!(!before.incomplete);
+    let dir = writer.dir.path();
+    let version = owc_parse::PARSER_VERSION;
+    fs::remove_file(dir.join(format!("parts/-example.com/-/parsed-v{version}")))?;
+    fs::remove_dir_all(dir.join(format!("index/parsed/-example.com/-/v{version}")))?;
+    build(&writer, u64::MAX).await?;
+    writer.service.publish_parsed(&mut known).await?;
+    let after = index.service.parsed(query, false).await?;
+    assert!(!after.incomplete);
+    assert_eq!(after.views.len(), 1);
+    let view = &after.views[0];
+    assert_eq!(view.source, before.views[0].source);
+    assert_ne!(view.version, before.views[0].version);
+    assert_eq!(view.parts.len(), 1);
+    assert_eq!(view.parts[0].visits, 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_indexes() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
