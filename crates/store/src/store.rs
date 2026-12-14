@@ -13,7 +13,7 @@ use crate::archive::{Bodies, Records};
 use crate::disk::{make_dirs, sync_dir};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256};
-use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path, segments_in};
+use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path};
 
 use crate::writer::{ArchivePolicy, Commit, Writer};
 
@@ -128,18 +128,22 @@ fn received(site: &str) -> Part {
 }
 
 pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
-    let mut parts = all_parts(dir)?;
+    let indexed = parts_in(&dir.join("index/parsed"))?;
+    let mut parts = parts_in(&dir.join("parts"))?;
     parts.retain(|part| part.prefix != RECEIVED);
+    let present: HashSet<_> = parts.iter().collect();
+    if let Some(missing) = indexed.iter().find(|part| !present.contains(part)) {
+        return Err(corrupt(format!("missing archive for {missing}")));
+    }
     Ok(parts)
 }
 
-fn all_parts(dir: &Path) -> io::Result<Vec<Part>> {
-    let root = dir.join("parts");
+fn parts_in(root: &Path) -> io::Result<Vec<Part>> {
     let mut parts = Vec::new();
-    if !root.is_dir() {
+    if !root.try_exists()? {
         return Ok(parts);
     }
-    for site in fs::read_dir(&root)? {
+    for site in fs::read_dir(root)? {
         let site = site?.path();
         if !site.is_dir() {
             continue;
@@ -162,26 +166,6 @@ fn all_parts(dir: &Path) -> io::Result<Vec<Part>> {
         }
     }
     Ok(parts)
-}
-
-pub fn sealed_segments(dir: &Path) -> io::Result<Vec<(Part, PathBuf)>> {
-    let mut found = Vec::new();
-    for part in parts_on_disk(dir)? {
-        let part_dir = dir.join("parts").join(part.dir());
-        for (_, path) in segments_in(&part_dir)? {
-            found.push((part.clone(), path));
-        }
-    }
-    Ok(found)
-}
-
-pub fn sealed_records(part: &Part, segment: &Path) -> io::Result<Vec<Stored>> {
-    let mut records = Records::open(part, &Archive::sealed(segment)?, Bodies::None)?;
-    let mut all = Vec::new();
-    while let Some(record) = records.read()? {
-        all.push(record);
-    }
-    Ok(all)
 }
 
 impl Store {
@@ -215,7 +199,7 @@ impl Store {
                 "another program is using this store",
             )
         })?;
-        let parts = all_parts(dir)?;
+        let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
             dir: dir.to_owned(),
             key,

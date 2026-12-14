@@ -28,6 +28,28 @@ One data folder holds one peer in one network. The default is `~/.local/share/ow
 
 Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl.
 
+## Read headings while a crawl runs
+
+With a build from `main`, run `owc crawl 'example.com/*' --limit 100` for a site you may collect. In another terminal, use `owc sql 'SELECT DISTINCT crawl, site FROM captures'` to find the crawl ID. Substitute the site and ID in `headings.sql`:
+
+```sql
+SELECT c.capture_id, c.url, c.observed_at, d.text
+FROM captures c JOIN dom d USING (capture_id)
+WHERE c.site = 'example.com' AND c.crawl = '<crawl-id>' AND d.name = 'h2';
+```
+
+Run `owc sql --file headings.sql` as often as you like. Each answer includes the headings ready when you asked, even before the archive seals. The same heading can appear twice on a page or in separate visits. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
+
+The local parsed index grows independently of the WARC files. At 256 MiB of compressed Parquet across the five parsed tables, the peer aims to split that part into two of about 128 MiB each. It keeps nearby addresses together, splitting a long history by observation time and then capture ID only when necessary. A single visit stays intact even if it exceeds the target.
+
+Leave room for the replacement files alongside the old ones until earlier queries finish. A failed split leaves the previous view available. If a failure holds up new visits, SQL reports an error rather than silently omitting them. This can affect even a count of `captures`. If the disk fills, free space and restart the peer to retry. Splitting doesn’t fetch or parse pages again, change the original evidence or send any part of the index to another peer.
+
+### Recover a damaged parsed index
+
+If the error names a missing or damaged parsed file, stop the peer, back up the whole data folder and run `owc peer verify`. If verification fails, keep the data and check your backup. Don’t try to repair the archive by moving index files.
+
+If verification succeeds and only the parsed index is damaged, move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/links.parquet`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
+
 ## Invite another computer
 
 **Check permission to share before inviting or joining.** By default, peers can keep the first copy of a visit for each other and automatically share complete sealed archives. One file can include visits to several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
@@ -150,7 +172,7 @@ A signature identifies the signer. It doesn’t prove the fetch happened as reco
 
 ## Read a saved response offline
 
-In this build, look in `peer/archive/YYYY-MM-DD/` for your sealed files or `peer/replicas/YYYY-MM-DD/` for copies. The day is when the file opened in UTC, not the transfer date. Each `.warc.gz` is named by its complete BLAKE3 hash. Sealing renames the `open-` file without rewriting it. Back up the whole folder, including `peer/locations` and `peer/parts` (offsets, checkpoints and parsed tables). Copies contain the WARC, not those tables. SQL on the receiving peer only sees its own visits.
+In this build, look in `peer/archive/YYYY-MM-DD/` for your sealed files or `peer/replicas/YYYY-MM-DD/` for copies. The day is when the file opened in UTC, not the transfer date. Each `.warc.gz` is named by its complete BLAKE3 hash. Sealing renames the `open-` file without rewriting it. Back up the whole folder, including `peer/locations`, `peer/parts` (offsets, checkpoints and parsed index manifests) and `peer/index/parsed` (parsed tables). Copies contain the WARC, not those tables. SQL on the receiving peer only sees its own visits.
 
 This build refuses older per-site WARC, Arrow or Parquet archives. Leave the old folder in place and use `owc --data /path/to/fresh-folder network create` to start a separate collection.
 

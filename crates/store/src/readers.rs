@@ -9,6 +9,7 @@ struct State {
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
     paused: bool,
+    build_error: Option<String>,
 }
 
 impl State {
@@ -53,6 +54,17 @@ impl Readers {
             readers: Arc::clone(self),
             number,
         })
+    }
+
+    pub(crate) fn set_build_error(&self, error: Option<String>) {
+        self.state().build_error = error;
+    }
+
+    pub fn check_rows(&self) -> Result<(), String> {
+        match &self.state().build_error {
+            Some(error) => Err(format!("could not build parsed rows: {error}")),
+            None => Ok(()),
+        }
     }
 
     pub fn pause(self: &Arc<Self>) -> Pause {

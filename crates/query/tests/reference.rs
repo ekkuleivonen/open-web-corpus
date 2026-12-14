@@ -15,7 +15,7 @@ use owc_parse::{Format, ParseLimits, ParseProgram, characters, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Part, Readers, RowsBuilder, Store, build_missing_rows, first_header, header,
-    sealed_records, snapshot,
+    snapshot,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, params};
@@ -944,10 +944,10 @@ fn open_pieced_counts(dir: &Path) -> HashMap<Part, u64> {
     let mut counts = HashMap::new();
     for files in snapshot(dir).unwrap() {
         let count: u64 = files
-            .open
+            .archives
             .iter()
-            .flat_map(|open| &open.pieces)
-            .map(|piece| piece.last - piece.first + 1)
+            .filter(|of| of.open())
+            .map(|of| of.count())
             .sum();
         if count > 0 {
             counts.insert(files.part, count);
@@ -1018,23 +1018,7 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
         captures.push(record_fetch(&mut store, fetch, false));
     }
 
-    let first_sealed = snapshot(dir)
-        .unwrap()
-        .into_iter()
-        .find_map(|files| {
-            files
-                .sealed
-                .into_iter()
-                .next()
-                .map(|sealed| (files.part, sealed.segment))
-        })
-        .unwrap();
-    let peer = hex(
-        &sealed_records(&first_sealed.0, &first_sealed.1).unwrap()[0]
-            .record
-            .peer[..],
-    );
-    (captures, peer)
+    (captures, hex(store.peer().as_bytes()))
 }
 
 struct RefCapture {
@@ -1673,9 +1657,13 @@ async fn queries_return_the_same_answers_as_sqlite_on_the_same_corpus() {
         .iter()
         .find(|files| files.part == Part::whole_site("example.com"))
         .unwrap();
-    assert!(example.sealed.len() >= 2);
-    assert!(!example.open.is_empty());
-    assert!(example.open.iter().any(|open| !open.pieces.is_empty()));
+    assert!(example.archives.iter().filter(|of| !of.open()).count() >= 2);
+    assert!(
+        example
+            .archives
+            .iter()
+            .any(|of| of.open() && !of.folders.is_empty())
+    );
     let conn = populate_reference_db(&captures, &peer);
 
     for table in [

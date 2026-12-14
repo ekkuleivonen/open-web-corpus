@@ -23,13 +23,12 @@ use parquet::file::properties::WriterProperties;
 use url::Url;
 
 use crate::archive::{Bodies, Cursor, Records};
-use crate::disk::sync_dir;
+use crate::parsed::{self, Index, SPLIT_BYTES};
 use crate::part::Part;
 use crate::readers::Readers;
 use crate::record::CaptureRecord;
-use crate::segment::{Archive, SegmentName, archives_in, hex, segment_name, segments_in};
-use crate::snapshot::{Piece, piece_name, pieces_in, run_from};
-use crate::store::{parts_on_disk, sealed_segments};
+use crate::segment::{Archive, archives_in, hex, segment_name};
+use crate::store::{Stored, parts_on_disk};
 
 pub(crate) const FORMATS: [Format; 5] = [
     Format::Html,
@@ -317,7 +316,7 @@ fn csv_batch(capture_id: &str, csv: &[CsvRow]) -> io::Result<RecordBatch> {
     )
 }
 
-struct Tables {
+pub(crate) struct Tables {
     documents: ArrowWriter<File>,
     dom: ArrowWriter<File>,
     links: ArrowWriter<File>,
@@ -345,7 +344,7 @@ fn write(writer: &mut ArrowWriter<File>, batch: io::Result<RecordBatch>) -> io::
 }
 
 impl Tables {
-    fn start(folder: &Path) -> io::Result<Tables> {
+    pub fn start(folder: &Path) -> io::Result<Tables> {
         Ok(Tables {
             documents: writer(folder, "documents", &DOCUMENTS)?,
             dom: writer(folder, "dom", &DOM)?,
@@ -376,57 +375,123 @@ impl Tables {
         write(&mut self.csv, csv_batch(&id, &rows.csv))
     }
 
-    fn write_table(&mut self, table: RowsTable, batch: &RecordBatch) -> io::Result<()> {
-        let writer = match table {
+    fn writer(&mut self, table: RowsTable) -> &mut ArrowWriter<File> {
+        match table {
             RowsTable::Documents => &mut self.documents,
             RowsTable::Dom => &mut self.dom,
             RowsTable::Links => &mut self.links,
             RowsTable::Json => &mut self.json,
             RowsTable::Csv => &mut self.csv,
-        };
-        write(writer, Ok(batch.clone()))
+        }
     }
 
-    fn finish(self, durable: bool) -> io::Result<()> {
-        for writer in [self.documents, self.dom, self.links, self.json, self.csv] {
-            let file = writer.into_inner().map_err(io::Error::other)?;
-            if durable {
-                file.sync_all()?;
+    pub fn parse(
+        &mut self,
+        row: Stored,
+        program: &ParseProgram,
+        stop: &AtomicBool,
+    ) -> io::Result<u64> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        let Some(document) = row.document else {
+            return Ok(0);
+        };
+        let parsed = parsed(program, &row.record, &document, stop)?;
+        let before = self.bytes();
+        self.add(row.capture_id, parsed)?;
+        for table in ALL_TABLES {
+            self.writer(table).flush().map_err(io::Error::other)?;
+        }
+        Ok(self.bytes() - before)
+    }
+
+    fn bytes(&mut self) -> u64 {
+        ALL_TABLES
+            .iter()
+            .map(|&table| self.writer(table).bytes_written() as u64)
+            .sum()
+    }
+
+    pub fn copy(
+        &mut self,
+        from: &Path,
+        wanted: &mut HashMap<String, &mut u64>,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
+        for table in ALL_TABLES {
+            let writer = self.writer(table);
+            let mut current = String::new();
+            let mut before = writer.bytes_written();
+            for batch in read_rows_batches(from, table, None, BUILD_BATCH)? {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(stopped());
+                }
+                let batch = batch?;
+                let ids = ids_of(&batch)?;
+                let mut first = 0;
+                while first < ids.len() {
+                    let id = ids.value(first);
+                    let mut end = first + 1;
+                    while end < ids.len() && ids.value(end) == id {
+                        end += 1;
+                    }
+                    if wanted.contains_key(id) {
+                        if current != id {
+                            if let Some(bytes) = wanted.get_mut(&current) {
+                                writer.flush().map_err(io::Error::other)?;
+                                **bytes += (writer.bytes_written() - before) as u64;
+                            }
+                            before = writer.bytes_written();
+                            current = id.to_owned();
+                        }
+                        writer
+                            .write(&batch.slice(first, end - first))
+                            .map_err(io::Error::other)?;
+                    }
+                    first = end;
+                }
             }
+            if let Some(bytes) = wanted.get_mut(&current) {
+                writer.flush().map_err(io::Error::other)?;
+                **bytes += (writer.bytes_written() - before) as u64;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        for writer in [self.documents, self.dom, self.links, self.json, self.csv] {
+            writer.into_inner().map_err(io::Error::other)?.sync_all()?;
         }
         Ok(())
     }
 }
 
-const TABLES: [&str; 5] = ["documents", "dom", "links", "json", "csv"];
-
 const STOP_CHECK: Duration = Duration::from_millis(20);
 const PIECE_CAPTURES: usize = 64;
+const PIECE_INPUT_BYTES: usize = 16 << 20;
 const BUILD_BATCH: usize = 1024;
 const ROW_GROUP_ROWS: usize = 64 * 1024;
-
-fn rows_folder_name(segment: &SegmentName) -> String {
-    format!("rows-v{PARSER_VERSION}-{}", segment.stem())
-}
 
 pub(crate) fn damage(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-fn stopped() -> io::Error {
+pub(crate) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
 }
 
-pub(crate) fn is_complete(folder: &Path) -> bool {
-    TABLES
-        .iter()
-        .all(|table| folder.join(format!("{table}.parquet")).is_file())
-}
-
-pub fn rows_folder(segment: &Path) -> Option<PathBuf> {
-    let name = segment_name(segment).ok()?;
-    let folder = segment.with_file_name(rows_folder_name(&name));
-    is_complete(&folder).then_some(folder)
+pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<(PathBuf, u64)>> {
+    let folder = segment.with_file_name(format!(
+        "rows-v{PARSER_VERSION}-{}",
+        segment_name(segment)?.stem()
+    ));
+    if !folder.try_exists()? {
+        return Ok(None);
+    }
+    let bytes = parsed::size(&folder)?;
+    Ok(Some((folder, bytes)))
 }
 
 fn parsed(
@@ -464,7 +529,7 @@ fn parsed(
     }
 }
 
-const ALL_TABLES: [RowsTable; 5] = [
+pub(crate) const ALL_TABLES: [RowsTable; 5] = [
     RowsTable::Documents,
     RowsTable::Dom,
     RowsTable::Links,
@@ -480,152 +545,35 @@ fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
         .ok_or_else(|| damage("a piece's capture ids are malformed".to_owned()))
 }
 
-fn piece_holds(piece: &Piece, documented: &[String]) -> io::Result<bool> {
-    let wanted: HashSet<&str> = documented.iter().map(String::as_str).collect();
+pub(crate) fn check_ids(
+    folder: &Path,
+    documents: HashSet<String>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    let mut seen = HashSet::new();
     for table in ALL_TABLES {
-        let mut in_order = documented.iter();
-        for batch in read_rows_batches(&piece.folder, table, Some(&[0]), BUILD_BATCH)? {
+        for batch in read_rows_batches(folder, table, Some(&[0]), BUILD_BATCH)? {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
             let batch = batch?;
             let ids = ids_of(&batch)?;
             for at in 0..ids.len() {
                 let id = ids.value(at);
-                let fits = match table {
-                    RowsTable::Documents => in_order.next().is_some_and(|next| next == id),
-                    _ => wanted.contains(id),
-                };
-                if !fits {
-                    return Ok(false);
+                if !documents.contains(id)
+                    || (table == RowsTable::Documents && !seen.insert(id.to_owned()))
+                {
+                    return Err(damage(format!(
+                        "unexpected {} capture in {}",
+                        table.name(),
+                        folder.display()
+                    )));
                 }
             }
         }
-        if table == RowsTable::Documents && in_order.next().is_some() {
-            return Ok(false);
-        }
     }
-    Ok(true)
-}
-
-fn copy_piece(tables: &mut Tables, piece: &Piece) -> io::Result<()> {
-    for table in ALL_TABLES {
-        for batch in read_rows_batches(&piece.folder, table, None, BUILD_BATCH)? {
-            tables.write_table(table, &batch?)?;
-        }
-    }
-    Ok(())
-}
-
-fn parse_into(
-    tables: &mut Tables,
-    program: &ParseProgram,
-    stop: &AtomicBool,
-    capture_id: [u8; 32],
-    record: &CaptureRecord,
-    document: Option<&[u8]>,
-) -> io::Result<()> {
-    if stop.load(Ordering::Relaxed) {
-        return Err(stopped());
-    }
-    let Some(document) = document else {
-        return Ok(());
-    };
-    let parsed = parsed(program, record, document, stop)?;
-    tables.add(capture_id, parsed)
-}
-
-pub fn build_rows_folder(
-    part: &Part,
-    segment: &Path,
-    program: &ParseProgram,
-    stop: &AtomicBool,
-) -> io::Result<()> {
-    if stop.load(Ordering::Relaxed) {
-        return Err(stopped());
-    }
-    let name = segment_name(segment)?;
-    let dir = segment
-        .parent()
-        .ok_or_else(|| io::Error::other("a segment is in a folder"))?;
-    let folder_name = rows_folder_name(&name);
-    let unfinished = dir.join(format!("{folder_name}.tmp"));
-    if unfinished.exists() {
-        fs::remove_dir_all(&unfinished)?;
-    }
-    let mut records = Records::open(part, &Archive::sealed(segment)?, Bodies::All)?;
-    let mut rows = Vec::new();
-    while let Some(row) = records.read()? {
-        rows.push(row);
-    }
-    let index = |sequence: u64| (sequence - name.first) as usize;
-    let run = run_from(&pieces_in(dir)?, name.first, name.last + 1);
-    let mut usable = run
-        .iter()
-        .take_while(|piece| {
-            let documented: Vec<String> = rows[index(piece.first)..=index(piece.last)]
-                .iter()
-                .filter(|row| row.document.is_some())
-                .map(|row| hex(&row.capture_id))
-                .collect();
-            piece_holds(piece, &documented).unwrap_or(false)
-        })
-        .count();
-    let mut tables = loop {
-        fs::create_dir(&unfinished)?;
-        let mut tables = Tables::start(&unfinished)?;
-        match run[..usable]
-            .iter()
-            .position(|piece| copy_piece(&mut tables, piece).is_err())
-        {
-            None => break tables,
-            Some(failed) => {
-                drop(tables);
-                fs::remove_dir_all(&unfinished)?;
-                usable = failed;
-            }
-        }
-    };
-    let parsed_from = run[..usable]
-        .last()
-        .map_or(0, |piece| index(piece.last) + 1);
-    for row in rows.iter().skip(parsed_from) {
-        parse_into(
-            &mut tables,
-            program,
-            stop,
-            row.capture_id,
-            &row.record,
-            row.document.as_deref(),
-        )?;
-    }
-    tables.finish(true)?;
-    sync_dir(&unfinished)?;
-    let folder = dir.join(&folder_name);
-    if folder.exists() {
-        fs::remove_dir_all(&folder)?;
-    }
-    fs::rename(&unfinished, &folder)?;
-    sync_dir(dir)
-}
-
-fn remove_other_versions(segment: &Path) -> io::Result<()> {
-    let name = segment_name(segment)?;
-    let current = rows_folder_name(&name);
-    let ending = format!("-{}", name.stem());
-    let dir = segment
-        .parent()
-        .ok_or_else(|| io::Error::other("a segment is in a folder"))?;
-    let mut removed = false;
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        let Some(other) = path.file_name().and_then(|other| other.to_str()) else {
-            continue;
-        };
-        if other != current && other.starts_with("rows-v") && other.ends_with(&ending) {
-            fs::remove_dir_all(&path)?;
-            removed = true;
-        }
-    }
-    if removed {
-        sync_dir(dir)?;
+    if seen != documents {
+        return Err(damage(format!("missing documents in {}", folder.display())));
     }
     Ok(())
 }
@@ -635,197 +583,198 @@ pub fn build_missing_rows(
     program: &ParseProgram,
     stop: &AtomicBool,
 ) -> io::Result<u64> {
-    let mut built = 0;
+    let mut builder = Builder::new(dir.to_owned(), program.clone(), Readers::new(), SPLIT_BYTES);
     let mut failed = None;
-    for (part, segment) in sealed_segments(dir)? {
-        let done = if rows_folder(&segment).is_none() {
-            build_rows_folder(&part, &segment, program, stop).map(|()| built += 1)
-        } else {
-            Ok(())
-        };
-        if let Err(error) = done.and_then(|()| remove_other_versions(&segment)) {
-            if stop.load(Ordering::Relaxed) {
-                return Err(error);
-            }
-            failed.get_or_insert(error);
-        }
-    }
-    failed.map_or(Ok(built), Err)
+    while builder.pass(stop, &mut |error| {
+        failed.get_or_insert(error);
+    })? {}
+    failed.map_or(Ok(builder.built), Err)
 }
 
 struct Builder {
     dir: PathBuf,
     program: ParseProgram,
     readers: Arc<Readers>,
-    cursors: HashMap<PathBuf, Cursor>,
+    threshold: u64,
+    cursors: HashMap<Part, (u64, Cursor)>,
     failed: HashSet<PathBuf>,
     superseded: HashMap<PathBuf, u64>,
-    versions_checked: bool,
+    checked: HashSet<PathBuf>,
+    upgraded: HashSet<PathBuf>,
+    built: u64,
 }
 
 impl Builder {
-    fn pass(&mut self, stop: &AtomicBool, report: &dyn Fn(io::Error)) -> io::Result<bool> {
-        let mut worked = false;
-        let mut live = HashSet::new();
-        for part in parts_on_disk(&self.dir)? {
-            let part_dir = self.dir.join("parts").join(part.dir());
-            for archive in archives_in(&part_dir)?
-                .into_iter()
-                .filter(|archive| archive.length.is_some())
-            {
-                let open = &archive.path;
-                live.insert(open.clone());
-                if self.failed.contains(open) {
-                    continue;
-                }
-                match self.piece(&part, &part_dir, &archive, stop) {
-                    Ok(made) => worked |= made,
-                    Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
-                    Err(error) => {
-                        self.failed.insert(open.clone());
-                        report(error);
-                    }
-                }
-            }
+    fn new(dir: PathBuf, program: ParseProgram, readers: Arc<Readers>, threshold: u64) -> Self {
+        Self {
+            dir,
+            program,
+            readers,
+            threshold,
+            cursors: HashMap::new(),
+            failed: HashSet::new(),
+            superseded: HashMap::new(),
+            checked: HashSet::new(),
+            upgraded: HashSet::new(),
+            built: 0,
         }
-        self.cursors.retain(|path, _| live.contains(path));
-        let segments = sealed_segments(&self.dir)?;
-        for (part, segment) in &segments {
-            if rows_folder(segment).is_some() || self.failed.contains(segment) {
+    }
+
+    fn retire(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let cutoff = self.readers.last_entered();
+        for path in paths {
+            self.superseded.entry(path).or_insert(cutoff);
+        }
+    }
+
+    fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
+        let mut worked = false;
+        for part in parts_on_disk(&self.dir)? {
+            let root = self.dir.join("parts").join(part.dir());
+            if self.failed.contains(&root) {
                 continue;
             }
-            match build_rows_folder(part, segment, &self.program, stop)
-                .and_then(|()| remove_other_versions(segment))
-            {
-                Ok(()) => {
-                    worked = true;
-                    break;
-                }
+            match self.advance(&part, &root, stop, report) {
+                Ok(made) => worked |= made,
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
-                    self.failed.insert(segment.clone());
+                    self.checked.remove(&root);
+                    self.failed.insert(root);
+                    self.readers.set_build_error(Some(error.to_string()));
                     report(error);
                 }
             }
         }
-        if !self.versions_checked {
-            self.versions_checked = true;
-            for (_, segment) in &segments {
-                if rows_folder(segment).is_some()
-                    && let Err(error) = remove_other_versions(segment)
-                {
-                    report(error);
-                }
+        self.collect(report);
+        Ok(worked
+            | self
+                .readers
+                .wait_for(self.superseded.values().min().copied()))
+    }
+
+    fn collect(&mut self, report: &mut dyn FnMut(io::Error)) {
+        self.superseded.retain(|path, cutoff| {
+            if !self.readers.clear_of(*cutoff) {
+                return true;
             }
+            let removed = if path.is_file() {
+                fs::remove_file(path)
+            } else {
+                fs::remove_dir_all(path)
+            };
+            if let Err(error) = removed
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                report(error);
+            }
+            false
+        });
+    }
+
+    fn advance(
+        &mut self,
+        part: &Part,
+        root: &Path,
+        stop: &AtomicBool,
+        report: &mut dyn FnMut(io::Error),
+    ) -> io::Result<bool> {
+        let mut index = Index::load(&self.dir, part)?;
+        if self.checked.insert(root.to_owned()) {
+            self.retire(index.unused()?);
+            self.collect(report);
         }
-        worked |= self.delete_superseded(report)?;
-        worked |= self
-            .readers
-            .wait_for(self.superseded.values().min().copied());
-        Ok(worked)
+        self.retire(index.split(self.threshold, stop)?);
+        let ready = index.coverage();
+        let archives = archives_in(root)?;
+        for archive in &archives {
+            let first = archive.name.first;
+            let through = ready.get(&first).copied().unwrap_or(first - 1);
+            if through == archive.name.last || self.failed.contains(&archive.path) {
+                continue;
+            }
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            if let Err(error) = self.piece(part, &mut index, archive, through, stop) {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(error);
+                }
+                self.checked.remove(root);
+                self.failed.insert(archive.path.clone());
+                self.readers.set_build_error(Some(error.to_string()));
+                report(error);
+            }
+            return Ok(true);
+        }
+        if !self.upgraded.contains(root)
+            && !ready.is_empty()
+            && archives
+                .iter()
+                .all(|a| ready.get(&a.name.first) == Some(&a.name.last))
+        {
+            self.retire(index.previous_versions(&archives)?);
+            self.upgraded.insert(root.to_owned());
+        }
+        Ok(false)
     }
 
     fn piece(
         &mut self,
         part: &Part,
-        part_dir: &Path,
+        index: &mut Index,
         archive: &Archive,
+        through: u64,
         stop: &AtomicBool,
-    ) -> io::Result<bool> {
-        let mut records = Records::open(part, archive, Bodies::All)?;
-        if let Some(cursor) = self.cursors.get(&archive.path) {
-            records.resume(cursor)?;
+    ) -> io::Result<()> {
+        let first = archive.name.first;
+        let legacy = if through < first && archive.length.is_none() {
+            legacy_folder(&archive.path)?.map(|(folder, _)| folder)
         } else {
-            let run = run_from(
-                &pieces_in(part_dir)?,
-                archive.name.first,
-                archive.name.last + 1,
-            );
-            if let Some(piece) = run.last() {
-                while records.cursor.next <= piece.last {
-                    records.read()?;
-                }
-                self.cursors
-                    .insert(archive.path.clone(), records.cursor.clone());
-            }
-        }
-        let mut taken = Vec::new();
-        while taken.len() < PIECE_CAPTURES {
-            let Some(stored) = records.read()? else { break };
-            taken.push(stored);
-        }
-        let (Some(first), Some(last)) = (taken.first(), taken.last()) else {
-            return Ok(false);
+            None
         };
-        let folder = part_dir.join(piece_name(first.sequence, last.sequence));
-        let unfinished = folder.with_extension("tmp");
-        let written = (|| {
-            if unfinished.exists() {
-                fs::remove_dir_all(&unfinished)?;
-            }
-            fs::create_dir(&unfinished)?;
-            let mut tables = Tables::start(&unfinished)?;
-            for stored in &taken {
-                parse_into(
-                    &mut tables,
-                    &self.program,
-                    stop,
-                    stored.capture_id,
-                    &stored.record,
-                    stored.document.as_deref(),
-                )?;
-            }
-            tables.finish(false)?;
-            fs::rename(&unfinished, &folder)
-        })();
-        if let Err(error) = written {
-            let _ = fs::remove_dir_all(&unfinished);
-            return Err(error);
+        let mut records = Records::open(
+            part,
+            archive,
+            if legacy.is_none() {
+                Bodies::All
+            } else {
+                Bodies::None
+            },
+        )?;
+        if let Some((start, cursor)) = self.cursors.remove(part)
+            && start == first
+            && cursor.next == through + 1
+        {
+            records.resume(&cursor)?;
         }
-        self.cursors.insert(archive.path.clone(), records.cursor);
-        Ok(true)
-    }
-
-    fn delete_superseded(&mut self, report: &dyn Fn(io::Error)) -> io::Result<bool> {
-        for part in parts_on_disk(&self.dir)? {
-            let part_dir = self.dir.join("parts").join(part.dir());
-            let pieces = pieces_in(&part_dir)?;
-            for (name, segment) in segments_in(&part_dir)? {
-                if rows_folder(&segment).is_none() {
-                    continue;
-                }
-                let within = |first: u64| first >= name.first && first <= name.last;
-                let covered = pieces
-                    .iter()
-                    .filter(|piece| within(piece.first))
-                    .map(|piece| piece.folder.clone());
-                for path in covered {
-                    let entered = self.readers.last_entered();
-                    self.superseded.entry(path).or_insert(entered);
-                }
+        while records.cursor.next <= through {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            if records.read()?.is_none() {
+                return Err(damage(format!(
+                    "missing visits in {}",
+                    archive.path.display()
+                )));
             }
         }
-        let mut deleted = false;
-        let ready: Vec<PathBuf> = self
-            .superseded
-            .iter()
-            .filter(|(_, cutoff)| self.readers.clear_of(**cutoff))
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in ready {
-            let removed = fs::remove_dir_all(&path);
-            match removed {
-                Ok(()) => {
-                    deleted = true;
-                    self.superseded.remove(&path);
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    self.superseded.remove(&path);
-                }
-                Err(error) => report(error),
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        while legacy.is_some() || (rows.len() < PIECE_CAPTURES && bytes < PIECE_INPUT_BYTES) {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
             }
+            let Some(row) = records.read()? else { break };
+            bytes += row.document.as_ref().map_or(0, Vec::len);
+            rows.push(row);
         }
-        Ok(deleted)
+        index.append(first, rows, legacy.as_deref(), &self.program, stop)?;
+        if records.cursor.next <= archive.name.last || archive.length.is_some() {
+            self.cursors.insert(part.clone(), (first, records.cursor));
+        }
+        self.retire(legacy);
+        self.built += 1;
+        Ok(())
     }
 }
 
@@ -843,6 +792,16 @@ impl RowsBuilder {
         readers: Arc<Readers>,
         report: impl Fn(io::Error) + Send + 'static,
     ) -> RowsBuilder {
+        Self::start_with(dir, program, readers, SPLIT_BYTES, report)
+    }
+
+    pub fn start_with(
+        dir: PathBuf,
+        program: ParseProgram,
+        readers: Arc<Readers>,
+        threshold: u64,
+        mut report: impl FnMut(io::Error) + Send + 'static,
+    ) -> RowsBuilder {
         let stop = Arc::new(AtomicBool::new(false));
         let (wake, woken) = mpsc::channel();
         readers.wake_on_leave(wake.clone());
@@ -850,26 +809,23 @@ impl RowsBuilder {
         let waiting = Arc::new(AtomicBool::new(false));
         let idle = Arc::clone(&waiting);
         let thread = thread::spawn(move || {
-            let mut builder = Builder {
-                dir,
-                program,
-                readers,
-                cursors: HashMap::new(),
-                failed: HashSet::new(),
-                superseded: HashMap::new(),
-                versions_checked: false,
-            };
+            let mut builder = Builder::new(dir, program, readers, threshold);
             loop {
                 if stopping.load(Ordering::Relaxed) {
                     return;
                 }
-                match builder.pass(&stopping, &report) {
+                match builder.pass(&stopping, &mut report) {
                     Ok(true) => continue,
-                    Ok(false) => {}
+                    Ok(false) => {
+                        if builder.failed.is_empty() {
+                            builder.readers.set_build_error(None);
+                        }
+                    }
                     Err(error) => {
                         if stopping.load(Ordering::Relaxed) {
                             return;
                         }
+                        builder.readers.set_build_error(Some(error.to_string()));
                         report(error);
                     }
                 }

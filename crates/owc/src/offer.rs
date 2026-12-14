@@ -8,9 +8,9 @@ use isocountry::CountryCode;
 use maxminddb::{Reader, geoip2};
 use owc_control::Offer;
 use owc_fetcher::address::is_public;
-use rustix::process::{Resource, getrlimit};
+pub(crate) use owc_query::resources::disk;
+use owc_query::resources::memory;
 use serde::Deserialize;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 const ROLES: [&str; 5] = [
     "compute:crawl",
@@ -82,38 +82,6 @@ pub(crate) struct Capacity {
     cpu: Option<u64>,
     memory: Option<u64>,
     disk: Option<u64>,
-}
-
-fn memory() -> Option<u64> {
-    let mut system = System::new().ok()?;
-    system.refresh_memory();
-    if system.total_memory() == 0 {
-        return None;
-    }
-    let mut available = system.available_memory();
-    let pid = sysinfo::get_current_pid().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().with_memory(),
-    );
-    let process = system.process(pid);
-    if let Some(group) = process
-        .and_then(|p| p.cgroup_limits())
-        .or_else(|| system.cgroup_limits())
-    {
-        available = available.min(group.free_memory);
-    }
-    if let Some(limit) = getrlimit(Resource::As).current {
-        available = available.min(limit.saturating_sub(process?.virtual_memory()));
-    }
-    Some(available)
-}
-
-pub(crate) fn disk(dir: &Path) -> Option<u64> {
-    rustix::fs::statvfs(dir)
-        .ok()
-        .map(|v| v.f_bavail.saturating_mul(v.f_frsize))
 }
 
 impl Capacity {
