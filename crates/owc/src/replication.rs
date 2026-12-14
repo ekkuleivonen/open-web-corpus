@@ -8,6 +8,7 @@ mod maintain;
 mod parsed;
 mod protocol;
 mod routes;
+mod sql;
 mod transfer;
 mod visit;
 
@@ -31,7 +32,6 @@ use crate::{
     network::{Network, Protection},
     offer::Limits,
 };
-pub(crate) use catchup::pending as sealed_pending;
 use disk::Reservation;
 use index::{Pointer, Span};
 pub(crate) use protocol::ALPN;
@@ -123,6 +123,7 @@ pub(crate) struct Replication {
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
     copies: parsed::Copies,
+    sql: sql::Service,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
     #[cfg(test)]
@@ -193,6 +194,7 @@ impl Replication {
             changed: Notify::new(),
             progress: Mutex::default(),
             copies: Default::default(),
+            sql: Default::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
             #[cfg(test)]

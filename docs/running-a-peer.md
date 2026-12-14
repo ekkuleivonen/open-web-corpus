@@ -1,6 +1,6 @@
 # Running a peer
 
-A peer is one running copy of OWC. It uses your internet connection. In builds from `main`, you query a visit on the computer that indexes it. Another computer can keep the original. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
+A peer is one running copy of OWC. It uses your internet connection. In builds from `main`, you can ask about a visit from any computer in the network. Another computer can keep the original. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
 
 ## Before you crawl
 
@@ -53,9 +53,25 @@ If the starter stops, nobody takes over. Restart it and **repeat the same comman
 
 If you see `missing queue for …`, stop the peer and back up its whole data folder. Restore the missing queue from a consistent backup of that peer, including any matching SQLite journal files. Don’t create an empty queue: the starter’s own pages can’t tell you what the helpers saved. Without a backup you can’t resume that crawl. To abandon it, move the named crawl file and any matching `.sqlite`, `.sqlite-wal` and `.sqlite-shm` files outside `peer/crawls` while the peer is stopped. Restarting the command will make new visits.
 
+## Ask from any peer
+
+In builds from `main`, Alice and Bob can index different visits to Wikipedia. Charlie needs only a running peer in the same network. From Charlie, run `owc sql --file headings.sql` with this question, or paste it into the desktop app:
+
+```sql
+SELECT c.url, d.text
+FROM captures c JOIN dom d USING (capture_id)
+WHERE c.site = 'wikipedia.org' AND d.name = 'h2';
+```
+
+Charlie checks the [published views](#find-parsed-parts-before-running-sql) for that site. Each holder joins its visits to their headings and returns the two columns. Separate visits and repeated headings stay separate. A copy is an alternative, not another visit. Replace `c.url, d.text` with `count(*)` to send back just a count from each holder. Charlie adds them up. Neither question visits Wikipedia, transfers a WARC or copies the parsed files.
+
+The peer you ask coordinates the query. On your own it reads local tables. In a shared network it can still do all the work locally if it confirms that it has the whole selected view. Otherwise it asks just the holders it needs. A disconnected member can’t assume its copy is complete, even after a restart. If a view changed, a required holder is unavailable or parsing or publication is still catching up, retry when coverage is ready. **Discard all rows after an error**, even if they look complete. See [supported queries and limits](schema.md#query-limits).
+
+**Ready doesn’t mean sealed.** You can ask about a live view as soon as all its saved visits have been parsed and published. In a shared network, even one known unparsed visit in that view stops the query, including a count on the writer. A query without a site condition can be held up by a crawl of another site. Try `SELECT DISTINCT crawl FROM captures WHERE site = 'example.com'` to narrow the lookup, or wait for indexing. Don’t repeat the crawl.
+
 ## Read headings while a crawl runs
 
-With a build from `main`, run `owc crawl 'example.com/*' --limit 100` for a site you may collect. On a network of one with the default settings, open another terminal and use `owc sql 'SELECT DISTINCT crawl, site FROM captures'` to find the crawl ID. With other peers, [check which peer accepted the visit](#where-to-query-a-visit) and run SQL there. Substitute the site and ID in `headings.sql`:
+With a build from `main`, run `owc crawl 'example.com/*' --limit 100` for a site you may collect. On a network of one with the default settings, open another terminal and use `owc sql 'SELECT DISTINCT crawl, site FROM captures'` to find the crawl ID. With other peers, use the same command once the visit is [indexed and published](#where-to-query-a-visit). Substitute the site and ID in `headings.sql`:
 
 ```sql
 SELECT c.capture_id, c.url, c.observed_at, d.text
@@ -63,7 +79,7 @@ FROM captures c JOIN dom d USING (capture_id)
 WHERE c.site = 'example.com' AND c.crawl = '<crawl-id>' AND d.name = 'h2';
 ```
 
-Run `owc sql --file headings.sql` as often as you like. Each answer includes the headings ready on this computer when you asked, even before the archive seals. The command and desktop app say **local rows only**. **Indexing pending** means this peer has unfinished rows or a sealed file still to check. The warning covers the whole peer, not just your query. **Index coverage unknown** means OWC couldn’t check local progress. Even with no known backlog, the result says **network coverage not checked**: the writer may not know about a gap on another computer. A successful query doesn’t mean the whole crawl has been indexed. The same heading can appear twice on a page or in separate visits. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
+Run `owc sql --file headings.sql` as often as you like. You can query ready rows before the archive seals. On a network of one, **indexing pending** means this peer has unfinished rows or a sealed file still to check. The warning covers the whole peer, not just your query. **Local indexing status unknown** means OWC couldn’t check local progress. On a shared network, known gaps in the selected views or unfinished local archive checks prevent an answer. A successful query doesn’t mean the whole crawl has been indexed. The same heading can appear twice on a page or in separate visits. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
 
 In builds from `main`, a visit’s parsed rows become visible together. You don’t need to wait for another page or for a file to seal. The peer writes a compressed Arrow stream for each table that has rows in that part of the index. Each stream seals independently at 32 MiB or the network’s `--max-age-seconds` (15 minutes by default), whichever comes first. The age runs from that stream’s first write, even across restarts and splits. It isn’t tied to the WARC’s clock. The peer seals idle streams too. If the clock moves back before the first write, the peer seals that stream rather than extending its lifetime.
 
@@ -73,13 +89,13 @@ At 256 MiB of Arrow and Parquet across the five parsed tables, the peer aims to 
 
 Leave room for the replacement files alongside the old ones until earlier queries finish. A split writes Arrow before converting large tables back to Parquet. Allow several times the size of the part in free space: in one Wikipedia replay the DOM table was about 3.5 times as large in Arrow as in Parquet. This ratio depends on the pages. While the peer splits a part, new visits wait for their tables. Running queries keep their original view through appends, conversion and splitting.
 
-After an interrupted write, the peer discards only the unpublished tail and retries from the saved visit. If a failure holds up new visits, SQL reports an error rather than silently omitting them. This can affect even a count of `captures`. If the disk fills, free space and restart the peer to retry. Converting and splitting don’t fetch or parse pages again or change the original evidence. They can trigger a [parsed copy update](#query-a-copy-offline).
+After an interrupted write, the peer discards only the unpublished tail and retries from the saved visit. If a failure holds up new visits, SQL reports an error rather than silently omitting them. This can affect even a count of `captures`. If the disk fills, free space and restart the peer to retry. Converting and splitting don’t fetch or parse pages again or change the original evidence. They can trigger a [parsed copy update](#query-a-parsed-copy).
 
 Before upgrading, back up the data folder. This build can read existing Parquet files, but earlier builds can’t read the new parsed index once this peer writes to it.
 
 ### Find parsed parts before running SQL
 
-In builds from `main`, a Rust client can ask a running peer for a **plan**, including while the WARC is open. There’s no new command. SQL still reads local rows only. For the headings example, use the private control socket in the peer folder:
+In builds from `main`, a Rust client can ask a running peer for a **plan**, including while the WARC is open. SQL does this lookup itself when sharing a network. To inspect coverage separately, use the Rust client. For the headings example, use the private control socket in the peer folder:
 
 ```rust
 use owc_control::{Client, parsed::Selection};
@@ -97,9 +113,9 @@ Use `true` instead of `false` for just this computer, with no network requests. 
 
 A network result covers the published views found through the responding `indexes` plus the local view. Even a complete empty selection says nothing about unpublished visits, other networks or unreachable publishers the indexes don’t know about. A split replaces one view with another. The peer checks the signed version and the hashes of the branches it reads. A remote copy must match the originating peer’s signed description or a local view. A replica can renew the writer’s signed sealed description and the branches it holds after the writer goes offline. A missing branch, an unverifiable description or a part without a ready holder leaves coverage incomplete.
 
-Peers offering `compute:sql` publish descriptions and answer availability checks. The lookup itself sends no rows. About once a second a peer takes up to 32 items from its queue of changes, retries and renewals. It retries failed publications separately and aims to renew descriptions after 20 minutes. After an hour the directory stops using those descriptions for plans and discards expired branches. It keeps the last signed bounds for repair. An expired description can warn of a gap, never prove that rows exist or are absent. Removing the role stops confirmations but doesn’t erase information others have received.
+Peers offering `compute:sql` publish descriptions and answer availability checks. The lookup itself sends no rows. About once a second a peer takes up to 32 items from its queue of changes, retries and renewals. It retries failed publications separately and aims to renew descriptions after 20 minutes. After an hour the directory stops using those descriptions for plans and discards expired branches. It keeps the last signed bounds for repair and for checking SQL coverage. If an expired description records more visits than any current view of the same source, SQL reports a gap rather than returning an older copy. An expired description can never prove that rows are available. Removing the role stops confirmations but doesn’t erase information others have received.
 
-The directory is divided into eight groups by site. A site or URL lookup follows the shared address book to one group; a range crossing hosts can need all eight. It then requests only branches that could match. Each directory entry and each branch goes to up to two `storage:index` peers. Each routing search tries at most 12 contacts. A plan checks at most 12 remote holder claims. Directory replies are capped at 512 KiB each. The reader budgets the smaller of its memory allowance and 40 MiB for descriptions and replies. The directory database is `peer/index/parsed-v1.sqlite`, separate from the local tables and archive indexes. Back it up with the rest of the peer folder. It also holds writer assignments, so don’t delete it to clear a cache.
+The directory is divided into eight groups by site. A site or URL lookup follows the shared address book to one group; a range crossing hosts can need all eight. It then requests only branches that could match. Each directory entry and each branch goes to up to two `storage:index` peers. Each routing search tries at most 12 contacts. A plan makes at most 12 remote availability requests, each checking up to 128 views on one holder. Directory replies are capped at 512 KiB each. The reader budgets the smaller of its memory allowance and 40 MiB for descriptions and replies. The directory database is `peer/index/parsed-v1.sqlite`, separate from the local tables and archive indexes. Back it up with the rest of the peer folder. It also holds writer assignments, so don’t delete it to clear a cache.
 
 ### Recover a damaged parsed index
 
@@ -131,15 +147,19 @@ The joining peer saves the inviter’s contact details and retries about once a 
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
-Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, capture IDs, byte ranges, the original archive day, file hash and signed holder details, which can include contact addresses. Index peers can see the IDs you ask for. Those helping with indexing can also see the parser version, the writer chosen for a visit and which peer is checking a sealed file. Parsed descriptions can reveal sites, boundary URLs including query strings, times, capture IDs, sizes, progress and holder addresses. Index peers and holders can learn the site, URL or range you are looking for, not the SQL or the crawl and heading conditions. A holder serving a range can see which part of which file you requested. Membership gives no access to the private control socket or diary and no permission to start a separate crawl or run SQL on your computer.
+Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, capture IDs, byte ranges, the original archive day, file hash and signed holder details, which can include contact addresses. Index peers can see the IDs you ask for. Those helping with indexing can also see the parser version, the writer chosen for a visit and which peer is checking a sealed file. Parsed descriptions can reveal sites, boundary URLs including query strings, times, capture IDs, sizes, progress and holder addresses. A directory lookup can reveal the site, URL or range you want, but doesn’t include your SQL. A holder serving a range can see which part of which file you requested. Membership gives no access to the private control socket or diary and no permission to start a separate crawl.
 
 A crawl invitation names the site. A helper learns the crawl ID, pattern, assigned address, requested spelling and any preceding redirect or refresh ID. It doesn’t receive the queue. The starter learns the helper’s results, including matching links and the archive peer. For a lost archive receipt, the helper can also share the receiver’s contact details and authorise the starter to check just that visit.
+
+**Questions can reveal what you’re investigating.** The peer you ask sees the full SQL and answer. A holder doing work sees the assigned parts, columns, aliases, operations and conditions it executes, including literal URLs, crawl IDs or search terms. It can infer the question and see matching rows. A member can request rows from the parsed views you offer. Only share with people you trust with the data and to return correct results. Signed descriptions don’t prove that someone ran a calculation honestly.
+
+A holder checks network membership, its `compute:sql` offer, capacity and the assigned version. It accepts limited read-only operations over those tables, not SQL text, file paths or instructions to contact a third peer. The peers use authenticated Iroh connections, not a public SQL server. Each keeps bounded totals in memory by role, operation pattern, optimiser version and outcome, including failures and limits. These count calls, workers, rows, bytes, elapsed time, peak engine reservations and spills. They don’t save questions, literals, results, plans, addresses or errors. Look under `peer.sql` in `owc status --json` on this computer. The totals go through the private control socket, never into network offers, and disappear on restart. Byte counts exclude directory lookups and transport overhead. A holder counts rows sent towards the requester; the requester counts answer rows.
 
 The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Offers go only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). A five-role example is 100 bytes, about 6 kB per hour per neighbour in each direction before transport overhead and extra updates. Delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
 
 ### Limit what you offer
 
-Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving parsed descriptions, capture locations and daily archive receipts (`storage:index`). `storage:index` also lets the peer accept, parse and store new visits, including visits fetched by other members. `compute:parse` doesn’t control this or send separate parsing jobs. Remove `compute:crawl` to stop taking new addresses from other members. This doesn’t stop your own `owc crawl` command or prevent it from using willing helpers. Remove `compute:sql` to stop publishing parsed descriptions and confirming readiness. Remove `storage:archive` to stop accepting new originals, sharing sealed WARCs and checking them for missing visits. Sharing or receiving a sealed parsed copy needs both `storage:index` and `compute:sql`. Remove `storage:index` to stop serving the index and accepting new visits for SQL. **Your own crawls can send visits elsewhere for either purpose.** Changing roles doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity.
+Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving parsed descriptions, capture locations and daily archive receipts (`storage:index`). `storage:index` also lets the peer accept, parse and store new visits, including visits fetched by other members. `compute:parse` doesn’t control this or send separate parsing jobs. Remove `compute:crawl` to stop taking new addresses from other members. This doesn’t stop your own `owc crawl` command or prevent it from using willing helpers. Remove `compute:sql` to stop accepting remote SQL work, publishing parsed descriptions and confirming readiness. You can still ask questions. Remove `storage:archive` to stop accepting new originals, sharing sealed WARCs and checking them for missing visits. Sharing or receiving a sealed parsed copy needs both `storage:index` and `compute:sql`. Remove `storage:index` to stop serving the index and accepting new visits for SQL. **Your own crawls can send visits elsewhere for either purpose.** Changing roles doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity.
 
 OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. Under a cgroup limit, file cache can reduce the estimate even when the system could reclaim it. A missing reading is `null`, not zero. Inbound speed is unknown. Outbound speed starts unknown and uses actual file uploads lasting at least one second. The first sets the estimate; each later sample contributes a quarter. This measures recent transfers, not unused bandwidth.
 
@@ -154,7 +174,7 @@ To offer SQL and up to 64 MiB for indexes without accepting originals or sharing
 }
 ```
 
-Caps can only reduce the automatic share. **The archive and index limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas, both archive indexes, the parsed directory database, sealed check progress, saved SQL inputs and sealed parsed collections count against `disk_bytes`. Leave extra room for the resulting tables, bookkeeping and temporary files. A zero disk limit rules out both local writes; a zero CPU limit rules out fetching for others, indexing new visits and accepting parsed copies. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
+Caps can only reduce the automatic share. **The archive and index limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas, both archive indexes, the parsed directory database, sealed check progress, saved SQL inputs and sealed parsed collections count against `disk_bytes`. Leave extra room for the resulting tables, bookkeeping and temporary files. A zero disk limit rules out both local writes; a zero CPU limit rules out fetching for others, indexing new visits, accepting parsed copies and running SQL for others. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. You can still ask questions, but checks of shared coverage can fail. New visits need a willing receiver. Removing the file restores the defaults.
 
 ### Optional IP country
 
@@ -168,7 +188,7 @@ In v0.1.0 you can see status and query local data. Use the command line for craw
 
 For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Install a matching build there first: the v0.1.0 download doesn’t support this protocol. Check any custom data folders before updating.
 
-Remote control doesn’t copy pages home. Queries run on the selected computer. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
+Remote control doesn’t copy pages home. The selected computer coordinates queries. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
 
 ## Where the first copy goes
 
@@ -193,10 +213,10 @@ Archiving doesn’t wait for indexing. A request line or SQL row doesn’t prove
 
 ### Where to query a visit
 
-Look for `index` entries with the same `crawl` and `capture_id` in the fetcher’s diary. The archive and index peers can differ. SQL reads **only the selected peer’s tables**.
+Look for `index` entries with the same `crawl` and `capture_id` in the fetcher’s diary. The archive and index peers can differ. You can [ask from either](#ask-from-any-peer).
 
 - **Pending**: work is queued or no writer accepted the visit. Check `problem` for a full queue, an incomplete lookup or a refusal. An archived visit can stay missing from SQL until a peer [checks the sealed file](#fill-gaps-from-sealed-archives).
-- **Accepted**: `peer` identifies the writer that saved the SQL input. It still needs to build the rows. On that computer, [query the headings](#read-headings-while-a-crawl-runs) for this crawl. You don’t need to wait for the WARC to seal. Check the capture ID as well as the URL: a later visit has a new ID.
+- **Accepted**: `peer` identifies the writer that saved the SQL input. It still needs to build the rows. From any member, [query the headings](#read-headings-while-a-crawl-runs) for this crawl. You don’t need to wait for the WARC to seal. Check the capture ID as well as the URL: a later visit has a new ID.
 - **Unconfirmed**: the writer may have accepted the visit. Check that peer for the ID. OWC doesn’t try a second writer after losing a receipt. Repeating a finished crawl fetches again, not just reindexing the earlier visit.
 
 The fetcher signs once. It looks for the writer of the matching [parsed history](#find-parsed-parts-before-running-sql) for this parser version, not just a peer with a readable copy. With no match it prefers a willing local writer, then neighbours with enough space, favouring past confirmations. Concurrent arrivals at one fetcher can share the first choice. A split can change it. A refusal before assignment can send a visit elsewhere without displacing the history writer for later visits. A new member that can’t reach the directory leaves indexing pending rather than assuming there’s no history. Separate crawls can create overlapping histories on different peers.
@@ -214,9 +234,9 @@ Suppose you saved 1,000 visits but the live writer indexed only 997. Once the fi
 Run `owc peer diary --json --limit 30` on the archive holder. Look in `fields` for:
 
 - `index_check`: `segment` is the sealed file hash. `checked`, `confirmed` and `accepted` describe **this batch**, not the whole crawl. An `accepted` input is not a confirmed result. `outcome` stays `pending` until every visit has a published result for this `parser`. A recorded `documents.parse_error` and a page with no `h2` both count as results.
-- `index_repair`: look up `capture_id`, `crawl` and `peer` to find the writer and [query it there](#where-to-query-a-visit). A missing receipt is `unconfirmed`. A stale description, unreachable holder or incomplete reply leaves the affected visits for another check, not another copy. Check connectivity, roles and free space if progress stops.
+- `index_repair`: look up `capture_id`, `crawl` and `peer` to find the writer and [query the visit](#where-to-query-a-visit). A missing receipt is `unconfirmed`. A stale description, unreachable holder or incomplete reply leaves the affected visits for another check, not another copy. Check connectivity, roles and free space if progress stops.
 
-The holder checks on start, on sealing and periodically, up to 128 visits per file per pass. It asks the [parsed directory](#find-parsed-parts-before-running-sql) and checks each relevant history in batches, even when there are more than 12 histories. A [sealed parsed copy](#query-a-copy-offline) can confirm the visits it holds, even before this peer publishes it. A partial copy can’t prove that another visit is missing. The holder asks other copies about unresolved IDs.
+The holder checks on start, on sealing and periodically, up to 128 visits per file per pass. It asks the [parsed directory](#find-parsed-parts-before-running-sql) and checks each relevant history in batches, even when there are more than 12 histories. A [sealed parsed copy](#query-a-parsed-copy) can confirm the visits it holds, even before this peer publishes it. A partial copy can’t prove that another visit is missing. The holder asks other copies about unresolved IDs.
 
 A 30-second claim on the file and version helps replicas divide the work. It isn’t a lock. New batches can proceed while earlier visits are unresolved. After repeated stalls a holder waits longer between passes, up to ten minutes, so another replica can take over.
 
@@ -247,11 +267,11 @@ These counts are for files on this computer, not a network census. Status update
 
 **Offline copies** are previous confirmations still within the grace period that couldn’t be checked, not currently available copies. Losing an offer doesn’t prove deletion. Each holder checks on sealing, on offer changes and about once a minute. It gives an unreachable holder 24 hours by default from the first failed check, including time across restarts, before replacing it. A first missing copy doesn’t wait. A holder that returns can confirm its file again. Concurrent repairs can leave extra copies.
 
-### Query a copy offline
+### Query a parsed copy
 
 In builds from `main`, try this with two trusted peers and a target of 2. On Alice, crawl a page with a heading, for example `owc crawl https://example.com/terms --limit 1` using a site you may collect. Wait for the **parsed parts** line of `owc status` to show one under-replicated part. On Bob, join with `--no-start`, [offer just `storage:index` and `compute:sql`](#limit-what-you-offer) and start the peer. There’s no copy command. Wait for Alice to show one protected parsed part, no newer unsealed visits and two SQL-ready copies. Archive protection can still show a shortfall.
 
-Run this on Alice, then stop Alice, disconnect Bob, restart Bob and run it there:
+Run this on Alice and then on Bob while both are connected:
 
 ```sql
 SELECT c.capture_id, c.url, c.observed_at, d.text, t.text AS document
@@ -260,13 +280,13 @@ WHERE c.site = 'example.com' AND d.name = 'h2'
 ORDER BY c.observed_at, c.capture_id;
 ```
 
-Bob reads local files, not Alice, the website or a WARC. Separate visits keep their own IDs. The copy includes signed capture metadata and compressed document text, not the original HTTP response. It doesn’t add a WARC or make `owc visit` work offline. Different parts can end up on different peers. [Check coverage](#find-parsed-parts-before-running-sql) before drawing conclusions from an empty answer.
+If the copy covers the published view, Bob checks coverage and reads local files, not the website or a WARC. Disconnect Bob and restart him: SQL now reports incomplete coverage rather than presenting the saved copy as the whole network. Separate visits keep their own IDs. The copy includes signed capture metadata and compressed document text, not the original HTTP response. It doesn’t add a WARC or make `owc visit` work offline. Different parts can end up on different peers. [Check coverage](#find-parsed-parts-before-running-sql) before drawing conclusions from an empty answer.
 
 `owc status --json` reports `peer.parsed` separately from `peer.archives`. `local_visits` counts checked sealed visits here; `open_visits` counts visits at the writer not yet in a sealed copy. `protected`, `under_replicated` and `unknown` refer to parts, not visits. `confirmed_copies` sums distinct holders per part, including previously confirmed holders that couldn’t be reached. `reachable_copies` counts holders that answered, even if they stopped offering SQL. `ready_copies` counts those that checked out now; `offline_copies` counts those still in the grace period. A missing or expired check is unknown, not zero. A surviving holder can replace a missing copy after the same offline grace as for WARCs.
 
 A visit waits for all its tables. If only its links are still open, the writer can answer locally but the copy won’t show even its heading yet. Whole sealed files travel unchanged. Where one sealed file also contains incomplete visits, the writer saves just the complete rows in sealed Arrow without parsing again. Holders exchange a signed file list, reuse verified files and transfer only missing content. Allow space for the file list, text and temporary files as well as the tables. Replacement files, including the children of a split, become visible together; running queries keep their earlier files.
 
-If Bob misses an update, he can still query his previous complete copy. Once he learns of a newer signed version, he reports the gap instead of offering the old part for repair. He can catch up from Alice or another holder, even if the copy target is already met. If nobody has the new files, coverage stays incomplete. Don’t delete the earlier copy.
+If Bob misses an update, his previous complete copy stays on disk. It can’t stand in for a newer published view. Once he learns of a newer signed version, he reports the gap instead of offering the old part for repair. He can catch up from Alice or another holder, even if the copy target is already met. If nobody has the new files, coverage stays incomplete. Don’t delete the earlier copy.
 
 ### What gets copied
 

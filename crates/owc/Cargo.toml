@@ -17,6 +17,12 @@ anyhow = "1"
 blake3 = "1"
 bytes = "1.12.2"
 futures = "0.3"
+hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["server", "http2"] }
+http-body-util = "0.1"
+prost = "0.14"
+tonic = "0.14"
+tower = "0.5"
 iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
 bao-tree = { version = "0.17", default-features = false }

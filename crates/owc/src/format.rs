@@ -229,11 +229,11 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration, pending: Option<bool>)
     let noun = if count == 1 { "row" } else { "rows" };
     let coverage = match pending {
         Some(true) => "indexing pending; results may be incomplete",
-        Some(false) => "network coverage not checked",
-        None => "index coverage unknown",
+        Some(false) => "no known local indexing backlog",
+        None => "local indexing status unknown",
     };
     lines.push(format!(
-        "({count} {noun}, {:.1} s, local rows only; {coverage})",
+        "({count} {noun}, {:.1} s, {coverage})",
         took.as_secs_f64()
     ));
     lines.join("\n")
