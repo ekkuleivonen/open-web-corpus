@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -14,6 +14,7 @@ pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
 pub const COMMAND_VISIT: u32 = 7;
 pub const COMMAND_PARSED: u32 = 8;
+pub const COMMAND_DOCTOR: u32 = 9;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -25,6 +26,7 @@ pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
 pub const RESPONSE_VISIT: u32 = 9;
 pub const RESPONSE_PARSED: u32 = 10;
+pub const RESPONSE_DOCTOR: u32 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -197,6 +199,64 @@ pub struct ArchiveStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct DoctorReport {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub visits: u64,
+    #[n(2)]
+    pub sql_parts: u64,
+    #[n(3)]
+    pub databases: u64,
+    #[n(4)]
+    pub copies_goal: u64,
+    #[n(5)]
+    pub sealed: Vec<SealedFile>,
+    #[n(6)]
+    pub problems: Vec<Problem>,
+}
+
+impl DoctorReport {
+    pub fn healthy(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct SealedFile {
+    #[n(0)]
+    pub kind: String,
+    #[n(1)]
+    pub path: String,
+    #[n(2)]
+    pub hash: String,
+    #[n(3)]
+    pub bytes: u64,
+    #[n(4)]
+    pub intact: bool,
+    #[n(5)]
+    pub copies: Option<Copies>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct Copies {
+    #[n(0)]
+    pub confirmed: u64,
+    #[n(1)]
+    pub unknown: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct Problem {
+    #[n(0)]
+    pub what: String,
+    #[n(1)]
+    pub detail: String,
+    #[n(2)]
+    pub next: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
 pub struct Offer {
     #[n(0)]
     pub offered_roles: Vec<String>,
@@ -349,6 +409,10 @@ impl Request {
         request
     }
 
+    pub fn doctor() -> Request {
+        Request::base(COMMAND_DOCTOR)
+    }
+
     pub fn check_target() -> Request {
         Request::base(COMMAND_CHECK_TARGET)
     }
@@ -417,6 +481,8 @@ pub struct Response {
     pub parsed: Option<crate::parsed::Plan>,
     #[n(10)]
     pub local_index_pending: Option<bool>,
+    #[n(11)]
+    pub doctor: Option<DoctorReport>,
 }
 
 impl Response {
@@ -433,7 +499,14 @@ impl Response {
             visit: None,
             parsed: None,
             local_index_pending: None,
+            doctor: None,
         }
+    }
+
+    pub fn doctor(report: DoctorReport) -> Response {
+        let mut resp = Response::base(RESPONSE_DOCTOR);
+        resp.doctor = Some(report);
+        resp
     }
 
     pub fn status(info: StatusInfo) -> Response {

@@ -6,10 +6,10 @@ use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
-    CaptureEvent, ControlError, CrawlArgs, CrawlReport, PROTOCOL_VERSION, QueryAnswer,
-    RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR,
-    RESPONSE_INVITATION, RESPONSE_STATUS, RESPONSE_STOPPED, RESPONSE_VISIT, Request, Response,
-    StatusInfo, Visit,
+    CaptureEvent, ControlError, CrawlArgs, CrawlReport, DoctorReport, PROTOCOL_VERSION,
+    QueryAnswer, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
+    RESPONSE_DOCTOR, RESPONSE_ERROR, RESPONSE_INVITATION, RESPONSE_STATUS, RESPONSE_STOPPED,
+    RESPONSE_VISIT, Request, Response, StatusInfo, Visit,
 };
 use crate::transport::{connect, socket_path};
 
@@ -149,6 +149,20 @@ impl Client {
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for parsed lookup"
+            ))),
+        }
+    }
+
+    pub async fn doctor(mut self) -> Result<DoctorReport, ClientError> {
+        write_frame(&mut self.stream, &Request::doctor()).await?;
+        let response = self.read_response().await?;
+        match response.kind {
+            RESPONSE_DOCTOR => response
+                .doctor
+                .ok_or_else(|| ClientError::Protocol("missing doctor report".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for doctor"
             ))),
         }
     }
