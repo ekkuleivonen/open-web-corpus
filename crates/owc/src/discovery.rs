@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -212,8 +212,13 @@ impl Discovery {
         self.replication.neighbours.lock().unwrap()
     }
 
-    pub(crate) fn neighbour(&self) -> Option<EndpointId> {
-        self.neighbours().0.keys().next().copied()
+    pub(crate) fn neighbour(&self, skip: &BTreeSet<EndpointId>) -> Option<EndpointId> {
+        self.neighbours()
+            .0
+            .iter()
+            .filter(|(id, _)| !skip.contains(*id))
+            .max_by_key(|(_, offer)| offer.as_ref().map(|(seen, _)| *seen))
+            .map(|(id, _)| *id)
     }
 
     pub(crate) fn country(&self) -> Option<String> {

@@ -32,7 +32,7 @@ pub(super) enum Reply {
     Routes(Book),
     Index(EndpointAddr, Statements),
     State(Statement),
-    Candidate(iroh::EndpointId),
+    Candidate(EndpointAddr),
     Ready,
     Saved([u8; 32]),
     Missing,
@@ -124,10 +124,11 @@ impl Replication {
         let reply = match request {
             Request::FindArchive(bytes) => {
                 if self.admits(bytes) {
-                    Reply::Candidate(self.endpoint.id())
+                    Reply::Candidate(self.endpoint.addr())
+                } else if let Some(id) = self.preferred(conn.remote_id(), bytes) {
+                    Reply::Candidate(self.address(id).await)
                 } else {
-                    self.preferred(conn.remote_id(), bytes)
-                        .map_or(Reply::Refused, Reply::Candidate)
+                    Reply::Refused
                 }
             }
             Request::Capture(record, body) => {

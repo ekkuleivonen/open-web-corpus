@@ -2,7 +2,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 
-use iroh_base::EndpointId;
+use iroh_base::EndpointAddr;
 use owc_store::{Part, SignedCapture};
 
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -21,15 +21,15 @@ pub trait Archival: Send + Sync {
         part: &'a Part,
         capture: &'a SignedCapture<'a>,
     ) -> Pending<'a, io::Result<bool>>;
-    fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointId>>;
+    fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointAddr>>;
     fn send<'a>(
         &'a self,
-        peer: EndpointId,
+        peer: EndpointAddr,
         capture: &'a SignedCapture<'a>,
     ) -> Pending<'a, WriteResult>;
     fn check<'a>(
         &'a self,
-        peer: EndpointId,
+        peer: EndpointAddr,
         site: &'a str,
         id: [u8; 32],
     ) -> Pending<'a, WriteResult>;

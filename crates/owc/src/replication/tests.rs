@@ -563,7 +563,7 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
         matches!(a.service.ask(b.id().into(), check).await?, Reply::Saved(id) if id == visit.id())
     );
     assert_eq!(
-        a.service.send_capture(b.id(), &visit).await,
+        a.service.send_capture(b.id().into(), &visit).await,
         WriteResult::Confirmed
     );
     assert_eq!(charged, b.service.used());

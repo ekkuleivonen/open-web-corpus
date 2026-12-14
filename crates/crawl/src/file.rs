@@ -1,26 +1,26 @@
-use iroh_base::EndpointId;
+use iroh_tickets::endpoint::EndpointTicket;
 use owc_store::hex;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Running,
     Finished,
     Capped,
     Failed,
-    Unconfirmed { peer: EndpointId, id: [u8; 32] },
+    Unconfirmed { peer: EndpointTicket, id: [u8; 32] },
 }
 
 impl State {
-    fn encode(self) -> String {
+    fn encode(&self) -> String {
         match self {
             State::Running => "running".into(),
             State::Finished => "finished".into(),
             State::Capped => "capped".into(),
             State::Failed => "failed".into(),
-            State::Unconfirmed { peer, id } => format!("unconfirmed {peer} {}", hex(&id)),
+            State::Unconfirmed { peer, id } => format!("unconfirmed {peer} {}", hex(id)),
         }
     }
 

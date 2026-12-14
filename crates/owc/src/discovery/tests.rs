@@ -250,7 +250,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     assert!(dials.lock().unwrap().is_empty());
     fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
     a.neighbours().0.insert(ids[75], offer(1 << 20));
-    assert_eq!(a.destination(8192).await, Some(ids[75]));
+    assert_eq!(a.destination(8192).await, Some(ids[75].into()));
     assert!(dials.lock().unwrap().is_empty());
     a.neighbours().0.insert(ids[75], offer(1));
     assert!(
@@ -262,4 +262,80 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     );
     assert_eq!(dials.lock().unwrap().len(), 1);
     assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn one_lookup_reaches_an_archive_unknown_to_the_fetcher() -> anyhow::Result<()> {
+    use owc_crawl::{CrawlRequest, CrawlStore, Pattern, crawl_shared};
+    use owc_store::{Readers, Store};
+
+    let hub_dir = tempfile::tempdir()?;
+    let a_dir = tempfile::tempdir()?;
+    let b_dir = tempfile::tempdir()?;
+    for dir in [&hub_dir, &a_dir] {
+        fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#)?;
+    }
+    let hub = Discovery::with_endpoint(
+        hub_dir.path(),
+        Network::new(None).unwrap(),
+        Endpoint::bind(presets::Minimal).await?,
+    )
+    .unwrap();
+    let join = || Network::join(&hub.invite()).unwrap();
+    let a = Endpoint::builder(presets::Minimal)
+        .address_lookup(MemoryLookup::from_endpoint_info([hub
+            .router
+            .endpoint()
+            .addr()]))
+        .bind()
+        .await?;
+    fs::write(a_dir.path().join("peer.key"), a.secret_key().to_bytes())?;
+    let a = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), a).unwrap());
+    let b = Discovery::with_endpoint(
+        b_dir.path(),
+        join(),
+        Endpoint::bind(presets::Minimal).await?,
+    )
+    .unwrap();
+    let attach = |peer: &Discovery, store| {
+        let store = Arc::new(store);
+        peer.replication.writer.set(Arc::downgrade(&store)).unwrap();
+        store
+    };
+    let open = |dir: &Path| {
+        CrawlStore::new(
+            Store::open(dir).unwrap(),
+            owc_parse::ParseProgram::new("unused", Default::default()),
+            Readers::new(),
+        )
+    };
+    let fetcher = attach(&a, open(a_dir.path()).with_network(a.clone()));
+    let archive = attach(&b, open(b_dir.path()));
+    let _contact = hub
+        .router
+        .endpoint()
+        .connect(b.router.endpoint().addr(), replication::ALPN)
+        .await?;
+    a.neighbours().0.insert(hub.router.endpoint().id(), None);
+    hub.neighbours().0.insert(
+        b.router.endpoint().id(),
+        Some((Instant::now(), b.status(0).offer)),
+    );
+    let (_cancel, active) = tokio::sync::watch::channel(false);
+    crawl_shared(
+        &owc_fetcher::Fetcher::new(),
+        &fetcher,
+        a_dir.path(),
+        &CrawlRequest {
+            pattern: Pattern::parse("http://127.0.0.1/").unwrap(),
+            from: None,
+            limit: 1,
+        },
+        active,
+        &owc_diary::Diary::default(),
+        |_| {},
+    )
+    .await?;
+    assert_eq!(archive.with_store(|s| s.verify())?, 1);
+    Ok(())
 }

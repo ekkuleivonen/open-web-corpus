@@ -989,7 +989,7 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
     drop(original);
     let mut interrupted = CrawlFile::all(a.path()).unwrap().pop().unwrap();
     interrupted.state = State::Unconfirmed {
-        peer: bob,
+        peer: iroh_tickets::endpoint::EndpointTicket::new(bob.into()),
         id: input.capture_id,
     };
     interrupted.write(a.path()).unwrap();

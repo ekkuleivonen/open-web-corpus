@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use iroh::{
-    EndpointId,
+    EndpointAddr, EndpointId,
     endpoint::{Connection, SendStream},
 };
 use owc_crawl::{
@@ -51,16 +51,16 @@ impl Archival for Discovery {
         })
     }
 
-    fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointId>> {
+    fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointAddr>> {
         Box::pin(async move {
             let service = &self.replication;
             let own = service.endpoint.id();
             if let Some(id) = service.preferred(own, bytes) {
-                return Some(id);
+                return Some(service.address(id).await);
             }
-            let peer = self.neighbour()?;
+            let peer = self.neighbour(&service.unreachable.lock().unwrap())?;
             match service.ask(peer.into(), Request::FindArchive(bytes)).await {
-                Ok(Reply::Candidate(id)) if id != own => Some(id),
+                Ok(Reply::Candidate(addr)) if addr.id != own => Some(addr),
                 _ => None,
             }
         })
@@ -68,7 +68,7 @@ impl Archival for Discovery {
 
     fn send<'a>(
         &'a self,
-        peer: EndpointId,
+        peer: EndpointAddr,
         capture: &'a SignedCapture<'a>,
     ) -> Pending<'a, WriteResult> {
         Box::pin(self.replication.send_capture(peer, capture))
@@ -76,14 +76,14 @@ impl Archival for Discovery {
 
     fn check<'a>(
         &'a self,
-        peer: EndpointId,
+        peer: EndpointAddr,
         site: &'a str,
         id: [u8; 32],
     ) -> Pending<'a, WriteResult> {
         Box::pin(async move {
             match self
                 .replication
-                .ask(peer.into(), Request::Confirm(site.to_owned(), id))
+                .ask(peer, Request::Confirm(site.to_owned(), id))
                 .await
             {
                 Ok(Reply::Saved(saved)) if saved == id => WriteResult::Confirmed,
@@ -95,6 +95,15 @@ impl Archival for Discovery {
 }
 
 impl Replication {
+    pub(super) async fn address(&self, id: EndpointId) -> EndpointAddr {
+        match self.endpoint.remote_info(id).await {
+            Some(info) => {
+                EndpointAddr::from_parts(id, info.into_addrs().map(|addr| addr.into_addr()))
+            }
+            None => id.into(),
+        }
+    }
+
     pub(super) fn preferred(&self, exclude: EndpointId, bytes: u64) -> Option<EndpointId> {
         let offers = self.neighbours.lock().unwrap().offers();
         let reliable = self.reliable.lock().unwrap();
@@ -130,17 +139,18 @@ impl Replication {
 
     pub(super) async fn send_capture(
         &self,
-        peer: EndpointId,
+        peer: EndpointAddr,
         capture: &SignedCapture<'_>,
     ) -> WriteResult {
         let request = Request::Capture(capture.encoded().len(), capture.body().len());
+        let id = peer.id;
         let start = async {
-            let (conn, mut reply) = self.begin(peer.into(), &request).await?;
+            let (conn, mut reply) = self.begin(peer, &request).await?;
             let reply = serde_json::from_slice(&reply.read_to_end(256).await?)?;
             ensure!(matches!(reply, Reply::Ready));
             Ok::<_, anyhow::Error>(conn)
         };
-        self.reliable.lock().unwrap().remove(&peer);
+        self.reliable.lock().unwrap().remove(&id);
         let Ok(Ok(conn)) = timeout(HANDSHAKE * 2, start).await else {
             return WriteResult::Failed("archive peer unavailable or refused this visit");
         };
@@ -153,8 +163,8 @@ impl Replication {
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
         match timeout(CAPTURE, transfer).await {
-            Ok(Ok(Reply::Saved(id))) if id == capture.id() => {
-                self.reliable.lock().unwrap().insert(peer);
+            Ok(Ok(Reply::Saved(saved))) if saved == capture.id() => {
+                self.reliable.lock().unwrap().insert(id);
                 WriteResult::Confirmed
             }
             Ok(Ok(Reply::Refused)) => WriteResult::Failed("receiver rejected the visit"),

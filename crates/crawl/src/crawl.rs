@@ -611,7 +611,7 @@ fn report_write(
         WriteResult::Unconfirmed => (
             "unconfirmed",
             Some("repeat this crawl to check the same visit"),
-            file.state,
+            file.state.clone(),
         ),
     };
     if let Some(reason) = problem {
@@ -676,14 +676,20 @@ async fn archive_capture(
         Ok(false) => {
             let network = network.unwrap();
             let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
-            let peer = network.destination(bytes).await;
-            file.state = peer.map_or(State::Failed, |peer| State::Unconfirmed { peer, id });
+            let destination = network.destination(bytes).await;
+            let peer = destination.as_ref().map(|addr| addr.id);
+            file.state = destination
+                .clone()
+                .map_or(State::Failed, |addr| State::Unconfirmed {
+                    peer: addr.into(),
+                    id,
+                });
             store.with_state(|store, _, _| {
                 file.write(data)?;
                 store.keep_rows(part, &signed)
             })?;
-            let result = match peer {
-                Some(peer) => network.send(peer, &signed).await,
+            let result = match destination {
+                Some(addr) => network.send(addr, &signed).await,
                 None => WriteResult::Failed("no peer offers enough archive space"),
             };
             (peer, result)
@@ -787,7 +793,10 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         ending: "stopped",
         captured: 0,
     };
-    if let State::Unconfirmed { peer, id } = file.state {
+    if let State::Unconfirmed { peer, id } = &file.state {
+        let id = *id;
+        let peer = peer.endpoint_addr();
+        let receiver = peer.id;
         let records = snapshot.clone();
         let crawl_id = file.id.clone();
         let original_site = tokio::task::spawn_blocking(move || {
@@ -805,11 +814,11 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         .await
         .map_err(io::Error::other)??;
         let result = match (store.network(), original_site) {
-            (Some(network), Some(original)) => network.check(peer, &original, id).await,
+            (Some(network), Some(original)) => network.check(peer.clone(), &original, id).await,
             (_, None) => WriteResult::Failed("interrupted before sending the visit"),
             _ => WriteResult::Unconfirmed,
         };
-        report_write(store, data, &mut file, diary, id, Some(peer), result)?;
+        report_write(store, data, &mut file, diary, id, Some(receiver), result)?;
     }
     if carried_on {
         let ready = crawl
