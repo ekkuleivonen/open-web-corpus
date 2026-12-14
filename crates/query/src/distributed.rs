@@ -172,15 +172,10 @@ impl Question {
                     | LogicalPlan::Sort(_)
                     | LogicalPlan::Distinct(_)
             ) {
-                return Err(format!(
-                    "unsupported remote SQL plan at {}; expected one scan or an aligned capture_id join",
-                    source
-                        .display()
-                        .to_string()
-                        .split([':', ' '])
-                        .next()
-                        .unwrap_or("operation")
-                ));
+                return Err(match source {
+                    LogicalPlan::Explain(_) | LogicalPlan::Analyze(_) => "unsupported remote SQL plan: EXPLAIN requires local coverage",
+                    _ => "unsupported remote SQL plan: expected one scan or an aligned capture_id join",
+                }.into());
             }
             source = source.inputs()[0];
         };

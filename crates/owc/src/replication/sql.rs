@@ -317,6 +317,12 @@ impl Replication {
         limits.memory = limits.memory.min(offer.memory_allowance() as usize) / stats::CAPACITY;
         limits.scratch =
             limits.scratch.min(offer.space(&self.dir).unwrap_or(0)) / stats::CAPACITY as u64;
+        #[cfg(test)]
+        {
+            limits.time = limits.time.min(std::time::Duration::from_millis(
+                self.sql.deadline_ms.load(super::Ordering::Relaxed),
+            ));
+        }
         Ok(limits)
     }
 
@@ -378,6 +384,7 @@ impl Replication {
             grpc::serve(wire, holder.worker, target(self.endpoint.id()).to_string()).await?;
             std::future::pending::<Result<()>>().await
         };
+        tokio::pin!(run);
         let result = tokio::select! {
             biased;
             _ = budget.exceeded.notified() => Ok(()),
@@ -387,7 +394,7 @@ impl Replication {
                 }
                 Ok(())
             }
-            result = timeout_at(deadline, run) => match result {
+            result = timeout_at(deadline, &mut run) => match result {
                 Ok(result) => {
                     report.outcome = "failed";
                     result
@@ -423,8 +430,5 @@ impl Running {
     }
     pub fn workers(&self) -> Vec<EndpointId> {
         self.remotes.iter().map(|r| r.conn.remote_id()).collect()
-    }
-    pub fn interrupt(&self) {
-        self.remotes[0].conn.close(1u8.into(), b"interrupted");
     }
 }

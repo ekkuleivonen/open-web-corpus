@@ -689,6 +689,11 @@ async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available
         .run(&["sql", "SELECT count(*) AS n FROM captures"])
         .await;
     assert_eq!(answer.lines().nth(1).unwrap().trim(), "0");
+    let stats = &peer.status().await["sql"];
+    assert_eq!(stats[0]["outcome"], "success");
+    assert_eq!(stats[0]["workers"], 0);
+    assert_eq!(stats[0]["rows"], 1);
+    assert!(!stats.to_string().contains("captures"));
     fs::write(limits, r#"{"offered_roles":["compute:sql"]}"#).unwrap();
     tokio::time::timeout(
         Duration::from_secs(10),

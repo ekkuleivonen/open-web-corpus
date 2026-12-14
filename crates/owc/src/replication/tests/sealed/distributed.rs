@@ -271,7 +271,9 @@ async fn distributed_wikipedia() -> Result<()> {
             .contains("incomplete")
     );
     for p in [&bob, &replica, &charlie] {
-        let stats = p.service.sql.stats();
+        let entries = p.service.sql_status();
+        assert!(entries.len() <= 2 * 3 * 4);
+        let stats = serde_json::to_string(&entries)?;
         println!("{stats}");
         assert!(!stats.contains("wikipedia") && !stats.contains("private-search"));
     }
@@ -394,32 +396,55 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     fails(&charlie, HEADINGS, "worker SQL transfer limit").await;
     idle(&alice).await?;
     idle(&bob).await?;
-    assert!(alice.service.sql.stats().contains("limit"));
+    assert!(
+        alice
+            .service
+            .sql_status()
+            .iter()
+            .any(|s| s.outcome == "limit")
+    );
     alice.service.sql.limit.store(usize::MAX, Relaxed);
     charlie.service.sql.limit.store(16000, Relaxed);
     fails(&charlie, HEADINGS, "coordinator SQL transfer limit").await;
     idle(&alice).await?;
     idle(&bob).await?;
     charlie.service.sql.limit.store(usize::MAX, Relaxed);
-    let mut run = start(&charlie, HEADINGS).await?;
-    let first = run.next_rows().await.map_err(anyhow::Error::msg)?.unwrap();
-    assert!(!first.is_empty() && first.len() < 1368);
-    run.interrupt();
-    let error = run.next_rows().await.unwrap_err();
-    assert!(error.contains("discard partial"), "{error}");
-    run.finish(&Err(Some(error)));
-    drop(run);
-    idle(&alice).await?;
-    idle(&bob).await?;
     let pause = b.readers().pause();
     let run = start(&charlie, HEADINGS).await?;
     drop(run);
     drop(pause);
     idle(&alice).await?;
     idle(&bob).await?;
-    let stats = charlie.service.sql.stats();
-    assert!(stats.contains("cancelled") && stats.contains("failed") && stats.contains("limit"));
+    let pause = b.readers().pause();
+    bob.service.sql.deadline_ms.store(1000, Relaxed);
+    fails(&charlie, HEADINGS, "worker SQL time limit").await;
+    bob.service.sql.deadline_ms.store(u64::MAX, Relaxed);
+    drop(pause);
+    idle(&alice).await?;
+    idle(&bob).await?;
+    let pause = b.readers().pause();
+    let mut run = start(&charlie, HEADINGS).await?;
+    let first = timeout(Duration::from_secs(10), run.next_rows())
+        .await?
+        .map_err(anyhow::Error::msg)?
+        .unwrap();
+    assert!(!first.is_empty() && first.len() < 1368);
     bob.router.shutdown().await?;
+    drop(pause);
+    let error = loop {
+        match run.next_rows().await {
+            Ok(Some(_)) => (),
+            Ok(None) => panic!("accepted a partial answer after the holder stopped"),
+            Err(e) => break e,
+        }
+    };
+    assert!(error.contains("discard partial"), "{error}");
+    run.finish(&Err(Some(error)));
+    drop(run);
+    idle(&alice).await?;
+    idle(&bob).await?;
+    let stats = serde_json::to_string(&charlie.service.sql_status())?;
+    assert!(stats.contains("cancelled") && stats.contains("failed") && stats.contains("limit"));
     fails(&charlie, HEADINGS, "incomplete").await;
     Ok(())
 }
@@ -579,5 +604,35 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
         );
         assert!(matches!(&row[1], Value::Text(text) if text==&body));
     }
+    idle(&writer).await?;
+    settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":0}"#)?;
+    fails(&charlie, sql, "worker SQL memory limit").await;
+    idle(&writer).await?;
+    assert!(
+        writer
+            .service
+            .sql_status()
+            .iter()
+            .any(|e| e.outcome == "limit")
+    );
+    let limits = QueryLimits {
+        memory: 4 << 20,
+        scratch: 0,
+        ..QueryLimits::of_this_machine().unwrap()
+    };
+    let mut run = charlie
+        .service
+        .sql(
+            "SELECT repeat(url, 20000) AS wide FROM captures ORDER BY wide",
+            &Readers::new(),
+            limits,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let error = run.next_rows().await.unwrap_err();
+    assert!(error.contains("4 MiB of memory"), "{error}");
+    run.finish(&Err(Some(error)));
+    drop(run);
+    idle(&writer).await?;
     Ok(())
 }
