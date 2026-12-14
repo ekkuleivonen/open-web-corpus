@@ -18,8 +18,7 @@ class CrawlBehindARouter(WorldTest):
         self.assertLessEqual(captured, self.world.expected("http://big.test/*"))
         seen_from = {request["client"].rsplit(":", 1)[0] for request in self.world.requests()}
         self.assertEqual(seen_from, {self.world.router_outside})
-        answer = self.world.owc("laptop-1", "sql", "SELECT count(*) AS n FROM captures")
-        self.assertEqual(answer.splitlines()[1].strip(), "5")
+        self.wait_for_count("laptop-1", "SELECT count(*) AS n FROM captures", 5)
 
 
 class InviteBehindARouter(WorldTest):

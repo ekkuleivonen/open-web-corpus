@@ -29,7 +29,7 @@ class OriginalResponse(WorldTest):
         for _ in range(2):
             self.world.owc("open-1", "crawl", url, "--limit", "1")
         query = "SELECT count(DISTINCT crawl) AS n FROM captures"
-        self.assertEqual(self.world.owc("open-1", "sql", query).splitlines()[1].strip(), "2")
+        self.wait_for_count("open-1", query, 2)
         self.assertEqual(self.wait_for("open")["protected"], 0)
         self.assertEqual(self.wait_for("under_replicated")["open"], 0)
         requests = self.world.requests()
