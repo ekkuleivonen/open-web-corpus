@@ -263,6 +263,15 @@ impl Replication {
                 if let Operation::Writers(_, ids) = &op {
                     ensure!((1..=super::BATCH).contains(&ids.len()));
                 }
+                let _opening = if dir
+                    .join(DATABASE)
+                    .metadata()
+                    .is_ok_and(|file| file.len() > 0)
+                {
+                    None
+                } else {
+                    Some(timeout(HANDSHAKE, self.database.lock()).await?)
+                };
                 return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
             }
         }

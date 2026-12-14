@@ -297,6 +297,32 @@ fn attempts(peer: &Peer) -> Vec<EndpointId> {
 }
 
 #[tokio::test]
+async fn a_second_crawl_can_look_up_a_writer_while_the_first_creates_the_directory() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let (store, _rows) = writer(&peer.service, None)?;
+    let first = visit(&store, TERMS, 1);
+    let second = visit(&store, "https://example.org/news", 2);
+    let path = peer.dir.path().join(parsed::DATABASE);
+    fs::create_dir_all(path.parent().unwrap())?;
+    let opening = peer.service.database.lock().await;
+    let _db = rusqlite::Connection::open(path)?;
+    let assign = peer.service.parsed_request(
+        peer.id(),
+        parsed::Operation::Assign(owc_parse::PARSER_VERSION, first.id(), peer.id()),
+    );
+    let choices = Choices::default();
+    let (assigned, delivered, ()) = tokio::join!(
+        biased;
+        assign,
+        submit(&peer, &choices, &second),
+        async { drop(opening) },
+    );
+    assert!(matches!(assigned?, Reply::Published));
+    assert_eq!(delivered, (Some(peer.id()), WriteResult::Confirmed));
+    Ok(())
+}
+
+#[tokio::test]
 async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
