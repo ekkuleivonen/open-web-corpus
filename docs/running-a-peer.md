@@ -86,7 +86,7 @@ You can see a crawl before any page is ready for SQL. `peer` here is the starter
 | `archiving` | Fetching has ended but an archive write still needs confirmation. |
 | `indexing` | Collection has ended but some saved visits still need a confirmed result for SQL. |
 | `completed` | Every accepted visit has a result. A crawl can finish below its limit or stop at a cap. |
-| `failed` | The crawl couldn’t finish. Check the starter’s error and diary. |
+| `failed` | The crawl couldn’t finish. Check the starter’s error and logs. |
 | `cancelled` | The caller cancelled the crawl. Stopping a peer or closing a terminal isn’t cancellation. |
 
 Fetching, archiving and indexing overlap. You might not see every status. `finished_at` stays empty until one of the last three. For example, **`indexing`, 1000 archived, 997 indexed** means that three confirmations are missing. Leave the starter and the [peers checking sealed originals](#fill-gaps-from-sealed-archives) running. Once the three results are ready, look for **`completed`, 1000, 1000**. Don’t start another crawl. A recorded parse error and a page with no headings both count. A different visit to the same address can’t fill a gap. If you upgrade the parser while a crawl is unfinished, the starter checks those visits against the new parser. `indexed` can drop while it catches up. A completed crawl keeps its historical result.
@@ -95,7 +95,7 @@ Fetching, archiving and indexing overlap. You might not see every status. `finis
 
 Alone, you can finish with one record. With the default [copy target](#check-for-another-copy), one other willing `storage:index` peer keeps the summary and the exact list of confirmed capture IDs. With more peers, different crawls can go to different holders. The first missing copy doesn’t wait. If a confirmed holder stops answering, the others allow it 24 hours by default to return before replacing it. The starter checks for progress and refreshes copies in small batches. A copy of a running crawl can lag behind. The directory can also hold a signed summary without the list. Keep the starter’s queue private: it’s needed only for unfinished work and is removed when collection ends.
 
-On cancellation or failure the starter keeps the reason and any outstanding archive checks privately. Look for `crawl_retired` in its diary for the reason and number of checks. An uncertain write doesn’t count as a confirmed save.
+On cancellation or failure the starter keeps the reason and any outstanding archive checks privately. Look for `crawl_retired` in its logs for the reason and number of checks. An uncertain write doesn’t count as a confirmed save.
 
 Back up `peer/index/crawls-v1.sqlite` and `peer/index/crawl-directory-v1.sqlite` with the rest of the stopped peer. Allow space for the pattern, starter, times, counts, receipts and SQLite indexes as well as the 32 bytes per confirmed ID. In a test with one 1,000-visit crawl, the copy’s database used 128 KiB for 32,000 bytes of IDs and the rest of the record. Writes also need temporary space for the transfer and SQLite journal. Earlier builds discarded the IDs when a crawl finished. OWC doesn’t invent records for those older finished crawls from page counts.
 
