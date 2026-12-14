@@ -8,7 +8,7 @@ Each query has a time limit of two minutes and an answer limit of 80 MiB. In bui
 
 Large sorts and joins can write intermediate data to the system temporary folder. The engine budgets one sixteenth of the space available there and removes its temporary files when it finishes. If it can’t measure the space, it works in memory only. Protect that folder as well as the collection: temporary data can contain page content.
 
-If a query runs out of memory, temporary space or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe the local rows available to that query, not necessarily a complete crawl. In builds from `main`, **indexing pending** warns of unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. None of these proves network coverage.
+If a query runs out of memory, temporary space or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe the local rows available to that query, not necessarily a complete crawl. In builds from `main`, **indexing pending** warns of missing visits from known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. None of these proves network coverage.
 
 ## Reading the tables
 
@@ -31,7 +31,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
-- **Each query reads a snapshot of the local tables.** While a crawl runs, “latest” means the latest capture saved so far. `documents`, `dom`, `links`, `json` and `csv` show a capture together once its rows are built, so for a moment a capture can be in `captures` and not yet in `links`. Appending rows, sealing streams and [splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) don’t change a running query’s view. On a receiving peer, even `captures` waits for all the visit’s tables to seal and arrive. If an update stops partway through, local SQL still reads the previous complete view even when [discovery](running-a-peer.md#find-parsed-parts-before-running-sql) reports a gap. A query never adds the old and new copies together. SQL doesn’t ask other peers: zero matches here can’t rule out newer visits at the writer or parts held elsewhere.
+- **Each query reads a snapshot of the local tables.** While a crawl runs, “latest” means the latest capture saved so far. `documents`, `dom`, `links`, `json` and `csv` show a capture together once its rows are built, so for a moment a capture can be in `captures` and not yet in `links`. Appending rows, sealing streams and [splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) don’t change a running query’s view. On a receiving peer, even `captures` waits for all the visit’s tables to seal and arrive. If an update stops partway through, local SQL still reads the previous complete view even when [discovery](running-a-peer.md#find-parsed-parts-before-running-sql) reports a gap. A query never adds the old and new copies together. Page queries don’t ask other peers: zero matches here can’t rule out newer visits at the writer or parts held elsewhere.
 
 A question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
@@ -98,7 +98,9 @@ HAVING count(*) > 1;
 
 ### `crawls`
 
-In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) reads summaries without reading page rows or visit lists.
+In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) just about `crawls` reads the latest signed summaries it finds here and through the network directory. It doesn’t need page rows or visit lists. Copies don’t add rows. If the lookup is incomplete, the command warns you or reports an error. `Client::sql` returns `Some(true)` for that warning. A join with a page table uses the local records. `completed` describes confirmed progress, not whether those pages are available now.
+
+For recent crawls, use `ORDER BY started_at DESC LIMIT 10`. Directory replies are limited to 512 KiB each and the peer budgets up to 4 MiB for the lookup.
 
 | Column | Type | Meaning |
 |---|---|---|

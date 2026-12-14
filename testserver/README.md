@@ -164,6 +164,7 @@ The endless bodies stop after ten minutes, as a safety, also for a client that h
 
 | Path | What comes back |
 |---|---|
+| `/progress/` | A page linking to 1,000 others. `/progress/1` is malformed XML; the rest are HTML without headings. |
 | `/links/count` and `/links/bytes` | 100,001 short links or 60,000 links with hard-to-compress paths. Append `/start` for a page linking to a leaf and the list. |
 | `/over-limit/stated` | 50 MiB with a `Content-Length`. `?bytes=` changes the size |
 | `/over-limit/unstated` | 50 MiB in chunks, with no stated length |
