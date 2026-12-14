@@ -1,6 +1,7 @@
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
+    path::Path,
     sync::{Arc, Mutex, Weak},
     time::Instant,
 };
@@ -145,11 +146,15 @@ impl Indexing for Crawl {
 }
 
 pub(super) fn accept(
+    dir: &Path,
     store: &mut Store,
     site: &str,
     capture: &SignedCapture,
     space: Reservation,
 ) -> Result<Reply> {
+    if !space.fits_capture(dir, INDEX) {
+        return Ok(Reply::Refused);
+    }
     match store.keep_rows(&Part::whole_site(site), capture) {
         Ok(kept) => {
             space.commit(kept.input_bytes);
@@ -255,10 +260,11 @@ impl Replication {
             let outcome = if id == self.endpoint.id() {
                 match self.admit(INDEX, space).await {
                     Some((_guard, writer, space)) => {
+                        let dir = self.dir.clone();
                         let capture = capture.clone();
                         let site = site.clone();
                         match tokio::task::spawn_blocking(move || {
-                            writer.with_store(|store| accept(store, &site, &capture, space))
+                            writer.with_store(|store| accept(&dir, store, &site, &capture, space))
                         })
                         .await
                         {

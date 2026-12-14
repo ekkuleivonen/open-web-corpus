@@ -28,19 +28,21 @@ impl Reservation {
         })
     }
 
-    pub(super) fn bytes(&self) -> u64 {
-        self.bytes
+    fn fits(&self, dir: &Path, limits: Limits) -> bool {
+        let others = self.used.load(Ordering::Relaxed) - self.bytes;
+        limits
+            .after_storing(others)
+            .space(dir)
+            .is_some_and(|n| n >= self.bytes)
     }
 
-    pub(super) fn fits(&self, dir: &Path, role: &str) -> bool {
-        let others = self.used.load(Ordering::Relaxed) - self.bytes;
-        Limits::read(dir).is_ok_and(|limits| {
-            limits.allows(role)
-                && limits
-                    .after_storing(others)
-                    .space(dir)
-                    .is_some_and(|n| n >= self.bytes)
-        })
+    pub(super) fn fits_segment(&self, dir: &Path) -> bool {
+        Limits::read(dir).is_ok_and(|l| l.allows(super::ARCHIVE) && self.fits(dir, l))
+    }
+
+    pub(super) fn fits_capture(&self, dir: &Path, role: &str) -> bool {
+        Limits::read(dir)
+            .is_ok_and(|limits| limits.allows_capture(role, self.bytes) && self.fits(dir, limits))
     }
 
     pub(super) fn commit(mut self, written: u64) {

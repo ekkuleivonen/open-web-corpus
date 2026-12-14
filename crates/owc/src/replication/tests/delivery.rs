@@ -347,6 +347,21 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     let rows = b.attach()?;
     let capture = visit(&fetcher, TERMS, 1);
     let job = Live::new(&capture);
+    let space = job.space(capture.encoded().len(), capture.body().len())?;
+    let (_permit, local, reservation) = a.service.admit(INDEX, space).await.unwrap();
+    settings(&a.service, r#"{"offered_roles":[]}"#);
+    assert!(matches!(
+        local.with_store(|s| live::accept(
+            &a.service.dir,
+            s,
+            "example.com",
+            &capture,
+            reservation
+        ))?,
+        Reply::Refused
+    ));
+    assert!(local.with_store(|s| s.parts()).is_empty());
+    assert_eq!(a.service.used(), 0);
     let request = |job| Request::LiveV1(capture.encoded().len(), capture.body().len(), job);
     assert!(
         other

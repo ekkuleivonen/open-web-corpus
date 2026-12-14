@@ -74,9 +74,14 @@ impl Archival for Discovery {
             let Some((_permit, writer, space)) = service.admit(ARCHIVE, bytes).await else {
                 return Ok(false);
             };
-            let kept = writer.with_store(|store| store.original(part, capture))?;
-            space.commit(kept.warc_bytes);
-            Ok(true)
+            writer.with_store(|store| {
+                if !space.fits_capture(&service.dir, ARCHIVE) {
+                    return Ok(false);
+                }
+                let kept = store.original(part, capture)?;
+                space.commit(kept.warc_bytes);
+                Ok(true)
+            })
         })
     }
 
@@ -151,9 +156,7 @@ impl Replication {
 
     pub(super) fn admits(&self, role: &str, bytes: u64) -> bool {
         super::Limits::read(&self.dir).is_ok_and(|limits| {
-            limits.allows(role)
-                && (role != INDEX || limits.can_index())
-                && limits.fits_in_memory(bytes)
+            limits.allows_capture(role, bytes)
                 && limits
                     .after_storing(self.used())
                     .space(&self.dir)
@@ -308,15 +311,11 @@ impl Replication {
                 return Ok(Reply::Refused);
             };
             writer.with_store(|store| {
-                if !reservation.fits(&dir, role)
-                    || !super::Limits::read(&dir).is_ok_and(|l| {
-                        l.fits_in_memory(reservation.bytes()) && (live.is_none() || l.can_index())
-                    })
-                {
-                    return Ok(Reply::Refused);
-                }
                 if live.is_some() {
-                    return super::live::accept(store, &site, &capture, reservation);
+                    return super::live::accept(&dir, store, &site, &capture, reservation);
+                }
+                if !reservation.fits_capture(&dir, ARCHIVE) {
+                    return Ok(Reply::Refused);
                 }
                 match store.receive(&site, &capture) {
                     Ok(written) => {

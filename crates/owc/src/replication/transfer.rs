@@ -170,7 +170,7 @@ impl Replication {
                 None => bail!("incomplete WARC transfer"),
             }
         }
-        ensure!(written == size && reservation.fits(&self.dir, super::ARCHIVE));
+        ensure!(written == size && reservation.fits_segment(&self.dir));
         file.flush().await?;
         file.sync_all().await?;
         let staged = temp.path().to_owned();
