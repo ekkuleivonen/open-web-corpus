@@ -3930,6 +3930,7 @@ dependencies = [
  "arrow-cast",
  "arrow-ipc",
  "arrow-schema",
+ "arrow-select",
  "blake3",
  "bytes",
  "chrono",

@@ -322,6 +322,45 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
 }
 
 #[test]
+fn catching_up_one_sealed_archive_preserves_idle_parts_and_groups_small_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let stop = AtomicBool::new(false);
+    let program = program();
+    for n in 0..40 {
+        let host = format!("idle{n}.test");
+        let part = Part::whole_site(&host);
+        let record = CaptureRecord::new(&format!("https://{host}/"), 1, "r1");
+        store.record_response(&part, record, None, None).unwrap();
+        store.finish_index(&part).unwrap();
+    }
+    assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 40);
+    for n in 0..256 {
+        let mut record = CaptureRecord::new("https://example.com/plain", n, "r1");
+        record.http_status = Some(200);
+        record.format = Some("unparsed".into());
+        store
+            .record_response(&part(), record, Some(b"x"), Some(b"x"))
+            .unwrap();
+    }
+    store.finish_index(&part()).unwrap();
+    let started = Instant::now();
+    assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 256);
+    println!("256 visits, 40 idle parts: {:?}", started.elapsed());
+    let parts = snapshot(dir).unwrap();
+    assert_eq!(parts.len(), 41);
+    assert!(parts.iter().flat_map(|p| &p.archives).all(|a| a.ready()));
+    let target = parts.iter().find(|p| p.part == part()).unwrap();
+    let documents = &target.ranges[0][0];
+    let sizes: Vec<_> = read_rows_batches(documents, Some(&[0]), 100)
+        .unwrap()
+        .map(|b| b.unwrap().num_rows())
+        .collect();
+    assert_eq!(sizes, [100, 100, 56]);
+}
+
+#[test]
 fn hourly_visits_do_not_leave_a_file_per_table_per_hour() {
     use owc_store::{RowsFormat, RowsPolicy};
     use std::time::UNIX_EPOCH;

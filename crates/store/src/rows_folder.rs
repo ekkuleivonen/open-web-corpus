@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder};
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchReader, StringArray};
 use arrow_ipc::reader::StreamReader;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use arrow_select::concat::concat_batches;
 use minicbor::{Decode, Encode};
 use owc_parse::{
     CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
@@ -651,17 +652,31 @@ impl Builder {
                 rows.push(row);
             }
             index.import(first, &rows, folder, stop)?;
+            self.built += 1;
         } else {
-            let row = records
-                .read()?
-                .ok_or_else(|| damage(format!("missing visit in {}", archive.path.display())))?;
-            index.append(first, row, &self.program, &self.policy, stop)?;
+            let started = Instant::now();
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(stopped());
+                }
+                let row = records.read()?.ok_or_else(|| {
+                    damage(format!("missing visit in {}", archive.path.display()))
+                })?;
+                index.append(first, row, &self.program, &self.policy, stop)?;
+                self.built += 1;
+                if records.cursor.next > archive.name.last
+                    || started.elapsed() >= Duration::from_millis(100)
+                {
+                    break;
+                }
+                self.readers.changed(part);
+                self.maintain(part, index, stop)?;
+            }
         }
         if records.cursor.next <= archive.name.last || archive.length.is_some() {
             self.cursors.insert(part.clone(), (first, records.cursor));
         }
         self.retire(legacy);
-        self.built += 1;
         Ok(())
     }
 }
@@ -773,6 +788,33 @@ pub struct RowsBatches {
 
 impl RowsBatches {
     fn next_batch(&mut self) -> io::Result<Option<RecordBatch>> {
+        const MAX_COALESCE_BYTES: usize = 4 << 20;
+        let Some(first) = self.chunk(self.batch_size)? else {
+            return Ok(None);
+        };
+        if first.num_rows() >= self.batch_size / 2 || self.remaining == Some(0) {
+            return Ok(Some(first));
+        }
+        let mut left = self.batch_size - first.num_rows();
+        let mut bytes = first.get_array_memory_size();
+        let mut chunks = vec![first];
+        while left > 0 && bytes < MAX_COALESCE_BYTES {
+            let Some(batch) = self.chunk(left)? else {
+                break;
+            };
+            left -= batch.num_rows();
+            bytes += batch.get_array_memory_size();
+            chunks.push(batch);
+        }
+        if chunks.len() == 1 {
+            return Ok(chunks.pop());
+        }
+        concat_batches(&chunks[0].schema(), &chunks)
+            .map(Some)
+            .map_err(io::Error::other)
+    }
+
+    fn chunk(&mut self, limit: usize) -> io::Result<Option<RecordBatch>> {
         if self.sliced && self.remaining == Some(0) {
             return Ok(None);
         }
@@ -801,7 +843,7 @@ impl RowsBatches {
                 batch = batch.slice(self.skip, batch.num_rows() - self.skip);
                 self.skip = 0;
             }
-            let mut n = batch.num_rows().min(self.batch_size);
+            let mut n = batch.num_rows().min(limit);
             if let Some(left) = &mut self.remaining {
                 if !self.sliced && *left < n {
                     return Err(damage(format!("extra rows in {}", self.path.display())));

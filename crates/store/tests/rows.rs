@@ -430,7 +430,30 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
     let segment = seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
     let file = file_for(dir.path(), &segment, RowsTable::Links).unwrap();
-    let batches: Vec<_> = read_rows_batches(&file, Some(&[5, 1, 5]), 16)
+    assert!(matches!(file.format, owc_store::RowsFormat::Open(_)));
+    check_projection(&file);
+    let builder = RowsBuilder::start_with(
+        dir.path().to_owned(),
+        program(),
+        Readers::new(),
+        owc_store::RowsPolicy {
+            stream_bytes: 1,
+            ..Default::default()
+        },
+        |e| panic!("{e}"),
+    );
+    let started = Instant::now();
+    while !builder.is_waiting() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let file = file_for(dir.path(), &segment, RowsTable::Links).unwrap();
+    assert_eq!(file.format, owc_store::RowsFormat::Parquet);
+    check_projection(&file);
+}
+
+fn check_projection(file: &RowsFile) {
+    let batches: Vec<_> = read_rows_batches(file, Some(&[5, 1, 5]), 16)
         .unwrap()
         .map(|batch| batch.unwrap())
         .collect();
