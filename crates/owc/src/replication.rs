@@ -50,6 +50,7 @@ struct Receipt {
 struct History {
     holders: Holders,
     indexes: BTreeSet<EndpointId>,
+    index_offline_since: Option<u64>,
     offline: BTreeMap<EndpointId, u64>,
 }
 

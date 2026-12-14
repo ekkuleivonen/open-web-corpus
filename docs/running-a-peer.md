@@ -106,7 +106,7 @@ On the first peer, try `owc crawl https://example.com/terms --limit 1` with a pu
 - **1 protected**: two or more distinct peers including this one confirmed copies. In a two-peer network you can now stop the first peer and [read the copy on the second](#read-a-saved-response-offline), even without the site. With more files, check for **no** open, under-replicated or unknown files before relying on this.
 - **Unknown**: a check is pending, a file failed verification or no known daily index answered. This isn’t evidence of zero copies or of protection. `owc status --json` shows `peer.protection` and `peer.archives`; `null` means no current result.
 
-These counts are for files on this computer, not a network census. **Offline copies** are previous confirmations that couldn’t be checked, not currently available copies. Losing an offer doesn’t prove deletion. Each holder checks on sealing, on offer changes and about once a minute. It gives an unreachable holder 24 hours by default from the first failed check, including time across restarts, before replacing it. A first missing copy doesn’t wait. A holder that returns can confirm its file again. Concurrent repairs can leave extra copies.
+These counts are for files on this computer, not a network census. **Offline copies** are previous confirmations still within the grace period that couldn’t be checked, not currently available copies. Losing an offer doesn’t prove deletion. Each holder checks on sealing, on offer changes and about once a minute. It gives an unreachable holder 24 hours by default from the first failed check, including time across restarts, before replacing it. A first missing copy doesn’t wait. A holder that returns can confirm its file again. Concurrent repairs can leave extra copies.
 
 ### What gets copied
 
@@ -116,7 +116,7 @@ Each file starts with a target of one minute’s estimated upload, or 64 MiB wit
 
 Each holder tries to fill only the shortfall, preferring willing neighbours that have confirmed files before and have enough space. Iroh Blobs transfers the sealed file. The receiver checks its BLAKE3 hash, signed visits and bodies, then confirms only after saving it durably. A retry can confirm an existing file without another transfer or another visit. A second copy costs one file’s worth of transfer and disk space, plus verification, indexes and protocol overhead.
 
-Peers keep a small address book by UTC day. Up to two willing index peers per lookup keep signed receipts in `peer/index/archive/<original-day>/<file-hash>`. They needn’t hold the file. Checking a file asks for that entry, not all the day’s files. A receipt records possession, not whether the holder is reachable now.
+Peers keep a small address book by UTC day. Up to two willing index peers per lookup keep signed receipts in `peer/index/archive/<original-day>/<file-hash>`. They needn’t hold the file. Checking a file asks for that entry, not all the day’s files. A receipt records possession, not whether the holder is reachable now. If all known index peers disappear or stop serving the index, holders still check copies and fill shortfalls using their saved receipts. Status stays unknown until an index answers. After the grace period holders can rebuild the entry on another willing index peer.
 
 ## Protect the evidence
 

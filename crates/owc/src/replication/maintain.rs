@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use futures::{StreamExt, stream};
 use owc_control::Offer;
 use tokio::time::{MissedTickBehavior, interval};
@@ -76,9 +76,14 @@ impl Replication {
         &self,
         segment: Segment,
         offers: &Offers,
-        holders: &mut Holders,
-        indexes: &mut BTreeSet<EndpointId>,
+        history: &mut History,
+        now: u64,
     ) -> Result<Servers> {
+        let holders = &mut history.holders;
+        let indexes = &mut history.indexes;
+        let wait_for_index = !indexes.is_empty()
+            && now.saturating_sub(history.index_offline_since.unwrap_or(now))
+                < u64::from(self.policy.offline_grace_seconds);
         let mut candidates = self
             .book
             .lock()
@@ -95,14 +100,14 @@ impl Replication {
         candidates.sort_by_key(|addr| {
             (
                 !indexes.contains(&addr.id),
-                !offers.contains_key(&addr.id),
+                !offers.get(&addr.id).is_some_and(|o| willing(o, INDEX, 1)),
                 Hash::new(format!("{}:{}", segment.day, addr.id)),
             )
         });
         let mut servers = Servers::new();
         for addr in candidates.into_iter().take(4) {
             let peer = addr.id;
-            if !indexes.is_empty() && servers.is_empty() && !indexes.contains(&peer) {
+            if wait_for_index && servers.is_empty() && !indexes.contains(&peer) {
                 break;
             }
             let (server, found) = if peer == self.endpoint.id() {
@@ -133,9 +138,13 @@ impl Replication {
                 break;
             }
         }
-        ensure!(!servers.is_empty(), "no daily archive index reachable");
-        self.routes([(segment.day, servers.clone())].into())?;
-        *indexes = servers.keys().copied().collect();
+        if servers.is_empty() {
+            history.index_offline_since.get_or_insert(now);
+        } else {
+            history.index_offline_since = None;
+            self.routes([(segment.day, servers.clone())].into())?;
+            *indexes = servers.keys().copied().collect();
+        }
         Ok(servers)
     }
 
@@ -150,12 +159,10 @@ impl Replication {
         let (_, size) = self.local(segment).await?;
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
+        self.verify(segment, &history.holders)?;
+        history.holders.insert(own, self.receipt(segment));
+        let mut servers = self.sync(segment, offers, &mut history, now).await?;
         let holders = &mut history.holders;
-        self.verify(segment, holders)?;
-        holders.insert(own, self.receipt(segment));
-        let servers = self
-            .sync(segment, offers, holders, &mut history.indexes)
-            .await?;
         let mut live = BTreeSet::from([own]);
         let mut waiting = 0;
         let mut refresh = false;
@@ -237,12 +244,14 @@ impl Replication {
             }
         }
         disk::save(&path, &history)?;
-        if refresh {
-            self.sync(segment, offers, &mut history.holders, &mut history.indexes)
-                .await?;
+        if refresh && !servers.is_empty() {
+            servers = self.sync(segment, offers, &mut history, now).await?;
+            disk::save(&path, &history)?;
         }
-        status.offline_copies += history.offline.len() as u64;
-        if live.len() >= goal {
+        status.offline_copies += waiting as u64;
+        if servers.is_empty() {
+            status.unknown += 1;
+        } else if live.len() >= goal {
             status.protected += 1;
         } else {
             status.under_replicated += 1;

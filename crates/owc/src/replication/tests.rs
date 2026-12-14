@@ -167,6 +167,13 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     let replacement = [a.offer(&[ARCHIVE, INDEX]), b.offer(&[ARCHIVE])].into();
     assert_eq!(a.service.maintain(&replacement, 3).await?.unknown, 1);
     assert!(!segment.index(a.dir.path()).exists());
+    let a = a.restart(&net, &lookup).await;
+    assert_eq!(a.service.maintain(&replacement, 86402).await?.unknown, 1);
+    assert_eq!(a.service.maintain(&replacement, 86403).await?.protected, 1);
+    assert_eq!(
+        disk::read::<Holders>(&segment.index(a.dir.path()))?.len(),
+        2
+    );
     let b = b.restart(&net, &lookup).await;
     assert!(b.service.local(segment).await.is_ok());
     fs::write(replica, vec![0; bytes.len()])?;
@@ -228,7 +235,9 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     );
     assert!(!spare.exists());
     b.enable_gc().await?;
-    assert_eq!(b.service.maintain(&remaining, 172801).await?.protected, 1);
+    let status = b.service.maintain(&remaining, 172801).await?;
+    assert_eq!(status.protected, 1);
+    assert_eq!(status.offline_copies, 0);
     b.wait_for_collection(segment).await?;
     assert_eq!(verify_archives(b.dir.path())?, 1);
     assert_eq!(
@@ -361,5 +370,33 @@ async fn exhausting_the_receiving_allowance_does_not_shrink_local_archives() -> 
         assert!(!peer.service.allows(ARCHIVE, 1));
         assert!(peer.service.resources().1.is_some_and(|bytes| bytes > cap));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn losing_both_indexes_does_not_delay_a_first_copy_or_prevent_rebuilding() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let segment = a.original(b"only copy");
+    let before = [a.offer(&[ARCHIVE]), b.offer(&[INDEX]), c.offer(&[INDEX])].into();
+    assert_eq!(a.service.maintain(&before, 0).await?.under_replicated, 1);
+    for index in [&b, &c] {
+        assert!(segment.index(index.dir.path()).exists());
+        index.router.shutdown().await?;
+    }
+    let d = Peer::new(&net, &lookup).await;
+    let after = [a.offer(&[ARCHIVE]), d.offer(&[ARCHIVE, INDEX])].into();
+    assert_eq!(a.service.maintain(&after, 1).await?.unknown, 1);
+    assert_eq!(verify_archives(d.dir.path())?, 1);
+    assert!(!segment.index(d.dir.path()).exists());
+    assert_eq!(a.service.maintain(&after, 86401).await?.protected, 1);
+    let known: Holders = disk::read(&segment.index(d.dir.path()))?;
+    assert_eq!(
+        known.keys().copied().collect::<BTreeSet<_>>(),
+        [a.id(), d.id()].into()
+    );
     Ok(())
 }
