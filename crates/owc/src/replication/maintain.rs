@@ -527,7 +527,7 @@ impl Replication {
                 if matches!(reply, Reply::Stale) && matches!(work, Work::Parsed(_)) {
                     anyhow::bail!("retired parsed part");
                 }
-                if matches!(reply, Reply::Staged) {
+                if matches!(reply, Reply::Staged { fresh: true }) {
                     break;
                 }
                 if let Reply::State(receipt) = reply

@@ -43,7 +43,9 @@ pub(super) enum Reply {
         limited: bool,
     },
     Stale,
-    Staged,
+    Staged {
+        fresh: bool,
+    },
     Superseded(Box<super::parsed::Head>),
     ReadyParts(Vec<String>),
     ParsedPage(super::parsed::Page),

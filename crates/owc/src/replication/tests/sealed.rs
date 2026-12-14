@@ -162,6 +162,10 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
         assert_eq!(b.service.used(), used);
     }
     settings(&b, r#"{"offered_roles":["storage:index","compute:sql"]}"#)?;
+    b.service.unreachable.lock().unwrap().insert(a.id());
+    let retired = b.service.maintain_parts(&BTreeMap::new(), 2).await?;
+    b.service.unreachable.lock().unwrap().clear();
+    assert_eq!((retired.unknown, retired.ready_copies), (1, 0));
     b.service.copies.manifests.store(0, Ordering::Relaxed);
     b.service.lose_acceptance.store(true, Ordering::Relaxed);
     let confirmed = a.service.maintain_parts(&offers, 3).await?;
@@ -280,8 +284,8 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
         a.service
             .ask(peer.id().into(), Request::KeepPart(key, receipts))
     };
-    assert!(matches!(send(&b, 0).await?, Reply::Staged));
-    assert!(matches!(send(&b, 1).await?, Reply::Staged));
+    assert!(matches!(send(&b, 0).await?, Reply::Staged { fresh: true }));
+    assert!(matches!(send(&b, 1).await?, Reply::Staged { fresh: true }));
     let staged = Catalog::read(&dir)?;
     let child = staged.pending[0]
         .view
@@ -531,6 +535,53 @@ async fn a_sealed_heading_waits_for_the_same_visits_links_before_becoming_visibl
             .await
             .len(),
         1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_staged_child_does_not_block_repair_when_its_sibling_will_not_fit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let writer = attach(&a)?;
+    let reader = attach(&b)?;
+    let spare = attach(&c)?;
+    visit(&writer, 1)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    let offers = [b.offer(ROLES)].into();
+    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    visit(&writer, 2)?;
+    seal(&a, &writer, 1, 1).await?;
+    assert_eq!(
+        a.service
+            .maintain_parts(&BTreeMap::new(), 1)
+            .await?
+            .under_replicated,
+        2
+    );
+    let folder = folder(&b)?;
+    let source = folder.file_name().unwrap().to_str().unwrap().parse()?;
+    let outgoing = sealed::folders(a.dir.path(), true)?.remove(0);
+    let children = Catalog::read(&outgoing)?;
+    let first = parsed::PartKey::new(source, &children.active[0])?;
+    let receipts = [(a.id(), a.service.statement(first, true))].into();
+    let reply = a
+        .service
+        .ask(b.id().into(), Request::KeepPart(first, receipts))
+        .await?;
+    assert!(matches!(reply, Reply::Staged { fresh: true }));
+    let cap = b.service.used() + folder.join("current").metadata()?.len();
+    settings(&b, &format!(r#"{{"disk_bytes":{cap}}}"#))?;
+    let offers = [b.offer(ROLES), c.offer(ROLES)].into();
+    let status = a.service.maintain_parts(&offers, 2).await?;
+    assert_eq!(status.protected, 2, "{status:?}");
+    assert_eq!(rows(query(&b, &reader, SQL).await).await.len(), 1);
+    assert_eq!(
+        rows(query(&c, &spare, SQL).await).await,
+        rows(query(&a, &writer, SQL).await).await
     );
     Ok(())
 }

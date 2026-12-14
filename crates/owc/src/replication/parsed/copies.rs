@@ -389,6 +389,10 @@ impl Replication {
         {
             ensure!(Head::of(prior)?.root == tree.root);
         }
+        if !catalog.active.is_empty() && entry.generation > generation(&catalog) {
+            catalog.observed = entry.generation;
+            catalog.publish(&folder)?;
+        }
         let missing = self.matching_files(&folder, &entry).await?;
         let payload = missing
             .iter()
@@ -404,20 +408,26 @@ impl Replication {
             .checked_add(bytes.len() as u64)
             .context("oversized parsed part")?;
         ensure!(limits.fits_in_memory(memory));
-        let switching = !catalog.pending.is_empty() && generation(&catalog) == entry.generation;
-        let newer = !catalog.active.is_empty() && entry.generation > generation(&catalog);
+        let switching = catalog
+            .pending
+            .first()
+            .is_some_and(|e| e.generation == entry.generation);
+        let staged = switching
+            && missing.is_empty()
+            && catalog
+                .pending
+                .iter()
+                .any(|e| e.view.range.id == entry.view.range.id);
         let active = include(&mut catalog, entry.clone())?;
+        if staged && !active {
+            return Ok(Reply::Staged { fresh: false });
+        }
         catalog.observed = entry.generation;
         let reservation = self.reserve(
             payload
                 .checked_add(minicbor::to_vec(&catalog)?.len() as u64 + 32)
                 .context("oversized parsed part")?,
         )?;
-        if newer {
-            let mut previous = Catalog::read(&folder)?;
-            previous.observed = entry.generation;
-            previous.publish(&folder)?;
-        }
         disk::make_dir(&folder)?;
         let stage = tempfile::Builder::new()
             .prefix(".partial-")
@@ -482,7 +492,7 @@ impl Replication {
         self.copies.published.lock().unwrap().insert(key.source);
         self.copies.dirty.notify_one();
         if !active {
-            return Ok(Reply::Staged);
+            return Ok(Reply::Staged { fresh: true });
         }
         Ok(self.check_part(key).await)
     }
