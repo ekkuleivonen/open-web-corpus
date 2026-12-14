@@ -136,7 +136,14 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
     let first = b.service.copies.payload.swap(0, Ordering::Relaxed);
     let manifest = b.service.copies.manifests.swap(0, Ordering::Relaxed);
     assert_eq!(first, old.blobs().map(|b| b.bytes).sum::<u64>());
-    let paths: Vec<_> = old.blobs().map(|b| b.path(&folder)).collect();
+    let outgoing = sealed::folders(a.dir.path(), true)?.remove(0);
+    let mut unchanged = Vec::new();
+    for blob in old.blobs() {
+        for dir in [&outgoing, &folder] {
+            let path = blob.path(dir);
+            unchanged.push((path.clone(), disk::Stamp::read(&path)?));
+        }
+    }
     let footprint = || -> Result<u64> {
         let mut bytes = 0;
         for item in fs::read_dir(&folder)? {
@@ -175,7 +182,9 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
     let bytes = current.blobs().map(|b| b.bytes).sum::<u64>();
     assert_eq!(bytes, first + update);
     assert!(update > 0 && update < first);
-    assert!(paths.iter().all(|p| p.exists()));
+    for (path, stamp) in unchanged {
+        assert_eq!(disk::Stamp::read(&path)?, stamp, "{}", path.display());
+    }
     let update_manifest = b.service.copies.manifests.load(Ordering::Relaxed);
     println!(
         "sealed bytes: {first} + {manifest} manifest initially, {update} + {update_manifest} manifest on update; {bytes} complete payload; local files including catalog and receipts: {initial_disk} then {}",

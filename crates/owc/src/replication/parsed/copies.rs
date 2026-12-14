@@ -586,18 +586,20 @@ impl Replication {
         } else {
             #[cfg(test)]
             self.copies.verifications.fetch_add(1, Ordering::Relaxed);
-            for blob in &entry.view.blobs {
-                let path = blob.path(stage.path());
-                if !path.try_exists()? {
-                    fs::hard_link(blob.path(&folder), path)?;
-                }
-            }
+            let installed = folder.clone();
+            let checked = self.copies.checked.clone();
             tokio::task::spawn_blocking(move || -> Result<_> {
-                let checked = Mutex::default();
+                let fresh = Mutex::default();
                 for blob in &entry.view.blobs {
-                    ensure!(matching(blob, stage.path(), &checked)?);
+                    if blob.path(stage.path()).try_exists()? {
+                        ensure!(matching(blob, stage.path(), &fresh)?);
+                    } else {
+                        ensure!(matching(blob, &installed, &checked)?);
+                    }
                 }
-                entry.view.verify(stage.path())?;
+                entry
+                    .view
+                    .verify_update(&installed, stage.path(), &Catalog::read(&installed)?)?;
                 Ok(stage)
             })
             .await??
@@ -641,6 +643,7 @@ impl Replication {
         let dir = self.dir.clone();
         let own = self.endpoint.id();
         let used = self.used.clone();
+        let checked = self.copies.checked.clone();
         let Some((folder, old, committed, stage, export, mut reservation)) =
             tokio::task::spawn_blocking(move || -> Result<_> {
                 let _guard = guard;
@@ -673,6 +676,13 @@ impl Replication {
                             .map_err(std::io::Error::other)
                     },
                 )?;
+                if let Some(export) = &export {
+                    for blob in export.views.iter().flat_map(|v| &v.blobs) {
+                        if !blob.path(stage.path()).try_exists()? {
+                            ensure!(matching(blob, &folder, &checked)?);
+                        }
+                    }
+                }
                 Ok(Some((
                     folder,
                     old,

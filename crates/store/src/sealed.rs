@@ -155,13 +155,20 @@ impl Blob {
 
 impl View {
     pub fn files(&self, folder: &Path) -> io::Result<PartFiles> {
+        self.files_in(folder, folder)
+    }
+
+    fn files_in(&self, folder: &Path, stage: &Path) -> io::Result<PartFiles> {
         let mut archives = Vec::new();
         let mut tables = Vec::new();
         let mut docs = None;
         let mut count = 0;
         let mut parsed_bytes = 0;
         for blob in &self.blobs {
-            let path = blob.path(folder);
+            let mut path = blob.path(stage);
+            if stage != folder && !path.try_exists()? {
+                path = blob.path(folder);
+            }
             if fs::metadata(&path)?.len() != blob.bytes {
                 return Err(damaged(&path));
             }
@@ -218,13 +225,29 @@ impl View {
     }
 
     pub fn verify(&self, folder: &Path) -> io::Result<()> {
-        let files = self.files(folder)?;
+        self.verify_update(folder, folder, &Catalog::default())
+    }
+
+    pub fn verify_update(&self, folder: &Path, stage: &Path, prior: &Catalog) -> io::Result<()> {
+        let files = self.files_in(folder, stage)?;
+        let known: HashMap<_, _> = prior.blobs().map(|b| (*b.hash, b)).collect();
+        let reused: HashSet<_> = self
+            .blobs
+            .iter()
+            .filter(|b| known.get(&*b.hash) == Some(b))
+            .map(|b| b.path(folder))
+            .collect();
         let mut ids = HashSet::new();
         let mut documents = HashSet::new();
         let mut bounds: Option<(Key, Key)> = None;
         for of in files.archives {
             let mut expected = HashSet::new();
-            let mut input = Records::open(&self.part, &of.archive, Bodies::All)?;
+            let bodies = if reused.contains(&of.archive.path) {
+                Bodies::None
+            } else {
+                Bodies::All
+            };
+            let mut input = Records::open(&self.part, &of.archive, bodies)?;
             while let Some(row) = input.read()? {
                 let visit = Visit::new(&row)?;
                 let id = visit.id()?;
@@ -243,7 +266,7 @@ impl View {
                 }
             }
             for doc in of.files {
-                each_id(&doc, |id| {
+                each_id(&doc, reused.contains(&doc.path), |id| {
                     if !expected.remove(id) {
                         return Err(damaged(&doc.path));
                     }
@@ -261,7 +284,7 @@ impl View {
             .flatten()
             .filter(|f| f.table != RowsTable::Documents)
         {
-            each_id(table, |id| {
+            each_id(table, reused.contains(&table.path), |id| {
                 if !documents.contains(id) {
                     return Err(damaged(&table.path));
                 }
@@ -278,8 +301,13 @@ impl View {
     }
 }
 
-fn each_id(file: &RowsFile, mut take: impl FnMut(&str) -> io::Result<()>) -> io::Result<()> {
-    for batch in read_rows_batches(file, None, 4096)? {
+fn each_id(
+    file: &RowsFile,
+    only_ids: bool,
+    mut take: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let projection = only_ids.then_some([0].as_slice());
+    for batch in read_rows_batches(file, projection, 4096)? {
         let batch = batch?;
         let ids = ids_of(&batch)?;
         for id in ids.iter() {
@@ -347,7 +375,7 @@ fn complete_files(
     let mut excluded = HashSet::new();
     if !sealed.is_empty() {
         for file in &open {
-            each_id(file, |id| {
+            each_id(file, true, |id| {
                 excluded.insert(id.to_owned());
                 Ok(())
             })?;
@@ -361,7 +389,7 @@ fn complete_files(
     for file in sealed {
         let mut keep = false;
         let mut drop = false;
-        each_id(&file, |id| {
+        each_id(&file, true, |id| {
             if excluded.contains(id) {
                 drop = true;
             } else {
@@ -559,7 +587,7 @@ pub fn export(
             }
             let group = if file.table == RowsTable::Documents {
                 let mut count = 0;
-                each_id(&file, |id| {
+                each_id(&file, true, |id| {
                     if wanted
                         .insert(id.to_owned(), (views.len(), inputs.len()))
                         .is_some()
@@ -660,13 +688,7 @@ pub fn export(
                 match group {
                     Group::Existing(blobs) => {
                         view.range.bytes += blobs[0].bytes;
-                        for blob in blobs {
-                            let path = blob.path(stage);
-                            if !path.try_exists()? {
-                                fs::hard_link(blob.path(folder), path)?;
-                            }
-                            view.blobs.push(blob);
-                        }
+                        view.blobs.extend(blobs);
                     }
                     Group::New(file, input) => {
                         if let Some(file) = file {
@@ -684,7 +706,7 @@ pub fn export(
                     }
                 }
             }
-            view.verify(stage)?;
+            view.verify_update(folder, stage, previous)?;
         }
         published.ready += view.range.visits;
         published.ranges.push(view.range.clone());
