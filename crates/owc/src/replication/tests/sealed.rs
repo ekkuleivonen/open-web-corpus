@@ -852,3 +852,5 @@ async fn an_upgrade_accounts_for_old_copies_but_only_reclaims_replaced_writer_fi
     Catalog::read(&new)?.active[0].view.verify(&new)?;
     Ok(())
 }
+
+mod distributed;

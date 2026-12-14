@@ -1,0 +1,461 @@
+use super::super::super::sql::Running;
+use super::*;
+use owc_store::Readers;
+
+const HEADINGS: &str = "SELECT c.url, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.site = 'wikipedia.org' AND d.name = 'h2'";
+
+fn wikipedia(store: &CrawlStore, n: i64, count: usize) -> Result<()> {
+    let body = (0..count)
+        .map(|i| format!("<h2>Repeated {}</h2>", i % 20))
+        .collect::<String>();
+    keep(
+        store,
+        &format!("https://en.wikipedia.org/wiki/SQL_{}", n % 2),
+        n,
+        body.as_bytes(),
+    )
+}
+
+fn keep(store: &CrawlStore, url: &str, n: i64, body: &[u8]) -> Result<()> {
+    let mut record = CaptureRecord::new(url, n, "private-crawl");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    store.with_store(|s| {
+        s.record_response(
+            &Part::whole_site("wikipedia.org"),
+            record,
+            Some(body),
+            Some(body),
+        )
+    })?;
+    Ok(())
+}
+
+async fn publish(peer: &Peer) -> Result<()> {
+    peer.service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await
+}
+
+async fn start(peer: &Peer, sql: &str) -> Result<Running> {
+    peer.service
+        .sql(
+            sql,
+            &peer.service.readers().unwrap_or_default(),
+            QueryLimits::of_this_machine().unwrap(),
+        )
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
+async fn collect(mut run: Running) -> Result<(Vec<Vec<Value>>, usize)> {
+    let mut rows = Vec::new();
+    while let Some(batch) = run.next_rows().await.map_err(anyhow::Error::msg)? {
+        rows.extend(batch);
+    }
+    let (sent, received) = run.bytes();
+    println!(
+        "{} workers, {} rows, {sent} sent, {received} received",
+        run.workers().len(),
+        rows.len()
+    );
+    run.finish(&Ok(()));
+    Ok((rows, received))
+}
+
+async fn reference(peers: &[&Peer], sql: &str) -> Result<Vec<Vec<Value>>> {
+    let mut files = vec![];
+    for p in peers {
+        files.extend(owc_store::snapshot(p.dir.path())?);
+    }
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let answer = owc_query::ask_snapshot(
+        files,
+        sql,
+        limits,
+        tokio::time::Instant::now() + limits.time,
+        Readers::new().enter(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    Ok(rows(answer).await)
+}
+
+fn sorted(mut rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    rows.sort_by_cached_key(|r| format!("{r:?}"));
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn distributed_wikipedia() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let alice = Peer::new(&net, &lookup).await;
+    let bob = Peer::new(&net, &lookup).await;
+    let charlie = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let replica = Peer::new(&net, &lookup).await;
+    let unrelated = Peer::new(&net, &lookup).await;
+    let a = attach(&alice)?;
+    let b = attach(&bob)?;
+    let _r = attach(&replica)?;
+    let other = attach(&unrelated)?;
+    let root = Servers::from([(index.id(), index.service.endpoint.addr())]);
+    for p in [&alice, &bob, &charlie, &unrelated, &replica] {
+        settings(p, r#"{"offered_roles":["compute:sql"]}"#)?;
+        p.service.routes(root.clone())?;
+    }
+    visit(&other, 0)?;
+    build(&unrelated, &other, RowsPolicy::default()).await?;
+    publish(&unrelated).await?;
+    let page = crate::saved_responses::saved_responses()
+        .iter()
+        .find(|p| p.id == "batch-001/r049")
+        .unwrap();
+    keep(&a, &page.url, 0, &page.body)?;
+    wikipedia(&a, 1, 456)?;
+    wikipedia(&a, 2, 456)?;
+    build(&alice, &a, RowsPolicy::default()).await?;
+    publish(&alice).await?;
+    let count = HEADINGS.replace("c.url, d.text", "count(*)");
+    let expected = reference(&[&alice], HEADINGS).await?;
+    assert_eq!(expected.len(), 918);
+    assert!(expected.contains(&vec![
+        Value::Text(page.url.clone()),
+        Value::Text("Standard codes".into())
+    ]));
+    for sql in [HEADINGS, &count] {
+        let running = start(&charlie, sql).await?;
+        assert_eq!(running.workers(), [alice.id()]);
+        assert_eq!(
+            sorted(collect(running).await?.0),
+            sorted(reference(&[&alice], sql).await?)
+        );
+    }
+    let pause = a.readers().pause();
+    let old = start(&charlie, HEADINGS).await?;
+    wikipedia(&a, 3, 456)?;
+    seal(&alice, &a, 1, u64::MAX).await?;
+    drop(pause);
+    assert_eq!(sorted(collect(old).await?.0), sorted(expected));
+    settings(
+        &alice,
+        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
+    )?;
+    settings(
+        &replica,
+        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
+    )?;
+    assert_eq!(
+        alice
+            .service
+            .maintain_parts(&[replica.offer(ROLES)].into(), 0)
+            .await?
+            .protected,
+        1
+    );
+    publish(&alice).await?;
+    publish(&replica).await?;
+    keep(&b, &page.url, 6, &page.body)?;
+    wikipedia(&b, 1, 456)?;
+    wikipedia(&b, 5, 456)?;
+    build(&bob, &b, RowsPolicy::default()).await?;
+    publish(&bob).await?;
+    idle(&alice).await?;
+    let (direct, other) = alice.service.sql.traffic(charlie.id());
+    assert!(direct > 0 && other == 0);
+    let distinct = HEADINGS.replace("c.url, d.text", "count(distinct c.url)");
+    let top = format!("{HEADINGS} ORDER BY d.text,c.url LIMIT 10");
+    let zero = HEADINGS.replace("'h2'", "'private-search'");
+    let latest = "SELECT url, observed_at FROM (SELECT url,observed_at,row_number() over (partition by url order by observed_at desc,capture_id) AS pos FROM captures WHERE site='wikipedia.org') WHERE pos=1 ORDER BY url";
+    let mut sizes = vec![];
+    let offset = format!("{HEADINGS} ORDER BY d.text,c.url LIMIT 7 OFFSET 9");
+    for sql in [HEADINGS, &count, &distinct, &top, &zero, latest, &offset] {
+        let running = start(&charlie, sql).await?;
+        assert_eq!(running.workers().len(), 2);
+        assert!(running.workers().contains(&bob.id()));
+        let (found, bytes) = collect(running).await?;
+        let single = reference(&[&alice, &bob], sql).await?;
+        if sql == top || sql == latest || sql == offset {
+            assert_eq!(found, single);
+        } else {
+            assert_eq!(sorted(found), sorted(single));
+        }
+        let mut direct = 0;
+        let mut exchanges = 0;
+        for peer in [&alice, &bob, &replica] {
+            idle(peer).await?;
+            let (requester, worker) = peer.service.sql.traffic(charlie.id());
+            direct += requester;
+            exchanges += worker;
+        }
+        println!("holder links: {direct} bytes with Charlie, {exchanges} bytes with other workers");
+        assert!(direct >= bytes);
+        assert_eq!(exchanges, 0);
+        sizes.push(bytes);
+    }
+    assert!(sizes[1] < sizes[0] && sizes[3] < sizes[0]);
+    assert!(unrelated.service.sql.plans.lock().unwrap().is_empty());
+    assert!(owc_store::snapshot(charlie.dir.path())?.is_empty());
+    let plans = bob.service.sql.plans.lock().unwrap().clone();
+    println!(
+        "holder: {}\ncount: {}\ncoordinator: {}",
+        plans[0],
+        plans[1],
+        charlie.service.sql.plans.lock().unwrap()[4]
+    );
+    assert!(
+        plans[0].contains("JoinExec")
+            && plans[0].contains("DomExec")
+            && !plans[0].contains("Network")
+    );
+    assert!(plans[1].contains("AggregateExec"));
+    let mixed = start(&bob, &count).await?;
+    assert_eq!(mixed.workers().len(), 1);
+    assert_eq!(collect(mixed).await?.0, [vec![Value::Integer(2292)]]);
+    let limited = start(
+        &bob,
+        "SELECT count(*) FROM captures WHERE site='wikipedia.org' LIMIT 1",
+    )
+    .await?;
+    assert_eq!(collect(limited).await?.0, [vec![Value::Integer(7)]]);
+    let limited = start(
+        &charlie,
+        "SELECT url FROM captures WHERE site='wikipedia.org' LIMIT 1",
+    )
+    .await?;
+    assert_eq!(collect(limited).await?.0.len(), 1);
+    let total = format!("SELECT count(*) FROM ({top}) t");
+    let limited = start(&charlie, &total).await?;
+    assert_eq!(collect(limited).await?.0, [vec![Value::Integer(10)]]);
+    settings(&alice, r#"{"offered_roles":[]}"#)?;
+    let from_copy = start(&charlie, &count).await?;
+    assert!(from_copy.workers().contains(&replica.id()));
+    assert_eq!(collect(from_copy).await?.0, [vec![Value::Integer(2292)]]);
+    settings(
+        &alice,
+        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
+    )?;
+    wikipedia(&a, 4, 1)?;
+    fails(&charlie, &count, "incomplete").await;
+    build(&alice, &a, RowsPolicy::default()).await?;
+    publish(&alice).await?;
+    let fresh = start(&charlie, &count).await?;
+    assert!(fresh.workers().contains(&alice.id()) && !fresh.workers().contains(&replica.id()));
+    assert_eq!(collect(fresh).await?.0, [vec![Value::Integer(2293)]]);
+    settings(&bob, r#"{"offered_roles":[]}"#)?;
+    assert!(
+        start(&charlie, &count)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("incomplete")
+    );
+    for p in [&bob, &replica, &charlie] {
+        let stats = p.service.sql.stats();
+        println!("{stats}");
+        assert!(!stats.contains("wikipedia") && !stats.contains("private-search"));
+    }
+    Ok(())
+}
+
+async fn idle(p: &Peer) -> Result<()> {
+    let readers = p.service.readers().unwrap();
+    timeout(Duration::from_secs(10), async {
+        while p.service.sql.free() != 2 || !readers.clear_of(readers.last_entered()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+async fn fails(peer: &Peer, sql: &str, expected: &str) {
+    let error = match start(peer, sql).await {
+        Err(e) => e.to_string(),
+        Ok(mut run) => loop {
+            match run.next_rows().await {
+                Ok(Some(_)) => (),
+                Ok(None) => panic!("accepted incomplete SQL"),
+                Err(e) => {
+                    run.finish(&Err(Some(e.clone())));
+                    break e;
+                }
+            }
+        },
+    };
+    println!("{error}");
+    assert!(error.contains(expected), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn distributed_failures_discard_partial_output_and_release_snapshots() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let alice = Peer::new(&net, &lookup).await;
+    let bob = Peer::new(&net, &lookup).await;
+    let charlie = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    charlie.service.shared()?;
+    for sql in ["SHOW TABLES", "DESCRIBE captures", "DESCRIBE pages"] {
+        let schema = start(&charlie, sql).await?;
+        assert!(schema.workers().is_empty());
+        assert!(!collect(schema).await?.0.is_empty());
+    }
+    fails(&charlie, HEADINGS, "incomplete").await;
+    let a = attach(&alice)?;
+    let b = attach(&bob)?;
+    for p in [&alice, &bob, &charlie] {
+        settings(p, r#"{"offered_roles":["compute:sql"]}"#)?;
+        p.service
+            .routes([(index.id(), index.service.endpoint.addr())].into())?;
+    }
+    wikipedia(&a, 1, 456)?;
+    publish(&alice).await?;
+    fails(&charlie, HEADINGS, "incomplete").await;
+    build(&alice, &a, RowsPolicy::default()).await?;
+    publish(&alice).await?;
+    let coverage = charlie
+        .service
+        .coverage(
+            owc_control::parsed::Selection::All,
+            charlie.service.roots(),
+            false,
+            true,
+        )
+        .await?;
+    let work = coverage.assign(charlie.id())?.remove(&alice.id()).unwrap();
+    let fragment =
+        owc_query::distributed::question(HEADINGS, QueryLimits::of_this_machine().unwrap())
+            .await
+            .unwrap()
+            .distribute()
+            .unwrap()
+            .fragment;
+    let job = super::super::super::sql::Job { work, fragment };
+    settings(&alice, r#"{"offered_roles":[]}"#)?;
+    assert!(matches!(
+        charlie
+            .service
+            .ask(alice.id().into(), Request::SqlV1(job.clone()))
+            .await?,
+        Reply::Refused
+    ));
+    settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
+    wikipedia(&a, 2, 456)?;
+    assert!(matches!(
+        charlie
+            .service
+            .ask(alice.id().into(), Request::SqlV1(job))
+            .await?,
+        Reply::Stale
+    ));
+    fails(&charlie, HEADINGS, "incomplete").await;
+    build(&alice, &a, RowsPolicy::default()).await?;
+    publish(&alice).await?;
+    settings(&alice, r#"{"cpu_millicores":0}"#)?;
+    fails(&charlie, HEADINGS, "incomplete").await;
+    settings(&alice, r#"{"memory_bytes":16777216}"#)?;
+    fails(&charlie, HEADINGS, "worker refused").await;
+    settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
+    let local = start(&alice, HEADINGS).await?;
+    assert!(local.workers().is_empty());
+    assert_eq!(collect(local).await?.0.len(), 912);
+    fails(
+        &charlie,
+        "SELECT a.url FROM captures a JOIN captures b ON a.url=b.url",
+        "unsupported remote",
+    )
+    .await;
+    wikipedia(&b, 3, 456)?;
+    build(&bob, &b, RowsPolicy::default()).await?;
+    publish(&bob).await?;
+    alice.service.sql.limit.store(8000, Relaxed);
+    fails(&charlie, HEADINGS, "worker SQL transfer limit").await;
+    idle(&alice).await?;
+    idle(&bob).await?;
+    assert!(alice.service.sql.stats().contains("limit"));
+    alice.service.sql.limit.store(usize::MAX, Relaxed);
+    charlie.service.sql.limit.store(16000, Relaxed);
+    fails(&charlie, HEADINGS, "coordinator SQL transfer limit").await;
+    idle(&alice).await?;
+    idle(&bob).await?;
+    charlie.service.sql.limit.store(usize::MAX, Relaxed);
+    let mut run = start(&charlie, HEADINGS).await?;
+    let first = run.next_rows().await.map_err(anyhow::Error::msg)?.unwrap();
+    assert!(!first.is_empty() && first.len() < 1368);
+    run.interrupt();
+    let error = run.next_rows().await.unwrap_err();
+    assert!(error.contains("discard partial"), "{error}");
+    run.finish(&Err(Some(error)));
+    drop(run);
+    idle(&alice).await?;
+    idle(&bob).await?;
+    let pause = b.readers().pause();
+    let run = start(&charlie, HEADINGS).await?;
+    drop(run);
+    drop(pause);
+    idle(&alice).await?;
+    idle(&bob).await?;
+    let stats = charlie.service.sql.stats();
+    assert!(stats.contains("cancelled") && stats.contains("failed") && stats.contains("limit"));
+    bob.router.shutdown().await?;
+    fails(&charlie, HEADINGS, "incomplete").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let left = Peer::new(&net, &lookup).await;
+    let right = Peer::new(&net, &lookup).await;
+    let charlie = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    let _left = attach(&left)?;
+    let _right = attach(&right)?;
+    settings(&charlie, r#"{"offered_roles":[]}"#)?;
+    for peer in [&left, &right, &charlie] {
+        peer.service.routes(
+            [&left, &right]
+                .map(|p| (p.id(), p.service.endpoint.addr()))
+                .into(),
+        )?;
+    }
+    for n in 0..3 {
+        visit(&store, n)?;
+    }
+    seal(&writer, &store, 1, 1).await?;
+    let expected = reference(&[&writer], SQL).await?;
+    assert_eq!(expected.len(), 3);
+    writer.service.maintain_parts(&BTreeMap::new(), 0).await?;
+    let folder = sealed::folders(writer.dir.path(), true)?.remove(0);
+    let source = folder.file_name().unwrap().to_str().unwrap().parse()?;
+    let catalog = Catalog::read(&folder)?;
+    assert_eq!(catalog.active.len(), 3);
+    for (peer, range) in [(&left, 0..2), (&right, 1..3)] {
+        for entry in &catalog.active[range] {
+            let key = parsed::PartKey::new(source, entry)?;
+            let receipts = [(writer.id(), writer.service.statement(key, true))].into();
+            let reply = writer
+                .service
+                .ask(peer.id().into(), Request::KeepPart(key, receipts))
+                .await?;
+            assert!(matches!(reply, Reply::State(s) if s.stored));
+        }
+        publish(peer).await?;
+        if peer.id() == left.id() {
+            fails(&charlie, SQL, "incomplete").await;
+        }
+    }
+    let run = start(&charlie, SQL).await?;
+    assert_eq!(run.workers().len(), 2);
+    assert_eq!(collect(run).await?.0, expected);
+    let mixed = start(&left, SQL).await?;
+    assert_eq!(mixed.workers(), [right.id()]);
+    assert_eq!(collect(mixed).await?.0, expected);
+    Ok(())
+}
