@@ -1,8 +1,11 @@
 mod capture;
 mod disk;
+mod index;
 mod maintain;
 mod protocol;
+mod routes;
 mod transfer;
+mod visit;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -24,15 +27,16 @@ use crate::{
     network::{Network, Protection},
     offer::Limits,
 };
+use index::{Pointer, Span};
 pub(crate) use protocol::ALPN;
 use protocol::{Reply, Request};
+use routes::Key;
 
 const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
 const INDEX_COPIES: usize = 2;
 
 type Servers = BTreeMap<EndpointId, EndpointAddr>;
-type Book = BTreeMap<NaiveDate, Servers>;
 type Statements = BTreeMap<EndpointId, Statement>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -76,7 +80,7 @@ pub(crate) struct Replication {
     cache: OnceCell<FsStore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
-    book: Mutex<Book>,
+    book: Mutex<Servers>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
@@ -99,6 +103,7 @@ impl fmt::Debug for Replication {
 
 impl Replication {
     pub fn open(dir: &Path, network: &Network, endpoint: Endpoint) -> Result<Self> {
+        let book = routes::bounded(endpoint.id(), disk::read(&dir.join(routes::ROOTS))?);
         Ok(Self {
             dir: dir.to_owned(),
             endpoint,
@@ -108,7 +113,7 @@ impl Replication {
             cache: OnceCell::new(),
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
-            book: Mutex::new(disk::read(&dir.join("archive-days.json"))?),
+            book: Mutex::new(book),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
             checked: Mutex::default(),
@@ -164,11 +169,22 @@ impl Replication {
         };
         let stamp = disk::Stamp::read(&path)?;
         if self.checked.lock().unwrap().get(&segment) != Some(&stamp) {
+            self.checked.lock().unwrap().remove(&segment);
             let file = path.clone();
-            let checked = tokio::task::spawn_blocking(move || segment.check(&file)).await??;
+            let (checked, spans) = tokio::task::spawn_blocking(move || {
+                let mut spans = Vec::new();
+                let checked = segment.check(&file, |span| spans.push(span))?;
+                Ok::<_, anyhow::Error>((checked, spans))
+            })
+            .await??;
             ensure!(stamp == checked);
             std::fs::File::open(path.parent().unwrap())?.sync_all()?;
-            self.checked.lock().unwrap().insert(segment, checked);
+            match self.add_spans(segment, spans, true).await {
+                Ok(()) => {
+                    self.checked.lock().unwrap().insert(segment, checked);
+                }
+                Err(error) => eprintln!("owc: local visit index pending: {error:#}"),
+            }
         }
         Ok((path, stamp.size()))
     }
@@ -221,27 +237,6 @@ impl Replication {
         Ok(())
     }
 
-    fn routes(&self, routes: Book) -> Result<()> {
-        let mut book = self.book.lock().unwrap();
-        let mut changed = false;
-        for (day, servers) in routes {
-            let entry = book.entry(day).or_default();
-            for (peer, addr) in servers {
-                if peer == addr.id
-                    && entry.get(&peer) != Some(&addr)
-                    && (entry.len() < 8 || entry.contains_key(&peer))
-                {
-                    entry.insert(peer, addr);
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            disk::save(&self.dir.join("archive-days.json"), &*book)?;
-        }
-        Ok(())
-    }
-
     fn index(&self, segment: Segment, statements: Statements) -> Result<Statements> {
         ensure!(self.allows(INDEX, 0));
         self.verify(segment, &statements)?;
@@ -263,13 +258,6 @@ impl Replication {
         ensure!(self.allows(INDEX, extra));
         disk::save(&path, &known)?;
         self.charge(extra);
-        self.routes(
-            [(
-                segment.day,
-                [(self.endpoint.id(), self.endpoint.addr())].into(),
-            )]
-            .into(),
-        )?;
         Ok(known)
     }
 
@@ -285,7 +273,7 @@ impl Replication {
         let mut history: History = disk::read(&path)?;
         merge(&mut history.statements, statements);
         history.indexes.extend(servers.keys());
-        self.routes([(segment.day, servers)].into())?;
+        self.routes(servers)?;
         disk::save(&path, &history)
     }
 }
@@ -296,9 +284,9 @@ pub fn verify_archives(dir: &Path) -> Result<u64> {
         let original = segment.path(dir, "archive");
         let replica = segment.path(dir, "replicas");
         if original.try_exists()? {
-            segment.check(&original)?;
+            segment.check(&original, |_| {})?;
         } else {
-            segment.check(&replica)?;
+            segment.check(&replica, |_| {})?;
             replicas += 1;
         }
     }

@@ -47,6 +47,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Save one verified visit from a sealed archive as a WARC file")]
+    Visit {
+        capture_id: String,
+        #[arg(long, short, help = "New .warc.gz file to write")]
+        output: PathBuf,
+        #[arg(long, help = "Only look in sealed files on this computer")]
+        local: bool,
+    },
     /// Run a read-only SQL query over the corpus.
     #[command(group(
         ArgGroup::new("sql_input")
@@ -335,6 +343,39 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
+        Command::Visit {
+            capture_id,
+            output,
+            local,
+        } => {
+            let id = blake3::Hash::from_hex(&capture_id)
+                .map_err(|_| "expected a 64-digit hexadecimal capture ID")?;
+            let visit = Client::connect(&peer_dir)
+                .await
+                .map_err(client_error)?
+                .visit(*id.as_bytes(), local)
+                .await
+                .map_err(client_error)?;
+            let save = || -> std::io::Result<()> {
+                let dir = output
+                    .parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                file.write_all(&visit.warc)?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(&output)?;
+                Ok(())
+            };
+            save().map_err(|error| format!("{}: {error}", output.display()))?;
+            Ok(Some(format!(
+                "verified {capture_id}: {} WARC bytes, {} chunk bytes and {} verification bytes received; saved {}",
+                visit.warc.len(),
+                visit.chunk_bytes,
+                visit.proof_bytes,
+                output.display()
+            )))
+        }
         Command::Sql { query, file } => {
             let sql = match (query, file) {
                 (Some(query), _) => query,

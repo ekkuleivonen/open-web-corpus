@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 tempfile = "3.27.0"
 anyhow = "1"
 blake3 = "1"

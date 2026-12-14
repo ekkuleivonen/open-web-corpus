@@ -1,6 +1,6 @@
 use super::*;
 use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
-use owc_control::Offer;
+use owc_control::{ErrorCode, Offer};
 use std::{fs, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -212,7 +212,7 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     let remaining = [b.offer(&[INDEX, ARCHIVE]), c.offer(&[INDEX, ARCHIVE])].into();
     a.router.shutdown().await.unwrap();
     c.service.maintain(&[b.offer(&[INDEX])].into(), 1).await?;
-    let server = c.service.book.lock().unwrap()[&segment.day][&b.id()].clone();
+    let server = c.service.book.lock().unwrap()[&b.id()].clone();
     let Reply::Index(_, known) = c
         .service
         .ask(server, Request::Index(segment, Statements::new()))
@@ -600,4 +600,454 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     assert_eq!(&visits[0].signature, visit.signature());
     assert_eq!(visits[0].document.as_deref(), Some(text.as_slice()));
     Ok(())
+}
+
+#[tokio::test]
+async fn one_middle_visit_survives_a_lost_publication_and_a_change_of_holder() -> Result<()> {
+    use owc_store::{CaptureRecord, Part, header};
+
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let replica = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let small = Peer::new(&net, &lookup).await;
+    fs::write(
+        small.dir.path().join("offer.json"),
+        r#"{"offered_roles":[],"disk_bytes":0,"memory_bytes":65536}"#,
+    )?;
+    fs::write(
+        index.dir.path().join("offer.json"),
+        r#"{"offered_roles":["storage:index"],"disk_bytes":4096}"#,
+    )?;
+    let store = writer.attach()?;
+    let mut noise = vec![0; 1 << 20];
+    blake3::Hasher::new().finalize_xof().fill(&mut noise);
+    let terms = Part::whole_site("example.com");
+    let (first, wanted, last) = store.with_store(|s| -> Result<_> {
+        let mut record = CaptureRecord::new("https://another.test/", 1, "crawl-a");
+        record.http_status = Some(200);
+        let first = s.record_response(
+            &Part::whole_site("another.test"),
+            record,
+            Some(&noise),
+            None,
+        )?;
+        let mut record = CaptureRecord::new("https://example.com/terms", 2, "crawl-b");
+        record.http_status = Some(200);
+        record.request_headers.push(header(b"accept", b"*/*"));
+        record
+            .response_headers
+            .extend([header(b"set-cookie", b"a=1"), header(b"set-cookie", b"b=2")]);
+        record.fetch_country = Some(("FI".into(), "dbip-country-lite".into()));
+        let wanted = s.record_response(
+            &terms,
+            record.clone(),
+            Some(b"old terms"),
+            Some(b"old terms"),
+        )?;
+        record.observed_at = 3;
+        record.crawl = "crawl-c".into();
+        let last = s.record_response(&terms, record, Some(&noise), None)?;
+        Ok((first, wanted, last))
+    })?;
+    let id = wanted.capture_id;
+    assert_eq!(
+        writer
+            .service
+            .visit(id, false)
+            .await
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::VisitPending
+    );
+    let evidence = store.with_store(|s| s.captures(&terms))?.remove(0);
+    let path = store.with_store(|s| s.seal())?.unwrap();
+    let segment = Segment::parse(&path).unwrap();
+    assert_ne!(segment.day, NaiveDate::from_epoch_days(0).unwrap());
+    let archive = fs::read(&path)?;
+    let offers = [
+        writer.offer(&[ARCHIVE]),
+        replica.offer(&[ARCHIVE]),
+        index.offer(&[INDEX]),
+    ]
+    .into();
+    assert_eq!(writer.service.maintain(&offers, 0).await?.protected, 1);
+    let local = writer.service.visit(id, true).await.unwrap();
+    assert_eq!(local.chunk_bytes, 0);
+    assert_eq!(
+        local.warc,
+        archive[first.warc_bytes as usize..(first.warc_bytes + wanted.warc_bytes) as usize]
+    );
+    assert_eq!(owc_store::verify_visit(&local.warc, id)?, evidence);
+    assert_eq!(
+        writer
+            .service
+            .visit([0; 32], true)
+            .await
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::VisitMissing
+    );
+    assert!(index.service.used() <= 4096);
+    let copy = segment.path(replica.dir.path(), "replicas");
+    assert_eq!(fs::read(&copy)?, archive);
+    drop(store);
+    writer.router.shutdown().await?;
+    replica.router.shutdown().await?;
+    let recovered = Peer::new(&net, &lookup).await;
+    let restored = segment.path(recovered.dir.path(), "replicas");
+    fs::create_dir_all(restored.parent().unwrap())?;
+    fs::copy(copy, &restored)?;
+    let recovered = recovered.restart(&net, &lookup).await;
+    let mut roots = maintain::Offers::from([index.offer(&[INDEX])]);
+    small.service.maintain(&roots, 1).await?;
+    assert_eq!(
+        small
+            .service
+            .visit(id, false)
+            .await
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    fs::write(
+        index.dir.path().join("offer.json"),
+        r#"{"offered_roles":["storage:index"]}"#,
+    )?;
+    recovered.service.maintain(&roots, 2).await?;
+    let pointer = index.service.pointer(id)?.unwrap();
+    assert_eq!(
+        pointer,
+        Pointer {
+            segment,
+            start: first.warc_bytes,
+            length: wanted.warc_bytes
+        }
+    );
+    assert_ne!(index.service.pointer(last.capture_id)?.unwrap(), pointer);
+    let index_bytes = index.dir.path().join(index::DATABASE).metadata()?.len();
+    recovered.service.maintain(&roots, 3602).await?;
+    assert_eq!(index.service.pointer(id)?, Some(pointer));
+    let index = index.restart(&net, &lookup).await;
+    fs::write(
+        index.dir.path().join("offer.json"),
+        r#"{"offered_roles":["storage:index"],"disk_bytes":0}"#,
+    )?;
+    roots.get_mut(&index.id()).unwrap().disk_bytes = Some(0);
+    small.service.maintain(&roots, 3603).await?;
+    let remote = small.service.visit(id, false).await.unwrap();
+    assert_eq!(local.warc, remote.warc);
+    assert!(remote.chunk_bytes >= pointer.length && remote.chunk_bytes < pointer.length + 2048);
+    assert!(remote.proof_bytes > 8);
+    assert!(remote.chunk_bytes + remote.proof_bytes < archive.len() as u64 / 100);
+    println!(
+        "{} WARC bytes; {} visit, {} rounding, {} proof/header, {} SQLite bytes for 3 visits",
+        archive.len(),
+        pointer.length,
+        remote.chunk_bytes - pointer.length,
+        remote.proof_bytes,
+        index_bytes
+    );
+    assert_eq!(small.service.used(), 0);
+    assert!(disk::inventory(small.dir.path())?.is_empty());
+    assert!(disk::inventory(index.dir.path())?.is_empty());
+    let claims = index.service.index(segment, Statements::new())?;
+    assert!(claims.contains_key(&recovered.id()) && !claims.contains_key(&small.id()));
+    let large = index.service.pointer(last.capture_id)?.unwrap();
+    assert_eq!(
+        index
+            .service
+            .range(recovered.id().into(), large)
+            .await?
+            .warc,
+        archive[large.start as usize..]
+    );
+    let (conn, _reply) = small
+        .service
+        .begin(recovered.id().into(), &Request::ReadV1(pointer))
+        .await?;
+    assert!(
+        iroh_blobs::get::request::get_blob(conn, segment.hash)
+            .await
+            .is_err()
+    );
+    let outsider = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    assert!(
+        outsider
+            .service
+            .range(recovered.id().into(), pointer)
+            .await
+            .is_err()
+    );
+    fs::write(
+        recovered.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    assert!(
+        small
+            .service
+            .range(recovered.id().into(), pointer)
+            .await
+            .is_err()
+    );
+    fs::remove_file(recovered.dir.path().join("offer.json"))?;
+    fs::remove_file(index.dir.path().join(index::DATABASE))?;
+    assert_eq!(
+        small
+            .service
+            .visit(id, false)
+            .await
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    fs::remove_file(recovered.dir.path().join(index::DATABASE))?;
+    recovered
+        .service
+        .add_spans(
+            segment,
+            vec![Span {
+                id: first.capture_id,
+                start: 0,
+                length: first.warc_bytes,
+            }],
+            false,
+        )
+        .await?;
+    assert_eq!(
+        recovered
+            .service
+            .visit(id, true)
+            .await
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    recovered.service.maintain(&roots, 3604).await?;
+    assert_eq!(recovered.service.visit(id, true).await.unwrap(), local);
+    let mut damaged = archive;
+    damaged[pointer.start as usize + 40] ^= 1;
+    fs::write(&restored, damaged)?;
+    assert!(recovered.service.visit(id, true).await.is_err());
+    assert!(
+        small
+            .service
+            .range(recovered.id().into(), pointer)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_prefix_can_refer_to_a_separate_day_index_but_cannot_choose_the_visit() -> Result<()> {
+    use owc_store::{CaptureRecord, Part, Store};
+
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let prefix = Peer::new(&net, &lookup).await;
+    let day = Peer::new(&net, &lookup).await;
+    let client = Peer::new(&net, &lookup).await;
+    let mut store = Store::open(holder.dir.path())?;
+    let mut save = |time| {
+        store.record_response(
+            &Part::whole_site("example.com"),
+            CaptureRecord::new("https://example.com/terms", time, "crawl"),
+            None,
+            None,
+        )
+    };
+    let first = save(1)?;
+    let other = save(2)?;
+    let segment = Segment::parse(&store.seal()?.unwrap()).unwrap();
+    let id = first.capture_id;
+    holder.service.local(segment).await?;
+    let server = |peer: &Peer| Servers::from([(peer.id(), peer.service.endpoint.addr())]);
+    day.service.index(
+        segment,
+        [(holder.id(), holder.service.statement(segment, true))].into(),
+    )?;
+    holder
+        .service
+        .publish(segment, &server(&prefix), &server(&day))
+        .await?;
+    assert!(!segment.index(prefix.dir.path()).exists());
+    assert!(day.service.pointer(id)?.is_none());
+    client.service.routes(server(&prefix))?;
+    let good = client.service.visit(id, false).await.unwrap();
+    assert_eq!(good.warc.len() as u64, first.warc_bytes);
+    let latest = Peer::new(&net, &lookup).await;
+    let copy = segment.path(latest.dir.path(), "replicas");
+    fs::create_dir_all(copy.parent().unwrap())?;
+    fs::copy(segment.path(holder.dir.path(), "archive"), copy)?;
+    day.service.index(
+        segment,
+        [(latest.id(), latest.service.statement(segment, true))].into(),
+    )?;
+    fs::write(
+        latest.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    assert_eq!(client.service.visit(id, false).await.unwrap(), good);
+    fs::write(
+        holder.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    assert_eq!(
+        client
+            .service
+            .visit(id, false)
+            .await
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    latest.service.routes(server(&prefix))?;
+    let from_disk = latest.service.visit(id, false).await.unwrap();
+    assert_eq!(from_disk.chunk_bytes, 0);
+    assert_eq!(from_disk.warc, good.warc);
+    fs::remove_file(holder.dir.path().join("offer.json"))?;
+    let db = rusqlite::Connection::open(prefix.dir.path().join(index::DATABASE))?;
+    for (start, length) in [
+        (1, first.warc_bytes - 1),
+        (first.warc_bytes, other.warc_bytes),
+        (0, first.warc_bytes + other.warc_bytes),
+    ] {
+        db.execute(
+            "UPDATE visits SET start = ?, length = ? WHERE id = ?",
+            rusqlite::params![start, length, id],
+        )?;
+        assert_eq!(
+            client
+                .service
+                .visit(id, false)
+                .await
+                .unwrap_err()
+                .error_code(),
+            ErrorCode::VisitUnavailable
+        );
+    }
+    let bad = Pointer {
+        segment,
+        start: u64::MAX,
+        length: 1,
+    };
+    assert!(bad.end().is_err());
+    assert!(
+        Pointer {
+            start: 0,
+            length: owc_store::MAX_VISIT + 1,
+            ..bad
+        }
+        .end()
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_index() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let mut peers = Vec::new();
+    let mut roots = Servers::new();
+    for _ in 0..4 {
+        let peer = Peer::new(&net, &lookup).await;
+        roots.insert(peer.id(), peer.service.endpoint.addr());
+        peers.push(peer);
+    }
+    fs::write(
+        peers[0].dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    let segment = Segment {
+        day: NaiveDate::from_epoch_days(1).unwrap(),
+        hash: Hash::new("synthetic placement sample"),
+    };
+    let count = 16_384;
+    let spans: Vec<_> = (0..count)
+        .map(|i: u64| Span {
+            id: *blake3::hash(&i.to_be_bytes()).as_bytes(),
+            start: i * 1000,
+            length: 1000,
+        })
+        .collect();
+    holder
+        .service
+        .add_spans(segment, spans.clone(), true)
+        .await?;
+    holder
+        .service
+        .publish(segment, &roots, &Servers::new())
+        .await?;
+    assert_eq!(peers[0].service.used(), 0);
+    let mut copies = BTreeMap::new();
+    let mut bytes = 0;
+    for peer in &peers[1..] {
+        let path = peer.dir.path().join(index::DATABASE);
+        let db = rusqlite::Connection::open(&path)?;
+        let mut query = db.prepare("SELECT id FROM visits")?;
+        let mut n = 0;
+        for id in query.query_map([], |r| r.get::<_, [u8; 32]>(0))? {
+            *copies.entry(id?).or_insert(0) += 1;
+            n += 1;
+        }
+        assert!(n > 0 && n < count);
+        assert_eq!(peer.service.used(), path.metadata()?.len());
+        bytes += path.metadata()?.len();
+    }
+    assert_eq!(copies.len() as u64, count);
+    assert!(spans.iter().all(|span| copies[&span.id] == INDEX_COPIES));
+    roots.remove(&peers[0].id());
+    let high = roots.keys().filter(|id| id.as_bytes()[0] >= 128).count() >= 2;
+    let wanted = spans
+        .iter()
+        .find(|span| (span.id[0] >= 128) == high)
+        .unwrap();
+    while roots.len() < 100 {
+        let id = SecretKey::generate().public();
+        if (id.as_bytes()[0] >= 128) != high {
+            roots.insert(id, id.into());
+        }
+    }
+    let client = Peer::new(&net, &lookup).await;
+    client.service.routes(roots)?;
+    let hits = client.service.search(Key::CaptureV1(wanted.id)).await;
+    assert_eq!(hits.len(), INDEX_COPIES);
+    for hit in hits {
+        assert!(
+            matches!(hit, routes::Hit::Visit(p) if p.start == wanted.start && p.segment == segment)
+        );
+    }
+    assert!(client.service.unreachable.lock().unwrap().is_empty());
+    println!(
+        "{count} local pointers: {} bytes; {} remote copies across 3 databases: {bytes} bytes",
+        holder.service.used(),
+        count * 2
+    );
+    Ok(())
+}
+
+#[test]
+fn index_contacts_and_referrals_stay_bounded_as_prefixes_split() {
+    let mut roots = Servers::new();
+    for _ in 0..1000 {
+        let id = SecretKey::generate().public();
+        roots.insert(id, id.into());
+    }
+    let own = SecretKey::generate().public();
+    let book = routes::bounded(own, roots);
+    assert_eq!(book.len(), routes::MAX_ROOTS);
+    for id in book.keys() {
+        let contacts = Key::CaptureV1(*id.as_bytes()).closest(&book);
+        assert_eq!(contacts.len(), routes::FANOUT);
+        assert_eq!(contacts[0], *id);
+    }
+    let low = Key::CaptureV1([0; 32]).closest(&book);
+    let high = Key::CaptureV1([255; 32]).closest(&book);
+    assert!(low.iter().all(|id| !high.contains(id)));
 }
