@@ -1,0 +1,409 @@
+mod grpc;
+mod stats;
+mod wire;
+
+use anyhow::{Context, Result, ensure};
+use futures::{StreamExt, future::try_join_all, stream::FuturesUnordered};
+use iroh::{
+    EndpointAddr, EndpointId,
+    endpoint::{Connection, ConnectionError, SendStream},
+};
+use owc_control::parsed::Selection;
+use owc_query::{
+    Answer, QueryLimits, Value,
+    distributed::{self, BoxCloneSyncChannel, Fragment},
+};
+use owc_store::Readers;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::time::{Instant, timeout, timeout_at};
+use url::Url;
+
+use super::{
+    INDEX, Limits, Replication, Reply, Request,
+    parsed::{Assignment, SQL},
+    protocol::{HANDSHAKE, MAX_METADATA, send},
+    routes::CONTACTS,
+};
+use stats::Report;
+pub(super) use stats::Service;
+use wire::{Budget, Wire};
+
+const MAX_TASKS: usize = CONTACTS + 1;
+const SHARED: &str = "network-shared";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Job {
+    pub work: Vec<Assignment>,
+    pub fragment: Fragment,
+}
+
+struct Remote {
+    conn: Connection,
+    completed: bool,
+}
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.conn
+            .close(u8::from(!self.completed).into(), b"SQL finished");
+    }
+}
+
+pub(crate) struct Running {
+    pub answer: Answer,
+    remotes: Vec<Remote>,
+    report: Report,
+}
+impl Running {
+    pub(crate) async fn next_rows(&mut self) -> Result<Option<Vec<Vec<Value>>>, String> {
+        let mut failures = self
+            .remotes
+            .iter()
+            .map(|r| r.conn.closed())
+            .collect::<FuturesUnordered<_>>();
+        let result = tokio::select! {
+            biased;
+            _ = self.report.budget.exceeded.notified() => Err("coordinator SQL transfer limit exceeded".into()),
+            Some(reason) = failures.next() => Err(match reason {
+                ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 2 => "worker SQL transfer limit exceeded",
+                ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 3 => "worker SQL time limit exceeded",
+                _ => "required SQL worker disconnected",
+            }.into()),
+            rows = self.answer.next_rows() => rows.transpose(),
+        };
+        if self.report.budget.traffic().exhausted {
+            return Err("coordinator SQL transfer limit exceeded; discard partial rows".into());
+        }
+        let rows = result.map_err(|e| format!("{e}; discard partial rows"))?;
+        if let Some(batch) = &rows {
+            self.report.rows += batch.len();
+        }
+        Ok(rows)
+    }
+    pub(crate) fn finish(&mut self, result: &Result<(), Option<String>>) {
+        self.report.outcome = match result {
+            Ok(()) => "success",
+            Err(None) => "cancelled",
+            Err(Some(e)) if e.contains("limit") || e.contains("more than") => "limit",
+            Err(_) => "failed",
+        };
+        for remote in &mut self.remotes {
+            remote.completed = result.is_ok();
+        }
+    }
+}
+
+fn target(id: EndpointId) -> Url {
+    Url::parse(&format!("http://{id}.invalid/")).unwrap()
+}
+
+impl Replication {
+    pub(crate) fn shared(&self) -> std::io::Result<()> {
+        let marker = self.dir.join(SHARED);
+        if !marker.try_exists()? {
+            std::fs::write(marker, [])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn sql(
+        &self,
+        sql: &str,
+        readers: &Arc<Readers>,
+        limits: QueryLimits,
+    ) -> Result<Running, String> {
+        let mut report = self.sql.report("requester", limits);
+        let deadline = report.started + limits.time;
+        match timeout_at(
+            deadline,
+            self.coordinate(sql, readers, limits, deadline, &mut report),
+        )
+        .await
+        {
+            Ok(Ok((answer, remotes))) => {
+                report.costs.push(answer.cost.clone());
+                Ok(Running {
+                    answer,
+                    remotes,
+                    report,
+                })
+            }
+            Ok(Err(e)) => {
+                let error = if report.budget.traffic().exhausted {
+                    "coordinator SQL transfer limit exceeded".to_owned()
+                } else {
+                    format!("{e:#}")
+                };
+                report.outcome = if error.contains("limit") {
+                    "limit"
+                } else {
+                    "failed"
+                };
+                Err(error)
+            }
+            Err(_) => {
+                report.outcome = "limit";
+                Err(limits.time_exceeded())
+            }
+        }
+    }
+
+    async fn coordinate(
+        &self,
+        sql: &str,
+        readers: &Arc<Readers>,
+        limits: QueryLimits,
+        deadline: Instant,
+        report: &mut Report,
+    ) -> Result<(Answer, Vec<Remote>)> {
+        let own = self.endpoint.id();
+        let mut roots = self.roots();
+        let offers = self.neighbours.lock().unwrap().offers();
+        let connected = offers.keys().any(|id| *id != own);
+        if roots.keys().all(|id| *id == own) {
+            for (id, offer) in &offers {
+                if offer.offered_roles.iter().any(|s| s == INDEX) {
+                    roots.insert(*id, (*id).into());
+                }
+            }
+        }
+        let remote_index = roots.keys().any(|id| *id != own);
+        let shared = remote_index
+            || connected
+            || self.inviter.is_some()
+            || self.dir.join(SHARED).try_exists()?
+            || !self.copies_on_disk()?.is_empty();
+        if !shared {
+            let answer = owc_query::ask(&self.dir, sql, limits, readers)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![]));
+        }
+        let question = distributed::question(sql, limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let guard = readers.enter();
+        if !question.needs_rows() {
+            let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, guard)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![]));
+        }
+        let selection = question.site().map_or(Selection::All, Selection::Site);
+        let coverage = self.coverage(selection, roots, false, true).await?;
+        let mut work = coverage.assign(own)?;
+        if !remote_index && !connected {
+            let own = own.to_string();
+            ensure!(
+                coverage.plan.views.iter().any(|v| v
+                    .reachable
+                    .iter()
+                    .flatten()
+                    .any(|id| *id != own)),
+                "incomplete SQL coverage: no other member is reachable"
+            );
+        }
+        let parts = if let Some(local) = work.remove(&own) {
+            self.open_assigned(local, Some(&coverage), &guard).await?
+        } else {
+            vec![]
+        };
+        if work.is_empty() {
+            let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![]));
+        }
+        ensure!(work.len() <= CONTACTS, "SQL worker limit exceeded");
+        let plan = question.distribute().map_err(anyhow::Error::msg)?;
+        report.pattern = plan.fragment.pattern();
+        report.workers = work.len();
+        let local = if parts.is_empty() {
+            None
+        } else {
+            let holder = plan
+                .local(parts, limits, &guard)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            report.costs.push(holder.cost);
+            Some((target(own), holder.worker))
+        };
+        let buffer = limits.memory / 4 / work.len();
+        let remotes = try_join_all(work.into_iter().map(|(id, work)| {
+            self.connect_sql(
+                coverage.servers[&id].clone(),
+                Job {
+                    work,
+                    fragment: plan.fragment.clone(),
+                },
+                report.budget.clone(),
+                buffer,
+            )
+        }))
+        .await?;
+        let (sessions, channels) = remotes.into_iter().unzip();
+        let answer = plan
+            .execute(channels, local, limits, deadline, guard)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        #[cfg(test)]
+        self.sql.plans.lock().unwrap().push(answer.cost.display());
+        Ok((answer, sessions))
+    }
+
+    async fn connect_sql(
+        &self,
+        addr: EndpointAddr,
+        job: Job,
+        budget: Arc<Budget>,
+        buffer: usize,
+    ) -> Result<(Remote, (Url, BoxCloneSyncChannel))> {
+        let url = target(addr.id);
+        let request = Request::SqlV1(job);
+        let bytes = serde_json::to_vec(&request)?.len();
+        ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
+        budget.charge(bytes, true)?;
+        let (conn, mut reply) = self
+            .begin(addr, &request)
+            .await
+            .context("SQL holder unavailable")?;
+        let remote = Remote {
+            conn,
+            completed: false,
+        };
+        let response = reply
+            .read_to_end(128)
+            .await
+            .context("SQL holder disconnected")?;
+        budget.charge(response.len(), false)?;
+        match serde_json::from_slice(&response)? {
+            Reply::Ready => (),
+            Reply::Stale => anyhow::bail!("SQL snapshot is stale or missing"),
+            _ => anyhow::bail!(
+                "worker refused SQL: check permission, capacity and supported operations"
+            ),
+        }
+        let wire = Wire(remote.conn.open_bi().await?, budget);
+        let channel = grpc::channel(wire, buffer).await?;
+        Ok((remote, (url, channel)))
+    }
+
+    fn worker_limits(&self) -> Result<QueryLimits> {
+        let offer = Limits::read(&self.dir)
+            .map_err(anyhow::Error::msg)?
+            .after_storing(self.used());
+        ensure!(offer.allows_capture(SQL, 32 << 20));
+        let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
+        limits.memory = limits.memory.min(offer.memory_allowance() as usize) / stats::CAPACITY;
+        limits.scratch =
+            limits.scratch.min(offer.space(&self.dir).unwrap_or(0)) / stats::CAPACITY as u64;
+        Ok(limits)
+    }
+
+    pub(super) async fn serve_sql(
+        &self,
+        conn: Connection,
+        mut tx: SendStream,
+        job: Job,
+        size: usize,
+    ) -> Result<()> {
+        let (Ok(_permit), Ok(limits), Some(readers)) = (
+            self.sql.workers.try_acquire(),
+            self.worker_limits(),
+            self.readers(),
+        ) else {
+            self.sql.refused(job.fragment.pattern());
+            send(&mut tx, &Reply::Refused).await?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        };
+        let mut report = self.sql.report("holder", limits);
+        report.workers = 1;
+        report.pattern = job.fragment.pattern();
+        let deadline = report.started + limits.time;
+        let budget = report.budget.clone();
+        let run = async {
+            let guard = readers.enter();
+            report.budget.charge(size, false)?;
+            let parts = self.open_assigned(job.work, None, &guard).await;
+            let holder = match parts {
+                Err(_) => Err(Reply::Stale),
+                Ok(parts) => distributed::holder(&job.fragment, parts, limits, &guard)
+                    .await
+                    .map_err(|_| Reply::Refused),
+            };
+            let holder = match holder {
+                Ok(holder) => holder,
+                Err(reply) => {
+                    report
+                        .budget
+                        .charge(serde_json::to_vec(&reply)?.len(), true)?;
+                    send(&mut tx, &reply).await?;
+                    timeout(HANDSHAKE, tx.stopped()).await??;
+                    anyhow::bail!("SQL task rejected")
+                }
+            };
+            #[cfg(test)]
+            self.sql.plans.lock().unwrap().push(holder.cost.display());
+            report.costs.push(holder.cost);
+            report
+                .budget
+                .charge(serde_json::to_vec(&Reply::Ready)?.len(), true)?;
+            send(&mut tx, &Reply::Ready).await?;
+            let wire = Wire(
+                timeout(HANDSHAKE, conn.accept_bi()).await??,
+                report.budget.clone(),
+            );
+            grpc::serve(wire, holder.worker, target(self.endpoint.id()).to_string()).await?;
+            std::future::pending::<Result<()>>().await
+        };
+        let result = tokio::select! {
+            biased;
+            _ = budget.exceeded.notified() => Ok(()),
+            reason = conn.closed() => {
+                if matches!(reason, ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 0) {
+                    report.outcome = "success";
+                }
+                Ok(())
+            }
+            result = timeout_at(deadline, run) => match result {
+                Ok(result) => {
+                    report.outcome = "failed";
+                    result
+                }
+                Err(_) => {
+                    report.outcome = "limit";
+                    conn.close(3u8.into(), b"SQL time limit");
+                    Ok(())
+                }
+            }
+        };
+        if budget.traffic().exhausted {
+            conn.close(2u8.into(), b"SQL transfer limit");
+        }
+        #[cfg(test)]
+        {
+            let t = report.budget.traffic();
+            self.sql
+                .incoming
+                .lock()
+                .unwrap()
+                .push((conn.remote_id(), t.sent + t.received));
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+impl Running {
+    pub fn bytes(&self) -> (usize, usize) {
+        let t = self.report.budget.traffic();
+        (t.sent, t.received)
+    }
+    pub fn workers(&self) -> Vec<EndpointId> {
+        self.remotes.iter().map(|r| r.conn.remote_id()).collect()
+    }
+    pub fn interrupt(&self) {
+        self.remotes[0].conn.close(1u8.into(), b"interrupted");
+    }
+}

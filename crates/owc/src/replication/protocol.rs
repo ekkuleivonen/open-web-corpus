@@ -20,6 +20,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 pub(super) enum Request {
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
+    SqlV1(super::sql::Job),
     Find(Key),
     ReadV1(Pointer),
     PublishV1(super::index::Batch),
@@ -93,6 +94,9 @@ impl Replication {
             proof(!dialling) == blake3::Hash::from(bytes),
             "not a member of this network"
         );
+        if conn.remote_id() != self.endpoint.id() {
+            self.shared()?;
+        }
         Ok(())
     }
 
@@ -170,14 +174,16 @@ impl Replication {
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
-        let (mut tx, request) = timeout(HANDSHAKE, async {
+        let (mut tx, request, size) = timeout(HANDSHAKE, async {
             let (mut tx, mut rx) = conn.accept_bi().await?;
             self.authenticate(&conn, &mut tx, &mut rx, false).await?;
-            let request = serde_json::from_slice(&rx.read_to_end(MAX_METADATA).await?)?;
-            Ok::<_, anyhow::Error>((tx, request))
+            let bytes = rx.read_to_end(MAX_METADATA).await?;
+            let request = serde_json::from_slice(&bytes)?;
+            Ok::<_, anyhow::Error>((tx, request, bytes.len()))
         })
         .await??;
         let reply = match request {
+            Request::SqlV1(job) => return self.serve_sql(conn, tx, job, size).await,
             Request::FindArchive(bytes) => {
                 if self.admits(super::ARCHIVE, bytes) {
                     Reply::Candidate(self.endpoint.addr())

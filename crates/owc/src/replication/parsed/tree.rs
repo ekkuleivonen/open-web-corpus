@@ -40,6 +40,7 @@ impl Filter {
     pub fn new(selection: &Selection) -> Result<Self> {
         let mut hosts = None;
         let (site, bounds) = match selection {
+            Selection::All => (None, None),
             Selection::Site(site) => {
                 let host = if site.parse::<std::net::Ipv6Addr>().is_ok() {
                     format!("[{site}]")

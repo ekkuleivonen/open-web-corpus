@@ -6,6 +6,7 @@ mod maintain;
 mod parsed;
 mod protocol;
 mod routes;
+mod sql;
 mod transfer;
 mod visit;
 
@@ -110,6 +111,7 @@ pub(crate) struct Replication {
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
     copies: parsed::Copies,
+    sql: sql::Service,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
     #[cfg(test)]
@@ -166,6 +168,7 @@ impl Replication {
             changed: Notify::new(),
             progress: Mutex::default(),
             copies: Default::default(),
+            sql: Default::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
             #[cfg(test)]

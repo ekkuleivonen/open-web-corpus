@@ -46,7 +46,6 @@ impl Default for DaemonOptions {
 
 #[derive(Clone)]
 struct ConnectionContext {
-    data: Arc<PathBuf>,
     discovery: Arc<Discovery>,
     active_crawls: Arc<AtomicU32>,
     progress_capacity: usize,
@@ -174,7 +173,6 @@ where
     let mut fatal_error = None;
 
     let conn_ctx = ConnectionContext {
-        data: Arc::clone(&data),
         discovery: Arc::clone(&discovery),
         active_crawls: Arc::clone(&active_crawls),
         progress_capacity,
@@ -445,7 +443,6 @@ async fn wait_dropped(rx: &mut watch::Receiver<bool>) -> bool {
 
 async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
     let ConnectionContext {
-        data,
         discovery,
         active_crawls,
         progress_capacity,
@@ -541,7 +538,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
-            let answering = send_answer(&mut writer, &data, request.sql, &readers);
+            let answering = send_answer(&mut writer, &discovery.replication, request.sql, &readers);
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_STOP => {
@@ -668,11 +665,11 @@ fn value_of(value: owc_query::Value) -> Value {
 
 async fn send_answer(
     writer: &mut (impl AsyncWrite + Unpin),
-    data: &std::path::Path,
+    peer: &crate::replication::Replication,
     sql: Option<String>,
     readers: &Arc<Readers>,
 ) {
-    let last = match send_rows(writer, data, sql, readers).await {
+    let last = match send_rows(writer, peer, sql, readers).await {
         Ok(()) => Response::answer_done(),
         Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
         Err(None) => return,
@@ -682,25 +679,32 @@ async fn send_answer(
 
 async fn send_rows(
     writer: &mut (impl AsyncWrite + Unpin),
-    data: &std::path::Path,
+    peer: &crate::replication::Replication,
     sql: Option<String>,
     readers: &Arc<Readers>,
 ) -> Result<(), Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
     let limits = QueryLimits::of_this_machine()?;
-    let mut answer = owc_query::ask(data, &sql, limits, readers).await?;
-    let mut framer = Framer::new(answer.columns.clone(), limits)?;
-    while let Some(rows) = answer.next_rows().await {
-        for row in rows? {
-            if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
-                write_frame(writer, &frame).await.map_err(|_| None)?;
+    let deadline = tokio::time::Instant::now() + limits.time;
+    let mut running = peer.sql(&sql, readers, limits).await?;
+    let result = tokio::time::timeout_at(deadline, async {
+        let mut framer = Framer::new(running.answer.columns.clone(), limits)?;
+        while let Some(rows) = running.next_rows().await? {
+            for row in rows {
+                if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
+                    write_frame(writer, &frame).await.map_err(|_| None)?;
+                }
             }
         }
-    }
-    if let Some(frame) = framer.finish() {
-        write_frame(writer, &frame).await.map_err(|_| None)?;
-    }
-    Ok(())
+        if let Some(frame) = framer.finish() {
+            write_frame(writer, &frame).await.map_err(|_| None)?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|_| Err(Some(limits.time_exceeded())));
+    running.finish(&result);
+    result
 }
 
 fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {

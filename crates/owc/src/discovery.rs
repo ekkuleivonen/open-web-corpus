@@ -297,6 +297,9 @@ impl Discovery {
                         let Some(event) = event else { return Ok(()) };
                         match event? {
                             Event::NeighborUp(id) => {
+                                if let Err(e) = self.replication.shared() {
+                                    eprintln!("owc: recording network membership: {e}");
+                                }
                                 self.neighbours().0.entry(id).or_default();
                             }
                             Event::NeighborDown(id) => {

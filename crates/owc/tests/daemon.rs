@@ -967,27 +967,24 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
         .unwrap();
     assert_eq!(report.captured, 1);
     assert_eq!(server.log().await.len(), 1);
-    let headings = async || {
-        let mut rows = Vec::new();
-        let sql = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'";
-        client(a.path())
-            .await
-            .sql(sql.into(), |batch| rows.extend(batch.rows))
-            .await
-            .unwrap();
-        rows
-    };
-    wait::until("local heading", || async {
-        (!headings().await.is_empty()).then_some(())
-    })
-    .await;
-    assert_eq!(
-        headings().await,
-        [vec![
-            Value::Text(alice.to_string()),
-            Value::Text("Cancellation".into())
-        ]]
-    );
+    for peer in [a.path(), b.path()] {
+        let headings = wait::until("published heading", || async {
+            let mut rows = Vec::new();
+            let sql = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'";
+            if let Err(e) = client(peer).await.sql(sql.into(), |batch| rows.extend(batch.rows)).await {
+                assert!(e.to_string().contains("incomplete") || e.to_string().contains("stale"),"{e}");
+                return None;
+            }
+            (!rows.is_empty()).then_some(rows)
+        }).await;
+        assert_eq!(
+            headings,
+            [vec![
+                Value::Text(alice.to_string()),
+                Value::Text("Cancellation".into())
+            ]]
+        );
+    }
     assert_eq!(
         client(b.path())
             .await

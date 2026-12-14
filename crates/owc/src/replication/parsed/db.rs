@@ -193,7 +193,7 @@ impl Replication {
         let size = serde_json::to_vec(&op)?.len();
         ensure!(size <= MAX_METADATA && limits.fits_in_memory(size as u64));
         if let Operation::Check(source, version, selection) = op {
-            ensure!(limits.allows(super::SQL));
+            ensure!(limits.allows_capture(super::SQL, 1));
             let filter = Filter::new(&selection)?;
             let local = self
                 .sources

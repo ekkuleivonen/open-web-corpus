@@ -103,7 +103,7 @@ pub(in crate::replication) fn stored(dir: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
-fn generation(catalog: &Catalog) -> u64 {
+pub(super) fn generation(catalog: &Catalog) -> u64 {
     catalog
         .pending
         .first()
@@ -349,7 +349,7 @@ impl Replication {
         result
     }
 
-    async fn matching_files(&self, folder: &Path, entry: &Entry) -> Result<Vec<Blob>> {
+    pub(super) async fn matching_files(&self, folder: &Path, entry: &Entry) -> Result<Vec<Blob>> {
         let folder = folder.to_owned();
         let checked = self.copies.checked.clone();
         let files = entry.view.blobs.clone();
@@ -1010,7 +1010,7 @@ impl Replication {
         result.context("missing parsed copy")
     }
 
-    pub(super) fn copies_on_disk(&self) -> Result<Vec<Hash>> {
+    pub(in crate::replication) fn copies_on_disk(&self) -> Result<Vec<Hash>> {
         sealed::folders(&self.dir, false)?
             .into_iter()
             .filter(|p| !Catalog::read(p).is_ok_and(|c| c.active.is_empty()))

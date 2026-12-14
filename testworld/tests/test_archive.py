@@ -18,6 +18,21 @@ class OriginalResponse(WorldTest):
                 self.fail(f"Missing {field}: {status}")
             time.sleep(0.5)
 
+    def published(self, peer, query):
+        deadline = time.monotonic() + 30
+        while True:
+            code, output = self.world.run_owc(peer, ["sql", query])
+            if code == 0:
+                return output.splitlines()[1:-1]
+            self.assertTrue("incomplete" in output or "stale" in output, output)
+            self.assertLess(time.monotonic(), deadline, output)
+            time.sleep(0.5)
+
+    def isolated(self, peer, query):
+        code, output = self.world.run_owc(peer, ["sql", query])
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("incomplete SQL coverage", output)
+
     def digest(self, peer, area):
         return run("docker", "exec", self.world.container(peer), "sh", "-c",
                    f"sha256sum /root/.local/share/owc/peer/{area}/*/*.warc.gz").split()[0]
@@ -40,10 +55,11 @@ class OriginalResponse(WorldTest):
             input='{"offered_roles":["storage:archive","storage:index"]}')
         self.world.owc(peer, "peer", "start")
         self.assertEqual(self.wait_for("protected")["under_replicated"], 0)
+        self.assertEqual(self.published(peer, query)[0].strip(), "2")
         self.world.owc("open-1", "peer", "stop")
         self.world.owc(peer, "peer", "stop")
         self.world.owc(peer, "peer", "start")
-        self.assertEqual(self.world.owc(peer, "sql", query).splitlines()[1].strip(), "0")
+        self.isolated(peer, query)
         self.world.owc(peer, "peer", "stop")
         self.assertIn("1 replica", self.world.owc(peer, "peer", "verify"))
         self.assertEqual(self.digest(peer, "replicas"), original)
@@ -56,7 +72,7 @@ class OriginalResponse(WorldTest):
         for start in (0, 3):
             self.check_response(url, *records[start:start + 3])
 
-    def test_a_sealed_parsed_copy_answers_offline_without_a_warc(self):
+    def test_a_sealed_parsed_copy_answers_without_a_warc_but_not_without_coverage(self):
         alice, bob = "open-1", "laptop-1"
         root = "/root/.local/share/owc/peer"
         self.world.owc(alice, "network", "create", "--max-age-seconds", "6")
@@ -78,12 +94,13 @@ class OriginalResponse(WorldTest):
         self.world.owc(bob, "peer", "start")
         self.assertEqual(self.wait_for("protected", "parsed")["ready_copies"], 2)
         self.assertEqual(self.wait_for("under_replicated")["protected"], 0)
+        self.assertEqual(self.published(bob, query), expected)
+        self.assertEqual(self.published(bob, query.replace("'h2'", "'h3'")), [])
         self.world.owc(alice, "peer", "stop")
         self.world.owc(bob, "peer", "stop")
         self.world.cut([bob], without_server=[bob])
         self.world.owc(bob, "peer", "start")
-        self.assertEqual(self.world.owc(bob, "sql", query).splitlines()[1:-1], expected)
-        self.assertEqual(self.world.owc(bob, "sql", query.replace("'h2'", "'h3'")).splitlines()[1:-1], [])
+        self.isolated(bob, query)
         self.assertFalse(run("docker", "exec", self.world.container(bob), "find", root, "-name", "*.warc.gz"))
         self.assertEqual(self.world.requests(), requests)
 
@@ -105,13 +122,9 @@ class OriginalResponse(WorldTest):
             time.sleep(0.5)
         self.world.owc(a, "crawl", url, "--limit", "1")
         query = "SELECT d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
-        while True:
-            rows = self.world.owc(a, "sql", query).splitlines()[1:-1]
-            if rows:
-                break
-            self.assertLess(time.monotonic(), deadline, "No heading")
-            time.sleep(0.5)
-        self.assertEqual([row.strip() for row in rows], ["Cancellation"])
+        for peer in (a, b):
+            rows = self.published(peer, query)
+            self.assertEqual([row.strip() for row in rows], ["Cancellation"])
         self.assertEqual(self.wait_for("open")["protected"], 0)
         capture = self.world.owc(a, "sql", "SELECT capture_id FROM captures").splitlines()[1].strip()
         visit = ["visit", capture, "--output", "/tmp/visit.warc.gz"]
