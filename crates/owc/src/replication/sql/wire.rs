@@ -1,4 +1,4 @@
-use iroh::endpoint::{RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use std::{
     io,
     pin::Pin,
@@ -56,16 +56,23 @@ impl Budget {
     }
 }
 
-pub(super) struct Wire(pub (SendStream, RecvStream), pub Arc<Budget>);
+pub(super) struct Wire(
+    pub (SendStream, RecvStream),
+    pub Arc<Budget>,
+    pub Connection,
+);
 impl AsyncWrite for Wire {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let Self((tx, _), budget) = &mut *self;
+        let Self((tx, _), budget, conn) = &mut *self;
         let mut traffic = budget.traffic.lock().unwrap();
-        let n = budget.remaining(&mut traffic)?.min(data.len());
+        let n = budget
+            .remaining(&mut traffic)
+            .inspect_err(|_| conn.close(2u8.into(), b"SQL transfer limit"))?
+            .min(data.len());
         let sent = ready!(AsyncWrite::poll_write(Pin::new(tx), cx, &data[..n]))?;
         traffic.sent += sent;
         Poll::Ready(Ok(sent))
@@ -83,9 +90,12 @@ impl AsyncRead for Wire {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let Self((_, rx), budget) = &mut *self;
+        let Self((_, rx), budget, conn) = &mut *self;
         let mut traffic = budget.traffic.lock().unwrap();
-        let n = budget.remaining(&mut traffic)?.min(buf.remaining());
+        let n = budget
+            .remaining(&mut traffic)
+            .inspect_err(|_| conn.close(2u8.into(), b"SQL transfer limit"))?
+            .min(buf.remaining());
         let mut part = ReadBuf::new(buf.initialize_unfilled_to(n));
         ready!(AsyncRead::poll_read(Pin::new(rx), cx, &mut part))?;
         let received = part.filled().len();

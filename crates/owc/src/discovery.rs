@@ -218,6 +218,7 @@ impl Discovery {
             offer: self.own.lock().unwrap().clone(),
             archives: self.replication.status(Instant::now()),
             parsed: self.replication.parsed_status(Instant::now()),
+            sql: Some(self.replication.sql_status()),
             neighbours: self.neighbours().current(Instant::now()),
         }
     }

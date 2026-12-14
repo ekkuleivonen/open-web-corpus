@@ -29,6 +29,7 @@ use stats::Report;
 pub(super) use stats::Service;
 use wire::{Budget, Wire};
 
+pub(super) const MIN_MEMORY: u64 = 32 << 20;
 const MAX_TASKS: usize = CONTACTS + 1;
 const SHARED: &str = "network-shared";
 
@@ -42,6 +43,18 @@ struct Remote {
     conn: Connection,
     completed: bool,
 }
+fn worker_error(reason: ConnectionError) -> &'static str {
+    match reason {
+        ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 2 => {
+            "worker SQL transfer limit exceeded"
+        }
+        ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 3 => {
+            "worker SQL time limit exceeded"
+        }
+        _ => "required SQL worker disconnected",
+    }
+}
+
 impl Drop for Remote {
     fn drop(&mut self) {
         self.conn
@@ -65,15 +78,14 @@ impl Running {
         let result = tokio::select! {
             biased;
             _ = self.report.budget.exceeded.notified() => Err("coordinator SQL transfer limit exceeded".into()),
-            Some(reason) = failures.next() => Err(match reason {
-                ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 2 => "worker SQL transfer limit exceeded",
-                ConnectionError::ApplicationClosed(e) if e.error_code.into_inner() == 3 => "worker SQL time limit exceeded",
-                _ => "required SQL worker disconnected",
-            }.into()),
+            Some(reason) = failures.next() => Err(worker_error(reason).into()),
             rows = self.answer.next_rows() => rows.transpose(),
         };
         if self.report.budget.traffic().exhausted {
             return Err("coordinator SQL transfer limit exceeded; discard partial rows".into());
+        }
+        if let Some(reason) = self.remotes.iter().find_map(|r| r.conn.close_reason()) {
+            return Err(format!("{}; discard partial rows", worker_error(reason)));
         }
         let rows = result.map_err(|e| format!("{e}; discard partial rows"))?;
         if let Some(batch) = &rows {
@@ -309,10 +321,12 @@ impl Replication {
             conn,
             completed: false,
         };
-        let response = reply
-            .read_to_end(128)
-            .await
-            .context("SQL holder disconnected")?;
+        let response = reply.read_to_end(128).await.with_context(|| {
+            remote
+                .conn
+                .close_reason()
+                .map_or("SQL holder disconnected", worker_error)
+        })?;
         budget.charge(response.len(), false)?;
         match serde_json::from_slice(&response)? {
             Reply::Ready => (),
@@ -321,7 +335,7 @@ impl Replication {
                 "worker refused SQL: check permission, capacity and supported operations"
             ),
         }
-        let wire = Wire(remote.conn.open_bi().await?, budget);
+        let wire = Wire(remote.conn.open_bi().await?, budget, remote.conn.clone());
         let channel = grpc::channel(wire, buffer).await?;
         Ok((remote, (url, channel)))
     }
@@ -330,11 +344,17 @@ impl Replication {
         let offer = Limits::read(&self.dir)
             .map_err(anyhow::Error::msg)?
             .after_storing(self.used());
-        ensure!(offer.allows_capture(SQL, 32 << 20));
+        ensure!(offer.allows_capture(SQL, MIN_MEMORY));
         let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         limits.memory = limits.memory.min(offer.memory_allowance() as usize) / stats::CAPACITY;
         limits.scratch =
             limits.scratch.min(offer.space(&self.dir).unwrap_or(0)) / stats::CAPACITY as u64;
+        #[cfg(test)]
+        {
+            limits.time = limits.time.min(std::time::Duration::from_millis(
+                self.sql.deadline_ms.load(super::Ordering::Relaxed),
+            ));
+        }
         Ok(limits)
     }
 
@@ -391,10 +411,12 @@ impl Replication {
             let wire = Wire(
                 timeout(HANDSHAKE, conn.accept_bi()).await??,
                 report.budget.clone(),
+                conn.clone(),
             );
             grpc::serve(wire, holder.worker, target(self.endpoint.id()).to_string()).await?;
             std::future::pending::<Result<()>>().await
         };
+        tokio::pin!(run);
         let result = tokio::select! {
             biased;
             _ = budget.exceeded.notified() => Ok(()),
@@ -404,7 +426,7 @@ impl Replication {
                 }
                 Ok(())
             }
-            result = timeout_at(deadline, run) => match result {
+            result = timeout_at(deadline, &mut run) => match result {
                 Ok(result) => {
                     report.outcome = "failed";
                     result
@@ -440,8 +462,5 @@ impl Running {
     }
     pub fn workers(&self) -> Vec<EndpointId> {
         self.remotes.iter().map(|r| r.conn.remote_id()).collect()
-    }
-    pub fn interrupt(&self) {
-        self.remotes[0].conn.close(1u8.into(), b"interrupted");
     }
 }

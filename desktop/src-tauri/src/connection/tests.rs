@@ -19,6 +19,7 @@ fn status(peer: &str) -> Response {
         offer: Default::default(),
         archives: None,
         parsed: None,
+        sql: None,
         neighbours: Default::default(),
     })
 }

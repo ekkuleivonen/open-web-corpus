@@ -63,7 +63,7 @@ pub(super) enum Reply {
         fresh: bool,
     },
     Superseded(Box<super::parsed::Head>),
-    ReadyParts(Vec<String>),
+    Checked(Vec<super::parsed::Availability>),
     ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,

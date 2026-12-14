@@ -1,6 +1,7 @@
 use super::Budget;
 #[cfg(test)]
 use iroh::EndpointId;
+use owc_control::protocol::SqlStats;
 use owc_query::{QueryLimits, distributed::Cost};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -9,25 +10,38 @@ use tokio::{sync::Semaphore, time::Instant};
 const OPTIMISER: u8 = 1;
 pub(super) const CAPACITY: usize = 2;
 
-#[derive(Debug, Default)]
-struct Totals {
-    calls: u64,
-    workers: u64,
-    rows: u64,
-    sent: u64,
-    received: u64,
-    millis: u64,
-    memory: u64,
-    spills: u64,
+type Key = (&'static str, &'static str, &'static str);
+type Statistics = Arc<Mutex<BTreeMap<Key, SqlStats>>>;
+
+fn bucket(stats: &mut BTreeMap<Key, SqlStats>, key: Key) -> &mut SqlStats {
+    stats.entry(key).or_insert_with(|| SqlStats {
+        optimiser: OPTIMISER,
+        role: key.0.into(),
+        pattern: key.1.into(),
+        outcome: key.2.into(),
+        ..Default::default()
+    })
 }
 
-type Statistics = Arc<Mutex<BTreeMap<(u8, &'static str, &'static str, &'static str), Totals>>>;
+impl super::Replication {
+    pub(crate) fn sql_status(&self) -> Vec<SqlStats> {
+        self.sql
+            .statistics
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+}
 
 pub(in crate::replication) struct Service {
     statistics: Statistics,
-    pub(super) workers: Semaphore,
+    pub(in crate::replication) workers: Semaphore,
     #[cfg(test)]
     pub limit: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub deadline_ms: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub plans: Mutex<Vec<String>>,
     #[cfg(test)]
@@ -41,6 +55,8 @@ impl Default for Service {
             workers: Semaphore::new(CAPACITY),
             #[cfg(test)]
             limit: std::sync::atomic::AtomicUsize::new(usize::MAX),
+            #[cfg(test)]
+            deadline_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             #[cfg(test)]
             plans: Default::default(),
             #[cfg(test)]
@@ -63,12 +79,11 @@ pub(super) struct Report {
 
 impl Service {
     pub(super) fn refused(&self, pattern: &'static str) {
-        self.statistics
-            .lock()
-            .unwrap()
-            .entry((OPTIMISER, "holder", pattern, "failed"))
-            .or_default()
-            .calls += 1;
+        bucket(
+            &mut self.statistics.lock().unwrap(),
+            ("holder", pattern, "failed"),
+        )
+        .calls += 1;
     }
     pub(super) fn report(&self, role: &'static str, limits: QueryLimits) -> Report {
         let limit = (limits.memory / 2).min(limits.output.saturating_mul(4));
@@ -91,35 +106,35 @@ impl Service {
 impl Drop for Report {
     fn drop(&mut self) {
         let t = self.budget.traffic();
-        let outcome = if t.exhausted { "limit" } else { self.outcome };
+        let outcome = if t.exhausted {
+            "limit"
+        } else {
+            self.costs
+                .iter()
+                .find_map(Cost::failure)
+                .unwrap_or(self.outcome)
+        };
         let mut stats = self.statistics.lock().unwrap();
-        let entry = stats
-            .entry((OPTIMISER, self.role, self.pattern, outcome))
-            .or_default();
+        let entry = bucket(&mut stats, (self.role, self.pattern, outcome));
         entry.calls += 1;
         entry.workers += self.workers as u64;
-        entry.sent += t.sent as u64;
-        entry.received += t.received as u64;
-        entry.millis += self.started.elapsed().as_millis() as u64;
+        entry.sent_bytes += t.sent as u64;
+        entry.received_bytes += t.received as u64;
+        entry.elapsed_ms += self.started.elapsed().as_millis() as u64;
         entry.rows += self.rows as u64;
         for plan in &self.costs {
             let (rows, memory, spills) = plan.measurements();
             if self.role == "holder" {
                 entry.rows += rows as u64;
             }
-            entry.memory = entry.memory.max(memory as u64);
-            entry.spills += spills as u64;
+            entry.peak_memory_bytes = entry.peak_memory_bytes.max(memory as u64);
+            entry.spilled_bytes += spills as u64;
         }
     }
 }
 
 #[cfg(test)]
 impl Service {
-    pub fn stats(&self) -> String {
-        let entries = self.statistics.lock().unwrap();
-        assert!(entries.len() <= 2 * 3 * 4);
-        format!("{entries:?}")
-    }
     pub fn traffic(&self, requester: EndpointId) -> (usize, usize) {
         self.incoming
             .lock()
