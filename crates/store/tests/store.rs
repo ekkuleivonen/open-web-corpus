@@ -658,3 +658,30 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
     fs::write(path, b"damaged").unwrap();
     assert!(receiver.receive("example.com", &original).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let fetcher = Store::open(a.path()).unwrap();
+    let mut receiver = Store::open(b.path()).unwrap();
+    for n in 0..64 {
+        let site = format!("company{n}.test");
+        let record = CaptureRecord::new(&format!("https://{site}/terms"), n, "terms");
+        let visit = fetcher.prepare(record, None, None).unwrap();
+        receiver.receive(&site, &visit).unwrap();
+    }
+    let open_parts = || {
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .filter(|path| path.starts_with(b.path().join("parts")))
+            .count()
+    };
+    assert!(open_parts() <= 1);
+    drop(receiver);
+    let receiver = Store::open(b.path()).unwrap();
+    assert!(open_parts() <= 1);
+    assert_eq!(receiver.verify().unwrap(), 64);
+}

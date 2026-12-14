@@ -84,7 +84,6 @@ impl PartSnapshot {
 }
 
 struct Index {
-    file: File,
     first: u64,
     hash: Sha256,
 }
@@ -348,7 +347,6 @@ impl Store {
                 file.sync_all()?;
             }
             state.open = Some(Index {
-                file,
                 first: archive.name.first,
                 hash: records.cursor.hash,
             });
@@ -473,7 +471,11 @@ impl Store {
         }
         self.seal_due()?;
         let state = self.parts.get_mut(part).unwrap();
-        if state.open.is_none() {
+        let mut file = if let Some(index) = &state.open {
+            OpenOptions::new()
+                .append(true)
+                .open(open_path(&dir, index.first))?
+        } else {
             let first = state.next;
             let file = File::create_new(open_path(&dir, first))?;
             sync_dir(&dir)?;
@@ -488,11 +490,11 @@ impl Store {
             }
             .publish(&dir)?;
             state.open = Some(Index {
-                file,
                 first,
                 hash: Sha256::new(),
             });
-        }
+            file
+        };
         let mut meta = signed.meta.clone();
         meta.part = part.to_string();
         meta.sequence = state.next;
@@ -508,14 +510,14 @@ impl Store {
             let writer = self.writer.as_mut().unwrap();
             writer.select(&self.dir, part)?;
             let position = writer.append(&mut meta, &signed.record, signed.body)?;
-            position.write(&mut open.file)?;
+            position.write(&mut file)?;
             state.latest = Some(writer.commit());
             position.end - position.start
         } else {
-            meta.write_rows(&mut open.file, signed.document)?;
+            meta.write_rows(&mut file, signed.document)?;
             0
         };
-        open.file.sync_data()?;
+        file.sync_data()?;
         open.hash.update(meta.capture_id);
         let name = SegmentName {
             first: open.first,
@@ -526,7 +528,7 @@ impl Store {
         Checkpoint {
             name,
             latest: state.latest,
-            length: open.file.stream_position()?,
+            length: file.stream_position()?,
         }
         .publish(&dir)?;
         state.newest = state.newest.max(Some(signed.record.observed_at));
