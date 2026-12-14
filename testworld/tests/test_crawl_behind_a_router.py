@@ -1,7 +1,7 @@
 import json
 import time
 
-from testworld.world import World, WorldTest
+from testworld.world import World, WorldTest, run
 
 
 class CrawlBehindARouter(WorldTest):
@@ -62,3 +62,47 @@ class InviteBehindARouter(WorldTest):
             if time.monotonic() > deadline:
                 self.fail(f"Offers did not arrive: {a} {b}")
             time.sleep(0.5)
+
+
+class RecommendedFetcher(WorldTest):
+    world = World(peers=0, open_peers=7, auto_start=False)
+
+    def test_a_non_fetching_neighbour_introduces_the_only_fetcher(self):
+        world = self.world
+        bob = "open-1"
+        world.owc(bob, "network", "create")
+        ticket = world.owc(bob, "network", "invite").strip()
+        for peer in world.peers[1:]:
+            world.owc(peer, "network", "join", ticket, "--no-start")
+            run("docker", "exec", "-i", world.container(peer), "tee", "/root/.local/share/owc/peer/offer.json",
+                input='{"offered_roles":["storage:archive","storage:index"]}')
+            world.owc(peer, "peer", "start")
+
+        def status(peer):
+            return json.loads(world.owc(peer, "status", "--json"))["peer"]
+
+        fetcher = status(bob)["peerId"]
+        deadline = time.monotonic() + 40
+        while True:
+            peers = {p: status(p) for p in world.peers[1:]}
+            middle = {s["peerId"] for s in peers.values() if s["neighbours"].get(fetcher)}
+            alice = next((p for p, s in peers.items() if fetcher not in s["neighbours"]
+                          and middle.intersection(s["neighbours"]) and all(s["neighbours"].values())), None)
+            if alice:
+                break
+            self.assertLess(time.monotonic(), deadline, "No two-hop route to the fetcher")
+            time.sleep(0.5)
+        self.assertFalse(any("compute:crawl" in o["offered_roles"] for o in peers[alice]["neighbours"].values()))
+        printed = world.owc(alice, "crawl", "http://feeds.test/*", "--limit", "100")
+        self.assertEqual(len(world.captured(printed)), 13, printed)
+        self.assertNotIn(fetcher, status(alice)["neighbours"])
+        requests = world.requests()
+        self.assertEqual(len(requests), 13)
+        remote = {f"http://feeds.test{r['target']}" for r in requests if r["client"].split(":")[0] == world.peer_address(bob)}
+        self.assertGreater(len(remote), 1, requests)
+        world.owc(alice, "peer", "stop")
+        world.owc(bob, "peer", "stop")
+        confirmed = {line["address"] for line in world.diary(alice) if line["what"] == "archive"
+                     and line["fetcher"] == fetcher and line["outcome"] == "confirmed"}
+        self.assertEqual(confirmed, remote)
+        self.assertIn(f"verified {len(remote)} capture", world.owc(bob, "peer", "verify"))
