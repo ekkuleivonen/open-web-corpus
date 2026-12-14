@@ -110,6 +110,9 @@ where
         write_timeout,
     } = options;
     let (saved, key, mut store) = Membership::open_store(&data)?;
+    if let Err(error) = owc_crawl::file::CrawlFile::recover(&data, &mut store) {
+        eprintln!("owc: clearing completed crawl progress: {error}");
+    }
     let peer_id = store.peer().to_string();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
     let diary = Diary::open(&data);

@@ -14,18 +14,23 @@ pub enum WriteResult {
     Unconfirmed,
 }
 
+pub trait Indexing: Send + Sync {
+    fn submit(&self, capture: SignedCapture, diary: &owc_diary::Diary);
+}
+
 pub trait Archival: Send + Sync {
+    fn indexing(self: std::sync::Arc<Self>) -> Box<dyn Indexing>;
     fn country(&self) -> Option<(String, String)>;
     fn local<'a>(
         &'a self,
         part: &'a Part,
-        capture: &'a SignedCapture<'a>,
+        capture: &'a mut SignedCapture,
     ) -> Pending<'a, io::Result<bool>>;
     fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointAddr>>;
     fn send<'a>(
         &'a self,
         peer: EndpointAddr,
-        capture: &'a SignedCapture<'a>,
+        capture: &'a SignedCapture,
     ) -> Pending<'a, WriteResult>;
     fn check<'a>(
         &'a self,

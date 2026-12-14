@@ -95,7 +95,23 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
     for area in ["parts", "index"] {
         copy_fixture(&a.dir.path().join(area), &b.dir.path().join(area))?;
     }
-    let mut copy = holder(&b, &roots)?;
+    drop(holder(&b, &roots)?);
+    let copy = b.attach()?;
+    limits(&b, r#"{"offered_roles":["compute:sql","storage:index"]}"#);
+    let fresh = first.prepare(CaptureRecord::new(TERMS, 8, "crawl-2"), None, None)?;
+    let job = capture::Live::new(&fresh);
+    assert!(matches!(
+        a.service
+            .deliver(
+                b.id().into(),
+                &fresh,
+                Some((job, &owc_diary::Diary::default()))
+            )
+            .await,
+        owc_crawl::archival::WriteResult::Failed(_)
+    ));
+    assert!(!copy.is_broken());
+    limits(&b, r#"{"offered_roles":["compute:sql"]}"#);
     let mut second = holder(&other, &roots)?;
     let another = keep(&mut second, TERMS, 2)?;
     assert_ne!(id, another);
@@ -145,6 +161,19 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         }
     }
     assert!(!reader.dir.path().join(parsed::DATABASE).exists());
+    let writers = reader
+        .service
+        .writer_heads("example.com", reader.service.roots())
+        .await?
+        .writers(&reader.service, TERMS)
+        .await?;
+    assert_eq!(
+        writers
+            .into_iter()
+            .map(|(_, addr)| addr.id)
+            .collect::<BTreeSet<_>>(),
+        [a.id(), other.id()].into()
+    );
     limits(&reader, r#"{"offered_roles":[],"memory_bytes":1024}"#);
     let capped = reader.service.parsed(url.clone(), false).await?;
     assert!(capped.incomplete && capped.limited && capped.views.is_empty());
@@ -173,7 +202,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         .lock()
         .unwrap()
         .remove(&backup.id());
-    keep(&mut copy, TERMS, 3)?;
+    copy.with_store(|s| keep(s, TERMS, 3))?;
     build(&b, 1).await?;
     b.service
         .publish_parsed(&mut Publications::default())

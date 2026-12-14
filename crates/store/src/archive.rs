@@ -1,4 +1,4 @@
-use crate::writer::{Location, resolve};
+use crate::writer::{Input, Location, resolve};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -49,6 +49,18 @@ impl<W: Write> Write for FullWrites<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+impl crate::SignedCapture {
+    pub(crate) fn compress(&self) -> io::Result<Vec<u8>> {
+        let mut text = Vec::new();
+        if let Some(bytes) = self.document.as_deref() {
+            let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
+            compressor.write_all(bytes)?;
+            compressor.finish()?;
+        }
+        Ok(text)
     }
 }
 
@@ -185,19 +197,13 @@ impl Metadata {
         Ok(())
     }
 
-    pub fn write_rows(&mut self, file: &mut File, document: Option<&[u8]>) -> io::Result<()> {
-        let mut text = Vec::new();
-        if let Some(bytes) = document {
-            let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
-            compressor.write_all(bytes)?;
-            compressor.finish()?;
-        }
+    pub fn write_rows(&mut self, file: &mut File, text: &[u8]) -> io::Result<()> {
         self.following = text.len() as u64;
         let metadata = minicbor::to_vec(self).map_err(io::Error::other)?;
         file.write_all(&Location::ROWS.to_le_bytes())?;
         file.write_all(&(metadata.len() as u64).to_le_bytes())?;
         file.write_all(&metadata)?;
-        file.write_all(&text)
+        file.write_all(text)
     }
 
     pub fn write(
@@ -327,7 +333,11 @@ impl Member {
     }
 }
 
-pub(crate) fn decompress(record: &CaptureRecord, body: &[u8]) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn decompress(
+    record: &CaptureRecord,
+    body: &[u8],
+    limit: u64,
+) -> io::Result<Option<Vec<u8>>> {
     let codings = record
         .response_headers
         .iter()
@@ -336,7 +346,7 @@ pub(crate) fn decompress(record: &CaptureRecord, body: &[u8]) -> io::Result<Opti
     if body.is_empty() || !is_gzip(codings) {
         return Ok(None);
     }
-    let mut decoder = Gzip::new(MAX_BODY);
+    let mut decoder = Gzip::new(MAX_BODY.min(limit));
     decoder.push(body)?;
     decoder.finish().map(Some)
 }
@@ -366,7 +376,7 @@ fn document(
     let Some(fingerprint) = &record.fingerprint else {
         return Ok(None);
     };
-    let bytes = if let Some(bytes) = decompress(record, body)? {
+    let bytes = if let Some(bytes) = decompress(record, body, MAX_BODY)? {
         bytes
     } else {
         response.advance(head.len());
@@ -471,8 +481,14 @@ impl Records {
             return Ok(None);
         }
         let stored = match Location::read(&mut self.reader)? {
-            Some(position) => self.read_warc(position)?,
-            None => self.rows()?,
+            Input::Original(position) => self.read_warc(position, None)?,
+            Input::Reference(position, sequence) => {
+                let mut stored = self.read_warc(position, Some(sequence))?;
+                stored.sequence = self.cursor.next;
+                stored.archived = false;
+                stored
+            }
+            Input::Rows => self.rows()?,
         };
         self.cursor.offset = self.reader.stream_position()?;
         self.cursor.next += 1;
@@ -516,7 +532,7 @@ impl Records {
         Ok(meta.stored(record, document, false))
     }
 
-    fn read_warc(&mut self, position: Location) -> io::Result<Stored> {
+    fn read_warc(&mut self, position: Location, original: Option<u64>) -> io::Result<Stored> {
         if self
             .source
             .as_ref()
@@ -534,13 +550,17 @@ impl Records {
         let (_, path, source) = self.source.as_mut().unwrap();
         source.seek(SeekFrom::Start(position.start))?;
         let limit = source.get_ref().metadata()?.len();
-        let stored = visit(
-            source,
-            Some((&self.part, self.cursor.next)),
-            self.bodies,
-            limit,
-        )
-        .map_err(|error| {
+        let archive;
+        let expected = if let Some(sequence) = original {
+            if !self.part.prefix.is_empty() {
+                return Err(corrupt("unexpected archive reference".into()));
+            }
+            archive = crate::store::received(&self.part.site);
+            (&archive, sequence)
+        } else {
+            (&self.part, self.cursor.next)
+        };
+        let stored = visit(source, Some(expected), self.bodies, limit).map_err(|error| {
             corrupt(format!(
                 "{} at byte {}: {error}",
                 path.display(),

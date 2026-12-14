@@ -627,6 +627,9 @@ fn report_write(
         file.state = state;
         store.with_state(|_, _, _| file.write(data))?;
     }
+    if matches!(result, WriteResult::Failed(_)) {
+        store.with_state(|store, _, _| store.clear_progress(&file.id))?;
+    }
     if let Some(reason) = problem {
         return Err(io::Error::other(ArchiveError(format!(
             "archive {outcome} for {id}: {reason}"
@@ -641,20 +644,14 @@ async fn archive_capture(
     file: &mut CrawlFile,
     diary: &Diary,
     part: &Part,
-    mut record: CaptureRecord,
-    capture: &Capture,
-) -> io::Result<[u8; 32]> {
+    signed: &mut SignedCapture,
+) -> io::Result<()> {
     let network = store.network();
-    record.fetch_country = network.as_ref().and_then(|network| network.country());
-    let (signed, own) = store.with_state(|store, _, _| {
-        store
-            .prepare(record, capture.body.as_deref(), capture.document.as_deref())
-            .map(|signed| (signed, store.peer()))
-    })?;
+    let own = store.with_state(|store, _, _| store.peer());
     let id = signed.id();
     let local = match &network {
-        Some(network) => network.local(part, &signed).await,
-        None => store.with_state(|store, _, _| store.archive(part, &signed).map(|_| true)),
+        Some(network) => network.local(part, signed).await,
+        None => store.with_state(|store, _, _| store.archive(part, signed).map(|_| true)),
     };
     let (peer, result) = match local {
         Err(error) => {
@@ -689,19 +686,23 @@ async fn archive_capture(
                     peer: addr.into(),
                     id,
                 });
-            store.with_state(|store, _, _| {
+            let staged = store.with_state(|store, _, _| {
                 file.write(data)?;
-                store.keep_rows(part, &signed)
+                if destination.is_some() {
+                    store.stage(signed)
+                } else {
+                    Ok(false)
+                }
             })?;
             let result = match destination {
-                Some(addr) => network.send(addr, &signed).await,
+                Some(_) if !staged => WriteResult::Failed("not enough space for crawl recovery"),
+                Some(addr) => network.send(addr, signed).await,
                 None => WriteResult::Failed("no peer offers enough archive space"),
             };
             (peer, result)
         }
     };
-    report_write(store, data, file, diary, id, peer, result)?;
-    Ok(id)
+    report_write(store, data, file, diary, id, peer, result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -771,7 +772,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 }
             };
             let snapshot = if carried_on {
-                store.part_snapshot(&archive_part)?
+                Some(store.crawl_snapshot(&archive_part, &file.id)?)
             } else {
                 None
             };
@@ -838,6 +839,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         drop(reader_guard);
         crawl.queue_start();
     }
+    let indexing = store.network().map(|network| network.indexing());
     let ending = loop {
         if is_cancelled(&cancel) {
             return Ok(CrawlOutcome::Cancelled);
@@ -860,9 +862,34 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         };
         log(&capture);
         let line = fetch_line(&file.id, &site, &capture);
-        let parse_started = Instant::now();
-        let record = record_of(&capture, &item, &file.id);
+        let mut record = record_of(&capture, &item, &file.id);
         let page = page_of(&record)?;
+        let capture_id = if item.keep {
+            record.fetch_country = store.network().and_then(|network| network.country());
+            let mut signed = store.with_state(|store, _, _| {
+                store.prepare_bytes(
+                    record.clone(),
+                    capture.body.clone(),
+                    capture.document.clone(),
+                )
+            })?;
+            let id = signed.id();
+            let result =
+                archive_capture(store, data, &mut file, diary, &archive_part, &mut signed).await;
+            if let Some(indexing) = &indexing {
+                indexing.submit(signed, diary);
+            }
+            if let Err(error) = result {
+                diary.write(line);
+                return Err(error);
+            }
+            crawl.kept += 1;
+            ended.captured = crawl.kept;
+            Some(id)
+        } else {
+            None
+        };
+        let parse_started = Instant::now();
         let rows = match parse_page(
             program,
             &record,
@@ -877,23 +904,6 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         };
         diary.write(line.millis("parse_ms", parse_started.elapsed()));
         let found = found(&record, &page, rows);
-        let capture_id = if item.keep {
-            let id = archive_capture(
-                store,
-                data,
-                &mut file,
-                diary,
-                &archive_part,
-                record,
-                &capture,
-            )
-            .await?;
-            crawl.kept += 1;
-            ended.captured = crawl.kept;
-            Some(id)
-        } else {
-            None
-        };
         crawl.queue_found(found, capture_id);
         if item.role == Role::Start && capture.is_flagged() && request.pattern.has_wildcard() {
             crawl.queue_front_page();
@@ -905,7 +915,8 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             Ending::Finished => State::Finished,
             Ending::Capped => State::Capped,
         };
-        file.write(data)
+        file.write(data)?;
+        store.clear_progress(&file.id)
     })?;
     ended.ending = match ending {
         Ending::Finished => "finished",

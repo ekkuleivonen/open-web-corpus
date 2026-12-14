@@ -633,8 +633,8 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
             .unwrap()
     };
     let first = visit(1);
-    let decode = |peer, signature, body| {
-        SignedCapture::from_peer(peer, first.encoded().into(), signature, body)
+    let decode = |peer, signature, body: &'static [u8]| {
+        SignedCapture::from_peer(peer, first.encoded().into(), signature, body.into(), None)
     };
     let sig = *first.signature();
     let mut changed = sig;
@@ -700,4 +700,113 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
     let receiver = Store::open(b.path()).unwrap();
     assert!(open_parts() <= 1);
     assert_eq!(receiver.verify().unwrap(), 64);
+}
+
+#[test]
+fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut visits = Vec::new();
+    for n in 1..=3 {
+        let mut record = CaptureRecord::new("https://example.com/terms", n, "r1");
+        record.http_status = Some(200);
+        let body = [n as u8; 512];
+        let mut visit = store.prepare(record, Some(&body), Some(&body)).unwrap();
+        store.original(&part(), &mut visit).unwrap();
+        visits.push(visit);
+    }
+    store.keep_rows(&part(), &visits[2]).unwrap();
+    store.seal().unwrap();
+    store.keep_rows(&part(), &visits[0]).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.keep_rows(&part(), &visits[2]).unwrap().input_bytes, 0);
+    assert_eq!(store.verify().unwrap(), 3);
+    let rows = store.captures(&part()).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, n) in rows.iter().zip([3, 1]) {
+        assert_eq!(row.capture_id, visits[n - 1].id());
+        assert_eq!(row.document.as_deref(), Some([n as u8; 512].as_slice()));
+    }
+    let path = &files(dir.path(), "open-")[0];
+    let mut bytes = fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 80);
+    bytes[8] ^= 1;
+    fs::write(path, bytes).unwrap();
+    assert!(store.verify().is_err());
+}
+
+#[test]
+fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut first = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", 1, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut next = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", 2, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.original(&part(), &mut first).unwrap();
+    let stale = store.plan_rows(&part(), &first).prepare().unwrap();
+    store.keep_rows(&part(), &first).unwrap();
+    assert!(store.commit_rows(stale).is_err());
+    let replay = store.plan_rows(&part(), &first);
+    store.original(&part(), &mut next).unwrap();
+    assert_eq!(
+        store
+            .commit_rows(replay.prepare().unwrap())
+            .unwrap()
+            .input_bytes,
+        0
+    );
+    fs::write(part_dir(dir.path()).join("head.tmp"), b"occupied").unwrap();
+    assert!(store.keep_rows(&part(), &next).is_err());
+    assert!(store.unconfirmed());
+    assert!(store.keep_rows(&part(), &next).is_err());
+    let mut last = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", 3, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.original(&part(), &mut last).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.verify().unwrap(), 3);
+    assert_eq!(store.records(&part()).unwrap().len(), 1);
+    store.keep_rows(&part(), &next).unwrap();
+    assert_eq!(store.records(&part()).unwrap().len(), 2);
+}
+
+#[test]
+fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_replay_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let partner = tempfile::tempdir().unwrap();
+    let visit = |store: &Store, at| {
+        store
+            .prepare(
+                CaptureRecord::new("https://example.com/terms", at, "r1"),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let remote = visit(&Store::open(partner.path()).unwrap(), 2);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(store.receive("example.com", &remote).unwrap() > 0);
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut local = visit(&store, 1);
+    store.original(&part(), &mut local).unwrap();
+    assert_eq!(store.receive("example.com", &remote).unwrap(), 0);
+    assert_eq!(store.verify().unwrap(), 2);
 }

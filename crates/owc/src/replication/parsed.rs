@@ -332,7 +332,12 @@ impl Lookup<'_> {
         }
     }
 
-    async fn directory(&mut self, claims: &mut Claims, plan: &mut Plan) -> Result<()> {
+    async fn directory(
+        &mut self,
+        claims: &mut Claims,
+        plan: &mut Plan,
+        placing: bool,
+    ) -> Result<()> {
         let mut answered = BTreeMap::new();
         for key in heads(self.filter.site.as_deref().unwrap_or_default()) {
             let targets = self
@@ -362,6 +367,10 @@ impl Lookup<'_> {
                     .await;
                 let mut replied = false;
                 match reply {
+                    Ok(Reply::Missing) if placing => {
+                        replied = true;
+                        responses += 1;
+                    }
                     Ok(Reply::Missing) => (),
                     Ok(Reply::ParsedHeads {
                         claims: found,
@@ -397,29 +406,92 @@ impl Lookup<'_> {
     }
 }
 
+pub(super) struct WriterHeads {
+    roots: Servers,
+    all: BTreeMap<Hash, Contribution>,
+    budget: usize,
+}
+
+impl WriterHeads {
+    pub(super) async fn writers(
+        &self,
+        peer: &Replication,
+        url: &str,
+    ) -> Result<Vec<(String, EndpointAddr)>> {
+        let mut lookup = peer.parsed_lookup(Selection::Url(url.into()), self.roots.clone())?;
+        lookup.budget = lookup.budget.min(self.budget);
+        let mut writers = Vec::new();
+        for contribution in self.all.values() {
+            let root = &contribution.root;
+            if root.revision.parser != owc_parse::PARSER_VERSION || !root.matches(&lookup.filter)? {
+                continue;
+            }
+            let Some(owner) = contribution.holders.get(&root.origin) else {
+                continue;
+            };
+            let mut parts = Vec::new();
+            lookup.parts(contribution, None, &mut parts).await?;
+            if let Some(range) = parts.last() {
+                writers.push((range.id.clone(), owner.clone()));
+            } else if root.revision.ready < root.revision.committed {
+                writers.push((root.source.to_string(), owner.clone()));
+            }
+        }
+        ensure!(
+            lookup.budget > 0 && !lookup.directory.partial,
+            "incomplete parsed branch"
+        );
+        Ok(writers)
+    }
+}
+
 impl Replication {
-    pub(crate) async fn parsed(&self, selection: Selection, local: bool) -> Result<Plan> {
-        let mut plan = Plan::default();
-        let mut claims = Claims::new();
+    fn parsed_lookup(&self, selection: Selection, roots: Servers) -> Result<Lookup<'_>> {
         let filter = Filter::new(&selection)?;
         let allowance = Limits::read(&self.dir)
             .map_err(anyhow::Error::msg)?
             .memory_allowance();
-        let budget = allowance.min((owc_control::MAX_FRAME_BYTES / 2) as u64) as usize;
+        let mut budget = allowance.min((owc_control::MAX_FRAME_BYTES / 2) as u64) as usize;
         if serde_json::to_vec(&selection)?.len() > budget {
-            plan.incomplete = true;
-            plan.limited = true;
-            return Ok(plan);
+            budget = 0;
         }
-        let mut lookup = Lookup {
+        Ok(Lookup {
             peer: self,
-            roots: self.roots(),
+            roots,
             directory: Directory::default(),
             filter,
             selection,
             checks: 0,
             budget,
-        };
+        })
+    }
+
+    pub(super) async fn writer_heads(&self, site: &str, roots: Servers) -> Result<WriterHeads> {
+        let mut lookup = self.parsed_lookup(Selection::Site(site.into()), roots)?;
+        let mut plan = Plan::default();
+        let mut claims = Claims::new();
+        lookup.directory(&mut claims, &mut plan, true).await?;
+        let all = contributions(claims, &BTreeMap::new(), &mut plan.incomplete);
+        ensure!(
+            !plan.incomplete && lookup.budget > 0,
+            "parsed lookup unavailable"
+        );
+        Ok(WriterHeads {
+            roots: lookup.roots,
+            all,
+            budget: lookup.budget,
+        })
+    }
+
+    pub(crate) async fn parsed(&self, selection: Selection, local: bool) -> Result<Plan> {
+        let mut plan = Plan::default();
+        let mut claims = Claims::new();
+        let mut lookup = self.parsed_lookup(selection, self.roots())?;
+        if lookup.budget == 0 {
+            plan.incomplete = true;
+            plan.limited = true;
+            return Ok(plan);
+        }
         let mut trees = BTreeMap::new();
         let dir = self.dir.clone();
         let parts = tokio::task::spawn_blocking(move || owc_store::discovery_parts(&dir)).await?;
@@ -440,7 +512,7 @@ impl Replication {
             }
         }
         if !local {
-            lookup.directory(&mut claims, &mut plan).await?;
+            lookup.directory(&mut claims, &mut plan, false).await?;
         }
         for (source, contribution) in contributions(claims, &trees, &mut plan.incomplete) {
             let tree = trees

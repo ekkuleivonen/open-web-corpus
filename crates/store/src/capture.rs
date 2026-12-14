@@ -1,5 +1,6 @@
 use std::io;
 
+use bytes::Bytes;
 use iroh_base::{EndpointId, SecretKey};
 use owc_body::MAX_BODY;
 use url::Url;
@@ -8,28 +9,34 @@ use crate::archive::{MAX_METADATA, Metadata, decompress};
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::store::corrupt;
 
-pub struct SignedCapture<'a> {
+#[derive(Clone)]
+pub struct SignedCapture {
     pub(crate) record: CaptureRecord,
     pub(crate) meta: Metadata,
-    pub(crate) body: Option<&'a [u8]>,
-    pub(crate) document: Option<&'a [u8]>,
+    pub(crate) original: Option<(String, u64, crate::writer::Location)>,
+    pub(crate) body: Option<Bytes>,
+    pub(crate) document: Option<Bytes>,
 }
 
-impl<'a> SignedCapture<'a> {
+impl SignedCapture {
     pub(crate) fn prepare(
         key: &SecretKey,
         mut record: CaptureRecord,
-        body: Option<&'a [u8]>,
-        document: Option<&'a [u8]>,
+        body: Option<Bytes>,
+        document: Option<Bytes>,
     ) -> io::Result<Self> {
-        if let Some(document) = document {
-            let body = body.ok_or_else(|| {
+        if let Some(document) = document.as_deref() {
+            let body = body.as_deref().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "a document needs a response body",
                 )
             })?;
-            if decompress(&record, body)?.as_deref().unwrap_or(body) != document {
+            if decompress(&record, body, document.len() as u64)?
+                .as_deref()
+                .unwrap_or(body)
+                != document
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the response body does not yield the supplied document",
@@ -39,11 +46,12 @@ impl<'a> SignedCapture<'a> {
         }
         record.version = 1;
         record.peer = (*key.public().as_bytes()).into();
-        record.body_sha256 = body.map(|bytes| sha256(bytes).into());
-        record.fingerprint = document.map(|bytes| sha256(bytes).into());
+        record.body_sha256 = body.as_deref().map(|bytes| sha256(bytes).into());
+        record.fingerprint = document.as_deref().map(|bytes| sha256(bytes).into());
         let encoded = record.encode();
         let signature = key.sign(&signed_message(&encoded)).to_bytes();
         Ok(Self {
+            original: None,
             record,
             meta: Metadata::signed(encoded, signature),
             body,
@@ -55,7 +63,8 @@ impl<'a> SignedCapture<'a> {
         peer: EndpointId,
         encoded: Vec<u8>,
         signature: [u8; 64],
-        bytes: &'a [u8],
+        bytes: Bytes,
+        live: Option<([u8; 32], usize)>,
     ) -> io::Result<Self> {
         Self::space_for(encoded.len(), bytes.len())?;
         let meta = Metadata::signed(encoded, signature);
@@ -81,7 +90,13 @@ impl<'a> SignedCapture<'a> {
         {
             return Err(corrupt("invalid fetching peer or URL".into()));
         }
-        let body = record.body_sha256.map(|_| bytes);
+        if let Some((id, size)) = live {
+            let length = record.fingerprint.and(record.byte_length).unwrap_or(0);
+            if meta.capture_id != id || length != size as u64 {
+                return Err(corrupt("unexpected capture or document length".into()));
+            }
+        }
+        let body = record.body_sha256.map(|_| bytes.as_ref());
         if (body.is_none() && !bytes.is_empty())
             || body.map(sha256) != record.body_sha256.as_deref().copied()
             || (body.is_some()
@@ -91,19 +106,38 @@ impl<'a> SignedCapture<'a> {
         {
             return Err(corrupt("response does not match its signed visit".into()));
         }
-        if let Some(hash) = record.fingerprint {
-            let decoded = decompress(&record, bytes)?;
-            let document = decoded.as_deref().unwrap_or(bytes);
+        let body = record.body_sha256.map(|_| bytes.clone());
+        let document = if let Some(hash) = record.fingerprint {
+            let decoded = decompress(&record, &bytes, record.byte_length.unwrap_or(0))?;
+            let document = decoded.as_deref().unwrap_or(&bytes);
             if sha256(document) != *hash || record.byte_length != Some(document.len() as u64) {
                 return Err(corrupt("document does not match its fingerprint".into()));
             }
-        }
+            decoded.map(Bytes::from).or_else(|| body.clone())
+        } else {
+            None
+        };
         Ok(Self {
+            original: None,
             record,
             meta,
             body,
-            document: None,
+            document,
         })
+    }
+
+    pub(crate) fn reference(
+        &self,
+        part: &crate::Part,
+        peer: EndpointId,
+    ) -> Option<(u64, crate::writer::Location)> {
+        let (site, sequence, location) = self.original.as_ref()?;
+        (part.prefix.is_empty() && site == &part.site && *self.record.peer == *peer.as_bytes())
+            .then_some((*sequence, *location))
+    }
+
+    pub fn document_size(&self) -> usize {
+        self.document.as_ref().map_or(0, Bytes::len)
     }
 
     pub fn id(&self) -> [u8; 32] {
@@ -123,7 +157,7 @@ impl<'a> SignedCapture<'a> {
     }
 
     pub fn body(&self) -> &[u8] {
-        self.body.unwrap_or_default()
+        self.body.as_deref().unwrap_or_default()
     }
 
     pub fn space_for(record: usize, body: usize) -> io::Result<u64> {

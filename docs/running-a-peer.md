@@ -1,6 +1,6 @@
 # Running a peer
 
-A peer is one running copy of OWC. It uses your internet connection. You can query your visits on this computer even when another computer keeps the originals. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
+A peer is one running copy of OWC. It uses your internet connection. In builds from `main`, you query a visit on the computer that indexes it. Another computer can keep the original. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
 
 ## Before you crawl
 
@@ -31,7 +31,7 @@ Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one addre
 
 ## Read headings while a crawl runs
 
-With a build from `main`, run `owc crawl 'example.com/*' --limit 100` for a site you may collect. In another terminal, use `owc sql 'SELECT DISTINCT crawl, site FROM captures'` to find the crawl ID. Substitute the site and ID in `headings.sql`:
+With a build from `main`, run `owc crawl 'example.com/*' --limit 100` for a site you may collect. On a network of one with the default settings, open another terminal and use `owc sql 'SELECT DISTINCT crawl, site FROM captures'` to find the crawl ID. With other peers, [check which peer accepted the visit](#where-to-query-a-visit) and run SQL there. Substitute the site and ID in `headings.sql`:
 
 ```sql
 SELECT c.capture_id, c.url, c.observed_at, d.text
@@ -77,7 +77,7 @@ If verification succeeds and only the parsed index is damaged, move **both** the
 
 ## Invite another computer
 
-**Check permission to share before inviting or joining.** By default, peers can keep the first copy of a visit for each other and automatically share complete sealed archives. One file can include visits to several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
+**Check permission to share before inviting or joining.** By default, peers can receive a complete signed visit to index it or keep the original. They also share sealed archives automatically. One file can include visits to several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
 
 To [limit your offer](#limit-what-you-offer) before connecting, add `--no-start` to `network create` or `network join`, set `peer/offer.json`, then run `owc peer start`.
 
@@ -105,7 +105,7 @@ The neighbours in `owc status` are this peer’s direct Gossip neighbours, not e
 
 ### Limit what you offer
 
-Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving parsed descriptions, capture locations and daily archive receipts (`storage:index`). The three compute roles don’t assign work. Remove `compute:sql` to stop publishing parsed descriptions and confirming readiness. Remove `storage:archive` to stop accepting new originals and sharing sealed files. **Your own crawls can then send each new visit to another peer.** Remove `storage:index` to stop serving the index. This doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity. SQL and parsing still run locally.
+Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving parsed descriptions, capture locations and daily archive receipts (`storage:index`). `storage:index` also lets the peer accept, parse and store new visits, including visits fetched by other members. `compute:parse` doesn’t control this or send separate parsing jobs. `compute:crawl` doesn’t assign crawls. Remove `compute:sql` to stop publishing parsed descriptions and confirming readiness. Remove `storage:archive` to stop accepting new originals and sharing sealed files. Remove `storage:index` to stop serving the index and accepting new visits for SQL. **Your own crawls can send visits elsewhere for either purpose.** Changing roles doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity.
 
 OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. Under a cgroup limit, file cache can reduce the estimate even when the system could reclaim it. A missing reading is `null`, not zero. Inbound speed is unknown. Outbound speed starts unknown and uses actual archive uploads lasting at least one second. The first sets the estimate; each later sample contributes a quarter. This measures recent transfers, not unused bandwidth.
 
@@ -120,7 +120,7 @@ To offer SQL and up to 64 MiB for indexes without accepting originals or sharing
 }
 ```
 
-Caps can only reduce the automatic share. **The archive limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas, both archive indexes and the parsed discovery database count against `disk_bytes`. Leave extra room for local SQL data, bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
+Caps can only reduce the automatic share. **The archive and index limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas, both archive indexes, the parsed discovery database and saved SQL inputs count against `disk_bytes`. Leave extra room for the resulting tables, bookkeeping and temporary files. A zero disk limit rules out both local writes; a zero CPU limit rules out indexing new visits. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
 
 ### Optional IP country
 
@@ -142,21 +142,34 @@ In builds from `main`, your peer fetches first. It keeps the original if it woul
 
 Otherwise it checks current offers for `storage:archive` and enough space, preferring peers that have confirmed earlier writes. If none qualify, it can ask one neighbour for a suggestion. It sends the signed visit to **one** receiver. That peer also waits up to five seconds for its writer. An incoming transfer keeps the writer busy until the transfer ends, so a second visit can time out even if there’s enough space. The receiver checks permission, space, the fetching peer’s signature and the original body before confirming a durable write. This isn’t a backup yet.
 
-For example, on a computer with room for SQL but not an archive, set `peer/offer.json` to `{"disk_bytes":0}`. [Invite or join](#invite-another-computer) a trusted computer with archive space. Wait for its offer in `owc status`, then try a page you may share:
+For example, on a computer with room for SQL but not an archive, set `peer/offer.json` to `{"offered_roles":["compute:sql","storage:index"]}`. [Invite or join](#invite-another-computer) a trusted computer with archive space. Wait for its offer in `owc status`, then try a page you may share:
 
 ```sh
 owc crawl https://example.com/terms --limit 1
 owc peer diary --json --limit 20
-owc sql "SELECT d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'"
 ```
 
-When another peer takes the original, the fetching computer keeps signed metadata and the decoded text for SQL, not a WARC or a separate copy of the original HTTP body. Parsed rows appear as they are built, even while the other computer’s file is open. The receiver doesn’t build SQL rows from your visit. Check `owc status` **on the receiver** for later copies.
+When another peer takes the original, the fetcher keeps signed metadata and compressed text to resume an interrupted crawl. This isn’t a searchable copy. Recovery files have a separate 1 GiB allowance across unfinished crawls, outside `disk_bytes`. If there isn’t room, the crawl reports an archive failure before sending the visit. Resume interrupted crawls with the same command to finish them and free their space. OWC removes recovery files on completion or failure, and clears leftovers for finished or missing crawls at startup. Check `owc status` **on the archive peer** for later copies.
 
-The fetching peer can keep the decoded text and build SQL rows even if archiving fails. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the fetching peer’s diary:
+Archiving doesn’t wait for indexing. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the fetching peer’s diary:
 
 - **Confirmed**: the crawl counts the visit. The diary gives its `capture_id` and the ID of the peer that kept it.
 - **Failed**: the crawl stops without counting the visit, for example if nobody offers space. Correct the problem before starting a new visit.
 - **Unconfirmed**: a write may have succeeded but the reply was lost. Bring the same receiver back online, then repeat the identical crawl command. The fetching peer checks the same `capture_id` with that receiver, even after a restart. It doesn’t fetch the page again to resolve the write. If the receiver never returns, that command remains blocked. A different pattern, starting address or limit starts a separate crawl, not a retry of this visit. Repeating a *finished* crawl makes a new visit instead.
+
+### Where to query a visit
+
+Look for `index` entries with the same `crawl` and `capture_id` in the fetcher’s diary. The archive and index peers can differ. SQL reads **only the selected peer’s tables**.
+
+- **Pending**: work is queued or no writer accepted the visit. Check `problem` for a full queue, an incomplete lookup or a refusal. An archived visit can stay missing from SQL. There’s no automatic catch-up for undelivered visits in this build.
+- **Accepted**: `peer` identifies the writer that saved the SQL input. It still needs to build the rows. On that computer, [query the headings](#read-headings-while-a-crawl-runs) for this crawl. You don’t need to wait for the WARC to seal. Check the capture ID as well as the URL: a later visit has a new ID.
+- **Unconfirmed**: the writer may have accepted the visit. Check that peer for the ID. OWC doesn’t try a second writer after losing a receipt. Repeating a finished crawl fetches again, not just reindexing the earlier visit.
+
+The fetcher signs once. It looks for the writer of the matching [parsed history](#find-parsed-parts-before-running-sql) for this parser version, not just a peer with a readable copy. With no match it prefers a willing local writer, then neighbours with enough space, favouring past confirmations. Concurrent arrivals in one crawl share the first choice. A split can change it. A refusal can send a visit elsewhere without displacing the history writer for later visits. A new member that can’t reach the directory leaves indexing pending rather than assuming there’s no history. Separate crawls can create overlapping histories on different peers.
+
+A remote writer receives the signed response directly, checks it and saves the metadata and compressed text. It doesn’t need the WARC. The fetcher still looks for links to follow. There’s no network transfer for a local write. When the fetcher keeps both jobs for the same site, the index reads the original through a checked WARC offset instead of storing the text twice. If both jobs go to the same remote computer it receives the signed visit twice, once for each purpose.
+
+Up to 32 live deliveries share a 128 MiB allowance for visits in flight. A lookup has ten seconds. OWC tries at most three eligible writers, one at a time, moving on only after a clear refusal or failure before transfer. Each writer can take up to five seconds to become available. A stalled transfer has a one-minute limit. A peer stopping with work still queued can leave visits pending. If it stops while waiting for a receipt, it reports the visit as unconfirmed.
 
 ## Check for another copy
 
@@ -170,7 +183,7 @@ The copy count **includes the original**. A target of 1 means no backup. It stil
 
 On a peer with local archive space, try `owc crawl https://example.com/terms --limit 1` with a public address you may collect and share. Run `owc status`. A finished crawl isn’t a backup. In a fresh network with a target of 2, look for these changes:
 
-- **1 open (pending)**: the page is saved locally. You can query it now. Leave the peer running to seal the file even when idle.
+- **1 open (pending)**: the original is saved locally. This says nothing about SQL readiness. Leave the peer running to seal the file even when idle.
 - **1 under-replicated**: the file has sealed but fewer than two distinct peers have confirmed readable copies. Keep the original. Invite a second peer or check its offer, space and connectivity. OWC retries automatically.
 - **1 protected**: two or more distinct peers including this one confirmed copies. In a two-peer network you can now stop the first peer and [read the copy on the second](#read-a-saved-response-offline), even without the site. With more files, check for **no** open, under-replicated or unknown files before relying on this.
 - **Unknown**: a check is pending, a file failed verification or no known daily index answered. This isn’t evidence of zero copies or of protection. `owc status --json` shows `peer.protection` and `peer.archives`; `null` means no current result.
@@ -225,7 +238,7 @@ A signature identifies the signer. It doesn’t prove the fetch happened as reco
 
 ## Read a saved response offline
 
-In this build, look in `peer/archive/YYYY-MM-DD/` for your sealed files or `peer/replicas/YYYY-MM-DD/` for copies. The day is when the file opened in UTC, not the transfer date. Each `.warc.gz` is named by its complete BLAKE3 hash. Sealing renames the `open-` file without rewriting it. Back up the whole folder, including `peer/locations`, `peer/parts` (offsets, checkpoints and parsed index manifests) and `peer/index/parsed` (parsed tables). Copies contain the WARC, not those tables. SQL on the receiving peer only sees its own visits.
+In this build, look in `peer/archive/YYYY-MM-DD/` for your sealed files or `peer/replicas/YYYY-MM-DD/` for copies. The day is when the file opened in UTC, not the transfer date. Each `.warc.gz` is named by its complete BLAKE3 hash. Sealing renames the `open-` file without rewriting it. Back up the whole folder, including `peer/locations`, `peer/parts` (offsets, signed SQL inputs, checkpoints and parsed index manifests) and `peer/index/parsed` (parsed tables). Copies contain the WARC, not those tables. SQL on the receiving peer only sees visits indexed there.
 
 This build refuses older per-site WARC, Arrow or Parquet archives. Leave the old folder in place and use `owc --data /path/to/fresh-folder network create` to start a separate collection.
 

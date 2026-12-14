@@ -25,6 +25,7 @@ pub(super) enum Request {
     PublishV1(super::index::Batch),
     FindArchive(u64),
     Capture(usize, usize),
+    LiveV1(usize, usize, super::capture::Live),
     Confirm(String, [u8; 32]),
     Index(Segment, Statements),
     Check(Segment),
@@ -48,6 +49,7 @@ pub(super) enum Reply {
     Candidate(EndpointAddr),
     Ready,
     Saved([u8; 32]),
+    Accepted([u8; 32]),
     Missing,
     Refused,
 }
@@ -161,7 +163,7 @@ impl Replication {
         .await??;
         let reply = match request {
             Request::FindArchive(bytes) => {
-                if self.admits(bytes) {
+                if self.admits(super::ARCHIVE, bytes) {
                     Reply::Candidate(self.endpoint.addr())
                 } else if let Some(id) = self.preferred(conn.remote_id(), bytes) {
                     Reply::Candidate(self.address(id).await)
@@ -170,7 +172,12 @@ impl Replication {
                 }
             }
             Request::Capture(record, body) => {
-                self.receive_capture(&conn, &mut tx, record, body).await?
+                self.receive_capture(&conn, &mut tx, record, body, None)
+                    .await?
+            }
+            Request::LiveV1(record, body, live) => {
+                self.receive_capture(&conn, &mut tx, record, body, Some(live))
+                    .await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
             Request::ParsedV1(op) => self
@@ -219,6 +226,18 @@ impl Replication {
                 }
             }
         };
+        #[cfg(test)]
+        if matches!(reply, Reply::Accepted(_))
+            && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
+        {
+            conn.close(1u8.into(), b"lost acceptance");
+            return Ok(());
+        }
+        #[cfg(test)]
+        if matches!(reply, Reply::ParsedHeads { .. } | Reply::Accepted(_)) {
+            self.reached_gate.notify_one();
+            drop(self.reply_gate.lock().await);
+        }
         send(&mut tx, &reply).await?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())

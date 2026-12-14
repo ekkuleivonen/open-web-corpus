@@ -50,6 +50,12 @@ impl Limits {
             .is_none_or(|roles| roles.iter().any(|s| s == role))
     }
 
+    pub fn allows_capture(&self, role: &str, bytes: u64) -> bool {
+        self.allows(role)
+            && (role != "storage:index" || self.cpu_millicores != Some(0))
+            && self.fits_in_memory(bytes)
+    }
+
     pub fn memory_allowance(&self) -> u64 {
         self.memory_bytes
             .unwrap_or(u64::MAX)

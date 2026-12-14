@@ -1,3 +1,4 @@
+mod delivery;
 mod planning;
 
 use super::*;
@@ -468,12 +469,12 @@ async fn a_busy_writer_times_out_without_reporting_the_visit_missing() -> Result
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let _writer = peer.attach()?;
     let service = &peer.service;
-    let _busy = service.admit(8192).await.unwrap();
+    let _busy = service.admit(ARCHIVE, 8192).await.unwrap();
     tokio::time::pause();
     let start = tokio::time::Instant::now();
     let (admission, check) = timeout(Duration::from_secs(6), async {
         tokio::join!(
-            service.admit(8192),
+            service.admit(ARCHIVE, 8192),
             service.confirm(peer.id(), "example.com".into(), [0; 32])
         )
     })
@@ -1254,6 +1255,7 @@ async fn checking_and_publishing_are_independent_of_a_replica_transfer() -> Resu
     let holder = Peer::new(&net, &lookup).await;
     let busy = Peer::new(&net, &lookup).await;
     let local = busy.original(b"already present");
+    let before = disk::stored(busy.dir.path())?;
     let other = holder.original(b"new visit");
     holder.service.local(other, true).await?;
     let _transfer = busy.service.write.lock().await;
@@ -1273,10 +1275,7 @@ async fn checking_and_publishing_are_independent_of_a_replica_transfer() -> Resu
             &mut routes::Directory::default(),
         )
         .await?;
-    assert_eq!(
-        busy.service.used(),
-        disk::stored(busy.dir.path())? - local.path(busy.dir.path(), "archive").metadata()?.len()
-    );
+    assert_eq!(busy.service.used(), disk::stored(busy.dir.path())? - before);
     Ok(())
 }
 

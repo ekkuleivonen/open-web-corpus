@@ -1,9 +1,4 @@
-#[path = "../../../parse_program.rs"]
-mod parse_program;
-#[allow(dead_code)]
-#[path = "../../../test_server.rs"]
-mod test_server;
-
+use crate::{parse_program, test_server};
 use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks};
 use owc_crawl::{CrawlRequest, CrawlStore, Pattern, crawl_shared};
 use owc_store::{Readers, Store};
@@ -251,7 +246,11 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
         )
         .await
     };
-    let busy = a.replication.admit(8192).await.unwrap();
+    let busy = a
+        .replication
+        .admit(replication::ARCHIVE, 8192)
+        .await
+        .unwrap();
     let mut local = std::pin::pin!(crawl());
     assert!(futures::poll!(&mut local).is_pending());
     assert!(dials.lock().unwrap().is_empty());
@@ -371,8 +370,11 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     let (_cancel, active) = tokio::sync::watch::channel(false);
     let server = test_server::TestServer::start().await;
     let request = CrawlRequest {
-        pattern: Pattern::parse(&format!("http://size.test:{}/terms", server.main))?,
-        from: None,
+        pattern: Pattern::parse(&format!("http://*.test:{}/terms", server.main))?,
+        from: Some(url::Url::parse(&format!(
+            "http://size.test:{}/terms",
+            server.main
+        ))?),
         limit: 1,
     };
     let crawl = async |store: &CrawlStore| {

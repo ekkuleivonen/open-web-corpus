@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use iroh_base::{EndpointId, SecretKey};
 use sha2::{Digest, Sha256};
 
@@ -23,6 +24,7 @@ pub struct Kept {
     pub capture_id: [u8; 32],
     pub sequence: u64,
     pub warc_bytes: u64,
+    pub input_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +39,47 @@ pub struct Stored {
 
 #[derive(Clone, Debug)]
 pub struct PartSnapshot {
-    part: Part,
-    archives: Vec<Archive>,
+    sources: Vec<(Part, Vec<Archive>)>,
+    fetcher: Option<EndpointId>,
 }
 
 impl PartSnapshot {
+    fn open(dir: &Path, part: &Part) -> io::Result<Self> {
+        Ok(Self {
+            sources: vec![(
+                part.clone(),
+                archives_in(&dir.join("parts").join(part.dir()))?,
+            )],
+            fetcher: None,
+        })
+    }
+
+    fn find(
+        &self,
+        peer: EndpointId,
+        id: [u8; 32],
+        received: bool,
+    ) -> io::Result<(Option<Kept>, Option<i64>)> {
+        let mut found = None;
+        let mut newest = None;
+        self.each_stored(Bodies::Only(id), |stored| {
+            if received && !stored.archived {
+                return Err(corrupt("received visit has no archive".into()));
+            }
+            if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
+                found = Some(Kept {
+                    capture_id: id,
+                    sequence: stored.sequence,
+                    warc_bytes: 0,
+                    input_bytes: 0,
+                });
+            }
+            newest = newest.max(Some(stored.record.observed_at));
+            Ok(())
+        })?;
+        Ok((found, newest))
+    }
+
     pub fn each_record(&self, take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<u64> {
         self.each_stored(Bodies::None, take)
     }
@@ -55,32 +93,88 @@ impl PartSnapshot {
         bodies: Bodies,
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let mut seen = HashSet::new();
         let mut count = 0;
-        let mut accept = |stored: Stored| {
-            count += 1;
-            if stored.sequence != count {
-                return Err(corrupt(format!(
-                    "{} holds capture {} where {count} belongs",
-                    self.part, stored.sequence
-                )));
-            }
-            if !seen.insert(stored.capture_id) {
-                return Err(corrupt(format!(
-                    "{} holds capture {} twice",
-                    self.part,
-                    hex(&stored.capture_id)
-                )));
-            }
-            take(stored)
-        };
-        for archive in &self.archives {
-            let mut records = Records::open(&self.part, archive, bodies)?;
-            while let Some(stored) = records.read()? {
-                accept(stored)?;
+        let mut visits = HashSet::new();
+        for (part, archives) in &self.sources {
+            let mut seen = HashSet::new();
+            let mut sequence = 0;
+            for archive in archives {
+                let mut records = Records::open(part, archive, bodies)?;
+                while let Some(stored) = records.read()? {
+                    sequence += 1;
+                    if stored.sequence != sequence {
+                        return Err(corrupt(format!(
+                            "{part} holds capture {} where {sequence} belongs",
+                            stored.sequence
+                        )));
+                    }
+                    if !seen.insert(stored.capture_id) {
+                        return Err(corrupt(format!(
+                            "{part} holds capture {} twice",
+                            hex(&stored.capture_id)
+                        )));
+                    }
+                    if self.fetcher.is_some_and(|peer| {
+                        *stored.record.peer != *peer.as_bytes() || !visits.insert(stored.capture_id)
+                    }) {
+                        continue;
+                    }
+                    count += 1;
+                    take(stored)?;
+                }
             }
         }
         Ok(count)
+    }
+}
+
+pub struct RowPlan<'a> {
+    dir: PathBuf,
+    peer: EndpointId,
+    part: Part,
+    signed: &'a SignedCapture,
+    next: u64,
+    newest: Option<i64>,
+    check_origin: bool,
+}
+
+pub struct PreparedRows<'a> {
+    plan: RowPlan<'a>,
+    existing: Option<Kept>,
+    text: Vec<u8>,
+}
+
+impl<'a> RowPlan<'a> {
+    pub fn prepare(mut self) -> io::Result<PreparedRows<'a>> {
+        let signed = self.signed;
+        if signed.record.fingerprint.is_some() != signed.document.is_some() {
+            return Err(corrupt("missing verified SQL input".into()));
+        }
+        if self.check_origin
+            && !crate::parsed::Index::load(&self.dir, &self.part)?.writable(self.peer)
+        {
+            return Err(io::Error::other("cannot write to a parsed replica"));
+        }
+        let mut existing = None;
+        if self.next > 1
+            && self
+                .newest
+                .is_none_or(|time| signed.record.observed_at <= time)
+        {
+            let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
+            let snapshot = PartSnapshot::open(&self.dir, &self.part)?;
+            (existing, self.newest) = snapshot.find(peer, signed.id(), false)?;
+        }
+        let text = if existing.is_none() && signed.reference(&self.part, self.peer).is_none() {
+            signed.compress()?
+        } else {
+            Vec::new()
+        };
+        Ok(PreparedRows {
+            plan: self,
+            existing,
+            text,
+        })
     }
 }
 
@@ -95,6 +189,7 @@ struct PartState {
     open: Option<Index>,
     latest: Option<Commit>,
     newest: Option<i64>,
+    writable: bool,
 }
 
 pub struct Store {
@@ -108,6 +203,8 @@ pub struct Store {
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
+    broken_rows: BTreeSet<Part>,
+    recovery_bytes: u64,
     unconfirmed: bool,
 }
 
@@ -123,24 +220,63 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 const RECEIVED: &str = "received";
 
-fn received(site: &str) -> Part {
+fn progress(crawl: &str) -> Part {
+    Part {
+        site: String::new(),
+        prefix: format!("crawl-{crawl}"),
+    }
+}
+
+pub(crate) fn received(site: &str) -> Part {
     Part {
         site: site.into(),
         prefix: RECEIVED.into(),
     }
 }
 
+fn recovery_id(part: &Part) -> Option<&str> {
+    if part.site.is_empty() {
+        part.prefix.strip_prefix("crawl-")
+    } else {
+        None
+    }
+}
+
+fn parsed(part: &Part) -> bool {
+    part.prefix != RECEIVED && recovery_id(part).is_none()
+}
+
+fn offsets(dir: &Path) -> io::Result<u64> {
+    let mut size = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|ext| ext == "offsets") {
+            size += entry.metadata()?.len();
+        }
+    }
+    Ok(size)
+}
+
+pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
+    let root = dir.join("parts");
+    let mut size = 0;
+    for part in parts_in(&root)?.into_iter().filter(parsed) {
+        size += offsets(&root.join(part.dir()))?;
+    }
+    Ok(size)
+}
+
 pub fn discovery_parts(dir: &Path) -> io::Result<BTreeSet<Part>> {
     let mut parts: BTreeSet<_> = parts_in(&dir.join("parts"))?.into_iter().collect();
     parts.extend(parts_in(&dir.join("index/parsed"))?);
-    parts.retain(|part| part.prefix != RECEIVED);
+    parts.retain(parsed);
     Ok(parts)
 }
 
 pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
     let indexed = parts_in(&dir.join("index/parsed"))?;
     let mut parts = parts_in(&dir.join("parts"))?;
-    parts.retain(|part| part.prefix != RECEIVED);
+    parts.retain(parsed);
     let present: HashSet<_> = parts.iter().collect();
     if let Some(missing) = indexed.iter().find(|part| !present.contains(part)) {
         return Err(corrupt(format!("missing archive for {missing}")));
@@ -221,11 +357,16 @@ impl Store {
             publications: None,
             parts: BTreeMap::new(),
             broken: false,
+            broken_rows: BTreeSet::new(),
+            recovery_bytes: 0,
             unconfirmed: false,
         };
         let mut latest: Option<Commit> = None;
         for part in parts {
             let state = store.recover(&part)?;
+            if recovery_id(&part).is_some() {
+                store.recovery_bytes += offsets(&store.part_dir(&part))?;
+            }
             if let Some(commit) = state.latest
                 && store.writer.as_ref().is_some_and(|w| w.id == commit.id)
                 && latest.is_none_or(|last| last.end < commit.end)
@@ -314,6 +455,7 @@ impl Store {
             next,
             open: None,
             newest: None,
+            writable: false,
             latest: checkpoint.and_then(|head| head.latest),
         };
         for entry in fs::read_dir(&dir)? {
@@ -363,12 +505,25 @@ impl Store {
         Ok(state)
     }
 
-    pub fn prepare<'a>(
+    pub fn prepare(
         &self,
         record: CaptureRecord,
-        body: Option<&'a [u8]>,
-        document: Option<&'a [u8]>,
-    ) -> io::Result<SignedCapture<'a>> {
+        body: Option<&[u8]>,
+        document: Option<&[u8]>,
+    ) -> io::Result<SignedCapture> {
+        self.prepare_bytes(
+            record,
+            body.map(Bytes::copy_from_slice),
+            document.map(Bytes::copy_from_slice),
+        )
+    }
+
+    pub fn prepare_bytes(
+        &self,
+        record: CaptureRecord,
+        body: Option<Bytes>,
+        document: Option<Bytes>,
+    ) -> io::Result<SignedCapture> {
         SignedCapture::prepare(&self.key, record, body, document)
     }
 
@@ -383,61 +538,81 @@ impl Store {
         self.archive(part, &signed)
     }
 
-    pub fn archive(&mut self, part: &Part, signed: &SignedCapture<'_>) -> io::Result<Kept> {
-        self.commit(part, signed, true)
+    pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
+        self.commit(part, signed, None)
     }
 
-    pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture<'_>) -> io::Result<Kept> {
-        if *signed.record.peer != *self.peer().as_bytes()
-            || signed.record.fingerprint.is_some() != signed.document.is_some()
-        {
-            return Err(corrupt("missing local SQL input".into()));
+    pub fn plan_rows<'a>(&self, part: &Part, signed: &'a SignedCapture) -> RowPlan<'a> {
+        let state = self.parts.get(part);
+        RowPlan {
+            dir: self.dir.clone(),
+            peer: self.peer(),
+            part: part.clone(),
+            signed,
+            next: state.map_or(1, |s| s.next),
+            newest: state.and_then(|s| s.newest),
+            check_origin: state.is_some_and(|s| !s.writable),
         }
-        self.commit(part, signed, false)
     }
 
-    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
+    pub fn commit_rows(&mut self, rows: PreparedRows<'_>) -> io::Result<Kept> {
+        let plan = rows.plan;
+        let state = self.parts.get_mut(&plan.part);
+        if self.broken
+            || self.dir != plan.dir
+            || self.key.public() != plan.peer
+            || state.as_ref().map_or(1, |s| s.next) != plan.next
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the writer changed during the replay check",
+            ));
+        }
+        if let Some(state) = state {
+            state.writable = true;
+            state.newest = plan.newest;
+        }
+        if let Some(existing) = rows.existing {
+            return Ok(existing);
+        }
+        self.commit(&plan.part, plan.signed, Some(&rows.text))
+    }
+
+    pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
+        self.commit_rows(self.plan_rows(part, signed).prepare()?)
+    }
+
+    fn replay(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Option<Kept>> {
+        if self.parts.get(part).is_none_or(|state| {
+            state
+                .newest
+                .is_some_and(|time| signed.record.observed_at > time)
+        }) {
+            return Ok(None);
+        }
+        let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
+        self.find(part, peer, signed.id())
+    }
+
+    fn find(&mut self, part: &Part, peer: EndpointId, id: [u8; 32]) -> io::Result<Option<Kept>> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        let part = received(site);
-        if !self.parts.contains_key(&part) {
-            return Ok(false);
+        if !self.parts.contains_key(part) {
+            return Ok(None);
         }
-        let mut found = false;
-        let mut newest = None;
-        self.each_stored(&part, Bodies::Only(id), |stored| {
-            if !stored.archived {
-                return Err(corrupt("received visit has no archive".into()));
-            }
-            found |= stored.capture_id == id && *stored.record.peer == *peer.as_bytes();
-            newest = newest.max(Some(stored.record.observed_at));
-            Ok(())
-        })?;
-        self.parts.get_mut(&part).unwrap().newest = newest;
+        let (found, newest) = self.part_snapshot_existing(part)?.find(peer, id, true)?;
+        self.parts.get_mut(part).unwrap().newest = newest;
         Ok(found)
     }
 
-    pub fn receive(&mut self, site: &str, signed: &SignedCapture<'_>) -> io::Result<u64> {
+    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
+        Ok(self.find(&received(site), peer, id)?.is_some())
+    }
+
+    pub fn receive(&mut self, site: &str, signed: &SignedCapture) -> io::Result<u64> {
         let part = received(site);
-        if part
-            .dir()
-            .components()
-            .any(|name| name.as_os_str().len() > 255)
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let at = signed.record.observed_at;
-        if self
-            .parts
-            .get(&part)
-            .is_some_and(|state| state.newest.is_none_or(|time| at <= time))
-            && self.has_received(
-                site,
-                EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?,
-                signed.id(),
-            )?
-        {
+        if self.replay(&part, signed)?.is_some() {
             return Ok(0);
         }
         Ok(self.archive(&part, signed)?.warc_bytes)
@@ -446,24 +621,43 @@ impl Store {
     fn commit(
         &mut self,
         part: &Part,
-        signed: &SignedCapture<'_>,
-        archive: bool,
+        signed: &SignedCapture,
+        text: Option<&[u8]>,
     ) -> io::Result<Kept> {
+        if part
+            .dir()
+            .components()
+            .any(|name| name.as_os_str().len() > 255)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         if self.broken {
             return Err(io::Error::other(
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        let kept = self.append(part, signed, archive);
-        self.broken |= kept.is_err();
+        self.unconfirmed = false;
+        if self.broken_rows.contains(part) {
+            return Err(io::Error::other(
+                "reopen the store before indexing more visits here",
+            ));
+        }
+        let kept = self.append(part, signed, text);
+        if kept.is_err() {
+            if text.is_some() && parsed(part) {
+                self.broken_rows.insert(part.clone());
+            } else {
+                self.broken = true;
+            }
+        }
         kept
     }
 
     fn append(
         &mut self,
         part: &Part,
-        signed: &SignedCapture<'_>,
-        archive: bool,
+        signed: &SignedCapture,
+        text: Option<&[u8]>,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
@@ -476,10 +670,13 @@ impl Store {
                     open: None,
                     latest: None,
                     newest: None,
+                    writable: true,
                 },
             );
         }
-        self.seal_due()?;
+        if text.is_none() {
+            self.seal_due()?;
+        }
         let state = self.parts.get_mut(part).unwrap();
         let mut file = if let Some(index) = &state.open {
             OpenOptions::new()
@@ -510,7 +707,17 @@ impl Store {
         meta.part = part.to_string();
         meta.sequence = state.next;
         let open = state.open.as_mut().unwrap();
-        let warc_bytes = if archive {
+        let mut input_bytes = 0;
+        let warc_bytes = if let Some(text) = text {
+            let before = file.metadata()?.len();
+            if let Some((sequence, location)) = signed.reference(part, self.key.public()) {
+                location.reference(&mut file, sequence)?;
+            } else {
+                meta.write_rows(&mut file, text)?;
+            }
+            input_bytes = file.stream_position()? - before;
+            0
+        } else {
             if self.writer.is_none() {
                 let writer = Writer::start(&self.dir, &self.policy, part)?;
                 if let Some(tell) = &self.deadline {
@@ -520,13 +727,10 @@ impl Store {
             }
             let writer = self.writer.as_mut().unwrap();
             writer.select(&self.dir, part)?;
-            let position = writer.append(&mut meta, &signed.record, signed.body)?;
+            let position = writer.append(&mut meta, &signed.record, signed.body.as_deref())?;
             position.write(&mut file)?;
             state.latest = Some(writer.commit());
             position.end - position.start
-        } else {
-            meta.write_rows(&mut file, signed.document)?;
-            0
         };
         file.sync_data()?;
         open.hash.update(meta.capture_id);
@@ -536,7 +740,7 @@ impl Store {
             id: open.hash.clone().finalize().into(),
         };
         self.unconfirmed = true;
-        if part.prefix != RECEIVED
+        if parsed(part)
             && let Some(sites) = &mut state.sites
             && let Ok(url) = url::Url::parse(&signed.record.url)
             && let Some(site) = url.host_str().and_then(owc_address::site)
@@ -554,23 +758,30 @@ impl Store {
             length: file.stream_position()?,
         }
         .publish(&dir)?;
-        state.newest = state.newest.max(Some(signed.record.observed_at));
+        if state.next == 1 || state.newest.is_some() {
+            state.newest = state.newest.max(Some(signed.record.observed_at));
+        }
         state.next += 1;
         if state.next - open.first >= 1024 {
             self.try_finish_index(part)?;
         }
-        self.seal_due()?;
+        if text.is_none() {
+            self.seal_due()?;
+        }
         self.unconfirmed = false;
-        if part.prefix != RECEIVED
+        if parsed(part)
             && let Some(readers) = &self.publications
         {
             readers.changed(part);
         }
-        self.tell();
+        if parsed(part) {
+            self.tell();
+        }
         Ok(Kept {
             capture_id: meta.capture_id,
             sequence: meta.sequence,
             warc_bytes,
+            input_bytes,
         })
     }
 
@@ -602,6 +813,9 @@ impl Store {
     }
 
     pub fn finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
+        if self.broken_rows.contains(part) {
+            return Ok(None);
+        }
         if self.broken {
             return Err(io::Error::other(
                 "an earlier write failed: the store must be opened again",
@@ -636,10 +850,85 @@ impl Store {
     }
 
     fn part_snapshot_existing(&self, part: &Part) -> io::Result<PartSnapshot> {
+        PartSnapshot::open(&self.dir, part)
+    }
+
+    pub fn crawl_snapshot(&self, part: &Part, crawl: &str) -> io::Result<PartSnapshot> {
+        let mut sources = Vec::new();
+        for source in [part.clone(), received(&part.site), progress(crawl)] {
+            if let Some(snapshot) = self.part_snapshot(&source)? {
+                sources.extend(snapshot.sources);
+            }
+        }
         Ok(PartSnapshot {
-            part: part.clone(),
-            archives: archives_in(&self.part_dir(part))?,
+            sources,
+            fetcher: Some(self.peer()),
         })
+    }
+
+    pub fn stage(&mut self, signed: &SignedCapture) -> io::Result<bool> {
+        let text = signed.compress()?;
+        let needed = 4096 + signed.encoded().len() as u64 + text.len() as u64;
+        if self.recovery_bytes + needed > 1 << 30
+            || (self.policy.resources)()
+                .1
+                .is_some_and(|free| needed > free / 2)
+        {
+            return Ok(false);
+        }
+        let kept = self.commit(&progress(&signed.record.crawl), signed, Some(&text))?;
+        self.recovery_bytes += kept.input_bytes;
+        Ok(true)
+    }
+
+    pub fn retain_progress(&mut self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
+        let retired: Vec<_> = self
+            .parts
+            .keys()
+            .filter_map(recovery_id)
+            .filter(|id| !keep(id))
+            .map(str::to_owned)
+            .collect();
+        for id in retired {
+            self.clear_progress(&id)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_progress(&mut self, crawl: &str) -> io::Result<()> {
+        let part = progress(crawl);
+        if let Some(state) = self.parts.get(&part) {
+            if state.latest.is_some() {
+                return Err(corrupt(
+                    "refusing to remove an archive as crawl progress".into(),
+                ));
+            }
+            let dir = self.part_dir(&part);
+            let bytes = offsets(&dir)?;
+            let crawls = self.dir.join("crawls");
+            make_dirs(&crawls)?;
+            let retired = crawls
+                .join(dir.file_name().unwrap())
+                .with_extension("retired");
+            fs::rename(&dir, &retired)?;
+            self.parts.remove(&part);
+            fs::remove_dir_all(retired)?;
+            self.recovery_bytes = self.recovery_bytes.saturating_sub(bytes);
+        }
+        Ok(())
+    }
+
+    pub fn original(&mut self, part: &Part, signed: &mut SignedCapture) -> io::Result<Kept> {
+        let archive = received(&part.site);
+        let kept = self.archive(&archive, signed)?;
+        let commit = self.parts[&archive].latest.unwrap();
+        let location = crate::writer::Location {
+            id: commit.id,
+            start: commit.end - kept.warc_bytes,
+            end: commit.end,
+        };
+        signed.original = Some((part.site.clone(), kept.sequence, location));
+        Ok(kept)
     }
 
     pub fn part_snapshot(&self, part: &Part) -> io::Result<Option<PartSnapshot>> {
@@ -753,4 +1042,31 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
             .sequence,
         2
     );
+}
+
+#[cfg(test)]
+#[test]
+fn interrupted_crawls_share_the_same_recovery_allowance_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let visit = |store: &Store, id| {
+        store
+            .prepare(
+                CaptureRecord::new("https://example.com/", 1, id),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    assert!(store.stage(&visit(&store, "1p1")).unwrap());
+    let bytes = store.recovery_bytes;
+    assert!(bytes > 0);
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.recovery_bytes, bytes);
+    let next = visit(&store, "2p1");
+    store.recovery_bytes = (1 << 30) - 4096 - next.encoded().len() as u64 + 1;
+    assert!(!store.stage(&next).unwrap());
+    store.clear_progress("1p1").unwrap();
+    assert!(store.stage(&next).unwrap());
 }

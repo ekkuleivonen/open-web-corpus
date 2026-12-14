@@ -933,9 +933,13 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
         .unwrap()
         .peer;
     let bob = Membership::load(b.path()).unwrap().0.peer;
-    fs::write(a.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
+    fs::write(
+        a.path().join("offer.json"),
+        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
+    )
+    .unwrap();
     let args = CrawlArgs {
-        pattern: pattern_for(&server, "*.test/terms"),
+        pattern: pattern_for(&server, "size.test/terms"),
         from: Some(pattern_for(&server, "size.test/terms")),
         limit: Some(1),
     };
@@ -992,7 +996,7 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
     stop(b.path(), receiver).await;
     let local = Store::open(a.path()).unwrap();
     let input = local
-        .captures(&Part::whole_site("test"))
+        .captures(&Part::whole_site("size.test"))
         .unwrap()
         .pop()
         .unwrap();

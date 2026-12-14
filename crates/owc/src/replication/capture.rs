@@ -20,7 +20,7 @@ use tokio::{sync::MutexGuard, time::timeout};
 use url::Url;
 
 use super::{
-    ARCHIVE, Replication, Reply, Request, Reservation,
+    ARCHIVE, INDEX, Replication, Reply, Request, Reservation,
     maintain::willing,
     protocol::{HANDSHAKE, send},
 };
@@ -28,7 +28,36 @@ use crate::discovery::Discovery;
 
 pub(super) const CAPTURE: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) struct Live {
+    pub parser: u32,
+    pub id: [u8; 32],
+    pub document: usize,
+}
+
+impl Live {
+    pub fn new(capture: &SignedCapture) -> Self {
+        Self {
+            parser: owc_parse::PARSER_VERSION,
+            id: capture.id(),
+            document: capture.document_size(),
+        }
+    }
+
+    pub fn space(&self, record: usize, body: usize) -> io::Result<u64> {
+        if self.parser != owc_parse::PARSER_VERSION {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(SignedCapture::space_for(record, body)?
+            + 2 * SignedCapture::space_for(record, self.document)?)
+    }
+}
+
 impl Archival for Discovery {
+    fn indexing(self: Arc<Self>) -> Box<dyn owc_crawl::archival::Indexing> {
+        Box::new(super::live::Crawl::new(self))
+    }
+
     fn country(&self) -> Option<(String, String)> {
         self.country()
             .map(|code| (code, "dbip-country-lite".into()))
@@ -37,17 +66,22 @@ impl Archival for Discovery {
     fn local<'a>(
         &'a self,
         part: &'a Part,
-        capture: &'a SignedCapture<'a>,
+        capture: &'a mut SignedCapture,
     ) -> Pending<'a, io::Result<bool>> {
         Box::pin(async move {
             let service = &self.replication;
             let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
-            let Some((_permit, writer, space)) = service.admit(bytes).await else {
+            let Some((_permit, writer, space)) = service.admit(ARCHIVE, bytes).await else {
                 return Ok(false);
             };
-            let kept = writer.with_store(|store| store.archive(part, capture))?;
-            space.commit(kept.warc_bytes);
-            Ok(true)
+            writer.with_store(|store| {
+                if !space.fits_capture(&service.dir, ARCHIVE) {
+                    return Ok(false);
+                }
+                let kept = store.original(part, capture)?;
+                space.commit(kept.warc_bytes);
+                Ok(true)
+            })
         })
     }
 
@@ -69,7 +103,7 @@ impl Archival for Discovery {
     fn send<'a>(
         &'a self,
         peer: EndpointAddr,
-        capture: &'a SignedCapture<'a>,
+        capture: &'a SignedCapture,
     ) -> Pending<'a, WriteResult> {
         Box::pin(self.replication.send_capture(peer, capture))
     }
@@ -120,10 +154,9 @@ impl Replication {
             .map(|(id, _)| id)
     }
 
-    pub(super) fn admits(&self, bytes: u64) -> bool {
+    pub(super) fn admits(&self, role: &str, bytes: u64) -> bool {
         super::Limits::read(&self.dir).is_ok_and(|limits| {
-            limits.allows(ARCHIVE)
-                && limits.fits_in_memory(bytes)
+            limits.allows_capture(role, bytes)
                 && limits
                     .after_storing(self.used())
                     .space(&self.dir)
@@ -133,11 +166,17 @@ impl Replication {
 
     pub(crate) async fn admit(
         &self,
+        role: &str,
         bytes: u64,
     ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
-        let permit = timeout(HANDSHAKE, self.write.lock()).await.ok()?;
+        let lock = if role == INDEX {
+            &self.live_write
+        } else {
+            &self.write
+        };
+        let permit = timeout(HANDSHAKE, lock.lock()).await.ok()?;
         let writer = self.writer.get()?.upgrade()?;
-        if writer.is_broken() || !self.admits(bytes) {
+        if writer.is_broken() || !self.admits(role, bytes) {
             return None;
         }
         Some((permit, writer, self.reserve(bytes).ok()?))
@@ -146,9 +185,22 @@ impl Replication {
     pub(super) async fn send_capture(
         &self,
         peer: EndpointAddr,
-        capture: &SignedCapture<'_>,
+        capture: &SignedCapture,
     ) -> WriteResult {
-        let request = Request::Capture(capture.encoded().len(), capture.body().len());
+        self.deliver(peer, capture, None).await
+    }
+
+    pub(super) async fn deliver(
+        &self,
+        peer: EndpointAddr,
+        capture: &SignedCapture,
+        live: Option<(Live, &owc_diary::Diary)>,
+    ) -> WriteResult {
+        let (record, body) = (capture.encoded().len(), capture.body().len());
+        let request = match live {
+            Some((job, _)) => Request::LiveV1(record, body, job),
+            None => Request::Capture(record, body),
+        };
         let id = peer.id;
         let start = async {
             let (conn, mut reply) = self.begin(peer, &request).await?;
@@ -158,22 +210,42 @@ impl Replication {
         };
         self.reliable.lock().unwrap().remove(&id);
         let Ok(Ok(conn)) = timeout(HANDSHAKE * 2, start).await else {
-            return WriteResult::Failed("archive peer unavailable or refused this visit");
+            return WriteResult::Failed(if live.is_some() {
+                "index peer unavailable or refused this visit"
+            } else {
+                "archive peer unavailable or refused this visit"
+            });
+        };
+        let Ok(Ok((mut tx, mut rx))) = timeout(HANDSHAKE, conn.open_bi()).await else {
+            return WriteResult::Failed("peer unavailable before transfer");
         };
         let transfer = async {
-            let (mut tx, mut rx) = conn.open_bi().await?;
             tx.write_all(capture.signature()).await?;
             tx.write_all(capture.encoded()).await?;
             tx.write_all(capture.body()).await?;
             tx.finish()?;
+            #[cfg(test)]
+            self.payloads
+                .lock()
+                .unwrap()
+                .push((id, capture.signature().len() + record + body));
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
-        match timeout(CAPTURE, transfer).await {
-            Ok(Ok(Reply::Saved(saved))) if saved == capture.id() => {
+        let result = super::live::awaiting_receipt(
+            live.map(|(_, diary)| diary),
+            capture,
+            id,
+            timeout(CAPTURE, transfer),
+        )
+        .await;
+        match (live, result) {
+            (None, Ok(Ok(Reply::Saved(saved)))) | (Some(_), Ok(Ok(Reply::Accepted(saved))))
+                if saved == capture.id() =>
+            {
                 self.reliable.lock().unwrap().insert(id);
                 WriteResult::Confirmed
             }
-            Ok(Ok(Reply::Refused)) => WriteResult::Failed("receiver rejected the visit"),
+            (_, Ok(Ok(Reply::Refused))) => WriteResult::Failed("receiver rejected the visit"),
             _ => WriteResult::Unconfirmed,
         }
     }
@@ -207,41 +279,58 @@ impl Replication {
         tx: &mut SendStream,
         record: usize,
         body: usize,
+        live: Option<Live>,
     ) -> Result<Reply> {
-        let Ok(space) = SignedCapture::space_for(record, body) else {
+        let (role, bytes) = match live {
+            Some(job) => (INDEX, job.space(record, body)),
+            None => (ARCHIVE, SignedCapture::space_for(record, body)),
+        };
+        let Ok(bytes) = bytes else {
             return Ok(Reply::Refused);
         };
-        let Some((_permit, writer, reservation)) = self.admit(space).await else {
+        let Some((_permit, writer, reservation)) = self.admit(role, bytes).await else {
             return Ok(Reply::Refused);
         };
+
         send(tx, &Reply::Ready).await?;
         let (reply, mut rx) = timeout(HANDSHAKE, conn.accept_bi()).await??;
         *tx = reply;
         let peer = conn.remote_id();
         let bytes = timeout(CAPTURE, rx.read_to_end(64 + record + body)).await??;
-        if bytes.len() != 64 + record + body
-            || !reservation.fits(&self.dir)
-            || !super::Limits::read(&self.dir).is_ok_and(|l| l.fits_in_memory(space))
-        {
+        if bytes.len() != 64 + record + body {
             return Ok(Reply::Refused);
         }
+        let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
-            let (signature, bytes) = bytes.split_first_chunk::<64>().unwrap();
-            let (encoded, bytes) = bytes.split_at(record);
-            let Ok(capture) = SignedCapture::from_peer(peer, encoded.into(), *signature, bytes)
-            else {
+            let bytes = bytes::Bytes::from(bytes);
+            let (signature, rest) = bytes.split_first_chunk::<64>().unwrap();
+            let Ok(capture) = SignedCapture::from_peer(
+                peer,
+                rest[..record].into(),
+                *signature,
+                bytes.slice(64 + record..),
+                live.map(|job| (job.id, job.document)),
+            ) else {
                 return Ok(Reply::Refused);
             };
             let Some(site) = site(&Url::parse(&capture.record().url)?) else {
                 return Ok(Reply::Refused);
             };
-            writer.with_store(|store| match store.receive(&site, &capture) {
-                Ok(written) => {
-                    reservation.commit(written);
-                    Ok(Reply::Saved(capture.id()))
+            if live.is_some() {
+                return super::live::accept(&dir, &writer, &site, &capture, reservation);
+            }
+            writer.with_store(|store| {
+                if !reservation.fits_capture(&dir, ARCHIVE) {
+                    return Ok(Reply::Refused);
                 }
-                Err(error) if store.unconfirmed() => Err(anyhow::Error::from(error)),
-                Err(_) => Ok(Reply::Refused),
+                match store.receive(&site, &capture) {
+                    Ok(written) => {
+                        reservation.commit(written);
+                        Ok(Reply::Saved(capture.id()))
+                    }
+                    Err(error) if store.unconfirmed() => Err(anyhow::Error::from(error)),
+                    Err(_) => Ok(Reply::Refused),
+                }
             })
         })
         .await?
