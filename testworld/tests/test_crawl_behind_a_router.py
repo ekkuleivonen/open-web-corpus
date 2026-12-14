@@ -36,6 +36,20 @@ class InviteBehindARouter(WorldTest):
         self.world.owc("open-1", "peer", "start")
         self.assertEqual(self.wait_for_offers(85), before)
 
+    def test_one_crawl_visits_the_site_from_both_sides_of_the_router(self):
+        self.world.owc("open-1", "network", "create")
+        ticket = self.world.owc("open-1", "network", "invite").strip()
+        self.world.owc("laptop-1", "network", "join", ticket)
+        self.wait_for_offers(30)
+        printed = self.world.owc("laptop-1", "crawl", "http://big.test/*", "--limit", "5")
+        captured = self.world.captured(printed)
+        self.assertEqual(len(captured), 5, printed)
+        self.assertLessEqual(captured, self.world.expected("http://big.test/*"))
+        requests = self.world.requests()
+        self.assertEqual(len(requests), 5)
+        self.assertEqual({request["client"].rsplit(":", 1)[0] for request in requests},
+                         {self.world.router_outside, self.world.peer_address("open-1")})
+
     def wait_for_offers(self, timeout):
         deadline = time.monotonic() + timeout
         while True:
