@@ -18,7 +18,7 @@ use super::{
 };
 use crate::discovery::Discovery;
 
-const CAPTURE: Duration = Duration::from_secs(60);
+pub(super) const CAPTURE: Duration = Duration::from_secs(60);
 
 impl Archival for Discovery {
     fn country(&self) -> Option<(String, String)> {

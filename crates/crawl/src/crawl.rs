@@ -792,9 +792,26 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         captured: 0,
     };
     if let State::Unconfirmed { peer, id } = file.state {
-        let result = match store.network() {
-            Some(network) => network.check(peer, &site, id).await,
-            None => WriteResult::Unconfirmed,
+        let records = snapshot.clone();
+        let crawl_id = file.id.clone();
+        let original_site = tokio::task::spawn_blocking(move || {
+            let mut original = None;
+            if let Some(records) = records {
+                records.each_record(|stored| {
+                    if stored.capture_id == id && stored.record.crawl == crawl_id {
+                        original = owc_fetcher::site(&page_of(&stored.record)?);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok::<_, io::Error>(original)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let result = match (store.network(), original_site) {
+            (Some(network), Some(original)) => network.check(peer, &original, id).await,
+            (_, None) => WriteResult::Failed("interrupted before sending the visit"),
+            _ => WriteResult::Unconfirmed,
         };
         report_write(store, data, &mut file, diary, id, Some(peer), result)?;
     }

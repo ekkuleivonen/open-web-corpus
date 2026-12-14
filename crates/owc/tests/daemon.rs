@@ -903,8 +903,8 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
     let bob = Membership::load(b.path()).unwrap().0.peer;
     fs::write(a.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
     let args = CrawlArgs {
-        pattern: pattern_for(&server, "size.test/terms"),
-        from: None,
+        pattern: pattern_for(&server, "*.test/terms"),
+        from: Some(pattern_for(&server, "size.test/terms")),
         limit: Some(1),
     };
     let fetcher = running(&server, a.path()).await;
@@ -960,7 +960,7 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
     stop(b.path(), receiver).await;
     let local = Store::open(a.path()).unwrap();
     let input = local
-        .captures(&Part::whole_site("size.test"))
+        .captures(&Part::whole_site("test"))
         .unwrap()
         .pop()
         .unwrap();

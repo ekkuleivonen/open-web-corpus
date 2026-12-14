@@ -90,7 +90,8 @@ impl Replication {
     pub(super) async fn ask(&self, peer: EndpointAddr, request: Request) -> Result<Reply> {
         let id = peer.id;
         ensure!(
-            !self.unreachable.lock().unwrap().contains(&id),
+            matches!(request, Request::Confirm(..))
+                || !self.unreachable.lock().unwrap().contains(&id),
             "peer unreachable this round"
         );
         let (conn, mut rx) = self.begin(peer, &request).await.inspect_err(|_| {
@@ -104,6 +105,8 @@ impl Replication {
                 bytes = &mut read => return Ok(serde_json::from_slice(&bytes?)?),
             }
             TRANSFER
+        } else if matches!(request, Request::Confirm(..)) {
+            super::capture::CAPTURE
         } else {
             HANDSHAKE
         };
