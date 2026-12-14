@@ -31,6 +31,8 @@ pub(super) enum Request {
     ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
     CrawlV1(String),
     Index(Segment, Statements),
+    CheckRecord(Box<super::records::Signed>),
+    KeepRecord(Box<super::records::Signed>, Statements),
     Check(Segment),
     CheckPart(super::parsed::PartKey),
     RefreshPart(super::Hash, u64, super::Hash),
@@ -140,9 +142,13 @@ impl Replication {
         })?;
         let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
-        let bytes = if matches!(request, Request::Keep(..) | Request::KeepPart(..)) {
+        let bytes = if matches!(
+            request,
+            Request::Keep(..) | Request::KeepPart(..) | Request::KeepRecord(..)
+        ) {
             let serving = async {
                 match &request {
+                    Request::KeepRecord(signed, ..) => self.provide_record(&conn, signed).await,
                     Request::Keep(segment, ..) => self.provide(&conn, *segment, None).await,
                     Request::KeepPart(key, ..) => self.provide_part(&conn, *key).await,
                     _ => unreachable!(),
@@ -252,6 +258,14 @@ impl Replication {
                         Reply::Refused
                     }
                 }
+            }
+            Request::CheckRecord(signed) => {
+                self.check_record(&signed).await.unwrap_or(Reply::Refused)
+            }
+            Request::KeepRecord(signed, statements) => {
+                timeout(TRANSFER, self.receive_record(&conn, *signed, statements))
+                    .await?
+                    .unwrap_or(Reply::Refused)
             }
             Request::Check(segment) => {
                 let stored = self.local(segment, false).await.is_ok();

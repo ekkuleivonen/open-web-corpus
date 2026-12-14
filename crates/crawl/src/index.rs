@@ -326,6 +326,69 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn covers(
+        &self,
+        summaries: &[Summary],
+        parts: &[owc_store::PartFiles],
+        memory: usize,
+    ) -> Result<bool> {
+        let mut seen = std::collections::HashMap::new();
+        let mut left = 0;
+        for s in summaries.iter().filter(|s| s.archived > 0) {
+            self.verify(s)?;
+            left += s.archived as usize;
+            ensure!(left.div_ceil(8) <= memory);
+            seen.insert(&s.crawl, vec![false; s.archived as usize]);
+        }
+        if left == 0 {
+            return Ok(true);
+        }
+        let mut find=self.0.prepare("SELECT ordinal FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND capture=?")?;
+        for files in parts {
+            for of in &files.archives {
+                let mut records =
+                    owc_store::Records::open(&files.part, &of.archive, owc_store::Bodies::None)?;
+                while let Some(row) = records.read()? {
+                    if row.sequence > of.through {
+                        break;
+                    }
+                    if let Some(bits) = seen.get_mut(&row.record.crawl)
+                        && let Some(n) = find
+                            .query_row(params![row.record.crawl, row.capture_id], |r| {
+                                r.get::<_, usize>(0)
+                            })
+                            .optional()?
+                        && n < bits.len()
+                        && !bits[n]
+                    {
+                        bits[n] = true;
+                        left -= 1;
+                        if left == 0 {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn verify(&self, s: &Summary) -> Result<()> {
+        let mut digest = [0; 32];
+        let mut offset = 0;
+        while offset < s.archived {
+            let ids = self.batch(s, offset, 1024, false)?;
+            ensure!(!ids.is_empty(), "missing crawl membership");
+            for (at, id) in ids {
+                ensure!(at == offset);
+                digest = extend(digest, id);
+                offset += 1;
+            }
+        }
+        ensure!(digest == s.digest, "damaged crawl membership");
+        Ok(())
+    }
+
     pub fn confirmed(&mut self, id: &str, ready: &[Id]) -> Result<()> {
         self.change(id, |tx, number, s| {
             ensure!(s.parser == PARSER_VERSION);

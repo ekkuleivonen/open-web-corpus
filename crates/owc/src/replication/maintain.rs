@@ -42,14 +42,16 @@ pub(super) struct Progress {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(untagged)]
-pub(super) enum Work {
+pub(super) enum Work<'a> {
+    Crawl(&'a records::Signed),
     Archive(Segment),
     Parsed(parsed::PartKey),
 }
 
-impl Work {
+impl Work<'_> {
     fn check(self) -> Request {
         match self {
+            Self::Crawl(s) => Request::CheckRecord(Box::new(s.clone())),
             Self::Archive(segment) => Request::Check(segment),
             Self::Parsed(key) => Request::CheckPart(key),
         }
@@ -57,6 +59,7 @@ impl Work {
 
     fn keep(self, size: u64, statements: Statements, servers: &Servers) -> Request {
         match self {
+            Self::Crawl(s) => Request::KeepRecord(Box::new(s.clone()), statements),
             Self::Archive(segment) => Request::Keep(segment, size, statements, servers.clone()),
             Self::Parsed(key) => Request::KeepPart(key, statements),
         }
@@ -99,6 +102,7 @@ impl Replication {
             self.protect(&offers, next),
             publish,
             self.share_parsed(),
+            self.protect_records(&offers),
             self.protect_parts(&offers)
         );
     }
@@ -163,6 +167,7 @@ impl Replication {
             .retain(|id| offers.contains_key(id));
         self.refresh(offers).await?;
         self.copies.dirty.notify_one();
+        self.records_changed.notify_one();
         let mut ready = Vec::new();
         let mut directory = routes::Directory::default();
         let mut covered = true;
@@ -366,7 +371,7 @@ impl Replication {
     pub(super) async fn top_up(
         &self,
         offers: &Offers,
-        work: Work,
+        work: Work<'_>,
         size: u64,
         now: u64,
         history: &mut History,
@@ -420,8 +425,11 @@ impl Replication {
                     self.retire(&head)?;
                     anyhow::bail!("retired parsed part")
                 }
+                Ok(Reply::Stale) if matches!(work, Work::Crawl(_)) => {
+                    anyhow::bail!("superseded crawl")
+                }
                 Ok(Reply::Refused | Reply::Stale | Reply::Superseded(_))
-                    if matches!(work, Work::Parsed(_)) =>
+                    if matches!(work, Work::Parsed(_) | Work::Crawl(_)) =>
                 {
                     refused.insert(id);
                     history.offline.remove(&id);
@@ -435,6 +443,7 @@ impl Replication {
             }
         }
         let sharing = match work {
+            Work::Crawl(_) => self.allows(INDEX, 0),
             Work::Archive(_) => self.allows(ARCHIVE, 0),
             Work::Parsed(_) => self.shares_parts(),
         };
@@ -472,6 +481,15 @@ impl Replication {
                         && !history.offline.contains_key(*id)
                         && !refused.contains(*id)
                         && match work {
+                            Work::Crawl(_) => willing(
+                                offer,
+                                INDEX,
+                                if history.previous.contains(*id) {
+                                    1
+                                } else {
+                                    size
+                                },
+                            ),
                             Work::Archive(_) => willing(offer, ARCHIVE, size),
                             Work::Parsed(_) => {
                                 willing(
@@ -493,7 +511,14 @@ impl Replication {
                 let reliable = self.reliable.lock().unwrap();
                 available.sort_by_key(|(id, offer)| {
                     (
-                        matches!(work, Work::Parsed(_)) && !history.previous.contains(*id),
+                        !matches!(work, Work::Archive(_)) && !history.previous.contains(*id),
+                        match work {
+                            Work::Crawl(s) => {
+                                routes::prefix(blake3::hash(s.summary.crawl.as_bytes()).as_bytes())
+                                    ^ routes::prefix(id.as_bytes())
+                            }
+                            _ => 0,
+                        },
                         !reliable.contains(*id),
                         statements.contains_key(*id),
                         Reverse(offer.disk_bytes),
@@ -501,7 +526,7 @@ impl Replication {
                     )
                 });
             }
-            if matches!(work, Work::Parsed(_)) {
+            if !matches!(work, Work::Archive(_)) {
                 available.truncate(routes::FANOUT.max(goal));
             }
             for (&id, _) in available {

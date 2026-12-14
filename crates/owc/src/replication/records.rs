@@ -1,0 +1,368 @@
+use std::{
+    io::BufReader,
+    path::PathBuf,
+    time::{Duration, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use iroh::{Signature, endpoint::Connection};
+use iroh_blobs::Hash;
+use owc_crawl::index::{self as records, Index, Summary};
+use owc_parse::PARSER_VERSION;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::AsyncWriteExt,
+    time::{MissedTickBehavior, interval},
+};
+
+use super::{
+    History, INDEX, Limits, Replication, Reply, Statements, disk, index,
+    maintain::{Offers, Work},
+    parsed::{self, Operation, Outcome},
+    protocol::MAX_METADATA,
+};
+
+const BLOCK: usize = 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Signed {
+    pub summary: Summary,
+    pub signature: Signature,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Receipts {
+    version: Option<Hash>,
+    history: History,
+}
+
+impl Signed {
+    fn version(&self) -> Hash {
+        Hash::new(self.signature.to_bytes())
+    }
+}
+
+impl Replication {
+    fn record_message(&self, summary: &Summary) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            "owc:crawl:v1",
+            Hash::new(self.secret),
+            summary,
+        ))?)
+    }
+
+    pub(super) fn verify_record(&self, signed: &Signed) -> Result<()> {
+        let s = &signed.summary;
+        s.validate()?;
+        s.peer.verify(&self.record_message(s)?, &signed.signature)?;
+        Ok(())
+    }
+
+    pub(super) fn signed_record(&self, id: &str) -> Result<Option<Signed>> {
+        let Some(db) = Index::read(&self.dir)? else {
+            return Ok(None);
+        };
+        let Some((summary, signature)) = db.record(id)? else {
+            return Ok(None);
+        };
+        let signature = match signature {
+            None => {
+                ensure!(summary.peer == self.endpoint.id());
+                self.endpoint
+                    .secret_key()
+                    .sign(&self.record_message(&summary)?)
+            }
+            Some(signature) => signature,
+        };
+        let signed = Signed { summary, signature };
+        self.verify_record(&signed)?;
+        Ok(Some(signed))
+    }
+
+    fn record_history(&self, signed: &Signed) -> PathBuf {
+        self.dir.join("crawl-receipts").join(&signed.summary.crawl)
+    }
+
+    fn offers_records(&self) -> bool {
+        Limits::read(&self.dir)
+            .is_ok_and(|l| l.allows(INDEX) && l.fits_in_memory(MAX_METADATA as u64))
+    }
+
+    pub(super) async fn check_record(&self, signed: &Signed) -> Result<Reply> {
+        ensure!(self.offers_records());
+        self.verify_record(signed)?;
+        let summary = &signed.summary;
+        let mut stored = false;
+        if let Some(local) = self.signed_record(&summary.crawl)? {
+            if local.summary == *summary {
+                let dir = self.dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    Index::read(&dir)?
+                        .context("missing crawl index")?
+                        .verify(&local.summary)
+                })
+                .await??;
+                stored = true;
+            } else if !summary.succeeds(&local.summary) {
+                return Ok(Reply::Stale);
+            }
+        }
+        Ok(Reply::State(self.statement(signed, stored)))
+    }
+
+    pub(super) async fn provide_record(&self, conn: &Connection, signed: &Signed) -> Result<()> {
+        let (mut send, mut recv) = conn.accept_bi().await?;
+        let mut offset = u64::from_be_bytes(
+            recv.read_to_end(8)
+                .await?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid crawl offset"))?,
+        );
+        ensure!(offset <= signed.summary.archived);
+        let index = Index::read(&self.dir)?.context("missing crawl index")?;
+        while offset < signed.summary.archived {
+            ensure!(self.offers_records());
+            let batch = index.batch(&signed.summary, offset, BLOCK, false)?;
+            ensure!(!batch.is_empty());
+            let mut bytes = Vec::with_capacity(32 * batch.len());
+            for (at, id) in batch {
+                ensure!(at == offset);
+                bytes.extend(id);
+                offset += 1;
+            }
+            send.write_all(&bytes).await?;
+        }
+        send.finish()?;
+        Ok(())
+    }
+
+    pub(super) async fn receive_record(
+        &self,
+        conn: &Connection,
+        signed: Signed,
+        statements: Statements,
+    ) -> Result<Reply> {
+        let _permit = self.record_write.try_lock()?;
+        ensure!(self.offers_records());
+        self.verify_record(&signed)?;
+        self.verify(&signed, &statements)?;
+        ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
+        let s = &signed.summary;
+        ensure!(s.peer != self.endpoint.id() && s.parser == PARSER_VERSION);
+        let start = match self.signed_record(&s.crawl)? {
+            Some(old) if old.summary == *s => return self.check_record(&signed).await,
+            Some(old) if s.succeeds(&old.summary) => old.summary.archived,
+            Some(_) => return Ok(Reply::Stale),
+            None => 0,
+        };
+        let length = (s.archived - start) * 32;
+        let _space = self.reserve(length)?;
+        ensure!(self.allows(INDEX, length.max(1)));
+        let stage = tempfile::tempfile_in(&self.dir)?;
+        if length != 0 {
+            let mut file = tokio::fs::File::from_std(stage);
+            let (mut send, mut recv) = conn.open_bi().await?;
+            send.write_all(&start.to_be_bytes()).await?;
+            send.finish()?;
+            let mut n = 0;
+            while let Some(chunk) = recv.read_chunk(BLOCK * 32).await? {
+                n += chunk.len() as u64;
+                ensure!(n <= length);
+                file.write_all(&chunk).await?;
+            }
+            ensure!(n == length);
+            file.flush().await?;
+            use tokio::io::AsyncSeekExt;
+            file.rewind().await?;
+            return self
+                .install_record(signed, statements, start, file.into_std().await)
+                .await;
+        }
+        self.install_record(signed, statements, start, stage).await
+    }
+
+    async fn install_record(
+        &self,
+        signed: Signed,
+        statements: Statements,
+        start: u64,
+        stage: std::fs::File,
+    ) -> Result<Reply> {
+        let dir = self.dir.clone();
+        let used = self.used.clone();
+        let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
+        ensure!(self.offers_records());
+        let space = limits
+            .after_storing(self.used())
+            .space(&dir)
+            .context("cannot check space")?;
+        let record = signed.clone();
+        let path = self.record_history(&signed);
+        tokio::task::spawn_blocking(move || {
+            index::transaction(&dir, &used, records::DATABASE, space, |tx| {
+                records::install(
+                    tx,
+                    &record.summary,
+                    record.signature,
+                    start,
+                    BufReader::new(stage),
+                )?;
+                ensure!(Limits::read(&dir).is_ok_and(|l| l.allows(INDEX)));
+                disk::save(
+                    &path,
+                    &Receipts {
+                        version: Some(record.version()),
+                        history: History {
+                            statements,
+                            ..Default::default()
+                        },
+                    },
+                )
+            })
+        })
+        .await??;
+        Ok(Reply::State(self.statement(&signed, true)))
+    }
+
+    async fn protect_record(&self, signed: &Signed, offers: &Offers, now: u64) -> Result<()> {
+        let path = self.record_history(signed);
+        let mut receipts: Receipts = disk::read(&path)?;
+        let version = signed.version();
+        let history = &mut receipts.history;
+        if receipts.version != Some(version) {
+            history.previous = history
+                .statements
+                .iter()
+                .filter_map(|(id, s)| s.stored.then_some(*id))
+                .collect();
+            history.statements.clear();
+            receipts.version = Some(version);
+        }
+        self.verify(signed, &history.statements)?;
+        let own = self.endpoint.id();
+        if history
+            .statements
+            .get(&own)
+            .is_none_or(|s| !s.stored || s.addr != self.endpoint.addr())
+        {
+            history.statements.insert(own, self.statement(signed, true));
+        }
+        self.top_up(
+            offers,
+            Work::Crawl(signed),
+            1 + signed.summary.archived * 32,
+            now,
+            history,
+            &Default::default(),
+        )
+        .await?;
+        if self
+            .signed_record(&signed.summary.crawl)?
+            .is_some_and(|s| s.version() == version)
+        {
+            disk::save(&path, &receipts)?;
+        }
+        Ok(())
+    }
+
+    async fn progress_record(&self, summary: &Summary, offers: &Offers) -> Result<()> {
+        if summary.archived == summary.indexed
+            || summary.peer != self.endpoint.id()
+            || summary.parser != PARSER_VERSION
+        {
+            return Ok(());
+        }
+        let site = summary.site()?;
+        let mut index = Index::open(&self.dir)?;
+        let mut heads = None;
+        let mut offset = 0;
+        while offset < summary.archived {
+            let batch = index.batch(summary, offset, parsed::BATCH, true)?;
+            let Some((last, _)) = batch.last() else { break };
+            offset = last + 1;
+            let ids = batch.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+            let op = Operation::Outcomes(PARSER_VERSION, site.clone(), None, ids.clone());
+            let mut ready = Vec::new();
+            let mut budget = MAX_METADATA;
+            if let Ok(Reply::Outcomes(answer)) = self
+                .exchange_parsed(self.endpoint.addr(), op, &mut budget)
+                .await
+                && answer.len() == ids.len()
+            {
+                ready.extend(
+                    ids.iter()
+                        .zip(answer)
+                        .filter_map(|(id, state)| (state == Outcome::Ready).then_some(*id)),
+                );
+            }
+            if ready.len() != ids.len() {
+                let heads = match &heads {
+                    Some(heads) => heads,
+                    None => heads.insert(
+                        self.writer_heads(&site, self.offered_roots(offers), true)
+                            .await
+                            .ok(),
+                    ),
+                };
+                if let Some(heads) = heads {
+                    ready.extend(heads.confirmed(self, &site, &ids).await?);
+                }
+            }
+            if !ready.is_empty() {
+                index.confirmed(&summary.crawl, &ready)?;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn maintain_records(
+        &self,
+        offers: &Offers,
+        now: u64,
+        full: bool,
+    ) -> Result<()> {
+        let Some(index) = Index::read(&self.dir)? else {
+            return Ok(());
+        };
+        for summary in index.summaries()? {
+            if !full
+                && self.record_versions.lock().unwrap().get(&summary.crawl)
+                    == Some(&summary.updated_at)
+                && (summary.archived == summary.indexed || summary.peer != self.endpoint.id())
+            {
+                continue;
+            }
+            self.progress_record(&summary, offers).await?;
+            if !self.offers_records() {
+                continue;
+            }
+            let signed = self
+                .signed_record(&summary.crawl)?
+                .context("missing crawl record")?;
+            self.protect_record(&signed, offers, now).await?;
+            self.record_versions
+                .lock()
+                .unwrap()
+                .insert(summary.crawl, signed.summary.updated_at);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn protect_records(&self, offers: impl Fn() -> Offers) {
+        let mut periodic = interval(Duration::from_secs(2));
+        periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut last = None;
+        loop {
+            tokio::select! { _=periodic.tick()=>(), _=self.records_changed.notified()=>() }
+            let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+            let full = last.is_none_or(|t| now.saturating_sub(t) >= 60);
+            if full {
+                last = Some(now)
+            }
+            if let Err(e) = self.maintain_records(&offers(), now, full).await {
+                eprintln!("owc: crawl index: {e:#}");
+            }
+        }
+    }
+}

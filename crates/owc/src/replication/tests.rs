@@ -1,5 +1,7 @@
 mod crawling;
 mod delivery;
+#[path = "tests/records.rs"]
+mod permanent;
 mod planning;
 mod sealed;
 

@@ -7,6 +7,7 @@ mod live;
 mod maintain;
 mod parsed;
 mod protocol;
+mod records;
 mod routes;
 mod transfer;
 mod visit;
@@ -122,6 +123,9 @@ pub(crate) struct Replication {
     pub open: AtomicBool,
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
+    record_versions: Mutex<BTreeMap<String, i64>>,
+    records_changed: Notify,
+    record_write: tokio::sync::Mutex<()>,
     copies: parsed::Copies,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
@@ -192,6 +196,9 @@ impl Replication {
             open: AtomicBool::default(),
             changed: Notify::new(),
             progress: Mutex::default(),
+            record_versions: Mutex::default(),
+            records_changed: Notify::new(),
+            record_write: tokio::sync::Mutex::new(()),
             copies: Default::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
