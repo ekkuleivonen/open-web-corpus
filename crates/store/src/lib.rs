@@ -16,7 +16,7 @@ pub use streams::{RowsFile, RowsFormat, RowsPolicy};
 mod writer;
 pub use writer::ArchivePolicy;
 
-pub use archive::{Bodies, MAX_VISIT, Records, read_warc, scan_warc, signed_visit, verify_visit};
+pub use archive::{Bodies, MAX_VISIT, Records, read_warc, scan_warc, signed_visit};
 pub use documents::{DocumentBatches, read_document_batches};
 pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source, sealed};
 pub use part::Part;

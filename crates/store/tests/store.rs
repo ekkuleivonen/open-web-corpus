@@ -239,15 +239,12 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         let mut crawls = Vec::new();
         owc_store::read_warc(&sealed, |visit, span| {
             let one = &bytes[span.start as usize..span.end as usize];
-            assert_eq!(owc_store::verify_visit(one, visit.capture_id)?, visit);
             let signed = owc_store::signed_visit(one, visit.capture_id)?;
             assert_eq!(signed.record(), &visit.record);
             assert_eq!(*signed.signature(), visit.signature);
             assert!(owc_store::signed_visit(one, [0; 32]).is_err());
             assert!(owc_store::signed_visit(&bytes, visit.capture_id).is_err());
-            assert!(owc_store::verify_visit(one, [0; 32]).is_err());
-            assert!(owc_store::verify_visit(&bytes, visit.capture_id).is_err());
-            assert!(owc_store::verify_visit(&one[..one.len() - 1], visit.capture_id).is_err());
+            assert!(owc_store::signed_visit(&one[..one.len() - 1], visit.capture_id).is_err());
             crawls.push(visit.record.crawl);
             Ok(())
         })
