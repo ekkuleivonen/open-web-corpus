@@ -767,3 +767,63 @@ async fn a_capped_export_keeps_protecting_the_last_seal_and_reuses_unchanged_ran
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_upgrade_accounts_for_old_copies_but_only_reclaims_replaced_writer_files() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let writer = attach(&a)?;
+    let reader = attach(&b)?;
+    visit(&writer, 1)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    assert_eq!(
+        a.service
+            .maintain_parts(&[b.offer(ROLES)].into(), 0)
+            .await?
+            .protected,
+        1
+    );
+    let move_aside = |peer: &Peer, writer: bool| -> Result<PathBuf> {
+        let folder = sealed::folders(peer.dir.path(), writer)?.remove(0);
+        let parent = folder.parent().unwrap();
+        let name = if writer { "outgoing-v0" } else { "copies-v0" };
+        let previous = parent.with_file_name(name);
+        let used = disk::stored(peer.dir.path())?;
+        fs::rename(parent, &previous)?;
+        assert_eq!(disk::stored(peer.dir.path())?, used);
+        Ok(previous.join(folder.file_name().unwrap()))
+    };
+    let old_writer = move_aside(&a, true)?;
+    let old_replica = move_aside(&b, false)?;
+    let preserved = Catalog::read(&old_replica)?.active.remove(0);
+    drop(reader);
+    let b = b.restart(&net, &lookup).await;
+    let _reader = b.attach()?;
+    let old = b.service.maintain_parts(&BTreeMap::new(), 1).await?;
+    assert_eq!((old.unknown, old.protected), (1, 0));
+    preserved.view.verify(&old_replica)?;
+    settings(&a, r#"{"disk_bytes":1}"#)?;
+    a.service.maintain_parts(&BTreeMap::new(), 2).await?;
+    assert!(old_writer.join("current").is_file());
+    settings(&a, "{}")?;
+    let reader = writer.readers().enter();
+    let pending = a.service.maintain_parts(&BTreeMap::new(), 3).await?;
+    assert_eq!(pending.unknown, 1);
+    assert!(old_writer.join("current").is_file());
+    let held = a.service.used();
+    let stored = parsed::stored(a.dir.path())?;
+    drop(reader);
+    let status = a.service.maintain_parts(&BTreeMap::new(), 4).await?;
+    assert_eq!((status.unknown, status.under_replicated), (0, 1));
+    assert!(!old_writer.exists());
+    assert_eq!(
+        held - a.service.used(),
+        stored - parsed::stored(a.dir.path())?
+    );
+    let new = sealed::folders(a.dir.path(), true)?.remove(0);
+    Catalog::read(&new)?.active[0].view.verify(&new)?;
+    Ok(())
+}

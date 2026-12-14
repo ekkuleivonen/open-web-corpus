@@ -83,7 +83,10 @@ fn space(folder: &Path) -> Result<u64> {
 pub(in crate::replication) fn stored(dir: &Path) -> Result<u64> {
     let mut bytes = 0;
     for writer in [false, true] {
-        for folder in sealed::folders(dir, writer)? {
+        for folder in sealed::folders(dir, writer)?
+            .into_iter()
+            .chain(sealed::previous_folders(dir, writer)?)
+        {
             for item in fs::read_dir(&folder)? {
                 let item = item?;
                 if item
@@ -779,6 +782,58 @@ impl Replication {
         Ok(check)
     }
 
+    async fn release_previous_export(&self, old: &Path) -> Result<bool> {
+        let catalog = Catalog::read(old)?;
+        let Some(first) = catalog.active.first() else {
+            return Ok(false);
+        };
+        let head = Head::of(first)?;
+        let source = head.root.source;
+        ensure!(
+            head.root.origin == self.endpoint.id()
+                && self.valid_certificate(&head.root, &head.seal)
+        );
+        ensure!(old.file_name().and_then(|n| n.to_str()) == Some(source.to_hex().as_str()));
+        let Some(current) = self.writer_head(source) else {
+            return Ok(false);
+        };
+        let revision = current.root.revision;
+        if revision.ready != revision.committed || revision.ready < head.root.revision.committed {
+            return Ok(false);
+        }
+        let folder = sealed::folder(&self.dir, true, source.as_bytes());
+        let replacement = Catalog::read(&folder)?;
+        ensure!(replacement.active.len() as u64 == revision.parts);
+        for entry in &replacement.active {
+            ensure!(
+                entry.generation == current.seal.generation
+                    && Head::of(entry)?.root == current.root
+            );
+            self.local_part(PartKey::new(source, entry)?).await?;
+        }
+        self.reclaim(old, &Catalog::default())?;
+        let path = old.join("current");
+        let bytes = path.metadata()?.len();
+        if space(old)? != bytes {
+            return Ok(false);
+        }
+        fs::remove_file(path)?;
+        self.used.fetch_sub(bytes, Ordering::Relaxed);
+        File::open(old)?.sync_all()?;
+        if fs::read_dir(old)?.next().is_none() {
+            fs::remove_dir(old)?;
+        }
+        Ok(true)
+    }
+
+    fn reclaim(&self, folder: &Path, catalog: &Catalog) -> Result<()> {
+        let before = space(folder)?;
+        let result = self.clean_parts(folder, catalog);
+        self.used
+            .fetch_sub(before.saturating_sub(space(folder)?), Ordering::Relaxed);
+        result
+    }
+
     pub(in crate::replication) async fn maintain_parts(
         &self,
         offers: &Offers,
@@ -834,10 +889,7 @@ impl Replication {
                 status.unknown += 1;
             }
             if permit.is_ok() {
-                let before = space(&folder)?;
-                self.clean_parts(&folder, &catalog)?;
-                self.used
-                    .fetch_sub(before.saturating_sub(space(&folder)?), Ordering::Relaxed);
+                self.reclaim(&folder, &catalog)?;
             }
             drop(permit);
             if updating
@@ -872,6 +924,14 @@ impl Replication {
                         status.unknown += 1;
                     }
                 }
+            }
+        }
+        for writer in [true, false] {
+            for old in sealed::previous_folders(&self.dir, writer)? {
+                if writer && self.release_previous_export(&old).await.unwrap_or(false) {
+                    continue;
+                }
+                status.unknown += Catalog::read(&old).map_or(1, |c| c.active.len() as u64);
             }
         }
         *self.copies.status.lock().unwrap() = Some((Instant::now(), status.clone()));

@@ -70,7 +70,21 @@ pub fn folder(dir: &Path, writer: bool, source: &[u8; 32]) -> PathBuf {
 }
 
 pub fn folders(dir: &Path, writer: bool) -> io::Result<Vec<PathBuf>> {
-    let path = root(dir, writer);
+    folders_in(&root(dir, writer))
+}
+
+pub fn previous_folders(dir: &Path, writer: bool) -> io::Result<Vec<PathBuf>> {
+    let mut result = Vec::new();
+    let area = if writer { "outgoing" } else { "copies" };
+    for version in 0..PARSER_VERSION {
+        result.extend(folders_in(
+            &dir.join("index").join(format!("{area}-v{version}")),
+        )?);
+    }
+    Ok(result)
+}
+
+fn folders_in(path: &Path) -> io::Result<Vec<PathBuf>> {
     let mut result = Vec::new();
     if path.try_exists()? {
         for entry in fs::read_dir(path)? {
