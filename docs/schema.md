@@ -4,11 +4,11 @@ Use `owc sql` or the desktop app to ask read-only questions about the pages on t
 
 ## Query limits
 
-Each query has a time limit of two minutes and an answer limit of 80 MiB. In builds from `main`, the query engine budgets half the memory available when you ask, accounting for reported process and cgroup limits. This is a budget for the engine, not a limit on the whole peer.
+Each query has a time limit of two minutes and an answer limit of 80 MiB. In builds from `main`, the query engine budgets half the memory available when you ask, accounting for reported process and cgroup limits. On Linux this can include inactive file cache the peer’s cgroup can reclaim. This is a budget for the engine, not a limit on the whole peer.
 
 Large sorts and joins can write intermediate data to the system temporary folder. The engine budgets one sixteenth of the space available there and removes its temporary files when it finishes. If it can’t measure the space, it works in memory only. Protect that folder as well as the collection: temporary data can contain page content.
 
-If a query runs out of memory, temporary space or time, try a narrower question. **Discard any partial answer after an error.** Zero matches in a successful query describe the collection, not the whole web.
+If a query runs out of memory, temporary space or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches in a successful query describe the collection, not the whole web.
 
 ## Reading the tables
 

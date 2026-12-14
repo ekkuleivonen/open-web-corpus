@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use owc_parse::{ParseLimits, ParseProgram};
+use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
     CaptureRecord, Part, Readers, RowsBuilder, RowsTable, Store, build_missing_rows,
     read_rows_batches, snapshot,
@@ -95,6 +95,18 @@ fn a_published_piece_cannot_silently_disappear_at_restart() {
             .to_string()
             .contains("links.parquet")
     );
+    drop(store);
+    let backup = tempfile::tempdir().unwrap();
+    fs::rename(piece.parent().unwrap(), backup.path().join("tables")).unwrap();
+    fs::rename(
+        part_dir(dir.path()).join(format!("parsed-v{PARSER_VERSION}")),
+        backup.path().join("manifest"),
+    )
+    .unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(links_in(&piece_folders(dir.path())), 1);
+    assert_eq!(store.verify().unwrap(), 1);
 }
 
 #[test]
