@@ -53,6 +53,12 @@ pub struct View {
     pub parts: Vec<Candidate>,
     #[n(7)]
     pub missing_branch: bool,
+    #[n(8)]
+    pub unchecked: Vec<String>,
+    #[n(9)]
+    pub stale: Vec<String>,
+    #[n(10)]
+    pub limited: bool,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -63,4 +69,6 @@ pub struct Plan {
     pub indexes: Vec<String>,
     #[n(2)]
     pub incomplete: bool,
+    #[n(3)]
+    pub limited: bool,
 }

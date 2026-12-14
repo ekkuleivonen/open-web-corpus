@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
@@ -89,6 +90,7 @@ struct Index {
 }
 
 struct PartState {
+    sites: Option<BTreeSet<String>>,
     next: u64,
     open: Option<Index>,
     latest: Option<Commit>,
@@ -103,6 +105,7 @@ pub struct Store {
     writer: Option<Writer>,
     deadline: Option<Box<dyn Fn(Option<SystemTime>) + Send>>,
     changed: Option<Sender<()>>,
+    publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
     unconfirmed: bool,
@@ -125,6 +128,13 @@ fn received(site: &str) -> Part {
         site: site.into(),
         prefix: RECEIVED.into(),
     }
+}
+
+pub fn discovery_parts(dir: &Path) -> io::Result<BTreeSet<Part>> {
+    let mut parts: BTreeSet<_> = parts_in(&dir.join("parts"))?.into_iter().collect();
+    parts.extend(parts_in(&dir.join("index/parsed"))?);
+    parts.retain(|part| part.prefix != RECEIVED);
+    Ok(parts)
 }
 
 pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
@@ -208,6 +218,7 @@ impl Store {
             policy,
             deadline: None,
             changed: None,
+            publications: None,
             parts: BTreeMap::new(),
             broken: false,
             unconfirmed: false,
@@ -258,6 +269,10 @@ impl Store {
         self.changed = Some(changed);
     }
 
+    pub fn track_publications(&mut self, readers: Arc<crate::Readers>) {
+        self.publications = Some(readers);
+    }
+
     fn tell(&self) {
         if let Some(changed) = &self.changed {
             let _ = changed.send(());
@@ -293,11 +308,13 @@ impl Store {
         let archives = archives_in(&dir)?;
         let next = archives.last().map_or(1, |archive| archive.name.last + 1);
         let open = archives.last().filter(|archive| archive.length.is_some());
+        let checkpoint = Checkpoint::read(&dir)?;
         let mut state = PartState {
+            sites: checkpoint.as_ref().and_then(|head| head.sites.clone()),
             next,
             open: None,
             newest: None,
-            latest: Checkpoint::read(&dir)?.and_then(|head| head.latest),
+            latest: checkpoint.and_then(|head| head.latest),
         };
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
@@ -454,6 +471,7 @@ impl Store {
             self.parts.insert(
                 part.clone(),
                 PartState {
+                    sites: Some(BTreeSet::new()),
                     next: 1,
                     open: None,
                     latest: None,
@@ -478,6 +496,7 @@ impl Store {
                     id: sha256(&[]),
                 },
                 length: 0,
+                sites: state.sites.clone(),
                 latest: state.latest,
             }
             .publish(&dir)?;
@@ -517,8 +536,20 @@ impl Store {
             id: open.hash.clone().finalize().into(),
         };
         self.unconfirmed = true;
+        if part.prefix != RECEIVED
+            && let Some(sites) = &mut state.sites
+            && let Ok(url) = url::Url::parse(&signed.record.url)
+            && let Some(site) = url.host_str().and_then(owc_address::site)
+            && site != part.site
+        {
+            sites.insert(site);
+            if sites.len() > 128 {
+                state.sites = None;
+            }
+        }
         Checkpoint {
             name,
+            sites: state.sites.clone(),
             latest: state.latest,
             length: file.stream_position()?,
         }
@@ -530,6 +561,11 @@ impl Store {
         }
         self.seal_due()?;
         self.unconfirmed = false;
+        if part.prefix != RECEIVED
+            && let Some(readers) = &self.publications
+        {
+            readers.changed(part);
+        }
         self.tell();
         Ok(Kept {
             capture_id: meta.capture_id,

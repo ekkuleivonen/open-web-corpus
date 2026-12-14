@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 #[derive(Debug, Default)]
 struct State {
     last: u64,
-    generation: u64,
+    changed: BTreeSet<crate::Part>,
     active: BTreeSet<u64>,
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
@@ -57,12 +57,12 @@ impl Readers {
         })
     }
 
-    pub fn generation(&self) -> u64 {
-        self.state().generation
+    pub fn take_changes(&self) -> BTreeSet<crate::Part> {
+        std::mem::take(&mut self.state().changed)
     }
 
-    pub(crate) fn changed(&self) {
-        self.state().generation += 1;
+    pub(crate) fn changed(&self, part: &crate::Part) {
+        self.state().changed.insert(part.clone());
     }
 
     pub(crate) fn set_build_error(&self, error: Option<String>) {

@@ -428,7 +428,8 @@ pub struct CrawlStore {
 }
 
 impl CrawlStore {
-    pub fn new(store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
+    pub fn new(mut store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
+        store.track_publications(Arc::clone(&readers));
         CrawlStore {
             network: None,
             inner: Mutex::new(SharedState {

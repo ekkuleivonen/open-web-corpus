@@ -199,21 +199,25 @@ pub(crate) struct Index {
     pub ranges: Vec<Range>,
     #[n(2)]
     origin: Option<ByteArray<32>>,
-    #[n(3)]
-    build: Option<u64>,
     #[cbor(skip)]
     pub root: PathBuf,
     #[cbor(skip)]
     head: PathBuf,
+    #[cbor(skip)]
+    digest: [u8; 32],
 }
 
 fn read<T: for<'a> Decode<'a, ()>>(path: &Path) -> io::Result<T> {
+    checked(path).map(|(value, _)| value)
+}
+
+fn checked<T: for<'a> Decode<'a, ()>>(path: &Path) -> io::Result<(T, [u8; 32])> {
     let data = fs::read(path)?;
     let (bytes, digest) = data.split_at(data.len().saturating_sub(32));
     if sha256(bytes) == digest
         && let Ok(value) = minicbor::decode(bytes)
     {
-        return Ok(value);
+        return Ok((value, digest.try_into().unwrap()));
     }
     Err(corrupt(format!(
         "{} is a damaged parsed index",
@@ -254,40 +258,31 @@ impl Index {
                 next: 0,
                 ranges: vec![Range::default()],
                 origin: None,
-                build: None,
+                digest: [0; 32],
                 root,
                 head,
             });
         }
-        let mut index: Self =
-            read(&head).map_err(|e| corrupt(format!("{}: {e}", head.display())))?;
+        let (mut index, digest) =
+            checked::<Self>(&head).map_err(|e| corrupt(format!("{}: {e}", head.display())))?;
+        index.digest = digest;
         index.root = root;
         index.head = head;
         Ok(index)
     }
 
-    pub fn describe(&mut self, dir: &Path, part: &Part) -> io::Result<()> {
+    pub fn describe(&mut self, dir: &Path) -> io::Result<bool> {
         if self.origin.is_some() {
-            return Ok(());
+            return Ok(false);
         }
-        self.origin = Some(origin(dir, part)?.into());
-        for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
-            piece.summary = Some(Summary::of(&piece.visits(&self.root)?)?);
+        self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
+        if self.next != 0 {
+            for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
+                piece.summary = Some(Summary::of(&piece.visits(&self.root)?)?);
+            }
+            self.publish()?;
         }
-        let counter = self.head.with_file_name("parsed-build");
-        let build = if counter.try_exists()? {
-            read::<u64>(&counter)?
-                .checked_add(1)
-                .ok_or_else(|| corrupt("parsed build number exhausted".into()))?
-        } else {
-            1
-        };
-        let tmp = counter.with_extension("tmp");
-        write(&tmp, build)?;
-        fs::rename(tmp, counter)?;
-        sync_dir(self.head.parent().unwrap())?;
-        self.build = Some(build);
-        self.publish()
+        Ok(self.next != 0)
     }
 
     pub fn coverage(&self) -> BTreeMap<u64, u64> {
@@ -432,6 +427,7 @@ impl Index {
         stop: &AtomicBool,
     ) -> io::Result<()> {
         if self.next == 0 {
+            self.publish()?;
             make_dirs(&self.root)?;
         }
         if let Some(source) = source {
@@ -537,17 +533,8 @@ impl Index {
     }
 }
 
-fn origin(dir: &Path, part: &Part) -> io::Result<[u8; 32]> {
-    let signer = owc_keys::load(dir)?.public();
-    Ok(sha256(
-        &minicbor::to_vec((
-            "owc:parsed:origin:v1",
-            signer.as_bytes(),
-            &part.site,
-            &part.prefix,
-        ))
-        .map_err(io::Error::other)?,
-    ))
+pub fn parsed_source(origin: &[u8; 32], scope: &[u8; 32]) -> [u8; 32] {
+    *blake3::keyed_hash(origin, scope).as_bytes()
 }
 
 pub struct ParsedRange {
@@ -562,7 +549,10 @@ pub struct ParsedRange {
 
 pub struct Published {
     pub source: [u8; 32],
-    pub build: u64,
+    pub origin: [u8; 32],
+    pub manifest: [u8; 32],
+    pub scope: [u8; 32],
+    pub pending_sites: Option<BTreeSet<String>>,
     pub part: Part,
     pub committed: u64,
     pub ready: u64,
@@ -577,9 +567,20 @@ impl Index {
         committed: u64,
         ready: u64,
     ) -> io::Result<Published> {
-        let source = match self.origin {
+        let origin = match self.origin {
             Some(id) => *id,
-            None => origin(dir, part)?,
+            None => *owc_keys::load(dir)?.public().as_bytes(),
+        };
+        let scope = sha256(
+            &minicbor::to_vec(("owc:parsed:origin:v1", &part.site, &part.prefix))
+                .map_err(io::Error::other)?,
+        );
+        let source = parsed_source(&origin, &scope);
+        let pending_sites = if ready < committed {
+            crate::segment::Checkpoint::read(self.head.parent().unwrap())?
+                .and_then(|head| head.sites)
+        } else {
+            Some(BTreeSet::new())
         };
         let mut ranges = Vec::new();
         for (i, range) in self.ranges.iter().enumerate() {
@@ -624,7 +625,10 @@ impl Index {
         }
         Ok(Published {
             source,
-            build: self.build.unwrap_or_default(),
+            origin,
+            manifest: self.digest,
+            scope,
+            pending_sites,
             part: part.clone(),
             committed,
             ready,
@@ -636,7 +640,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CaptureRecord, Store, build_missing_rows, published};
+    use crate::{CaptureRecord, Store, build_missing_rows, published_part};
 
     #[test]
     fn an_existing_manifest_gets_descriptions_without_rebuilding_its_rows() -> io::Result<()> {
@@ -660,9 +664,9 @@ mod tests {
         );
         write(&index.head, (index.next, [(None::<Key>, [old])]))?;
         assert_eq!(build_missing_rows(dir, &program, &stop)?, 0);
-        let before = published(dir, |_| true)?.remove(0);
+        let before = published_part(dir, &part, |_| true)?.unwrap();
         fs::remove_file(piece.folder(&index.root)?.join("visits"))?;
-        let after = published(dir, |_| false)?.remove(0);
+        let after = published_part(dir, &part, |_| false)?.unwrap();
         assert_eq!(after.source, before.source);
         assert_eq!(after.ranges[0].version, before.ranges[0].version);
         assert_eq!(after.ranges[0].first.visit, Some((7, id.into())));

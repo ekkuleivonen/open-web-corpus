@@ -10,16 +10,21 @@ use super::super::{
     INDEX, Limits, Replication, Reply, index,
     protocol::{HANDSHAKE, MAX_METADATA},
 };
-use super::{Claim, Filter, Operation, Update};
+use super::{Filter, LEASE, Operation, Update, now, tree::span};
 
 pub(in crate::replication) const DATABASE: &str = "index/parsed-v1.sqlite";
 
 fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS entries (
         holder BLOB NOT NULL, source BLOB NOT NULL, level INTEGER NOT NULL, position INTEGER NOT NULL,
-        data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID;
+        issued INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS sites (site TEXT NOT NULL, holder BLOB NOT NULL, source BLOB NOT NULL,
-        PRIMARY KEY(site, holder, source)) WITHOUT ROWID;
+        lo TEXT NOT NULL, hi TEXT NOT NULL, PRIMARY KEY(site, holder, source)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS bounds ON sites(lo,hi);
+        CREATE INDEX IF NOT EXISTS expiry ON entries(issued);
+        CREATE TRIGGER IF NOT EXISTS prune AFTER DELETE ON entries WHEN OLD.level = -1 BEGIN
+          DELETE FROM sites WHERE holder = OLD.holder AND source = OLD.source;
+        END;
         CREATE INDEX IF NOT EXISTS by_source ON sites(holder, source);
         CREATE INDEX IF NOT EXISTS heads ON entries(level) WHERE level = -1;")?;
     let (source, level, position) = match update {
@@ -29,29 +34,33 @@ fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> 
             (slot.source, i32::from(slot.level), slot.position)
         }
     };
-    let args = params![holder.as_bytes(), source.as_bytes(), level, position];
     let data = serde_json::to_vec(update)?;
-    let old: Option<Vec<u8>> = tx
+    let old: Option<(u64, bool)> = tx
         .query_row(
-            "SELECT data FROM entries WHERE (holder, source, level, position) = (?, ?, ?, ?)",
-            args,
-            |r| r.get(0),
+            "SELECT issued, data = ?5 FROM entries WHERE (holder, source, level, position) = (?1, ?2, ?3, ?4)",
+            params![holder.as_bytes(), source.as_bytes(), level, position, data],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if let Some(old) = old {
-        if old == data {
+    if let Some((issued, same)) = old {
+        if same {
             return Ok(());
         }
-        let prior: Update = serde_json::from_slice(&old)?;
         ensure!(
-            update.revision() > prior.revision()
-                || matches!((update, prior), (Update::Head(a), Update::Head(b)) if a.root == b.root),
+            update.issued() > issued,
             "stale or conflicting parsed publication"
         );
     }
     tx.execute(
-        "INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?)",
-        params![holder.as_bytes(), source.as_bytes(), level, position, data],
+        "INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?, ?)",
+        params![
+            holder.as_bytes(),
+            source.as_bytes(),
+            level,
+            position,
+            update.issued(),
+            data
+        ],
     )?;
     if let Update::Head(claim) = update {
         tx.execute(
@@ -59,37 +68,71 @@ fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> 
             params![holder.as_bytes(), source.as_bytes()],
         )?;
         for site in claim.root.sites() {
+            let (lo, hi) = span(&site);
             tx.execute(
-                "INSERT INTO sites VALUES (?, ?, ?)",
-                params![site, holder.as_bytes(), source.as_bytes()],
+                "INSERT INTO sites VALUES (?, ?, ?, ?, ?)",
+                params![site, holder.as_bytes(), source.as_bytes(), lo, hi],
             )?;
         }
     }
     Ok(())
 }
 
-fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Vec<Claim>> {
+fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
+    let cutoff = now().saturating_sub(LEASE);
+    if !db
+        .prepare("SELECT 1 FROM entries WHERE level = -1 AND issued >= ?")?
+        .exists([cutoff])?
+    {
+        return Ok(Reply::Missing);
+    }
     let mut statement = db.prepare(if filter.site.is_some() {
-        "SELECT data FROM sites JOIN entries USING(holder, source) WHERE site = ? AND level = -1"
+        "SELECT data FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
+            (SELECT holder,source FROM sites WHERE site IN (?2, ''))"
     } else {
-        "SELECT data FROM entries WHERE level = -1"
+        "SELECT data FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
+            (SELECT holder,source FROM sites WHERE lo <= ?3 AND hi >= ?2)"
     })?;
+    let mut rows = if let Some(site) = &filter.site {
+        statement.query(params![cutoff, site])?
+    } else {
+        let (lo, hi) = filter.hosts.clone().unwrap_or_else(|| span(""));
+        statement.query(params![cutoff, lo, hi])?
+    };
     let mut claims = Vec::new();
-    let mut size = 0;
-    for row in statement.query_map(rusqlite::params_from_iter(filter.site.iter()), |r| {
-        r.get::<_, Vec<u8>>(0)
-    })? {
-        let data = row?;
-        let Update::Head(claim) = serde_json::from_slice(&data)? else {
-            anyhow::bail!("invalid parsed head")
+    let mut damaged = false;
+    let mut limited = false;
+    let mut left = limits
+        .memory_allowance()
+        .min(MAX_METADATA as u64)
+        .saturating_sub(96) as usize;
+    while let Some(row) = rows.next()? {
+        let Ok(data) = row.get_ref(0)?.as_blob() else {
+            damaged = true;
+            continue;
         };
-        if claim.root.matches(filter)? {
-            size += data.len();
-            ensure!(size <= MAX_METADATA && limits.fits_in_memory(size as u64));
-            claims.push(*claim);
+        if data.len() > left {
+            limited = true;
+            break;
+        }
+        let Ok(Update::Head(claim)) = serde_json::from_slice(data) else {
+            damaged = true;
+            continue;
+        };
+        match claim.root.matches(filter) {
+            Ok(true) => {
+                left -= data.len();
+                claims.push(*claim);
+            }
+            Ok(false) => (),
+            Err(_) => damaged = true,
         }
     }
-    Ok(claims)
+    Ok(Reply::ParsedHeads {
+        claims,
+        damaged,
+        limited,
+    })
 }
 
 fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
@@ -99,27 +142,16 @@ fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     match op {
-        Operation::Heads(selection) => {
-            if !db
-                .prepare("SELECT 1 FROM entries WHERE level = -1")?
-                .exists([])?
-            {
-                return Ok(Reply::Missing);
-            }
-            Ok(Reply::ParsedHeads(heads(
-                &db,
-                &Filter::new(&selection)?,
-                limits,
-            )?))
-        }
+        Operation::Heads(selection) => heads(&db, &Filter::new(&selection)?, limits),
         Operation::Read(holder, slot) => {
             let data: Vec<u8> = db.query_row(
-                "SELECT data FROM entries WHERE (holder, source, level, position) = (?, ?, ?, ?)",
+                "SELECT data FROM entries WHERE (holder, source, level, position) = (?, ?, ?, ?) AND issued >= ?",
                 params![
                     holder.as_bytes(),
                     slot.source.as_bytes(),
                     slot.level,
-                    slot.position
+                    slot.position,
+                    now().saturating_sub(LEASE)
                 ],
                 |r| r.get(0),
             )?;
@@ -134,6 +166,24 @@ fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
 }
 
 impl Replication {
+    pub(in crate::replication) async fn expire_parsed(&self) -> Result<()> {
+        let path = self.dir.join(DATABASE);
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let permit = timeout(HANDSHAKE, Arc::clone(&self.database).lock_owned()).await?;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _permit = permit;
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            db.execute(
+                "DELETE FROM entries WHERE issued < ?",
+                [now().saturating_sub(LEASE)],
+            )?;
+            Ok(())
+        })
+        .await?
+    }
+
     pub(in crate::replication) async fn parsed_request(
         &self,
         peer: EndpointId,
@@ -145,7 +195,7 @@ impl Replication {
         if let Operation::Check(source, version, selection) = op {
             ensure!(limits.allows(super::SQL));
             let filter = Filter::new(&selection)?;
-            let part = self
+            let local = self
                 .sources
                 .lock()
                 .unwrap()
@@ -154,24 +204,29 @@ impl Replication {
                 .context("unknown source")?;
             let guard = self.readers().map(|r| r.enter());
             let dir = self.dir.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
+            return tokio::task::spawn_blocking(move || -> Result<Reply> {
                 let _guard = guard;
-                let view = owc_store::published_part(&dir, &part, |range| {
+                let view = owc_store::published_part(&dir, &local.part, |range| {
                     filter.matches(&range.sites, &range.first, &range.last)
                 })?
                 .context("missing parsed part")?;
-                let root = super::Tree::build(view)?.root;
-                ensure!(root.source == source && root.version() == version);
-                Ok(())
+                ensure!(view.source == *source.as_bytes());
+                if local.version != version
+                    || view.manifest != local.manifest
+                    || view.committed != local.committed
+                {
+                    return Ok(Reply::Stale);
+                }
+                Ok(Reply::Ready)
             })
-            .await??;
-            return Ok(Reply::Ready);
+            .await?;
         }
         ensure!(limits.allows(INDEX));
         let dir = self.dir.clone();
         let Operation::Put(update) = op else {
             return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
         };
+        ensure!(now().abs_diff(update.issued()) < LEASE);
         if let Update::Head(claim) = &update {
             ensure!(claim.addr.id == peer && self.valid_head(claim));
         }

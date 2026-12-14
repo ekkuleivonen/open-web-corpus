@@ -89,7 +89,7 @@ pub(crate) struct Replication {
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     book: Mutex<Servers>,
-    sources: Mutex<BTreeMap<Hash, owc_store::Part>>,
+    sources: Mutex<BTreeMap<Hash, parsed::LocalSource>>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, Verified>>,

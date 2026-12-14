@@ -61,13 +61,6 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
     Ok(archives)
 }
 
-pub fn published(dir: &Path, check: impl Fn(&ParsedRange) -> bool) -> io::Result<Vec<Published>> {
-    parts_on_disk(dir)?
-        .into_iter()
-        .filter_map(|part| published_part(dir, &part, &check).transpose())
-        .collect()
-}
-
 pub fn published_part(
     dir: &Path,
     part: &Part,
@@ -81,7 +74,12 @@ pub fn published_part(
     }
     let ready = archives.iter().map(DocumentsOf::count).sum();
     let view = index.published(dir, part, committed, ready)?;
-    for (range, description) in index.ranges.iter().zip(&view.ranges) {
+    for (range, description) in index
+        .ranges
+        .iter()
+        .filter(|r| !r.pieces.is_empty())
+        .zip(&view.ranges)
+    {
         if check(description) {
             for piece in &range.pieces {
                 piece.folder(&index.root)?;

@@ -34,7 +34,12 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Routes(Servers),
-    ParsedHeads(Vec<super::parsed::Claim>),
+    ParsedHeads {
+        claims: Vec<super::parsed::Claim>,
+        damaged: bool,
+        limited: bool,
+    },
+    Stale,
     ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,
@@ -131,7 +136,11 @@ impl Replication {
             } else {
                 HANDSHAKE
             };
-            timeout(wait, read).await??
+            timeout(wait, read).await?.inspect_err(|error| {
+                if matches!(error, iroh::endpoint::ReadToEndError::TooLong) {
+                    *remaining = 0;
+                }
+            })?
         };
         *remaining -= bytes.len();
         #[cfg(test)]

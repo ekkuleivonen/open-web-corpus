@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
+use iroh::EndpointId;
 use iroh_blobs::Hash;
 use owc_control::parsed::{Candidate, Point, Selection};
 use owc_store::{ParsedKey, ParsedRange, Published};
@@ -15,17 +16,41 @@ const WIDTH: usize = 16;
 pub(super) struct Filter {
     pub site: Option<String>,
     bounds: Option<(ParsedKey, ParsedKey)>,
+    pub hosts: Option<(String, String)>,
 }
 
 fn key(point: &Point) -> Result<ParsedKey> {
     Ok(ParsedKey::new(&point.url, point.visit)?)
 }
 
+fn hostname(host: &str) -> String {
+    host.rsplit('.').collect::<Vec<_>>().join("\0")
+}
+
+pub(super) fn span(site: &str) -> (String, String) {
+    if site.is_empty() || site.contains(':') {
+        return (String::new(), "\u{10ffff}".into());
+    }
+    let first = hostname(site);
+    let last = format!("{first}\u{1}");
+    (first, last)
+}
+
 impl Filter {
     pub fn new(selection: &Selection) -> Result<Self> {
+        let mut hosts = None;
         let (site, bounds) = match selection {
             Selection::Site(site) => {
-                ensure!(!site.is_empty(), "missing site");
+                let host = if site.parse::<std::net::Ipv6Addr>().is_ok() {
+                    format!("[{site}]")
+                } else {
+                    site.clone()
+                };
+                let url = Url::parse(&format!("https://{host}/"))?;
+                ensure!(
+                    owc_fetcher::site(&url).as_ref() == Some(site),
+                    "use the exact site from SQL"
+                );
                 (Some(site.clone()), None)
             }
             Selection::Url(url) => {
@@ -43,10 +68,27 @@ impl Filter {
                 let first = key(start)?;
                 let last = ParsedKey::new(&end.url, end.visit.or(Some((i64::MAX, [255; 32]))))?;
                 ensure!(first <= last, "reversed parsed range");
-                (None, Some((first, last)))
+                let a = Url::parse(&start.url)?;
+                let b = Url::parse(&end.url)?;
+                let site = if a.host_str() == b.host_str() {
+                    owc_fetcher::site(&a)
+                } else {
+                    if let (Some(lo), Some(hi)) = (a.host_str(), b.host_str())
+                        && !lo.ends_with('.')
+                        && !hi.ends_with('.')
+                    {
+                        hosts = Some((hostname(lo), hostname(hi)));
+                    }
+                    None
+                };
+                (site, Some((first, last)))
             }
         };
-        Ok(Self { site, bounds })
+        Ok(Self {
+            site,
+            bounds,
+            hosts,
+        })
     }
 
     pub fn matches(&self, sites: &BTreeSet<String>, first: &ParsedKey, last: &ParsedKey) -> bool {
@@ -62,11 +104,10 @@ impl Filter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::replication) struct Revision {
     pub parser: u32,
     pub committed: u64,
-    pub build: u64,
     pub ready: u64,
     pub parts: u64,
 }
@@ -74,6 +115,9 @@ pub(in crate::replication) struct Revision {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Root {
     pub source: Hash,
+    pub origin: EndpointId,
+    pub scope: Hash,
+    pub pending_sites: Option<BTreeSet<String>>,
     pub revision: Revision,
     pub site: String,
     pub top: Option<Edge>,
@@ -87,21 +131,30 @@ impl Root {
             .map(|e| e.sites.clone())
             .unwrap_or_default();
         sites.insert(self.site.clone());
+        match &self.pending_sites {
+            Some(others) => sites.extend(others.iter().cloned()),
+            None => {
+                sites.insert(String::new());
+            }
+        }
         sites
     }
 
     pub fn matches(&self, filter: &Filter) -> Result<bool> {
-        if self.revision.ready < self.revision.committed
-            && filter
-                .site
-                .as_ref()
-                .is_none_or(|site| self.sites().contains(site))
+        if let Some(edge) = &self.top
+            && filter.intersects(edge)?
         {
             return Ok(true);
         }
-        self.top
-            .as_ref()
-            .map_or(Ok(false), |edge| filter.intersects(edge))
+        Ok(self.revision.ready < self.revision.committed
+            && self.sites().iter().any(|site| {
+                site.is_empty()
+                    || (filter.site.as_ref().is_none_or(|wanted| wanted == site)
+                        && filter.hosts.as_ref().is_none_or(|(lo, hi)| {
+                            let (first, last) = span(site);
+                            first <= *hi && last >= *lo
+                        }))
+            }))
     }
 
     pub fn version(&self) -> Hash {
@@ -201,6 +254,7 @@ fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
 }
 
 pub(super) struct Tree {
+    pub manifest: [u8; 32],
     pub part: owc_store::Part,
     pub root: Root,
     pub pages: BTreeMap<(u8, u64), (Edge, Page)>,
@@ -239,13 +293,16 @@ impl Tree {
         let revision = Revision {
             parser: owc_parse::PARSER_VERSION,
             committed: view.committed,
-            build: view.build,
             ready: view.ready,
             parts: view.ranges.len() as u64,
         };
         Ok(Self {
+            manifest: view.manifest,
             root: Root {
                 source,
+                origin: EndpointId::from_bytes(&view.origin)?,
+                scope: Hash::from_bytes(view.scope),
+                pending_sites: view.pending_sites,
                 revision,
                 site: view.part.site.clone(),
                 top,

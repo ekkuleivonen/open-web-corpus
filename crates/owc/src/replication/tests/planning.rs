@@ -17,6 +17,10 @@ fn limits(peer: &Peer, json: &str) {
 fn holder(peer: &Peer, indexes: &Servers) -> Result<Store> {
     limits(peer, r#"{"offered_roles":["compute:sql"]}"#);
     peer.service.routes(indexes.clone())?;
+    fs::write(
+        peer.dir.path().join("peer.key"),
+        peer.service.endpoint.secret_key().to_bytes(),
+    )?;
     Ok(Store::open(peer.dir.path())?)
 }
 
@@ -91,8 +95,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
     for area in ["parts", "index"] {
         copy_fixture(&a.dir.path().join(area), &b.dir.path().join(area))?;
     }
-    limits(&b, r#"{"offered_roles":["compute:sql"]}"#);
-    b.service.routes(roots.clone())?;
+    let mut copy = holder(&b, &roots)?;
     let mut second = holder(&other, &roots)?;
     let another = keep(&mut second, TERMS, 2)?;
     assert_ne!(id, another);
@@ -144,7 +147,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
     assert!(!reader.dir.path().join(parsed::DATABASE).exists());
     limits(&reader, r#"{"offered_roles":[],"memory_bytes":1024}"#);
     let capped = reader.service.parsed(url.clone(), false).await?;
-    assert!(capped.incomplete && capped.views.is_empty());
+    assert!(capped.incomplete && capped.limited && capped.views.is_empty());
     limits(&reader, r#"{"offered_roles":[]}"#);
     limits(&a, r#"{"offered_roles":[]}"#);
     let surviving = reader.service.parsed(url.clone(), false).await?;
@@ -155,13 +158,43 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         .find(|v| v.holders.len() == 2)
         .unwrap();
     assert_eq!(shared.available, [b.id().to_string()]);
+    reader
+        .service
+        .unreachable
+        .lock()
+        .unwrap()
+        .insert(backup.id());
+    let partial = reader.service.parsed(url.clone(), false).await?;
+    assert!(partial.incomplete);
+    assert_eq!(partial.indexes, [index.id().to_string()]);
+    reader
+        .service
+        .unreachable
+        .lock()
+        .unwrap()
+        .remove(&backup.id());
+    keep(&mut copy, TERMS, 3)?;
+    build(&b, 1).await?;
+    b.service
+        .publish_parsed(&mut Publications::default())
+        .await?;
+    let diverged = reader.service.parsed(url.clone(), false).await?;
+    assert!(diverged.incomplete);
+    let original = diverged
+        .views
+        .iter()
+        .find(|v| v.source == shared.source)
+        .unwrap();
+    assert_eq!(original.holders, [a.id().to_string()]);
+    assert_eq!(original.parts, shared.parts);
+    assert_eq!(original.version, shared.version);
     other.router.shutdown().await?;
     let unavailable = reader.service.parsed(url, false).await?;
     assert!(unavailable.incomplete);
     let sole = unavailable
         .views
         .iter()
-        .find(|v| v.holders.len() == 1)
+        .find(|v| v.holders == [other.id().to_string()])
         .unwrap();
     assert!(!sole.missing_branch && sole.available.is_empty());
     assert_eq!(sole.holders, [other.id().to_string()]);
@@ -214,6 +247,35 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert!(lag.incomplete);
     assert_eq!((lag.views[0].parsed, lag.views[0].committed), (0, 19));
     assert!(!lag.views[0].missing_branch);
+    for selection in [
+        Selection::Site("example.org".into()),
+        Selection::Url("https://example.org/terms".into()),
+    ] {
+        let neighbour = small.service.parsed(selection, false).await?;
+        assert!(neighbour.incomplete);
+        assert_eq!(neighbour.views, lag.views);
+    }
+    let point = |host| Point {
+        url: format!("https://{host}/"),
+        visit: None,
+    };
+    let unrelated = small
+        .service
+        .parsed(
+            Selection::Range(point("a.example.net"), point("z.example.net")),
+            false,
+        )
+        .await?;
+    assert!(!unrelated.incomplete && unrelated.views.is_empty());
+    for site in ["Example.com", "www.example.com"] {
+        assert!(
+            small
+                .service
+                .parsed(Selection::Site(site.into()), false)
+                .await
+                .is_err()
+        );
+    }
     build(&writer, u64::MAX).await?;
     assert!(owc_store::snapshot(writer.dir.path())?[0].archives[0].open());
     writer.service.publish_parsed(&mut known).await?;
@@ -228,7 +290,16 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
         .parsed(Selection::Site("example.org".into()), false)
         .await?;
     assert_eq!(shared.views, parent.views);
-    let Reply::ParsedHeads(mut claims) = small
+    let across_hosts = small
+        .service
+        .parsed(Selection::Range(point("a.com"), point("z.org")), false)
+        .await?;
+    assert_eq!(across_hosts, parent);
+    let Reply::ParsedHeads {
+        mut claims,
+        damaged: false,
+        limited: false,
+    } = small
         .service
         .ask(
             index.id().into(),
@@ -242,6 +313,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     build(&writer, 1).await?;
     let before = small.service.parsed(query.clone(), false).await?;
     assert!(before.incomplete && before.views[0].available.is_empty());
+    assert_eq!(before.views[0].stale, [writer.id().to_string()]);
     writer.service.publish_parsed(&mut known).await?;
     writer
         .service
@@ -298,6 +370,32 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert!(!other.incomplete && other.views.is_empty());
     let path = index.dir.path().join(parsed::DATABASE);
     let db = Connection::open(&path)?;
+    let size: u64 = db.query_row("SELECT length(data) FROM entries WHERE level=-1", [], |r| {
+        r.get(0)
+    })?;
+    limits(
+        &small,
+        &format!(r#"{{"offered_roles":[],"memory_bytes":{}}}"#, size + 768),
+    );
+    let limited = small.service.parsed(query.clone(), false).await?;
+    assert!(limited.limited && limited.incomplete && limited.views[0].limited);
+    assert!(!limited.views[0].missing_branch);
+    let first_leaf_budget: u64 = db.query_row(
+        "SELECT SUM(length(data)) FROM entries WHERE position=0",
+        [],
+        |r| r.get(0),
+    )?;
+    limits(
+        &small,
+        &format!(
+            r#"{{"offered_roles":[],"memory_bytes":{}}}"#,
+            first_leaf_budget + 768
+        ),
+    );
+    let partial = small.service.parsed(query.clone(), false).await?;
+    assert!(partial.incomplete && partial.limited && !partial.views[0].missing_branch);
+    assert_eq!(partial.views[0].parts, history.views[0].parts[..16]);
+    limits(&small, r#"{"offered_roles":[]}"#);
     db.execute("UPDATE entries SET data = (SELECT data FROM entries WHERE level = 0 AND position = 0) WHERE level = 0 AND position = 1", [])?;
     let wrong = small
         .service
@@ -365,7 +463,7 @@ async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -
     fs::remove_dir_all(dir.join(format!("index/parsed/-example.com/-/v{version}")))?;
     build(&writer, u64::MAX).await?;
     writer.service.publish_parsed(&mut known).await?;
-    let after = index.service.parsed(query, false).await?;
+    let after = index.service.parsed(query.clone(), false).await?;
     assert!(!after.incomplete);
     assert_eq!(after.views.len(), 1);
     let view = &after.views[0];
@@ -373,6 +471,35 @@ async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -
     assert_ne!(view.version, before.views[0].version);
     assert_eq!(view.parts.len(), 1);
     assert_eq!(view.parts[0].visits, 2);
+    let backup = tempfile::tempdir()?;
+    for area in ["parts", "index"] {
+        copy_fixture(&dir.join(area), &backup.path().join(area))?;
+    }
+    keep(&mut store, TERMS, 3)?;
+    build(&writer, u64::MAX).await?;
+    let stale = index.service.parsed(query.clone(), false).await?;
+    assert!(stale.incomplete && stale.views[0].available.is_empty());
+    assert_eq!(stale.views[0].stale, [writer.id().to_string()]);
+    writer.service.publish_parsed(&mut known).await?;
+    assert_eq!(
+        index.service.parsed(query.clone(), false).await?.views[0].parsed,
+        3
+    );
+    drop(store);
+    for area in ["parts", "index"] {
+        fs::remove_dir_all(dir.join(area))?;
+        copy_fixture(&backup.path().join(area), &dir.join(area))?;
+    }
+    let writer = writer.restart(&net, &lookup).await;
+    assert_eq!(
+        writer.service.parsed(query.clone(), false).await?.views,
+        after.views
+    );
+    writer
+        .service
+        .publish_parsed(&mut Publications::default())
+        .await?;
+    assert_eq!(index.service.parsed(query, false).await?, after);
     Ok(())
 }
 
@@ -411,7 +538,143 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
         asked.len()
     );
     assert!(asked.len() <= 2 + 2 * routes::FANOUT);
+    limits(&small, r#"{"offered_roles":[],"memory_bytes":1024}"#);
+    let limited = small
+        .service
+        .parsed(Selection::Url(TERMS.into()), false)
+        .await?;
+    assert!(limited.limited && limited.incomplete && limited.views.is_empty());
+    assert!(traffic(&small).1 <= 1024);
     assert_eq!(small.service.book.lock().unwrap().len(), 1);
     assert!(indexes.iter().filter(|p| p.service.used() > 0).count() <= 2 * INDEX_COPIES);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_bad_manifest_does_not_stop_healthy_publications_or_force_idle_resends() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let mut store = holder(&writer, &[address(&index)].into())?;
+    keep(&mut store, TERMS, 1)?;
+    store.record_response(
+        &Part::whole_site("bad.test"),
+        CaptureRecord::new("https://bad.test/", 1, "crawl"),
+        None,
+        None,
+    )?;
+    build(&writer, u64::MAX).await?;
+    drop(store);
+    let attached = writer.attach()?;
+    let bad = writer.dir.path().join(format!(
+        "parts/-bad.test/-/parsed-v{}",
+        owc_parse::PARSER_VERSION
+    ));
+    fs::write(&bad, b"broken")?;
+    let mut known = Publications::default();
+    assert!(writer.service.publish_parsed(&mut known).await.is_err());
+    let site = Selection::Site("example.com".into());
+    let local = writer.service.parsed(site.clone(), true).await?;
+    assert!(local.incomplete);
+    assert_eq!(local.views.len(), 1);
+    let remote = index.service.parsed(site.clone(), false).await?;
+    assert_eq!(remote.views, local.views);
+    assert!(!remote.incomplete);
+    traffic(&writer);
+    writer.service.publish_parsed(&mut known).await?;
+    assert_eq!(traffic(&writer).1, 0);
+    attached.with_store(|store| keep(store, "https://example.org/terms", 2))?;
+    writer.service.publish_parsed(&mut known).await?;
+    let lag = index
+        .service
+        .parsed(Selection::Site("example.org".into()), false)
+        .await?;
+    assert!(lag.incomplete && lag.views.len() == 1, "{lag:?}");
+    assert_eq!((lag.views[0].parsed, lag.views[0].committed), (1, 2));
+    traffic(&writer);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    assert!(writer.service.publish_parsed(&mut known).await.is_err());
+    assert_eq!(traffic(&writer).1, 0);
+    let db = Connection::open(index.dir.path().join(parsed::DATABASE))?;
+    db.execute("UPDATE entries SET issued=0", [])?;
+    let expired = index.service.parsed(site, false).await?;
+    assert!(expired.incomplete && expired.views.is_empty());
+    index.service.expire_parsed().await?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sites", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_returns_partial_work()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let index = Peer::new(&net, &lookup).await;
+    let mut writers = Vec::new();
+    for n in 0..=routes::CONTACTS {
+        let writer = Peer::new(&net, &lookup).await;
+        let mut store = holder(&writer, &[address(&index)].into())?;
+        keep(&mut store, TERMS, n)?;
+        build(&writer, u64::MAX).await?;
+        writer
+            .service
+            .publish_parsed(&mut Publications::default())
+            .await?;
+        writers.push((writer, store));
+    }
+    let site = Selection::Site("example.com".into());
+    let plan = index.service.parsed(site.clone(), false).await?;
+    assert!(plan.incomplete && !plan.limited);
+    assert_eq!(plan.views.len(), writers.len());
+    assert!(
+        plan.views[..routes::CONTACTS]
+            .iter()
+            .all(|v| v.available == v.holders)
+    );
+    let last = plan.views.last().unwrap();
+    assert_eq!(last.unchecked, last.holders);
+    assert!(last.stale.is_empty() && last.available.is_empty());
+    let path = index.dir.path().join(parsed::DATABASE);
+    let db = Connection::open(path)?;
+    db.execute(
+        "UPDATE entries SET data = x'00' WHERE level=-1 AND holder=?",
+        [writers[0].0.id().as_bytes()],
+    )?;
+    let damaged = index.service.parsed(site.clone(), false).await?;
+    assert!(damaged.incomplete);
+    assert_eq!(damaged.views.len(), writers.len() - 1);
+    let long = format!("https://example.com/z{}", "a".repeat(42000));
+    for (writer, store) in &mut writers {
+        keep(store, &long, 99)?;
+        build(writer, u64::MAX).await?;
+        writer
+            .service
+            .publish_parsed(&mut Publications::default())
+            .await?;
+    }
+    let bytes: usize = db.query_row(
+        "SELECT SUM(length(data)) FROM entries WHERE level=-1",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(bytes > protocol::MAX_METADATA);
+    let full = index.service.parsed(site, false).await?;
+    assert!(
+        full.incomplete
+            && full.limited
+            && !full.views.is_empty()
+            && full.views.len() < writers.len()
+    );
+    assert!(full.views.iter().all(|v| v.parts[0].visits == 2));
     Ok(())
 }

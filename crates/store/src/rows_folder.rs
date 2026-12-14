@@ -683,8 +683,12 @@ impl Builder {
             self.retire(index.unused()?);
             self.collect(report);
         }
-        index.describe(&self.dir, part)?;
+        let upgraded = index.describe(&self.dir)?;
+        let before = index.ranges.len();
         self.retire(index.split(self.threshold, stop)?);
+        if upgraded || before != index.ranges.len() {
+            self.readers.changed(part);
+        }
         let ready = index.coverage();
         let archives = archives_in(root)?;
         for archive in &archives {
@@ -705,6 +709,7 @@ impl Builder {
                 self.readers.set_build_error(Some(error.to_string()));
                 report(error);
             }
+            self.readers.changed(part);
             return Ok(true);
         }
         if !self.upgraded.contains(root)
@@ -815,7 +820,6 @@ impl RowsBuilder {
                 if stopping.load(Ordering::Relaxed) {
                     return;
                 }
-                builder.readers.changed();
                 match builder.pass(&stopping, &mut report) {
                     Ok(true) => continue,
                     Ok(false) => {
@@ -831,7 +835,6 @@ impl RowsBuilder {
                         report(error);
                     }
                 }
-                builder.readers.changed();
                 idle.store(true, Ordering::SeqCst);
                 let woke = woken.recv();
                 idle.store(false, Ordering::SeqCst);
