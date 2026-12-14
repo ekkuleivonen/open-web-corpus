@@ -1,0 +1,83 @@
+#[path = "../../parse_program.rs"]
+mod parse_program;
+#[allow(dead_code)]
+#[path = "../../saved_responses.rs"]
+mod saved_responses;
+use owc_parse::ParseLimits;
+use owc_query::Value;
+use owc_query::{QueryLimits, ask};
+use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows};
+use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
+
+const HISTORY: &str = "WITH visits AS (SELECT capture_id AS newer, lag(capture_id) OVER (PARTITION BY url ORDER BY observed_at, capture_id) AS older FROM captures)
+SELECT count(*) AS compared, count(*) FILTER (WHERE (prev.name IS DISTINCT FROM curr.name) OR (prev.text_direct IS DISTINCT FROM curr.text_direct)) AS changed
+FROM visits v JOIN dom prev ON v.older = prev.capture_id
+JOIN dom curr ON v.newer = curr.capture_id AND prev.node_index=curr.node_index";
+const TRIPLES: &str = "WITH sequences AS (
+SELECT a.name AS first_tag, b.name AS second_tag, c.name AS third_tag, count(*) AS n
+FROM dom a JOIN dom b ON a.capture_id=b.capture_id AND b.node_index=a.node_index+1
+JOIN dom c ON b.capture_id=c.capture_id AND c.node_index=b.node_index+1
+WHERE a.name IS NOT NULL AND b.name IS NOT NULL AND c.name IS NOT NULL
+GROUP BY a.name, b.name, c.name)
+SELECT count(*) AS different_sequences, sum(n) AS matched, max(n) AS most_frequent FROM sequences";
+async fn answer(dir: &Path, sql: &str, limits: QueryLimits) -> Vec<Vec<Value>> {
+    let started = Instant::now();
+    let mut answer = ask(dir, sql, limits, &Readers::new()).await.unwrap();
+    let mut rows = Vec::new();
+    while let Some(batch) = answer.next_rows().await {
+        rows.extend(batch.unwrap());
+    }
+    println!(
+        "{} MiB query pool, {:?}: {rows:?}",
+        limits.memory >> 20,
+        started.elapsed()
+    );
+    rows
+}
+
+#[tokio::test]
+#[ignore]
+async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after_spilling() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let part = Part::whole_site("wikipedia.org");
+    let pages: Vec<_> = saved_responses::saved_responses()
+        .iter()
+        .filter(|page| {
+            page.url.contains(".wikipedia.org/")
+                && page.actual.as_deref() == Some("html")
+                && page.status == Some(200)
+        })
+        .collect();
+    for visit in 0..148 {
+        for page in &pages {
+            let mut record =
+                CaptureRecord::new(&page.url, 1_780_000_000_000_000_000 + visit, "wiki");
+            record.http_status = page.status;
+            record.format = Some("html".into());
+            record.response_headers = vec![owc_store::header(
+                b"content-type",
+                b"text/html; charset=utf-8",
+            )];
+            store
+                .record_response(&part, record, Some(&page.body), Some(&page.body))
+                .unwrap();
+        }
+        if visit % 4 == 3 {
+            store.finish_index(&part).unwrap();
+        }
+    }
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    assert!(owc_store::snapshot(dir.path()).unwrap()[0].ranges.len() > 1);
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let constrained = QueryLimits {
+        memory: limits.memory.min(256 << 20),
+        ..limits
+    };
+    for sql in [HISTORY, TRIPLES] {
+        let expected = answer(dir.path(), sql, limits).await;
+        assert!(matches!(expected[0][0], Value::Integer(n) if n > 0));
+        assert_eq!(answer(dir.path(), sql, constrained).await, expected);
+    }
+}
