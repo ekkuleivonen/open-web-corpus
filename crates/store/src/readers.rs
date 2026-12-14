@@ -11,6 +11,7 @@ struct State {
     waiting_on: Option<u64>,
     paused: bool,
     build_error: Option<String>,
+    coverage: Option<([u8; 32], bool)>,
 }
 
 impl State {
@@ -67,6 +68,21 @@ impl Readers {
 
     pub(crate) fn set_build_error(&self, error: Option<String>) {
         self.state().build_error = error;
+    }
+
+    pub fn crawl_coverage<E>(
+        &self,
+        key: [u8; 32],
+        check: impl FnOnce() -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        if let Some((previous, covered)) = self.state().coverage
+            && key == previous
+        {
+            return Ok(covered);
+        }
+        let covered = check()?;
+        self.state().coverage = Some((key, covered));
+        Ok(covered)
     }
 
     pub fn check_rows(&self) -> Result<(), String> {

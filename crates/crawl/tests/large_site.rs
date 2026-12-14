@@ -120,6 +120,23 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             capture.record.url
         );
     }
+    let index = owc_crawl::index::Index::read(data.path()).unwrap().unwrap();
+    let readers = owc_store::Readers::new();
+    let parts = owc_store::snapshot(data.path()).unwrap();
+    let check = |deadline| {
+        index
+            .local_coverage(data.path(), &parts, &readers, 1 << 20, deadline)
+            .unwrap()
+    };
+    let cold = Instant::now();
+    let covered = check(cold + Duration::from_secs(120));
+    let warm = Instant::now();
+    assert_eq!(check(cold), covered);
+    println!(
+        "100,000 visits: local coverage {:?} cold, {:?} unchanged",
+        warm - cold,
+        warm.elapsed()
+    );
     let verified = store.verify().unwrap();
     assert_eq!(verified, urls.len() as u64);
     println!(

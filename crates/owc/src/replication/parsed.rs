@@ -850,20 +850,16 @@ impl Replication {
             plan.views.push(view);
         }
         if !local && !plan.incomplete && (sql || matches!(lookup.selection, Selection::Site(_))) {
-            let check = async {
-                let catalogue = self
-                    .catalogue(
-                        lookup.filter.site.as_deref(),
-                        None,
-                        &lookup.roots,
-                        &mut lookup.directory,
-                        &mut lookup.budget,
-                    )
-                    .await?;
-                self.check_coverage(&catalogue, &coverage, &mut lookup.budget)
-                    .await
-            };
-            coverage.plan.incomplete |= check.await.is_err();
+            coverage.plan.incomplete |= self
+                .cover_records(
+                    lookup.filter.site.as_deref(),
+                    &coverage,
+                    &lookup.roots,
+                    &mut lookup.directory,
+                    &mut lookup.budget,
+                )
+                .await
+                .is_err();
         }
         coverage.plan.limited |= lookup.budget == 0;
         coverage.plan.incomplete |= coverage.plan.limited || lookup.directory.partial;

@@ -294,8 +294,20 @@ impl Replication {
         budget: &mut usize,
     ) -> Result<Catalogue> {
         let peers = self.record_targets(site, roots, directory, budget).await;
+        self.read_catalogue(site, recent, peers, directory.partial, budget)
+            .await
+    }
+
+    async fn read_catalogue(
+        &self,
+        site: Option<&str>,
+        recent: Option<usize>,
+        peers: Servers,
+        partial: bool,
+        budget: &mut usize,
+    ) -> Result<Catalogue> {
         let mut result = Catalogue {
-            partial: directory.partial,
+            partial,
             ..Default::default()
         };
         let query = List {
@@ -318,6 +330,153 @@ impl Replication {
             "incomplete crawl lookup"
         );
         Ok(result)
+    }
+
+    fn remember_coverage(&self, key: Hash) {
+        let mut known = self.verified_crawls.lock().unwrap();
+        if known.len() >= 64 {
+            known.clear();
+        }
+        known.insert(key);
+    }
+
+    pub(in crate::replication) async fn record_scope(
+        &self,
+        site: Option<String>,
+        work: Vec<parsed::Assignment>,
+        local: Option<&parsed::Coverage>,
+    ) -> Result<Reply> {
+        ensure!(local.is_some() || self.offers_records());
+        let revision = || {
+            owc_crawl::index::revision(&self.dir, &[owc_crawl::index::DATABASE, DIRECTORY])
+                .map(Hash::from_bytes)
+        };
+        let stamp = revision()?;
+        let key = Hash::new(serde_json::to_vec(&("local", stamp, &site, &work))?);
+        let response = |checked| Reply::CrawlCoverage(stamp, checked);
+        if self.verified_crawls.lock().unwrap().contains(&key) {
+            return Ok(response(true));
+        }
+        let path = self.dir.join(DIRECTORY);
+        if path.try_exists()? {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            if db
+                .prepare("SELECT 1 FROM notices WHERE ?1 IS NULL OR site=?1")?
+                .exists([&site])?
+            {
+                return Ok(response(false));
+            }
+        }
+        let Some(db) = Index::read(&self.dir)? else {
+            return Ok(response(true));
+        };
+        if work.is_empty() {
+            return Ok(response(false));
+        }
+        let (limits, _permit) = if local.is_some() {
+            (
+                owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?,
+                None,
+            )
+        } else {
+            (self.worker_limits()?, Some(self.sql.workers.try_acquire()?))
+        };
+        let guard = self.readers().context("missing SQL reader")?.enter();
+        let deadline = std::time::Instant::now() + limits.time;
+        let parts = self.open_assigned(work, local, &guard).await?;
+        let own = self.endpoint.id();
+        let checked = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let _guard = guard;
+            let mut summaries = Vec::new();
+            let mut left = limits.memory / 8;
+            db.list(
+                site.as_deref(),
+                (i64::MAX, ""),
+                i64::MAX as usize,
+                |s, signature| {
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "crawl coverage time limit exceeded"
+                    );
+                    ensure!(
+                        s.peer == own && signature.is_none(),
+                        "not the crawl starter"
+                    );
+                    left = left
+                        .checked_sub(512 + s.pattern.len())
+                        .context("crawl coverage memory limit exceeded")?;
+                    summaries.push(s);
+                    Ok(())
+                },
+            )?;
+            db.covers(&summaries, &parts, left, deadline)
+        })
+        .await?;
+        let covered = matches!(checked, Ok(true)) && revision()? == stamp;
+        if covered {
+            self.remember_coverage(key);
+        }
+        Ok(response(covered))
+    }
+
+    pub(in crate::replication) async fn cover_records(
+        &self,
+        site: Option<&str>,
+        coverage: &parsed::Coverage,
+        roots: &Servers,
+        directory: &mut Directory,
+        budget: &mut usize,
+    ) -> Result<()> {
+        let peers = self.record_targets(site, roots, directory, budget).await;
+        ensure!(
+            !directory.partial && *budget > 0,
+            "incomplete crawl directory"
+        );
+        let versions = coverage
+            .plan
+            .views
+            .iter()
+            .map(|v| (&v.source, &v.version))
+            .collect::<Vec<_>>();
+        let mut stamps = Vec::new();
+        let mut complete = true;
+        for addr in peers.values() {
+            let work = coverage
+                .assign(addr.id)?
+                .remove(&addr.id)
+                .unwrap_or_default();
+            let site = site.map(str::to_owned);
+            let scope = if addr.id == self.endpoint.id() {
+                self.record_scope(site, work, Some(coverage)).await
+            } else {
+                let request = Request::CheckCrawls(site, work);
+                self.ask_bounded(addr.clone(), request, budget).await
+            };
+            match scope {
+                Ok(Reply::CrawlCoverage(stamp, checked)) => {
+                    stamps.push((addr.id, stamp));
+                    complete &= checked;
+                }
+                _ => complete = false,
+            }
+        }
+        let key = Hash::new(serde_json::to_vec(&("network", site, versions, &stamps))?);
+        let stable = stamps.len() == peers.len();
+        if complete || (stable && self.verified_crawls.lock().unwrap().contains(&key)) {
+            return Ok(());
+        }
+        let catalogue = self
+            .read_catalogue(site, None, peers, false, budget)
+            .await?;
+        let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
+        let mut transfer =
+            (limits.memory_allowance() as usize / 2).min(4 * owc_control::MAX_FRAME_BYTES);
+        self.check_coverage(&catalogue, coverage, &mut transfer)
+            .await?;
+        if stable {
+            self.remember_coverage(key);
+        }
+        Ok(())
     }
 
     pub(in crate::replication) fn read_members(
@@ -367,7 +526,7 @@ impl Replication {
         anyhow::bail!("missing crawl membership")
     }
 
-    pub(in crate::replication) async fn check_coverage(
+    async fn check_coverage(
         &self,
         catalogue: &Catalogue,
         coverage: &parsed::Coverage,

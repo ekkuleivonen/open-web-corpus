@@ -239,8 +239,41 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
             complete.finish(&Ok(()));
         }
     }
+    let copy = Peer::new(&net, &lookup).await;
+    a.service
+        .maintain_records(&[copy.offer(&[INDEX])].into(), 1, true)
+        .await?;
+    reader
+        .service
+        .routes([(copy.id(), copy.service.endpoint.addr())].into())?;
+    a.service
+        .routes([(copy.id(), copy.service.endpoint.addr())].into())?;
+    a.service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await?;
     a.service.short_reply.store(true, Ordering::Relaxed);
-    assert!(reader.service.parsed(site, false).await?.incomplete);
+    assert!(reader.service.parsed(site.clone(), false).await?.incomplete);
+    assert!(!a.service.short_reply.load(Ordering::Relaxed));
+    assert!(!reader.service.parsed(site.clone(), false).await?.incomplete);
+    let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
+    raw.execute("UPDATE members SET capture=? WHERE ordinal=1", [extra.id()])?;
+    let damaged = owc_query::ask(a.dir.path(), empty, limits, &readers)
+        .await
+        .err()
+        .unwrap();
+    assert!(damaged.contains("damaged crawl membership"), "{damaged}");
+    let mut summary = owc_query::ask(
+        a.dir.path(),
+        "SELECT archived FROM crawls",
+        limits,
+        &readers,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        summary.next_rows().await.unwrap().unwrap(),
+        [vec![owc_query::Value::Integer(2)]]
+    );
     Ok(())
 }
 
@@ -526,5 +559,92 @@ async fn a_busy_holder_queues_an_update_instead_of_spreading_a_third_copy() -> R
     maintain.await?;
     assert_eq!(b.service.signed_record("1p1")?.unwrap().summary.archived, 1);
     assert!(spare.service.signed_record("1p1")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copying_history()
+-> Result<()> {
+    use owc_store::{CaptureRecord, Part, Readers};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    fs::write(
+        reader.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    fs::write(
+        writer.dir.path().join("peer.key"),
+        writer.service.endpoint.secret_key().to_bytes(),
+    )?;
+    let store = writer.attach()?;
+    let mut db = Index::open(writer.dir.path())?;
+    let part = Part::whole_site("example.org");
+    for i in 1..=500 {
+        let file = CrawlFile {
+            id: format!("{i:x}p1"),
+            pattern: "https://example.org/*".into(),
+            from: None,
+            limit: 1,
+            state: State::Running,
+        };
+        db.start(&file, writer.id())?;
+        let capture = store.with_store(|s| {
+            let visit = s.prepare(
+                CaptureRecord::new("https://example.org/", i, &file.id),
+                None,
+                None,
+            )?;
+            s.keep_rows(&part, &visit)?;
+            Ok::<_, std::io::Error>(visit.id())
+        })?;
+        db.append(&file.id, [Ok(capture)])?;
+        db.phase(&file.id, Phase::Finished, None, None)?;
+        db.confirmed(&file.id, &[capture])?;
+    }
+    owc_store::build_missing_rows(
+        writer.dir.path(),
+        &owc_parse::ParseProgram::new("unused", Default::default()),
+        &AtomicBool::new(false),
+    )?;
+    writer
+        .service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    reader
+        .service
+        .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    let sql = "SELECT count(*) FROM captures WHERE site='example.org'";
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    let readers = Readers::new();
+    for _ in 0..2 {
+        let mut answer = reader
+            .service
+            .sql(sql, &readers, limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            answer.next_rows().await.unwrap().unwrap(),
+            [vec![owc_query::Value::Integer(500)]]
+        );
+        assert!(answer.next_rows().await.unwrap().is_none());
+        answer.finish(&Ok(()));
+        let (peers, bytes) = planning::traffic(&reader);
+        println!("500 crawls: {} directory and coverage bytes", bytes);
+        assert_eq!(peers.len(), 1);
+        assert!(bytes < 32000, "{bytes} bytes");
+    }
+    let broken = rusqlite::Connection::open(writer.dir.path().join(owc_crawl::index::DATABASE))?;
+    broken.execute("UPDATE members SET capture=? WHERE number=1", [[8; 32]])?;
+    assert!(
+        reader
+            .service
+            .sql(sql, &readers, limits)
+            .await
+            .err()
+            .unwrap()
+            .contains("incomplete SQL coverage")
+    );
     Ok(())
 }

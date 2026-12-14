@@ -346,7 +346,7 @@ impl Replication {
         Ok((remote, (url, channel)))
     }
 
-    fn worker_limits(&self) -> Result<QueryLimits> {
+    pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
         let offer = Limits::read(&self.dir)
             .map_err(anyhow::Error::msg)?
             .after_storing(self.used());

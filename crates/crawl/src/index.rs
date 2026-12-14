@@ -1,4 +1,10 @@
-use std::{fs, io::Read, path::Path, time::UNIX_EPOCH};
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    time::{Instant, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, ensure};
 use iroh_base::{EndpointId, Signature};
@@ -127,6 +133,34 @@ fn initialise(db: &Connection) -> Result<()> {
         PRIMARY KEY(number,ordinal), UNIQUE(number,capture)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS waiting ON members(number,ordinal) WHERE ready=0;")?;
     Ok(())
+}
+
+fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    hash.update(&bytes.len().to_le_bytes()).update(bytes);
+    let metadata = match path.metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            hash.update(&[0]);
+            return Ok(());
+        }
+        other => other?,
+    };
+    hash.update(&[1])
+        .update(&metadata.dev().to_le_bytes())
+        .update(&metadata.ino().to_le_bytes())
+        .update(&metadata.len().to_le_bytes())
+        .update(&metadata.ctime().to_le_bytes())
+        .update(&metadata.ctime_nsec().to_le_bytes());
+    Ok(())
+}
+
+pub fn revision(dir: &Path, databases: &[&str]) -> Result<Id> {
+    let mut hash = blake3::Hasher::new();
+    for db in databases {
+        stamp(&mut hash, &dir.join(db))?;
+        stamp(&mut hash, &dir.join(format!("{db}-wal")))?;
+    }
+    Ok(*hash.finalize().as_bytes())
 }
 
 pub struct Index(Connection);
@@ -449,13 +483,14 @@ impl Index {
         summaries: &[Summary],
         parts: &[owc_store::PartFiles],
         memory: usize,
+        deadline: Instant,
     ) -> Result<bool> {
         let mut seen = std::collections::HashMap::new();
         let mut left = 0;
         for s in summaries.iter().filter(|s| s.archived > 0) {
-            self.verify(s)?;
             left += s.archived as usize;
-            ensure!(left <= memory);
+            ensure!(left <= memory, "crawl coverage exceeds query memory limit");
+            self.verify_until(s, Some(deadline))?;
             seen.insert(&s.crawl, vec![false; s.archived as usize]);
         }
         if left == 0 {
@@ -478,6 +513,10 @@ impl Index {
                 let mut records =
                     owc_store::Records::open(&files.part, &of.archive, owc_store::Bodies::None)?;
                 while let Some(row) = records.read()? {
+                    ensure!(
+                        Instant::now() < deadline,
+                        "crawl coverage time limit exceeded"
+                    );
                     if row.sequence > of.through {
                         break;
                     }
@@ -502,10 +541,43 @@ impl Index {
         Ok(false)
     }
 
+    pub fn local_coverage(
+        &self,
+        dir: &Path,
+        parts: &[owc_store::PartFiles],
+        readers: &owc_store::Readers,
+        memory: usize,
+        deadline: Instant,
+    ) -> Result<bool> {
+        let mut hash = blake3::Hasher::new();
+        hash.update(&revision(dir, &[DATABASE])?);
+        for part in parts {
+            for of in &part.archives {
+                stamp(&mut hash, &of.archive.path)?;
+                hash.update(&of.through.to_le_bytes());
+                for file in &of.files {
+                    stamp(&mut hash, &file.path)?;
+                    hash.update(&file.bytes.to_le_bytes());
+                }
+            }
+        }
+        readers.crawl_coverage(*hash.finalize().as_bytes(), || {
+            self.covers(&self.summaries()?, parts, memory, deadline)
+        })
+    }
+
     pub fn verify(&self, s: &Summary) -> Result<()> {
+        self.verify_until(s, None)
+    }
+
+    fn verify_until(&self, s: &Summary, deadline: Option<Instant>) -> Result<()> {
         let mut digest = [0; 32];
         let mut offset = 0;
         while offset < s.archived {
+            ensure!(
+                deadline.is_none_or(|d| Instant::now() < d),
+                "crawl coverage time limit exceeded"
+            );
             let ids = self.batch(s, offset, 1024, false)?;
             ensure!(!ids.is_empty(), "missing crawl membership");
             for (at, id) in ids {

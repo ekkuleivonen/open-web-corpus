@@ -1005,7 +1005,7 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     assert!(!plan.incomplete, "{plan:?}");
     let (coverage_peers, coverage_bytes) = planning::traffic(&reader);
     assert_eq!(coverage_peers.len(), 1);
-    assert!(coverage_bytes > 32000);
+    assert!(coverage_bytes < 32000, "{coverage_bytes} bytes");
     let mut complete = reader
         .service
         .sql(zero, &Readers::new(), limits)

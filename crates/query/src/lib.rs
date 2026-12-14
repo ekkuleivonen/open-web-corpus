@@ -452,30 +452,49 @@ pub async fn ask(
     let deadline = Instant::now() + limits.time;
     let guard = readers.enter();
     timeout_at(deadline, async {
-        let only = references(sql)? == Tables::Crawls;
+        let tables = references(sql)?;
+        let recent = if tables == Tables::Crawls {
+            recent_limit(sql).await
+        } else {
+            None
+        };
         let dir = data.to_path_buf();
         let pin = guard.clone();
         let (parts, summaries, missing) =
             tokio::task::spawn_blocking(move || -> Result<_, String> {
-                let _guard = pin;
                 let index = owc_crawl::index::Index::read(&dir).map_err(|e| e.to_string())?;
-                let summaries = index
-                    .as_ref()
-                    .map(|db| db.summaries())
-                    .transpose()
-                    .map_err(|e| e.to_string())?
-                    .unwrap_or_default();
-                let parts = if only {
+                let mut summaries = Vec::new();
+                if tables != Tables::Pages
+                    && let Some(db) = &index
+                {
+                    db.list(
+                        None,
+                        (i64::MAX, ""),
+                        recent.unwrap_or(i64::MAX as usize).min(i64::MAX as usize),
+                        |s, _| {
+                            summaries.push(s);
+                            Ok(())
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                let parts = if tables == Tables::Crawls {
                     vec![]
                 } else {
                     snapshot(&dir).map_err(|error| format!("reading the store: {error}"))?
                 };
-                let missing = !only
-                    && !summaries.is_empty()
-                    && !index.is_some_and(|db| {
-                        db.covers(&summaries, &parts, limits.memory / 8)
-                            .unwrap_or(false)
-                    });
+                let missing = match index {
+                    Some(db) if tables != Tables::Crawls => !db
+                        .local_coverage(
+                            &dir,
+                            &parts,
+                            pin.readers(),
+                            limits.memory / 8,
+                            deadline.into_std(),
+                        )
+                        .map_err(|e| format!("checking crawl coverage: {e}"))?,
+                    _ => false,
+                };
                 Ok((parts, summaries, missing))
             })
             .await

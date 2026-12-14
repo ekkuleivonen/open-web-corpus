@@ -34,6 +34,7 @@ pub(super) enum Request {
     Index(Segment, Statements),
     AnnounceRecord(Box<super::records::Notice>),
     ListRecords(super::records::List),
+    CheckCrawls(Option<String>, Vec<super::parsed::Assignment>),
     ReadMembers(String, super::Hash, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
@@ -55,6 +56,7 @@ pub(super) enum Reply {
         limited: bool,
     },
     Records(Vec<super::records::Notice>, bool),
+    CrawlCoverage(super::Hash, bool),
     Members(Vec<super::Hash>),
     NewerRecord(Box<super::records::Signed>),
     Stale,
@@ -174,6 +176,8 @@ impl Replication {
         } else {
             let wait = if matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..)) {
                 super::capture::CAPTURE
+            } else if matches!(request, Request::CheckCrawls(..)) {
+                Duration::from_secs(120)
             } else {
                 HANDSHAKE
             };
@@ -271,6 +275,10 @@ impl Replication {
                     }
                 }
             }
+            Request::CheckCrawls(site, work) => self
+                .record_scope(site, work, None)
+                .await
+                .unwrap_or(Reply::Refused),
             Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
             Request::ReadMembers(crawl, digest, from) => self
                 .read_members(&crawl, digest, from)
