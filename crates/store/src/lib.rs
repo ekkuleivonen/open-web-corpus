@@ -31,5 +31,6 @@ pub use snapshot::{
     DocumentsOf, PartFiles, parsed_outcomes, published_part, snapshot, snapshot_part,
 };
 pub use store::{
-    Kept, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts, index_input_bytes,
+    Kept, PartCheck, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts,
+    index_input_bytes,
 };
