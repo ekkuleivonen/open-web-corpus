@@ -1,6 +1,7 @@
 use async_trait::async_trait;
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::{datatypes::SchemaRef, record_batch::RecordBatch};
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::DataFusionError;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, exec_err, plan_err};
 use datafusion::execution::{
@@ -10,6 +11,7 @@ use datafusion::execution::{
 use datafusion::logical_expr::{Expr, TableType};
 use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties, displayable,
     execute_stream,
@@ -20,7 +22,11 @@ use datafusion_distributed::{
     grpc::{BoxCloneSyncChannel, create_worker_client},
 };
 use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
-use std::{fmt, sync::Arc};
+use futures::{StreamExt, TryStreamExt, stream};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 use url::Url;
 
 pub(super) struct Holders(pub Vec<Url>);
@@ -61,6 +67,49 @@ impl ChannelResolver for Channels {
 pub(super) struct Bound {
     pub plan: Arc<dyn ExecutionPlan>,
     pub context: Arc<TaskContext>,
+    pub remote: Option<Arc<OnceLock<&'static str>>>,
+}
+
+pub const MAX_MESSAGE: usize = 16 << 20;
+
+fn flight_batches(batch: RecordBatch, out: &mut Vec<RecordBatch>) -> Result<()> {
+    if batch.get_array_memory_size() > 4 << 20 {
+        let mut bytes = 0;
+        for column in batch.columns() {
+            bytes += column.to_data().get_slice_memory_size()?;
+        }
+        if bytes > 4 << 20 && batch.num_rows() > 1 {
+            let mid = batch.num_rows() / 2;
+            flight_batches(batch.slice(0, mid), out)?;
+            return flight_batches(batch.slice(mid, batch.num_rows() - mid), out);
+        }
+        if bytes > MAX_MESSAGE - (16 << 10) {
+            return exec_err!("SQL row exceeds the worker message limit");
+        }
+    }
+    out.push(batch);
+    Ok(())
+}
+
+fn worker_error(error: DataFusionError, failure: &OnceLock<&'static str>) -> DataFusionError {
+    let (outcome, message) = match error.find_root() {
+        DataFusionError::ResourcesExhausted(_) => ("limit", "worker SQL memory limit exceeded"),
+        _ if error
+            .to_string()
+            .contains("datafusion.runtime.max_temp_directory_size") =>
+        {
+            ("limit", "worker SQL temporary storage limit exceeded")
+        }
+        DataFusionError::Execution(s) if s == "SQL row exceeds the worker message limit" => {
+            ("limit", "SQL row exceeds the worker message limit")
+        }
+        _ => (
+            "failed",
+            "worker could not read or process the assigned SQL snapshot",
+        ),
+    };
+    let _ = failure.set(outcome);
+    DataFusionError::Execution(message.into())
 }
 
 #[derive(Debug, Clone)]
@@ -138,7 +187,24 @@ impl ExecutionPlan for SnapshotExec {
         if partition != 0 {
             return exec_err!("invalid SQL partition");
         }
-        execute_stream(bound.plan.clone(), bound.context.clone())
+        let input = execute_stream(bound.plan.clone(), bound.context.clone());
+        let Some(failure) = bound.remote.clone() else {
+            return input;
+        };
+        let batches = input
+            .map_err(|e| worker_error(e, &failure))?
+            .map_ok(|batch| {
+                let mut pieces = Vec::new();
+                flight_batches(batch, &mut pieces)?;
+                Ok(stream::iter(pieces.into_iter().map(Ok)))
+            })
+            .map(|batch| batch.flatten())
+            .try_flatten()
+            .map_err(move |e| worker_error(e, &failure));
+        Ok(Box::pin(RecordBatchStreamAdapter::new(
+            ExecutionPlan::schema(self),
+            batches,
+        )))
     }
 }
 
@@ -187,6 +253,7 @@ pub fn task_bytes() -> Result<Vec<u8>> {
 pub struct Cost {
     plan: Arc<dyn ExecutionPlan>,
     pool: Arc<dyn MemoryPool>,
+    pub(super) failure: Arc<OnceLock<&'static str>>,
 }
 impl Cost {
     pub(crate) fn new(
@@ -196,7 +263,11 @@ impl Cost {
         Self {
             plan,
             pool: ctx.runtime_env().memory_pool.clone(),
+            failure: Default::default(),
         }
+    }
+    pub fn failure(&self) -> Option<&'static str> {
+        self.failure.get().copied()
     }
     pub fn display(&self) -> String {
         displayable(self.plan.as_ref()).indent(false).to_string()

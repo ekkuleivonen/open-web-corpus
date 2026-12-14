@@ -225,10 +225,18 @@ async fn distributed_wikipedia() -> Result<()> {
     )
     .await?;
     assert_eq!(collect(limited).await?.0.len(), 1);
+    for sql in [
+        "SELECT url FROM captures WHERE site='wikipedia.org' ORDER BY url LIMIT 100001",
+        "SELECT url FROM captures WHERE site='wikipedia.org' AND url LIKE '%wiki%' AND observed_at < '2026-01-01' ORDER BY url",
+        "SELECT count(*) FROM (SELECT url FROM captures LIMIT 2) t",
+    ] {
+        let (found, _) = collect(start(&charlie, sql).await?).await?;
+        assert_eq!(found, reference(&[&alice, &bob], sql).await?);
+    }
     let total = format!("SELECT count(*) FROM ({top}) t");
     let limited = start(&charlie, &total).await?;
     assert_eq!(collect(limited).await?.0, [vec![Value::Integer(10)]]);
-    settings(&alice, r#"{"offered_roles":[]}"#)?;
+    settings(&alice, r#"{"memory_bytes":16777216}"#)?;
     let from_copy = start(&charlie, &count).await?;
     assert!(from_copy.workers().contains(&replica.id()));
     assert_eq!(collect(from_copy).await?.0, [vec![Value::Integer(2292)]]);
@@ -368,7 +376,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     settings(&alice, r#"{"cpu_millicores":0}"#)?;
     fails(&charlie, HEADINGS, "incomplete").await;
     settings(&alice, r#"{"memory_bytes":16777216}"#)?;
-    fails(&charlie, HEADINGS, "worker refused").await;
+    fails(&charlie, HEADINGS, "incomplete").await;
     settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
     let local = start(&alice, HEADINGS).await?;
     assert!(local.workers().is_empty());
@@ -486,5 +494,90 @@ async fn a_cached_non_index_offer_does_not_prove_another_peer_is_online() -> Res
     assert_eq!(collect(start(&writer, SQL).await?).await?.0.len(), 1);
     neighbour.router.shutdown().await?;
     fails(&writer, SQL, "incomplete").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn thirteen_sites_on_one_holder_need_one_availability_request() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let charlie = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    for peer in [&writer, &charlie] {
+        settings(peer, r#"{"offered_roles":["compute:sql"]}"#)?;
+        peer.service
+            .routes([(index.id(), index.service.endpoint.addr())].into())?;
+    }
+    for n in 0..13 {
+        let site = format!("example{n}.com");
+        store.with_store(|s| {
+            s.record_response(
+                &Part::whole_site(&site),
+                CaptureRecord::new(&format!("https://{site}/"), n, "crawl"),
+                None,
+                None,
+            )
+        })?;
+    }
+    build(&writer, &store, RowsPolicy::default()).await?;
+    publish(&writer).await?;
+    let sql = "SELECT DISTINCT crawl, site FROM captures";
+    let run = start(&charlie, sql).await?;
+    assert_eq!(run.workers(), [writer.id()]);
+    assert_eq!(collect(run).await?.0.len(), 13);
+    assert_eq!(
+        charlie
+            .service
+            .traffic
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| *id == writer.id())
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let charlie = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    settings(&charlie, r#"{"offered_roles":[]}"#)?;
+    charlie
+        .service
+        .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    let mut bytes = vec![0; 512 << 10];
+    blake3::Hasher::new().finalize_xof().fill(&mut bytes);
+    let body: String = bytes
+        .into_iter()
+        .map(|b| char::from(b'a' + b % 26))
+        .collect();
+    for n in 0..40 {
+        keep(
+            &store,
+            &format!("https://en.wikipedia.org/wiki/{n:02}"),
+            n,
+            body.as_bytes(),
+        )?;
+    }
+    build(&writer, &store, RowsPolicy::default()).await?;
+    publish(&writer).await?;
+    let sql = "SELECT c.url,t.text FROM captures c JOIN documents t USING(capture_id) WHERE c.site='wikipedia.org' ORDER BY c.url LIMIT 38";
+    let (found, bytes) = collect(start(&charlie, sql).await?).await?;
+    assert_eq!(found.len(), 38);
+    assert!(bytes > 16 << 20);
+    for (i, row) in found.iter().enumerate() {
+        assert_eq!(
+            row[0],
+            Value::Text(format!("https://en.wikipedia.org/wiki/{i:02}"))
+        );
+        assert!(matches!(&row[1], Value::Text(text) if text==&body));
+    }
     Ok(())
 }

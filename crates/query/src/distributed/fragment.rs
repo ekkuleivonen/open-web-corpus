@@ -91,6 +91,11 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
             &p.input
         }
         Some(Selection(s)) if s.expr.as_deref().is_some_and(|e| expression(e, 0)) => &s.input,
+        Some(Selection(_)) => {
+            return plan_err!(
+                "unsupported remote SQL filter inside a join; use simple comparisons on the joined inputs"
+            );
+        }
         Some(SubqueryAlias(a)) => &a.input,
         Some(Sort(s))
             if depth == 0

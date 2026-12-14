@@ -11,14 +11,13 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use owc_query::distributed::{BoxCloneSyncChannel, Worker, task_bytes};
+use owc_query::distributed::{BoxCloneSyncChannel, MAX_MESSAGE, Worker, task_bytes};
 use prost::Message;
 use tonic::{Status, body::Body, transport::Channel};
 use tower::ServiceExt;
 
 use super::Wire;
 
-const MAX_MESSAGE: usize = 16 << 20;
 const WORK_UNITS_END: &[u8] = &[0, 0, 0, 0, 2, 24, 1];
 const SET: &str = "/worker.WorkerService/CoordinatorChannel";
 const RUN: &str = "/worker.WorkerService/ExecuteTask";

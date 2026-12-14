@@ -25,7 +25,7 @@ pub use datafusion_distributed::{Worker, grpc::BoxCloneSyncChannel};
 pub use fragment::Fragment;
 use fragment::{aligned, can_ship};
 use task::{Bound, Channels, Codec, Holders, SnapshotExec};
-pub use task::{Cost, task_bytes};
+pub use task::{Cost, MAX_MESSAGE, task_bytes};
 
 pub struct Question {
     plan: LogicalPlan,
@@ -147,15 +147,19 @@ impl Question {
     }
 
     pub fn distribute(self) -> Result<Distributed, String> {
+        if self.has_subquery() {
+            return Err("unsupported remote SQL subquery".into());
+        }
         let mut source = &self.plan;
-        let mut count = false;
-        loop {
-            if can_ship(source) {
-                break;
-            }
-            if counts_rows(source) && aligned(source.inputs()[0]) {
-                count = true;
-                break;
+        let (fragment, count) = loop {
+            let count = counts_rows(source) && aligned(source.inputs()[0]);
+            if count || can_ship(source) {
+                let input = if count { source.inputs()[0] } else { source };
+                match Fragment::new(input, count) {
+                    Ok(fragment) => break (fragment, count),
+                    Err(e) if source.inputs().len() != 1 => return Err(e.to_string()),
+                    Err(_) => (),
+                }
             }
             if !matches!(
                 source,
@@ -168,18 +172,18 @@ impl Question {
                     | LogicalPlan::Sort(_)
                     | LogicalPlan::Distinct(_)
             ) {
-                return Err(
-                    "unsupported remote SQL plan: expected one scan or an aligned capture_id join"
-                        .into(),
-                );
+                return Err(format!(
+                    "unsupported remote SQL plan at {}; expected one scan or an aligned capture_id join",
+                    source
+                        .display()
+                        .to_string()
+                        .split([':', ' '])
+                        .next()
+                        .unwrap_or("operation")
+                ));
             }
             source = source.inputs()[0];
-        }
-        if self.has_subquery() {
-            return Err("unsupported remote SQL subquery".into());
-        }
-        let fragment = Fragment::new(if count { source.inputs()[0] } else { source }, count)
-            .map_err(|e| e.to_string())?;
+        };
         let columns = self
             .plan
             .schema()
@@ -250,7 +254,7 @@ pub async fn holder(
     guard: &Arc<ReaderGuard>,
 ) -> Result<Holder, String> {
     let (context, pending) = over_parts(parts, limits, guard, None).await?;
-    make_holder(fragment, context, pending, limits).await
+    make_holder(fragment, context, pending, limits, true).await
 }
 
 async fn make_holder(
@@ -258,6 +262,7 @@ async fn make_holder(
     context: SessionContext,
     pending: bool,
     limits: QueryLimits,
+    remote: bool,
 ) -> Result<Holder, String> {
     if pending {
         return Err("SQL snapshot contains unfinished rows".into());
@@ -272,6 +277,7 @@ async fn make_holder(
     let bound = Arc::new(Bound {
         plan: physical,
         context: context.task_ctx(),
+        remote: remote.then(|| cost.failure.clone()),
     });
     let worker =
         Worker::from_session_builder(move |ctx: datafusion_distributed::WorkerQueryContext| {
@@ -294,7 +300,7 @@ impl Distributed {
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
         let (context, pending) = over_parts(parts, limits, guard, Some(&self.context)).await?;
-        make_holder(&self.fragment, context, pending, limits).await
+        make_holder(&self.fragment, context, pending, limits, false).await
     }
 
     pub async fn execute(

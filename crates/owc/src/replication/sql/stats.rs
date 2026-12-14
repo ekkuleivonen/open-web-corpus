@@ -25,7 +25,7 @@ type Statistics = Arc<Mutex<BTreeMap<(u8, &'static str, &'static str, &'static s
 
 pub(in crate::replication) struct Service {
     statistics: Statistics,
-    pub(super) workers: Semaphore,
+    pub(in crate::replication) workers: Semaphore,
     #[cfg(test)]
     pub limit: std::sync::atomic::AtomicUsize,
     #[cfg(test)]

@@ -29,6 +29,7 @@ use stats::Report;
 pub(super) use stats::Service;
 use wire::{Budget, Wire};
 
+pub(super) const MIN_MEMORY: u64 = 32 << 20;
 const MAX_TASKS: usize = CONTACTS + 1;
 const SHARED: &str = "network-shared";
 
@@ -311,7 +312,7 @@ impl Replication {
         let offer = Limits::read(&self.dir)
             .map_err(anyhow::Error::msg)?
             .after_storing(self.used());
-        ensure!(offer.allows_capture(SQL, 32 << 20));
+        ensure!(offer.allows_capture(SQL, MIN_MEMORY));
         let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         limits.memory = limits.memory.min(offer.memory_allowance() as usize) / stats::CAPACITY;
         limits.scratch =

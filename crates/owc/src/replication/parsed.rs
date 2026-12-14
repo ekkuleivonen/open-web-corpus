@@ -83,7 +83,7 @@ pub(super) enum Operation {
     Heads(Selection),
     History(Selection),
     Read(EndpointId, Slot),
-    Check(Hash, Hash, Selection),
+    CheckViews(Vec<(Hash, Hash)>, Selection),
     Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
     Assign(u32, Hash),
     Writers(u32, Vec<Hash>),
@@ -222,6 +222,14 @@ impl Replication {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Availability {
+    Ready,
+    Parts(Vec<String>),
+    Stale,
+    Refused,
+}
+
 struct Contribution {
     root: Root,
     sealed: Option<Sealed>,
@@ -334,7 +342,7 @@ struct Lookup<'a> {
     directory: Directory,
     selection: Selection,
     filter: Filter,
-    checks: usize,
+    checks: BTreeMap<(Hash, EndpointId), Option<Availability>>,
     expired: Option<BTreeMap<Hash, Root>>,
     budget: usize,
 }
@@ -393,6 +401,46 @@ impl Lookup<'_> {
         Ok(())
     }
 
+    async fn check_views(&mut self, current: &BTreeMap<Hash, Contribution>) {
+        let mut requests = Vec::<(&EndpointAddr, Vec<(Hash, Hash)>)>::new();
+        for contribution in current.values() {
+            let root = &contribution.root;
+            let version = root.version();
+            for addr in contribution.holders.values() {
+                if addr.id == self.peer.endpoint.id() {
+                    continue;
+                }
+                if let Some((_, batch)) = requests
+                    .iter_mut()
+                    .find(|(p, batch)| p.id == addr.id && batch.len() < BATCH)
+                {
+                    batch.push((root.source, version));
+                } else if requests.len() < CONTACTS {
+                    requests.push((addr, vec![(root.source, version)]));
+                }
+            }
+        }
+        for (addr, batch) in requests {
+            if self.budget == 0 {
+                break;
+            }
+            let check = Operation::CheckViews(batch.clone(), self.selection.clone());
+            let mut replies = match self
+                .peer
+                .exchange_parsed(addr.clone(), check, &mut self.budget)
+                .await
+            {
+                Ok(Reply::Checked(checks)) if checks.len() == batch.len() => checks.into_iter(),
+                Ok(Reply::Refused) => vec![Availability::Refused; batch.len()].into_iter(),
+                _ if self.budget == 0 => break,
+                _ => Vec::new().into_iter(),
+            };
+            for (source, _) in batch {
+                self.checks.insert((source, addr.id), replies.next());
+            }
+        }
+    }
+
     async fn view(&mut self, contribution: Contribution, local: Option<&Tree>) -> View {
         let root = &contribution.root;
         let version = root.version();
@@ -414,35 +462,25 @@ impl Lookup<'_> {
                     Some(tree)
                         if tree.seal.is_some() && tree.held.len() as u64 != root.revision.parts =>
                     {
-                        Reply::ReadyParts(tree.held.iter().cloned().collect())
+                        Availability::Parts(tree.held.iter().cloned().collect())
                     }
-                    Some(_) => Reply::Ready,
-                    None => Reply::Stale,
+                    Some(_) => Availability::Ready,
+                    None => Availability::Stale,
                 }
-            } else if self.checks < CONTACTS && self.budget > 0 {
-                self.checks += 1;
-                let check = Operation::Check(root.source, version, self.selection.clone());
-                match self
-                    .peer
-                    .exchange_parsed(addr.clone(), check, &mut self.budget)
-                    .await
-                {
-                    Ok(reply) => reply,
-                    Err(_) => {
-                        if self.budget == 0 {
-                            unchecked.push(id);
-                        }
+            } else {
+                match self.checks.remove(&(root.source, addr.id)) {
+                    Some(Some(reply)) => reply,
+                    Some(None) => continue,
+                    None => {
+                        unchecked.push(id);
                         continue;
                     }
                 }
-            } else {
-                unchecked.push(id);
-                continue;
             };
             reachable.push(id.clone());
             match reply {
-                Reply::Ready => available.push(id),
-                Reply::ReadyParts(mut ids) => {
+                Availability::Ready => available.push(id),
+                Availability::Parts(mut ids) => {
                     ids.sort();
                     ids.dedup();
                     ids.retain(|id| parts.iter().any(|p| p.id == *id));
@@ -452,7 +490,7 @@ impl Lookup<'_> {
                         partial.insert(id, ids);
                     }
                 }
-                Reply::Stale => stale.push(id),
+                Availability::Stale => stale.push(id),
                 _ => (),
             }
         }
@@ -639,7 +677,7 @@ impl Replication {
             directory: Directory::default(),
             filter,
             selection,
-            checks: 0,
+            checks: BTreeMap::new(),
             expired: None,
             budget,
         })
@@ -765,7 +803,7 @@ impl Replication {
             lookup.expired = sql.then(BTreeMap::new);
             lookup.directory(&mut claims, plan, false).await?;
         }
-        let current = contributions(claims, &trees, &mut plan.incomplete);
+        let mut current = contributions(claims, &trees, &mut plan.incomplete);
         if let Some(expired) = lookup.expired.take() {
             for (source, prior) in expired {
                 if lookup.filter.site.as_ref().is_none_or(|s| *s == prior.site) {
@@ -775,19 +813,15 @@ impl Replication {
                 }
             }
         }
+        if sql && let Some(site) = &lookup.filter.site {
+            current.retain(|_, c| &c.root.site == site);
+        }
+        lookup.check_views(&current).await;
         for (source, contribution) in current {
             let tree = trees
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
             if sql {
-                if lookup
-                    .filter
-                    .site
-                    .as_ref()
-                    .is_some_and(|s| s != &contribution.root.site)
-                {
-                    continue;
-                }
                 if contribution.root.revision.parser != owc_parse::PARSER_VERSION {
                     plan.incomplete = true;
                 }
