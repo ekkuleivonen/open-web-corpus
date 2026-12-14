@@ -94,7 +94,7 @@ pub(crate) struct TableFile {
     #[n(1)]
     table: RowsTable,
     #[n(2)]
-    format: RowsFormat,
+    pub format: RowsFormat,
     #[n(3)]
     bytes: u64,
     #[n(4)]

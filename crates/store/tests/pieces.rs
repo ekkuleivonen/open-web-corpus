@@ -400,3 +400,45 @@ fn hourly_visits_do_not_leave_a_file_per_table_per_hour() {
     let documents = owc_store::read_document_batches(&part(), &view.archives[0], None, 64).unwrap();
     assert_eq!(documents.map(|b| b.unwrap().num_rows()).sum::<usize>(), 32);
 }
+
+#[test]
+fn a_sealed_document_with_open_links_does_not_publish_half_a_join() {
+    use owc_store::{RowsPolicy, sealed};
+    use std::time::UNIX_EPOCH;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let build = |minute: u64| {
+        let builder = RowsBuilder::start_with(
+            dir.into(),
+            program(),
+            Readers::new(),
+            RowsPolicy {
+                now: Box::new(move || UNIX_EPOCH + Duration::from_secs(minute * 60)),
+                ..Default::default()
+            },
+            |e| panic!("{e}"),
+        );
+        wait_until("idle", || builder.is_waiting());
+    };
+    keep(&mut store, "/first", Some("<h2>First</h2>"));
+    build(0u64);
+    keep(&mut store, "/second", Some(&page("/second")));
+    build(14);
+    let export = |minute, count| {
+        build(minute);
+        let stage = tempfile::tempdir().unwrap();
+        let export = sealed::export(dir, &part(), [0; 32], stage.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(export.published.ready, count);
+        assert_eq!(export.published.committed, 2);
+        for view in export.views {
+            view.verify(stage.path()).unwrap();
+        }
+        assert_eq!(links_in(&files(dir)), 1);
+    };
+    export(14, 0);
+    export(15, 1);
+    export(29, 2);
+}
