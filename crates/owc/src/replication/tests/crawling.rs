@@ -135,7 +135,7 @@ impl Member {
         request: &CrawlRequest,
         log: impl FnMut(&owc_crawl::work::Visit),
     ) -> Result<owc_crawl::Report> {
-        let (_tx, rx) = watch::channel(false);
+        let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
         let result = timeout(
             Duration::from_secs(30),
             crawl_shared(
@@ -388,7 +388,7 @@ async fn an_interrupted_crawl_keeps_the_helpers_links_not_its_original() -> Resu
     let server = TestServer::start().await;
     let (first, helper) = pair(&server, &Network::new(None).unwrap(), &MemoryLookup::new()).await?;
     let request = request(&server, "feeds.test", 100);
-    let (stop, rx) = watch::channel(false);
+    let (stop, rx) = watch::channel(owc_crawl::Signal::Running);
     let mut reported = Vec::new();
     let outcome = timeout(
         Duration::from_secs(15),
@@ -401,7 +401,7 @@ async fn an_interrupted_crawl_keeps_the_helpers_links_not_its_original() -> Resu
             &Diary::default(),
             |v| {
                 if matches!(v.archive,owc_crawl::work::Archive::Confirmed(id) if id==helper.id()) {
-                    stop.send(true).unwrap();
+                    stop.send(owc_crawl::Signal::Shutdown).unwrap();
                 }
                 reported.push(v.address.clone());
             },
@@ -724,7 +724,7 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
     }
     let hold = helper.service().reply_gate.lock().await;
     let request = request(&server, "big.test", 100);
-    let (_tx, rx) = watch::channel(false);
+    let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
     let diary = Diary::open(first.dir.path());
     let ready = tokio::sync::Notify::new();
     let mut seen = BTreeSet::new();

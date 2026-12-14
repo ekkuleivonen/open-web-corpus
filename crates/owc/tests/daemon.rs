@@ -1042,6 +1042,7 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
         peer: iroh_tickets::endpoint::EndpointTicket::new(bob.into()),
         id: input.capture_id,
     };
+    fs::remove_file(a.path().join(owc_crawl::index::DATABASE)).unwrap();
     interrupted.write(a.path()).unwrap();
     let fetcher = running(&server, a.path()).await;
     let unknown = client(a.path())

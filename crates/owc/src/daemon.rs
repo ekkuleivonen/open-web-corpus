@@ -166,7 +166,7 @@ where
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
 
-    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
     let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<UnixStream>();
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
     let (crawl_req_tx, mut crawl_req_rx) = mpsc::unbounded_channel::<CrawlSubmission>();
@@ -270,7 +270,7 @@ where
         )));
     }
 
-    let _ = cancel_tx.send(true);
+    let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
     discovery.shutdown().await;
     while crawl_tasks.join_next().await.is_some() {}
 
@@ -353,7 +353,7 @@ async fn run_crawl_worker<L, C>(
     crawl_store: Arc<CrawlStore>,
     data: Arc<PathBuf>,
     active_crawls: Arc<AtomicU32>,
-    cancel: watch::Receiver<bool>,
+    cancel: watch::Receiver<owc_crawl::Signal>,
     fatal_tx: mpsc::UnboundedSender<String>,
     diary: Diary,
     submission: CrawlSubmission,
@@ -962,7 +962,7 @@ mod tests {
             },
         ));
         let active_crawls = Arc::new(AtomicU32::new(0));
-        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let (_cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
         let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
         let (progress_tx, mut progress_rx) = mpsc::channel(1);
         let (done_tx, mut done_rx) = mpsc::unbounded_channel();

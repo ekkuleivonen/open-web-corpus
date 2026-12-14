@@ -11,6 +11,7 @@ pub enum State {
     Finished,
     Capped,
     Failed,
+    Cancelled,
     Unconfirmed { peer: EndpointTicket, id: [u8; 32] },
 }
 
@@ -20,6 +21,7 @@ impl State {
             State::Running => "running".into(),
             State::Finished => "finished".into(),
             State::Capped => "capped".into(),
+            State::Cancelled => "cancelled".into(),
             State::Failed => "failed".into(),
             State::Unconfirmed { peer, id } => format!("unconfirmed {peer} {}", hex(id)),
         }
@@ -45,6 +47,7 @@ impl State {
             State::Finished,
             State::Capped,
             State::Failed,
+            State::Cancelled,
         ]
         .into_iter()
         .find(|state| state.encode() == text)
@@ -78,7 +81,8 @@ impl CrawlFile {
         self.save(data, false)
     }
 
-    pub(crate) fn with_queue(&self, data: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    fn with_queue(&self, data: &Path) -> io::Result<()> {
         self.save(data, true)
     }
 
@@ -159,6 +163,14 @@ impl CrawlFile {
         let mut pending = HashSet::new();
         let mut ended = HashSet::new();
         for file in Self::all(data)? {
+            let path = crawls_dir(data).join(format!("{}.sqlite", file.id));
+            if file.state == State::Running
+                && path.try_exists()?
+                && !crawls_dir(data).join(&file.id).try_exists()?
+            {
+                crate::queue::reconcile(data, &path, &file, store.peer())
+                    .map_err(io::Error::other)?;
+            }
             if matches!(file.state, State::Running | State::Unconfirmed { .. }) {
                 pending.insert(file.id);
             } else {
@@ -216,10 +228,24 @@ impl CrawlFile {
 
     pub fn all(data: &Path) -> io::Result<Vec<CrawlFile>> {
         let dir = crawls_dir(data);
-        if !dir.is_dir() {
-            return Ok(Vec::new());
+        let mut files = crate::index::Index::read(data)
+            .and_then(|db| db.map(|db| db.local_files()).transpose())
+            .map_err(io::Error::other)?
+            .unwrap_or_default();
+        for file in &files {
+            if file.state == State::Running
+                && !dir
+                    .join(format!("{}.sqlite", file.id))
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() > 0)
+            {
+                return Err(io::Error::other(format!("missing queue for {}", file.id)));
+            }
         }
-        let mut files = Vec::new();
+        if !dir.is_dir() {
+            return Ok(files);
+        }
+        let known = files.iter().map(|f| f.id.clone()).collect::<HashSet<_>>();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             if path.extension().is_some_and(|extension| extension == "tmp") {
@@ -228,7 +254,7 @@ impl CrawlFile {
                 let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                if valid_id(name) {
+                if valid_id(name) && !known.contains(name) {
                     files.push(CrawlFile::read(&path)?);
                 }
             }

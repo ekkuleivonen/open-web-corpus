@@ -40,7 +40,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             parse_program(ParseLimits::default()),
             owc_store::Readers::new(),
         );
-        let (cancel, active) = tokio::sync::watch::channel(false);
+        let (cancel, active) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
         let mut seen = 0;
         let result = crawl_shared(
             &fetcher,
@@ -52,7 +52,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
             |_| {
                 seen += 1;
                 if seen == stop_after {
-                    cancel.send(true).unwrap();
+                    cancel.send(owc_crawl::Signal::Shutdown).unwrap();
                 }
             },
         )

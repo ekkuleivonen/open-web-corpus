@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::index::{Index, Phase};
 use crate::queue::Queue;
 use crate::work::{Archive, Job, MAX_HELPERS, Pull, ResultPage, SILENCE, Visit};
 use anyhow::{Context, Result, ensure};
@@ -103,7 +104,7 @@ async fn parse_page(
     record: &CaptureRecord,
     document: Option<&[u8]>,
     page: &Url,
-    cancel: &mut Option<watch::Receiver<bool>>,
+    cancel: &mut Option<watch::Receiver<Signal>>,
 ) -> Parsed {
     let Some(readable) = page_readable(record, document) else {
         return Parsed::Rows(None);
@@ -290,14 +291,23 @@ impl StoreLock for SharedLock<'_> {
     }
 }
 
-fn is_cancelled(cancel: &Option<watch::Receiver<bool>>) -> bool {
-    cancel.as_ref().is_some_and(|receiver| *receiver.borrow())
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Running,
+    Shutdown,
+    Cancel,
 }
 
-async fn wait_cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
+fn is_cancelled(cancel: &Option<watch::Receiver<Signal>>) -> bool {
+    cancel
+        .as_ref()
+        .is_some_and(|receiver| *receiver.borrow() != Signal::Running)
+}
+
+async fn wait_cancelled(cancel: &mut Option<watch::Receiver<Signal>>) {
     match cancel {
         Some(receiver) => {
-            let _ = receiver.wait_for(|cancelled| *cancelled).await;
+            let _ = receiver.wait_for(|s| *s != Signal::Running).await;
         }
         None => std::future::pending::<()>().await,
     }
@@ -627,7 +637,7 @@ async fn import_unfinished(
     queue: &mut Queue,
     store: &mut impl StoreLock,
     program: &ParseProgram,
-    cancel: &mut Option<watch::Receiver<bool>>,
+    cancel: &mut Option<watch::Receiver<Signal>>,
 ) -> Result<bool> {
     let own = store.with_state(|s, _, _| s.peer());
     let (tx, mut rx) = mpsc::channel(1);
@@ -757,7 +767,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
     queue: &Mutex<Queue>,
     own: EndpointId,
     site: &str,
-    cancel: &mut Option<watch::Receiver<bool>>,
+    cancel: &mut Option<watch::Receiver<Signal>>,
     ended: &mut Ended<'_>,
     mut log: impl FnMut(&Visit),
 ) -> Result<Option<Ending>> {
@@ -904,7 +914,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     data: &Path,
     request: &CrawlRequest,
     program: &ParseProgram,
-    mut cancel: Option<watch::Receiver<bool>>,
+    mut cancel: Option<watch::Receiver<Signal>>,
     diary: &Diary,
     log: impl FnMut(&Visit),
 ) -> Result<CrawlOutcome> {
@@ -1014,7 +1024,11 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         drop(reader_guard);
         let mut queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
         file.state = State::Running;
-        store.with_state(|_, _, _| file.with_queue(data))?;
+        queue.track(data, &path, &file, own)?;
+        let marker = data.join("crawls").join(&file.id);
+        if marker.try_exists()? {
+            std::fs::remove_file(marker)?;
+        }
         ended.captured = queue.saved;
         recover_checks(store, &mut queue, &archive_part, diary).await?;
         ended.captured = queue.saved;
@@ -1040,36 +1054,56 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         .await
     }
     .await;
-    let ending = match run {
-        Ok(Some(ending)) => ending,
+    let (phase, reason) = match &run {
+        Ok(Some(ending)) => {
+            store.with_state(|s, _, _| s.finish_index(&archive_part))?;
+            (
+                match ending {
+                    Ending::Finished => Phase::Finished,
+                    Ending::Capped => Phase::Capped,
+                },
+                None,
+            )
+        }
+        Ok(None)
+            if cancel
+                .as_ref()
+                .is_some_and(|rx| *rx.borrow() == Signal::Cancel) =>
+        {
+            (Phase::Cancelled, Some("cancelled by user".to_owned()))
+        }
         Ok(None) => return Ok(CrawlOutcome::Cancelled),
-        Err(error) => {
+        Err(error)
             if error
                 .downcast_ref::<ArchiveError>()
-                .is_some_and(|e| e.retire)
-            {
-                file.state = State::Failed;
-                store.with_state(|s, _, _| {
-                    file.write(data)?;
-                    s.clear_progress(&file.id)
-                })?;
-                if path.try_exists()? {
-                    std::fs::remove_file(path)?;
-                }
-            }
-            return Err(error);
+                .is_some_and(|e| e.retire) =>
+        {
+            (Phase::Failed, Some(error.to_string()))
         }
+        Err(_) => return Err(run.unwrap_err()),
     };
-    store.with_state(|store, _, _| -> io::Result<()> {
-        store.finish_index(&archive_part)?;
-        file.state = match ending {
-            Ending::Finished => State::Finished,
-            Ending::Capped => State::Capped,
-        };
-        file.write(data)?;
-        store.clear_progress(&file.id)
-    })?;
-    std::fs::remove_file(path)?;
+    let mut index = Index::open(data)?;
+    index.start(&file, own)?;
+    let evidence = if phase == Phase::Cancelled && path.try_exists()? {
+        let queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
+        queue
+            .checking()?
+            .map(|(owner, page)| serde_json::to_vec(&(owner, page.visit)))
+            .transpose()?
+    } else {
+        None
+    };
+    index.phase(&file.id, phase, reason.as_deref(), evidence.as_deref())?;
+    store.with_state(|s, _, _| s.clear_progress(&file.id))?;
+    for old in [path, data.join("crawls").join(&file.id)] {
+        if old.try_exists()? {
+            std::fs::remove_file(old)?;
+        }
+    }
+    let Some(ending) = run? else {
+        ended.ending = "cancelled";
+        return Ok(CrawlOutcome::Cancelled);
+    };
     ended.ending = match ending {
         Ending::Finished => "finished",
         Ending::Capped => "capped",
@@ -1125,7 +1159,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
     store: &CrawlStore,
     data: &Path,
     request: &CrawlRequest,
-    cancel: watch::Receiver<bool>,
+    cancel: watch::Receiver<Signal>,
     diary: &Diary,
     log: impl FnMut(&Visit),
 ) -> io::Result<CrawlOutcome> {

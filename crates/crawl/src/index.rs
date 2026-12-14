@@ -1,0 +1,453 @@
+use std::{fs, io::Read, path::Path, time::UNIX_EPOCH};
+
+use anyhow::{Context, Result, ensure};
+use iroh_base::{EndpointId, Signature};
+use owc_parse::PARSER_VERSION;
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::file::{CrawlFile, State, valid_id};
+
+pub const DATABASE: &str = "index/crawls-v1.sqlite";
+pub type Id = [u8; 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Crawling,
+    Archiving,
+    Finished,
+    Capped,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    pub crawl: String,
+    pub peer: EndpointId,
+    pub pattern: String,
+    pub capture_limit: u64,
+    pub phase: Phase,
+    pub archived: u64,
+    pub indexed: u64,
+    pub started_at: i64,
+    pub updated_at: i64,
+    pub finished_at: Option<i64>,
+    pub parser: u32,
+    pub digest: Id,
+}
+
+pub fn extend(digest: Id, id: Id) -> Id {
+    *blake3::Hasher::new()
+        .update(&digest)
+        .update(&id)
+        .finalize()
+        .as_bytes()
+}
+
+fn now() -> i64 {
+    UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() as i64
+}
+
+impl Summary {
+    pub fn status(&self) -> &'static str {
+        match self.phase {
+            Phase::Crawling => "crawling",
+            Phase::Archiving => "archiving",
+            Phase::Failed => "failed",
+            Phase::Cancelled => "cancelled",
+            Phase::Finished | Phase::Capped if self.indexed == self.archived => "completed",
+            _ => "indexing",
+        }
+    }
+
+    pub fn site(&self) -> Result<String> {
+        owc_fetcher::site(&crate::Pattern::parse(&self.pattern)?.start()).context("missing site")
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self.status(), "failed" | "cancelled" | "completed")
+    }
+
+    fn changed(&mut self) {
+        self.updated_at = now().max(self.updated_at + 1);
+        if self.terminal() {
+            self.finished_at.get_or_insert(self.updated_at);
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(valid_id(&self.crawl) && self.crawl.len() <= 64);
+        self.site()?;
+        ensure!(
+            self.capture_limit <= crate::CEILING
+                && self.indexed <= self.archived
+                && self.archived <= self.capture_limit
+        );
+        ensure!(self.started_at > 0 && self.started_at <= self.updated_at);
+        ensure!(
+            self.finished_at.is_some() == self.terminal()
+                && self
+                    .finished_at
+                    .is_none_or(|t| (self.started_at..=self.updated_at).contains(&t))
+        );
+        ensure!(self.archived > 0 || self.digest == [0; 32]);
+        Ok(())
+    }
+
+    pub fn succeeds(&self, old: &Self) -> bool {
+        self.crawl == old.crawl
+            && self.peer == old.peer
+            && self.pattern == old.pattern
+            && self.capture_limit == old.capture_limit
+            && self.started_at == old.started_at
+            && self.parser == old.parser
+            && self.updated_at > old.updated_at
+            && self.archived >= old.archived
+            && self.indexed >= old.indexed
+            && (self.archived > old.archived || self.digest == old.digest)
+            && (matches!(old.phase, Phase::Crawling | Phase::Archiving)
+                || (self.phase == old.phase && self.archived == old.archived))
+            && old.finished_at.is_none_or(|t| self.finished_at == Some(t))
+    }
+}
+
+fn initialise(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS records (
+        number INTEGER PRIMARY KEY, crawl TEXT UNIQUE NOT NULL, summary BLOB NOT NULL,
+        signature BLOB, start_url TEXT, reason TEXT, evidence BLOB);
+        CREATE TABLE IF NOT EXISTS members (
+        number INTEGER NOT NULL, ordinal INTEGER NOT NULL, capture BLOB NOT NULL, ready INTEGER NOT NULL,
+        PRIMARY KEY(number,ordinal), UNIQUE(number,capture)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS waiting ON members(number,ordinal) WHERE ready=0;")?;
+    Ok(())
+}
+
+pub struct Index(Connection);
+
+impl Index {
+    pub fn read(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join(DATABASE);
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(db.table_exists(None, "records")?.then_some(Self(db)))
+    }
+
+    pub fn open(dir: &Path) -> Result<Self> {
+        let path = dir.join(DATABASE);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        initialise(&db)?;
+        Ok(Self(db))
+    }
+
+    pub fn summaries(&self) -> Result<Vec<Summary>> {
+        let mut stmt = self.0.prepare("SELECT summary FROM records")?;
+        let mut rows = stmt.query([])?;
+        let mut summaries = Vec::new();
+        while let Some(row) = rows.next()? {
+            summaries.push(serde_json::from_slice(row.get_ref(0)?.as_blob()?)?);
+        }
+        Ok(summaries)
+    }
+
+    pub fn record(&self, id: &str) -> Result<Option<(Summary, Option<Signature>)>> {
+        let result = self
+            .0
+            .query_row(
+                "SELECT summary,signature FROM records WHERE crawl=?",
+                [id],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
+            )
+            .optional()?;
+        result
+            .map(|(bytes, sig)| {
+                Ok((
+                    serde_json::from_slice(&bytes)?,
+                    sig.map(|s| serde_json::from_slice(&s)).transpose()?,
+                ))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn local_files(&self) -> Result<Vec<CrawlFile>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT summary,start_url FROM records WHERE signature IS NULL")?;
+        let mut rows = stmt.query([])?;
+        let mut files = Vec::new();
+        while let Some(row) = rows.next()? {
+            let summary: Summary = serde_json::from_slice(row.get_ref(0)?.as_blob()?)?;
+            files.push(CrawlFile {
+                id: summary.crawl,
+                pattern: summary.pattern,
+                from: row.get(1)?,
+                limit: summary.capture_limit,
+                state: match summary.phase {
+                    Phase::Finished => State::Finished,
+                    Phase::Capped => State::Capped,
+                    Phase::Failed => State::Failed,
+                    Phase::Cancelled => State::Cancelled,
+                    _ => State::Running,
+                },
+            });
+        }
+        Ok(files)
+    }
+
+    pub fn start(&mut self, file: &CrawlFile, peer: EndpointId) -> Result<()> {
+        let started_at = file
+            .id
+            .split_once('p')
+            .and_then(|(s, _)| i64::from_str_radix(s, 16).ok())
+            .filter(|n| *n > 0)
+            .unwrap_or_else(now);
+        let summary = Summary {
+            crawl: file.id.clone(),
+            peer,
+            pattern: file.pattern.clone(),
+            capture_limit: file.limit,
+            phase: Phase::Crawling,
+            archived: 0,
+            indexed: 0,
+            started_at,
+            updated_at: started_at,
+            finished_at: None,
+            parser: PARSER_VERSION,
+            digest: [0; 32],
+        };
+        if let Some((old, signature)) = self.record(&file.id)? {
+            ensure!(
+                signature.is_none()
+                    && old.peer == peer
+                    && old.pattern == summary.pattern
+                    && old.capture_limit == file.limit
+                    && matches!(old.phase, Phase::Crawling | Phase::Archiving),
+                "conflicting crawl record"
+            );
+            return Ok(());
+        }
+        self.0.execute(
+            "INSERT INTO records(crawl,summary,start_url) VALUES(?,?,?)",
+            params![file.id, serde_json::to_vec(&summary)?, file.from],
+        )?;
+        Ok(())
+    }
+
+    fn change(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&Transaction<'_>, i64, &mut Summary) -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (number, bytes) = tx.query_row(
+            "SELECT number,summary FROM records WHERE crawl=? AND signature IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )?;
+        let mut summary: Summary = serde_json::from_slice(&bytes)?;
+        let old = summary.clone();
+        edit(&tx, number, &mut summary)?;
+        if old != summary {
+            summary.changed();
+            ensure!(summary.succeeds(&old), "invalid crawl transition");
+            tx.execute(
+                "UPDATE records SET summary=? WHERE number=?",
+                params![serde_json::to_vec(&summary)?, number],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn append(
+        &mut self,
+        id: &str,
+        captures: impl IntoIterator<Item = rusqlite::Result<Id>>,
+    ) -> Result<()> {
+        self.change(id, |tx, number, s| {
+            let mut put = tx.prepare(
+                "INSERT INTO members VALUES(?,?,?,0) ON CONFLICT(number,capture) DO NOTHING",
+            )?;
+            for capture in captures {
+                let capture = capture?;
+                if put.execute(params![number, s.archived, capture])? != 0 {
+                    ensure!(s.archived < s.capture_limit);
+                    s.digest = extend(s.digest, capture);
+                    s.archived += 1;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn phase(
+        &mut self,
+        id: &str,
+        phase: Phase,
+        reason: Option<&str>,
+        evidence: Option<&[u8]>,
+    ) -> Result<()> {
+        self.change(id, |tx, number, s| {
+            s.phase = phase;
+            if reason.is_some() || evidence.is_some() {
+                tx.execute(
+                    "UPDATE records SET reason=?,evidence=? WHERE number=?",
+                    params![reason, evidence, number],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn batch(
+        &self,
+        s: &Summary,
+        start: u64,
+        limit: usize,
+        pending: bool,
+    ) -> Result<Vec<(u64, Id)>> {
+        let query = if pending {
+            "SELECT ordinal,capture FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND ordinal>=? AND ordinal<? AND ready=0 ORDER BY ordinal LIMIT ?"
+        } else {
+            "SELECT ordinal,capture FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND ordinal>=? AND ordinal<? ORDER BY ordinal LIMIT ?"
+        };
+        let mut stmt = self.0.prepare(query)?;
+        let rows = stmt.query_map(params![s.crawl, start, s.archived, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn confirmed(&mut self, id: &str, ready: &[Id]) -> Result<()> {
+        self.change(id, |tx, number, s| {
+            ensure!(s.parser == PARSER_VERSION);
+            let mut mark =
+                tx.prepare("UPDATE members SET ready=1 WHERE number=? AND capture=? AND ready=0")?;
+            for capture in ready {
+                s.indexed += mark.execute(params![number, capture])? as u64;
+            }
+            Ok(())
+        })
+    }
+}
+
+pub fn install(
+    tx: &Transaction<'_>,
+    summary: &Summary,
+    signature: Signature,
+    start: u64,
+    mut input: impl Read,
+) -> Result<()> {
+    initialise(tx)?;
+    let old = tx
+        .query_row(
+            "SELECT number,summary FROM records WHERE crawl=? AND signature IS NOT NULL",
+            [&summary.crawl],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()?;
+    let bytes = serde_json::to_vec(summary)?;
+    let signature = serde_json::to_vec(&signature)?;
+    let (number, mut digest) = if let Some((number, bytes)) = old {
+        let old: Summary = serde_json::from_slice(&bytes)?;
+        ensure!(
+            old.archived == start && summary.succeeds(&old),
+            "stale crawl copy"
+        );
+        (number, old.digest)
+    } else {
+        ensure!(start == 0);
+        tx.execute(
+            "INSERT INTO records(crawl,summary,signature) VALUES(?,?,?)",
+            params![summary.crawl, bytes, signature],
+        )?;
+        (tx.last_insert_rowid(), [0; 32])
+    };
+    let mut insert = tx.prepare("INSERT INTO members VALUES(?,?,?,1)")?;
+    for ordinal in start..summary.archived {
+        let mut id = [0; 32];
+        input.read_exact(&mut id)?;
+        digest = extend(digest, id);
+        insert.execute(params![number, ordinal, id])?;
+    }
+    ensure!(
+        digest == summary.digest && input.read(&mut [0])? == 0,
+        "invalid crawl membership"
+    );
+    tx.execute(
+        "UPDATE records SET summary=?,signature=? WHERE number=?",
+        params![bytes, signature, number],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use owc_store::Store;
+
+    #[test]
+    fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_visits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let peer = Store::open(dir.path())?.peer();
+        let mut index = Index::open(dir.path())?;
+        let id = "1p2";
+        let file = CrawlFile {
+            id: id.into(),
+            pattern: "https://example.org/*".into(),
+            from: None,
+            limit: 10,
+            state: State::Running,
+        };
+        index.start(&file, peer)?;
+        let read =
+            || -> Result<Summary> { Ok(Index::read(dir.path())?.unwrap().record(id)?.unwrap().0) };
+        let started = read()?;
+        assert_eq!(
+            (
+                started.status(),
+                started.archived,
+                started.indexed,
+                started.finished_at
+            ),
+            ("crawling", 0, 0, None)
+        );
+        index.append(id, [Ok([1; 32]), Ok([2; 32]), Ok([1; 32])])?;
+        index.phase(id, Phase::Archiving, None, None)?;
+        let waiting = read()?;
+        assert_eq!(
+            (waiting.status(), waiting.archived, waiting.finished_at),
+            ("archiving", 2, None)
+        );
+        index.phase(id, Phase::Finished, None, None)?;
+        index.confirmed(id, &[[1; 32], [3; 32]])?;
+        drop(index);
+        let pending = read()?;
+        assert_eq!(
+            (pending.status(), pending.indexed, pending.finished_at),
+            ("indexing", 1, None)
+        );
+        assert_eq!(pending.started_at, started.started_at);
+        assert!(started.updated_at < waiting.updated_at && waiting.updated_at < pending.updated_at);
+        let mut index = Index::open(dir.path())?;
+        index.confirmed(id, &[[1; 32], [3; 32]])?;
+        assert_eq!(read()?, pending);
+        assert_eq!(index.batch(&pending, 0, 1, true)?, [(1, [2; 32])]);
+        index.confirmed(id, &[[2; 32]])?;
+        let done = read()?;
+        assert_eq!(done.status(), "completed");
+        assert_eq!(done.finished_at, Some(done.updated_at));
+        assert!(done.updated_at > pending.updated_at);
+        assert!(index.phase(id, Phase::Crawling, None, None).is_err());
+        assert_eq!(done, read()?);
+        Ok(())
+    }
+}

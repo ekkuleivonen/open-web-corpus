@@ -10,11 +10,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::time::Instant;
 use url::Url;
 
+use crate::file::CrawlFile;
+use crate::index::{Index, Phase};
 use crate::work::{Archive, Job, ResultPage, SILENCE, Visit};
 use crate::{CrawlRequest, Ending};
 
 pub(crate) struct Queue {
     db: Connection,
+    index: Option<Index>,
     id: String,
     request: CrawlRequest,
     total: u64,
@@ -57,7 +60,48 @@ fn known(db: &Connection, address: &Url, jump: bool) -> Result<bool> {
         .exists([address.as_str(), other.as_str()])?)
 }
 
+pub(crate) fn reconcile(
+    data: &Path,
+    path: &Path,
+    file: &CrawlFile,
+    peer: EndpointId,
+) -> Result<Index> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    ensure!(
+        db.prepare("SELECT 1 FROM progress WHERE crawl=?")?
+            .exists([&file.id])?
+    );
+    let mut index = Index::open(data)?;
+    index.start(file, peer)?;
+    let saved: u64 = db.query_row("SELECT count(*) FROM pages WHERE done AND keep", [], |r| {
+        r.get(0)
+    })?;
+    let count = || -> Result<u64> { Ok(index.record(&file.id)?.unwrap().0.archived) };
+    if saved != count()? {
+        let mut stmt =
+            db.prepare("SELECT capture FROM pages WHERE done AND keep ORDER BY rowid")?;
+        index.append(&file.id, stmt.query_map([], |r| r.get(0))?)?;
+        ensure!(
+            index.record(&file.id)?.unwrap().0.archived == saved,
+            "crawl membership disagrees with queue"
+        );
+    }
+    Ok(index)
+}
+
 impl Queue {
+    pub fn track(
+        &mut self,
+        data: &Path,
+        path: &Path,
+        file: &CrawlFile,
+        peer: EndpointId,
+    ) -> Result<()> {
+        self.db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS accepted ON pages(capture) WHERE capture IS NOT NULL")?;
+        self.index = Some(reconcile(data, path, file, peer)?);
+        Ok(())
+    }
+
     pub fn open(path: &Path, id: &str, request: &CrawlRequest, now: SystemTime) -> Result<Self> {
         let create = !path.try_exists()?;
         let mut db = Connection::open(path)?;
@@ -121,6 +165,7 @@ impl Queue {
         )?;
         Ok(Self {
             db,
+            index: None,
             id: id.into(),
             request: request.clone(),
             total,
@@ -199,6 +244,9 @@ impl Queue {
             [peer.to_string()],
         )?;
         self.due.remove(&peer);
+        if let Some(index) = &mut self.index {
+            index.phase(&self.id, Phase::Crawling, None, None)?;
+        }
         Ok(())
     }
 
@@ -274,6 +322,17 @@ impl Queue {
             params![page.encode()?, peer.to_string()],
         )?;
         self.due.remove(&peer);
+        if self.ready == 0
+            && self.due.is_empty()
+            && page.visit.count == 0
+            && !self
+                .db
+                .prepare("SELECT 1 FROM pages WHERE done=0 AND checking IS NULL")?
+                .exists([])?
+            && let Some(index) = &mut self.index
+        {
+            index.phase(&self.id, Phase::Archiving, None, None)?;
+        }
         Ok(())
     }
 
@@ -355,9 +414,19 @@ impl Queue {
         }
         tx.commit()?;
         self.due.remove(&peer);
+        if let Some(index) = &mut self.index
+            && let Some(capture) = visit.id
+        {
+            index.append(&self.id, [Ok(capture)])?;
+        }
         self.saved += u64::from(visit.id.is_some());
         self.total = total;
         self.ready += queued;
+        if queued > 0
+            && let Some(index) = &mut self.index
+        {
+            index.phase(&self.id, Phase::Crawling, None, None)?;
+        }
         Ok(true)
     }
 }
