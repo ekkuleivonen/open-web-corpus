@@ -118,11 +118,7 @@ impl Replication {
 
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
         let speed = self.uploaded.load(Ordering::Relaxed);
-        let disk = Limits::read(&self.dir)
-            .unwrap_or_default()
-            .after_storing(self.used())
-            .space(&self.dir);
-        ((speed > 0).then_some(speed), disk)
+        ((speed > 0).then_some(speed), crate::offer::disk(&self.dir))
     }
 
     fn charge(&self, bytes: u64) {

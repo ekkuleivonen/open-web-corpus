@@ -31,9 +31,8 @@ impl Default for ArchivePolicy {
 fn target((upload, disk): (Option<u64>, Option<u64>)) -> u64 {
     upload
         .map_or(64 << 20, |speed| speed.saturating_mul(60))
-        .clamp(1 << 20, 256 << 20)
         .min(disk.map_or(u64::MAX, |bytes| bytes / 16))
-        .max(1)
+        .clamp(1 << 20, 256 << 20)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,5 +321,5 @@ fn target_uses_one_minute_of_upload_with_disk_and_rate_bounds() {
     assert_eq!(target((Some(1), None)), 1 << 20);
     assert_eq!(target((Some(u64::MAX), None)), 256 << 20);
     assert_eq!(target((None, Some(64 << 20))), 4 << 20);
-    assert_eq!(target((Some(u64::MAX), Some(0))), 1);
+    assert_eq!(target((Some(u64::MAX), Some(0))), 1 << 20);
 }

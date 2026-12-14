@@ -112,7 +112,7 @@ These counts are for files on this computer, not a network census. **Offline cop
 
 One writer appends complete visits from all sites and crawls to one open WARC. It seals at the first of its compressed size target, 15 minutes from the first write by default, or midnight UTC. A visit in progress finishes first. Later visits and restarts don’t restart the clock. If the peer was stopped, it seals overdue files when it starts. The deadline is for sealing, **not** completing a transfer.
 
-Each file starts with a target of one minute’s estimated upload, or 64 MiB without a reading. OWC bounds this to 1–256 MiB, then reduces it if necessary to one sixteenth of the available disk share (at least one byte). Even if the target is tiny, it never splits a visit.
+Each file starts with a target of one minute’s estimated upload, or 64 MiB without a reading. OWC takes the smaller of this estimate and one sixteenth of the free space on the data filesystem, then bounds the result to 1–256 MiB. The space you offer others doesn’t limit your own files. OWC never splits a visit.
 
 Each holder tries to fill only the shortfall, preferring willing neighbours that have confirmed files before and have enough space. Iroh Blobs transfers the sealed file. The receiver checks its BLAKE3 hash, signed visits and bodies, then confirms only after saving it durably. A retry can confirm an existing file without another transfer or another visit. A second copy costs one file’s worth of transfer and disk space, plus verification, indexes and protocol overhead.
 

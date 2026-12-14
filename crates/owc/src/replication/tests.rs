@@ -348,3 +348,18 @@ async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> R
     assert_eq!(verify_archives(c.dir.path())?, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn exhausting_the_receiving_allowance_does_not_shrink_local_archives() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    for cap in [0, 1234] {
+        fs::write(
+            peer.dir.path().join("offer.json"),
+            format!(r#"{{"disk_bytes":{cap}}}"#),
+        )?;
+        peer.service.charge(cap);
+        assert!(!peer.service.allows(ARCHIVE, 1));
+        assert!(peer.service.resources().1.is_some_and(|bytes| bytes > cap));
+    }
+    Ok(())
+}

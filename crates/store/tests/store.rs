@@ -250,17 +250,28 @@ fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
     let mut store = Store::open_with(
         dir.path(),
         ArchivePolicy {
-            resources: Box::new(|| (None, Some(16 * 1800))),
+            resources: Box::new(|| (None, Some(16 << 20))),
             ..Default::default()
         },
     )
     .unwrap();
-    record_pages(&mut store, &[("/a", 1000)]);
+    let mut body = vec![0; 2 << 20];
+    blake3::Hasher::new()
+        .finalize_xof()
+        .fill(&mut body[..600 << 10]);
+    let append = |store: &mut Store, url| {
+        let mut record = CaptureRecord::new(url, 1, "r1");
+        record.http_status = Some(200);
+        store
+            .record_response(&part(), record, Some(&body), Some(&body))
+            .unwrap();
+    };
+    append(&mut store, "https://example.com/a");
     let path = open_warc(dir.path()).unwrap();
-    assert!(path.metadata().unwrap().len() < 1800);
+    assert!(path.metadata().unwrap().len() < 1 << 20);
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
-    record_pages(&mut store, &[("/b", 1000)]);
+    append(&mut store, "https://example.com/b");
     assert!(open_warc(dir.path()).is_none());
     assert_eq!(store.verify().unwrap(), 2);
 }

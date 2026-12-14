@@ -106,7 +106,7 @@ fn memory() -> Option<u64> {
     Some(available)
 }
 
-fn disk(dir: &Path) -> Option<u64> {
+pub(crate) fn disk(dir: &Path) -> Option<u64> {
     rustix::fs::statvfs(dir)
         .ok()
         .map(|v| v.f_bavail.saturating_mul(v.f_frsize))
