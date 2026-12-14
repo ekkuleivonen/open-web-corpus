@@ -18,6 +18,8 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. One archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL visits. Another test lets the laptop index visits but only the open peer keep originals. The laptop fetches `/terms` once and queries its heading while the open peer’s WARC is still open. The archive peer reports the visit as pending. After sealing, the laptop retrieves that ID without offering archive space, checks the original gzip body and repeated headers with `warcio`, then offers space and receives a full replica.
 
+The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer.
+
 ## What you need
 
 - Docker with Compose, running, and permission to use it.
