@@ -30,8 +30,8 @@ use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
 use owc_store::{
-    Archive, Bodies, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, SealedRows,
-    Stored, documents_schema, snapshot,
+    Archive, Bodies, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, Stored,
+    documents_schema, snapshot,
 };
 
 use tokio::time::{Instant, timeout_at};
@@ -313,23 +313,12 @@ async fn corpus(
     let mut folders: Vec<PathBuf> = Vec::new();
     let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
     for files in parts {
-        for sealed in files.sealed {
-            captures.push(CapturesOf(
-                files.part.clone(),
-                Archive::sealed(&sealed.segment).map_err(|error| error.to_string())?,
-            ));
-            match &sealed.rows {
-                SealedRows::Folder(folder) => folders.push(folder.clone()),
-                SealedRows::Pieces(pieces) => {
-                    folders.extend(pieces.iter().map(|piece| piece.folder.clone()))
-                }
+        folders.extend(files.ranges.into_iter().flatten());
+        for of in files.archives {
+            captures.push(CapturesOf(files.part.clone(), of.archive.clone()));
+            if !of.folders.is_empty() {
+                documents.push((files.part.clone(), of));
             }
-            documents.push((files.part.clone(), DocumentsOf::Sealed(sealed)));
-        }
-        for open in files.open {
-            captures.push(CapturesOf(files.part.clone(), open.archive.clone()));
-            folders.extend(open.pieces.iter().map(|piece| piece.folder.clone()));
-            documents.push((files.part.clone(), DocumentsOf::Open(open)));
         }
     }
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![

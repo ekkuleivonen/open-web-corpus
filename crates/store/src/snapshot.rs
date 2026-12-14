@@ -1,112 +1,96 @@
-use std::fs;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use owc_parse::PARSER_VERSION;
-
+use crate::parsed::{self, Index};
 use crate::part::Part;
-use crate::rows_folder::{is_complete, rows_folder};
+use crate::rows_folder::legacy_folder;
 use crate::segment::{Archive, archives_in};
-use crate::store::parts_on_disk;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Piece {
-    pub folder: PathBuf,
-    pub first: u64,
-    pub last: u64,
-}
-
-pub(crate) fn piece_name(first: u64, last: u64) -> String {
-    format!("rows-v{PARSER_VERSION}-piece-{first:020}-{last:020}")
-}
-
-fn piece_of(path: &Path) -> Option<Piece> {
-    let rest = path
-        .file_name()?
-        .to_str()?
-        .strip_prefix(&format!("rows-v{PARSER_VERSION}-piece-"))?;
-    let (first, last) = rest.split_once('-')?;
-    Some(Piece {
-        folder: path.to_owned(),
-        first: first.parse().ok()?,
-        last: last.parse().ok()?,
-    })
-}
-
-pub(crate) fn pieces_in(dir: &Path) -> io::Result<Vec<Piece>> {
-    let mut found: Vec<Piece> = fs::read_dir(dir)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter_map(|path| piece_of(&path))
-        .filter(|piece| piece.first <= piece.last && is_complete(&piece.folder))
-        .collect();
-    found.sort_by_key(|piece| piece.first);
-    Ok(found)
-}
-
-pub(crate) fn run_from(pieces: &[Piece], first: u64, before: u64) -> Vec<Piece> {
-    let mut run = Vec::new();
-    let mut next = first;
-    for piece in pieces {
-        if piece.first == next && piece.last < before {
-            next = piece.last + 1;
-            run.push(piece.clone());
-        }
-    }
-    run
-}
+use crate::store::{corrupt, parts_on_disk};
 
 #[derive(Clone, Debug)]
-pub enum SealedRows {
-    Folder(PathBuf),
-    Pieces(Vec<Piece>),
-}
-
-#[derive(Clone, Debug)]
-pub struct Sealed {
-    pub segment: PathBuf,
-    pub rows: SealedRows,
-}
-
-#[derive(Clone, Debug)]
-pub struct Open {
+pub struct DocumentsOf {
     pub archive: Archive,
-    pub pieces: Vec<Piece>,
+    pub folders: Vec<PathBuf>,
+    pub through: u64,
+}
+
+impl DocumentsOf {
+    pub fn ready(&self) -> bool {
+        self.through == self.archive.name.last
+    }
+
+    pub fn open(&self) -> bool {
+        self.archive.length.is_some()
+    }
+
+    pub fn count(&self) -> u64 {
+        self.through + 1 - self.archive.name.first
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct PartFiles {
     pub part: Part,
-    pub sealed: Vec<Sealed>,
-    pub open: Vec<Open>,
+    pub archives: Vec<DocumentsOf>,
+    pub ranges: Vec<Vec<PathBuf>>,
 }
 
 pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
     let mut parts = Vec::new();
     for part in parts_on_disk(dir)? {
-        let part_dir = dir.join("parts").join(part.dir());
-        let archives = archives_in(&part_dir)?;
-        let pieces = pieces_in(&part_dir)?;
-        let mut sealed = Vec::new();
-        let mut open = Vec::new();
-        for archive in archives {
-            let run = || run_from(&pieces, archive.name.first, archive.name.last + 1);
-            if archive.length.is_some() {
-                open.push(Open {
-                    pieces: run(),
-                    archive,
-                });
-            } else {
-                let rows = match rows_folder(&archive.path) {
-                    Some(folder) => SealedRows::Folder(folder),
-                    None => SealedRows::Pieces(run()),
-                };
-                sealed.push(Sealed {
-                    segment: archive.path,
-                    rows,
-                });
+        let index = Index::load(dir, &part)?;
+        let mut coverage = index.coverage();
+        let mut by_archive = BTreeMap::<u64, Vec<PathBuf>>::new();
+        let mut ranges = Vec::new();
+        for range in index.ranges {
+            let mut folders = Vec::new();
+            for piece in range.pieces {
+                let folder = piece.folder(&index.root);
+                if parsed::size(&folder)? != piece.bytes {
+                    return Err(corrupt(format!("{} has changed size", folder.display())));
+                }
+                by_archive
+                    .entry(piece.archive)
+                    .or_default()
+                    .push(folder.clone());
+                folders.push(folder);
             }
+            ranges.push(folders);
         }
-        parts.push(PartFiles { part, sealed, open });
+        let mut archives = Vec::new();
+        for archive in archives_in(&dir.join("parts").join(part.dir()))? {
+            let first = archive.name.first;
+            let mut folders = by_archive.remove(&first).unwrap_or_default();
+            let mut through = coverage.remove(&first).unwrap_or(first - 1);
+            if folders.is_empty()
+                && archive.length.is_none()
+                && let Some(folder) = legacy_folder(&archive.path)?
+            {
+                through = archive.name.last;
+                ranges[0].push(folder.clone());
+                folders.push(folder);
+            }
+            if through > archive.name.last {
+                return Err(corrupt(format!(
+                    "missing visits in {}",
+                    archive.path.display()
+                )));
+            }
+            archives.push(DocumentsOf {
+                archive,
+                folders,
+                through,
+            });
+        }
+        if !coverage.is_empty() {
+            return Err(corrupt(format!("missing archive for {part}")));
+        }
+        parts.push(PartFiles {
+            part,
+            archives,
+            ranges,
+        });
     }
     Ok(parts)
 }

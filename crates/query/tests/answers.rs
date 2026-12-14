@@ -572,38 +572,16 @@ async fn a_segment_in_another_sites_part_is_refused() {
 }
 
 #[tokio::test]
-async fn a_segment_without_a_complete_rows_folder_is_not_in_rows_tables() {
+async fn a_missing_piece_is_an_error_not_a_smaller_answer() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
-    let count = "SELECT (SELECT count(*) FROM documents) AS documents, (SELECT count(*) FROM dom) AS dom, (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM json) AS json, (SELECT count(*) FROM csv) AS csv, (SELECT count(*) FROM captures) AS captures";
-    let (_, before) = whole(dir.path(), count).await.unwrap();
-    for site in fs::read_dir(dir.path().join("parts")).unwrap() {
-        for prefix in fs::read_dir(site.unwrap().path()).unwrap() {
-            for entry in fs::read_dir(prefix.unwrap().path()).unwrap() {
-                let path = entry.unwrap().path();
-                if path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("rows-")
-                {
-                    fs::remove_file(path.join("links.parquet")).unwrap();
-                }
-            }
-        }
-    }
-    let (_, after) = whole(dir.path(), count).await.unwrap();
-    assert_ne!(before[0][0], Value::Integer(0));
-    assert_ne!(before[0][1], Value::Integer(0));
-    assert_ne!(before[0][2], Value::Integer(0));
-    assert_ne!(before[0][3], Value::Integer(0));
-    assert_ne!(before[0][4], Value::Integer(0));
-    assert_eq!(after[0][0], Value::Integer(0));
-    assert_eq!(after[0][1], Value::Integer(0));
-    assert_eq!(after[0][2], Value::Integer(0));
-    assert_eq!(after[0][3], Value::Integer(0));
-    assert_eq!(after[0][4], Value::Integer(0));
-    assert_eq!(after[0][5], before[0][5]);
+    let sql = "SELECT count(*) FROM dom";
+    let (_, rows) = whole(dir.path(), sql).await.unwrap();
+    assert_ne!(rows[0][0], Value::Integer(0));
+    let files = owc_store::snapshot(dir.path()).unwrap();
+    fs::remove_dir_all(&files[0].ranges[0][0]).unwrap();
+    let error = whole(dir.path(), sql).await.unwrap_err();
+    assert!(error.contains("parquet"), "{error}");
 }
 
 #[tokio::test]
@@ -655,14 +633,12 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
     let (_, counted) = whole(dir.path(), "SELECT count(*) FROM csv").await.unwrap();
     assert_eq!(counted, vec![vec![Value::Integer(6)]]);
-    let mut folders: Vec<PathBuf> = fs::read_dir(dir.path().join("parts/-example.com/-"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
-        .collect();
-    folders.sort();
-    fs::write(folders[4].join("csv.parquet"), b"damaged").unwrap();
-    fs::write(folders[5].join("csv.parquet"), b"damaged").unwrap();
+    let folders = &owc_store::snapshot(dir.path()).unwrap()[0].ranges[0];
+    for folder in &folders[4..] {
+        let path = folder.join("csv.parquet");
+        let len = fs::metadata(&path).unwrap().len();
+        fs::write(&path, vec![0; len as usize]).unwrap();
+    }
     let (_, limited) = whole(dir.path(), "SELECT cells FROM csv LIMIT 1")
         .await
         .unwrap();
@@ -854,12 +830,7 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
     }
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
-    let mut folders: Vec<PathBuf> = fs::read_dir(dir.path().join("parts/-example.com/-"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
-        .collect();
-    folders.sort();
+    let folders = &owc_store::snapshot(dir.path()).unwrap()[0].ranges[0];
     fs::copy(
         folders[1].join("documents.parquet"),
         folders[0].join("documents.parquet"),

@@ -719,7 +719,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         .unwrap_or_else(|| request.pattern.start());
     let site = site(&request.pattern.start())
         .ok_or_else(|| io::Error::other("the pattern has no host"))?;
-    let part = Part::whole_site(&site);
+    let archive_part = Part::whole_site(&site);
     let wanted = CrawlFile {
         id: String::new(),
         pattern: request.pattern.to_string(),
@@ -766,7 +766,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 }
             };
             let snapshot = if carried_on {
-                store.part_snapshot(&part)?
+                store.part_snapshot(&archive_part)?
             } else {
                 None
             };
@@ -873,8 +873,16 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         diary.write(line.millis("parse_ms", parse_started.elapsed()));
         let found = found(&record, &page, rows);
         let capture_id = if item.keep {
-            let id =
-                archive_capture(store, data, &mut file, diary, &part, record, &capture).await?;
+            let id = archive_capture(
+                store,
+                data,
+                &mut file,
+                diary,
+                &archive_part,
+                record,
+                &capture,
+            )
+            .await?;
             crawl.kept += 1;
             ended.captured = crawl.kept;
             Some(id)
@@ -887,7 +895,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         }
     };
     store.with_state(|store, _, _| -> io::Result<()> {
-        store.finish_index(&part)?;
+        store.finish_index(&archive_part)?;
         file.state = match ending {
             Ending::Finished => State::Finished,
             Ending::Capped => State::Capped,

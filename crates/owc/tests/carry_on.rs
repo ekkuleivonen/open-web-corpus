@@ -18,7 +18,7 @@ use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::process::PARSE_ARGUMENT;
 use owc_parse::{ParseLimits, ParseProgram};
-use owc_store::{CaptureRecord, Part, Store, build_missing_rows, rows_folder, sealed_segments};
+use owc_store::{CaptureRecord, Part, Store, build_missing_rows, snapshot};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::sync::oneshot;
 
@@ -326,9 +326,13 @@ async fn carrying_on_keeps_its_view_while_another_crawl_seals_the_same_part() {
     assert_eq!(second.captured, 2);
 
     wait::until("the rows of the sealed segment", || async {
-        let segments = sealed_segments(dir.path()).unwrap();
-        (segments.len() >= 2 && segments.iter().all(|(_, path)| rows_folder(path).is_some()))
-            .then_some(())
+        let files = snapshot(dir.path()).unwrap();
+        let segments: Vec<_> = files
+            .iter()
+            .flat_map(|files| &files.archives)
+            .filter(|of| !of.open())
+            .collect();
+        (segments.len() >= 2 && segments.iter().all(|of| of.ready())).then_some(())
     })
     .await;
     fs::write(&release, b"go").unwrap();

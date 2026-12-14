@@ -1,5 +1,8 @@
 #[path = "../../parse_program.rs"]
 mod parse_program;
+#[allow(dead_code)]
+#[path = "../../saved_responses.rs"]
+mod saved_responses;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -74,9 +77,8 @@ fn pieced_through(dir: &Path) -> u64 {
     snapshot(dir)
         .unwrap()
         .into_iter()
-        .flat_map(|files| files.open)
-        .flat_map(|open| open.pieces)
-        .map(|piece| piece.last)
+        .flat_map(|files| files.archives)
+        .map(|of| of.through)
         .max()
         .unwrap_or(0)
 }
@@ -135,8 +137,7 @@ fn files_named(dir: &Path, part: &str) -> Vec<PathBuf> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rows_come_from_pieces_while_open_and_from_their_merge_once_sealed_without_a_second_parse()
-{
+async fn sealing_reuses_live_rows_without_a_second_parse() {
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let mut store = open_store(dir.path());
@@ -160,7 +161,7 @@ async fn rows_come_from_pieces_while_open_and_from_their_merge_once_sealed_witho
             &AtomicBool::new(false)
         )
         .unwrap(),
-        1
+        0
     );
     assert_eq!(answers(dir.path(), &readers).await, expected);
 }
@@ -289,43 +290,30 @@ async fn a_sealed_archive_and_its_open_successor_are_each_read_once() {
     );
 }
 
-async fn pieced_and_sealed(
+async fn split_while_reading(
     dir: &Path,
     readers: &Arc<Readers>,
-    before_seal: impl AsyncFnOnce(),
-) -> (Store, RowsBuilder) {
+    before_split: impl AsyncFnOnce(),
+) -> (Store, RowsBuilder, PathBuf) {
     let mut store = open_store(dir);
-    let running = builder(dir, readers);
-    store.tell_when_changed(running.waker());
     for (at, page) in PAGES.iter().enumerate() {
         keep(&mut store, at, *page);
     }
-    wait_until("pieces through every capture", || {
-        pieced_through(dir) == PAGES.len() as u64
+    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    let old = snapshot(dir).unwrap()[0].ranges[0][0].clone();
+    before_split().await;
+    let running = RowsBuilder::start_with(
+        dir.to_owned(),
+        missing_program(dir),
+        Arc::clone(readers),
+        1,
+        |error| panic!("{error}"),
+    );
+    wait_until("the split is published", || {
+        snapshot(dir).unwrap()[0].ranges.len() == PAGES.len() && running.is_waiting()
     })
     .await;
-    before_seal().await;
-    let segment = dir
-        .join("parts/-example.com/-")
-        .join(store.finish_index(&part()).unwrap().unwrap());
-    wait_until("the segment's rows", || {
-        owc_store::rows_folder(&segment).is_some()
-    })
-    .await;
-    wait_until(
-        "the builder waits for the queries that saw the pieces",
-        || running.is_waiting(),
-    )
-    .await;
-    (store, running)
-}
-
-fn superseded_left(dir: &Path) -> bool {
-    !files_named(dir, "-piece-").is_empty()
-}
-
-fn superseded_gone(dir: &Path) -> bool {
-    files_named(dir, "-piece-").is_empty()
+    (store, running, old)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -333,7 +321,7 @@ async fn nothing_a_query_can_read_is_deleted_until_every_query_that_saw_it_ends(
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let mut first = None;
-    let (_store, _running) = pieced_and_sealed(dir.path(), &readers, async || {
+    let (_store, _running, old) = split_while_reading(dir.path(), &readers, async || {
         first = Some(
             ask(dir.path(), EIGHT_TABLES[5], limits(), &readers)
                 .await
@@ -344,13 +332,9 @@ async fn nothing_a_query_can_read_is_deleted_until_every_query_that_saw_it_ends(
     let second = ask(dir.path(), EIGHT_TABLES[5], limits(), &readers)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(superseded_left(dir.path()));
+    assert!(old.exists());
     assert!(!rows_of(first.unwrap()).await.is_empty());
-    wait_until("the superseded files are deleted", || {
-        superseded_gone(dir.path())
-    })
-    .await;
+    wait_until("the superseded files are deleted", || !old.exists()).await;
     assert!(!rows_of(second).await.is_empty());
 }
 
@@ -359,7 +343,7 @@ async fn a_cancelled_query_still_keeps_what_its_workers_have_yet_to_read() {
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let mut paused = None;
-    let (_store, _running) = pieced_and_sealed(dir.path(), &readers, async || {
+    let (_store, _running, old) = split_while_reading(dir.path(), &readers, async || {
         paused = Some(readers.pause());
         let mut answer = ask(dir.path(), "SELECT * FROM links", limits(), &readers)
             .await
@@ -371,13 +355,9 @@ async fn a_cancelled_query_still_keeps_what_its_workers_have_yet_to_read() {
         );
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(superseded_left(dir.path()));
+    assert!(old.exists());
     drop(paused);
-    wait_until("the superseded files are deleted", || {
-        superseded_gone(dir.path())
-    })
-    .await;
+    wait_until("the superseded files are deleted", || !old.exists()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -460,4 +440,216 @@ async fn terms_heading(local: bool) {
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     assert_eq!(store.captures(&part()).unwrap(), original);
     check().await;
+}
+
+const HEADINGS: &str = "SELECT c.capture_id, c.url, c.observed_at, d.text
+FROM captures c JOIN dom d USING (capture_id)
+WHERE c.site = 'example.com' AND c.crawl = 'crawl-1' AND d.name = 'h2'
+ORDER BY c.url, c.observed_at, c.capture_id, d.node_index";
+
+async fn headings(dir: &Path, readers: &Arc<Readers>) -> Vec<Vec<Value>> {
+    rows_of(ask(dir, HEADINGS, limits(), readers).await.unwrap()).await
+}
+
+fn ids(folders: &[PathBuf]) -> Vec<String> {
+    use datafusion::arrow::array::AsArray;
+    use owc_store::{RowsTable, read_rows_batches};
+    let mut ids = Vec::new();
+    for folder in folders {
+        for batch in read_rows_batches(folder, RowsTable::Documents, Some(&[0]), 128).unwrap() {
+            let batch = batch.unwrap();
+            ids.extend(
+                batch
+                    .column(0)
+                    .as_string::<i32>()
+                    .iter()
+                    .map(|id| id.unwrap().to_owned()),
+            );
+        }
+    }
+    ids.sort();
+    ids
+}
+
+fn bytes(folder: &Path) -> u64 {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|file| file.path().extension().is_some_and(|ext| ext == "parquet"))
+        .map(|file| file.metadata().unwrap().len())
+        .sum()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbours() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let readers = Readers::new();
+    let mut store = open_store(dir);
+    let page = saved_responses::saved_responses()
+        .iter()
+        .find(|page| page.id == "batch-001/r049")
+        .unwrap();
+    let text = std::str::from_utf8(&page.body).unwrap();
+    for path in [
+        "/wiki/Z", "/wiki/C", "/wiki/M", "/wiki/D", "/wiki/X", "/wiki/Y",
+    ] {
+        keep(&mut store, 10, (path, "html", Some("<h2>Repeated</h2>")));
+    }
+    keep(&mut store, 12, ("/wiki/A", "html", Some(text)));
+    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    let before = snapshot(dir).unwrap().remove(0);
+    assert_eq!(before.ranges.len(), 1);
+    let folder = &before.ranges[0][0];
+    let threshold = bytes(folder);
+    let expected = headings(dir, &readers).await;
+    assert!(expected.len() > 6);
+    let pause = readers.pause();
+    let old = ask(dir, HEADINGS, limits(), &readers).await.unwrap();
+    let warc = store.seal().unwrap().unwrap();
+    let original = fs::read(&warc).unwrap();
+    let builder = RowsBuilder::start_with(
+        dir.to_owned(),
+        program(),
+        Arc::clone(&readers),
+        threshold,
+        |error| panic!("{error}"),
+    );
+    store.tell_when_changed(builder.waker());
+    wait_until("one large page, six small ones", || {
+        snapshot(dir).unwrap()[0].ranges.len() == 2
+    })
+    .await;
+    let split = snapshot(dir).unwrap().remove(0).ranges;
+    let first_id = owc_store::hex(&store.records(&part()).unwrap()[6].capture_id);
+    assert_eq!(ids(&split[0]), [first_id]);
+    assert_eq!(ids(&split[1]).len(), 6);
+    let untouched = fs::read(split[0][0].join("dom.parquet")).unwrap();
+    keep(&mut store, 2, ("/wiki/C", "html", Some("<h2>Earlier</h2>")));
+    wait_until("the earlier visit", || pieced_through(dir) == 8).await;
+    let later = snapshot(dir).unwrap().remove(0).ranges;
+    assert_eq!(later[0], split[0]);
+    assert_eq!(
+        fs::read(later[0][0].join("dom.parquet")).unwrap(),
+        untouched
+    );
+    assert_eq!(ids(&later[1]).len(), 7);
+    assert_eq!(fs::read(warc).unwrap(), original);
+    assert!(folder.exists());
+    drop(pause);
+    assert_eq!(rows_of(old).await, expected);
+    let mut after = headings(dir, &readers).await;
+    let complete = after.clone();
+    let earlier = after
+        .iter()
+        .position(|row| row[3] == Value::Text("Earlier".into()))
+        .unwrap();
+    after.remove(earlier);
+    assert_eq!(after, expected);
+    wait_until("the old piece is released", || !folder.exists()).await;
+    drop(builder);
+    drop(store);
+    let store = Store::open(dir).unwrap();
+    assert_eq!(store.verify().unwrap(), 8);
+    assert_eq!(
+        build_missing_rows(dir, &missing_program(dir), &AtomicBool::new(false)).unwrap(),
+        0
+    );
+    assert_eq!(headings(dir, &readers).await, complete);
+}
+
+#[tokio::test]
+async fn one_history_splits_by_time_then_id_and_never_splits_a_single_visit() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let readers = Readers::new();
+    let mut store = open_store(dir);
+    for (at, text) in [(7, "b"), (1, "a"), (7, "c"), (3, "d"), (7, "e"), (4, "d")] {
+        let body =
+            format!("<h2>{text}</h2><h2>{text}</h2><a href='/'>home</a><script>[1]</script>");
+        keep(&mut store, at, ("/wiki/A", "html", Some(&body)));
+    }
+    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    let expected = headings(dir, &readers).await;
+    assert_eq!(expected.len(), 12);
+    let all = answers(dir, &readers).await;
+    let builder = RowsBuilder::start_with(
+        dir.to_owned(),
+        missing_program(dir),
+        Arc::clone(&readers),
+        1,
+        |error| panic!("{error}"),
+    );
+    wait_until("even oversized visits are left intact", || {
+        builder.is_waiting()
+    })
+    .await;
+    let ranges = snapshot(dir).unwrap().remove(0).ranges;
+    assert_eq!(ranges.len(), 6);
+    for (range, pair) in ranges.iter().zip(expected.as_chunks::<2>().0) {
+        let visits = ids(range);
+        assert_eq!(visits.len(), 1);
+        assert_eq!(Value::Text(visits[0].clone()), pair[0][0]);
+    }
+    assert_eq!(headings(dir, &readers).await, expected);
+    assert_eq!(answers(dir, &readers).await, all);
+}
+
+#[tokio::test]
+async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let readers = Readers::new();
+    let mut store = open_store(dir);
+    for path in ["/wiki/A", "/wiki/B"] {
+        keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
+    }
+    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    let before = snapshot(dir).unwrap().remove(0).ranges;
+    let expected = headings(dir, &readers).await;
+    let blocked = dir.join(format!(
+        "parts/-example.com/-/parsed-v{}.tmp",
+        owc_parse::PARSER_VERSION
+    ));
+    fs::create_dir(&blocked).unwrap();
+    let (errors, reported) = std::sync::mpsc::channel();
+    let start = || {
+        RowsBuilder::start_with(
+            dir.to_owned(),
+            missing_program(dir),
+            Arc::clone(&readers),
+            1,
+            {
+                let errors = errors.clone();
+                move |error| errors.send(error).unwrap()
+            },
+        )
+    };
+    let failed = start();
+    assert_eq!(
+        reported
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::IsADirectory
+    );
+    drop(failed);
+    assert_eq!(snapshot(dir).unwrap()[0].ranges, before);
+    assert_eq!(headings(dir, &readers).await, expected);
+    drop(store);
+    fs::remove_dir(blocked).unwrap();
+    let _store = Store::open(dir).unwrap();
+    let running = start();
+    wait_until("the split is retried", || running.is_waiting()).await;
+    assert!(reported.try_recv().is_err());
+    let ranges = snapshot(dir).unwrap().remove(0).ranges;
+    assert_eq!(ranges.len(), 2);
+    assert!(!before[0][0].exists());
+    assert_eq!(
+        fs::read_dir(before[0][0].parent().unwrap())
+            .unwrap()
+            .count(),
+        2
+    );
+    assert_eq!(headings(dir, &readers).await, expected);
 }

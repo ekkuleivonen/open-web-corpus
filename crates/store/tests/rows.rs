@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
-    CaptureRecord, DocumentsOf, Part, Readers, RowsBuilder, RowsTable, Sealed, SealedRows, Store,
-    build_missing_rows, build_rows_folder, read_document_batches, read_rows_batches, rows_folder,
+    CaptureRecord, Part, Readers, RowsBuilder, RowsTable, Store, build_missing_rows,
+    read_document_batches, read_rows_batches, snapshot,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -41,6 +41,16 @@ fn seal(dir: &Path, store: &mut Store) -> PathBuf {
 
 fn build(dir: &Path, program: &ParseProgram) -> std::io::Result<u64> {
     build_missing_rows(dir, program, &AtomicBool::new(false))
+}
+
+fn folder_for(dir: &Path, segment: &Path) -> Option<PathBuf> {
+    snapshot(dir).unwrap()[0]
+        .archives
+        .iter()
+        .find(|of| of.archive.path == segment)?
+        .folders
+        .first()
+        .cloned()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -76,6 +86,7 @@ fn table(folder: &Path, name: &str, sequences: &HashMap<String, u64>) -> Vec<Str
             rows.push(cells.join(" | "));
         }
     }
+    rows.sort_by_key(|line| line.as_bytes()[1]);
     rows
 }
 
@@ -87,7 +98,7 @@ fn link_count(folder: &Path) -> usize {
 }
 
 #[test]
-fn every_table_is_built_from_a_segment_in_capture_then_index_order() {
+fn each_table_keeps_the_rows_of_a_visit_in_index_order() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(
@@ -109,7 +120,7 @@ fn every_table_is_built_from_a_segment_in_capture_then_index_order() {
         .map(|stored| (hex(&stored.capture_id), stored.sequence))
         .collect();
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    let folder = rows_folder(&segment).unwrap();
+    let folder = folder_for(dir.path(), &segment).unwrap();
     let tables: Vec<(&str, Vec<String>)> = ["documents", "dom", "links", "json", "csv"]
         .into_iter()
         .map(|name| (name, table(&folder, name, &sequences)))
@@ -175,24 +186,16 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
         "html",
         Some(&"<a href=/a>a</a>".repeat(5)),
     );
-    let segment = fs::read_dir(part_dir(dir.path()))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.to_string_lossy().ends_with(".offsets")
-                && path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("segment-")
-        })
-        .unwrap();
+    let segment = snapshot(dir.path()).unwrap()[0].archives[0]
+        .archive
+        .path
+        .clone();
     let started = Instant::now();
-    while rows_folder(&segment).is_none() {
+    while folder_for(dir.path(), &segment).is_none() {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(link_count(&rows_folder(&segment).unwrap()), 5);
+    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 5);
 }
 
 #[test]
@@ -203,73 +206,34 @@ fn a_parse_program_that_cannot_start_leaves_no_folder_and_a_later_pass_builds_it
     let segment = seal(dir.path(), &mut store);
     let missing = ParseProgram::new(dir.path().join("missing"), ParseLimits::default());
     assert!(build(dir.path(), &missing).is_err());
-    assert_eq!(rows_folder(&segment), None);
+    assert_eq!(folder_for(dir.path(), &segment), None);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    assert_eq!(link_count(&rows_folder(&segment).unwrap()), 1);
+    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 1);
 }
 
 #[test]
-fn incomplete_and_half_built_folders_are_built_again_and_other_versions_removed() {
+fn a_previous_versions_sealed_rows_are_moved_without_parsing_again() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let mut segments = Vec::new();
-    for page in ["/incomplete", "/older", "/current"] {
-        keep(
-            &mut store,
-            page,
-            "html",
-            Some(&format!("<a href='{page}/next'>next</a>")),
-        );
-        segments.push(seal(dir.path(), &mut store));
-    }
-    assert_eq!(build(dir.path(), &program()).unwrap(), 3);
-    let links = |segment: &Path| {
-        let folder = rows_folder(segment).unwrap();
-        read_rows_batches(&folder, RowsTable::Links, None, 1024)
-            .unwrap()
-            .map(|batch| batch.unwrap())
-            .collect::<Vec<_>>()
-    };
-    let built: Vec<_> = segments.iter().map(|segment| links(segment)).collect();
-    let folder = |segment: &Path| {
-        let name = segment.file_name().unwrap().to_string_lossy();
-        let stem = &name["segment-".len()..name.len() - ".offsets".len()];
-        (
-            segment.with_file_name(format!("rows-v{PARSER_VERSION}-{stem}")),
-            segment.with_file_name(format!("rows-v{}-{stem}", PARSER_VERSION - 1)),
-        )
-    };
-    let (incomplete, _) = folder(&segments[0]);
-    fs::remove_file(incomplete.join("links.parquet")).unwrap();
-    fs::create_dir(incomplete.with_extension("tmp")).unwrap();
-    let (current, older) = folder(&segments[1]);
-    fs::rename(&current, &older).unwrap();
-    let (current, older) = folder(&segments[2]);
-    fs::create_dir(&older).unwrap();
-    fs::copy(current.join("links.parquet"), older.join("links.parquet")).unwrap();
-    assert_eq!(rows_folder(&segments[0]), None);
-    assert_eq!(build(dir.path(), &program()).unwrap(), 2);
-    let rebuilt: Vec<_> = segments.iter().map(|segment| links(segment)).collect();
-    assert_eq!(rebuilt, built);
-    let mut left: Vec<String> = fs::read_dir(part_dir(dir.path()))
+    keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
+    let segment = seal(dir.path(), &mut store);
+    build(dir.path(), &program()).unwrap();
+    let name = segment
+        .file_stem()
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("rows-"))
-        .collect();
-    left.sort();
-    let mut wanted: Vec<String> = segments
-        .iter()
-        .map(|segment| {
-            folder(segment)
-                .0
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    wanted.sort();
-    assert_eq!(left, wanted);
+        .to_str()
+        .unwrap()
+        .strip_prefix("segment-")
+        .unwrap();
+    let old = segment.with_file_name(format!("rows-v{PARSER_VERSION}-{name}"));
+    fs::rename(folder_for(dir.path(), &segment).unwrap(), &old).unwrap();
+    fs::remove_dir_all(dir.path().join("index/parsed")).unwrap();
+    fs::remove_file(part_dir(dir.path()).join(format!("parsed-v{PARSER_VERSION}"))).unwrap();
+    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 1);
+    let missing = ParseProgram::new(dir.path().join("missing"), ParseLimits::default());
+    assert_eq!(build(dir.path(), &missing).unwrap(), 1);
+    assert!(!old.exists());
+    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 1);
 }
 
 #[test]
@@ -282,8 +246,8 @@ fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
     let healthy = seal(dir.path(), &mut store);
     fs::write(&damaged, b"not a segment").unwrap();
     assert!(build(dir.path(), &program()).is_err());
-    assert_eq!(rows_folder(&damaged), None);
-    assert_eq!(link_count(&rows_folder(&healthy).unwrap()), 1);
+    assert_eq!(folder_for(dir.path(), &damaged), None);
+    assert_eq!(link_count(&folder_for(dir.path(), &healthy).unwrap()), 1);
 }
 
 #[test]
@@ -292,8 +256,8 @@ fn a_stop_is_heard_between_captures_that_need_no_parse() {
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/plain", "unparsed", Some("plain"));
     let segment = seal(dir.path(), &mut store);
-    assert!(build_rows_folder(&part(), &segment, &program(), &AtomicBool::new(true)).is_err());
-    assert_eq!(rows_folder(&segment), None);
+    assert!(build_missing_rows(dir.path(), &program(), &AtomicBool::new(true)).is_err());
+    assert_eq!(folder_for(dir.path(), &segment), None);
 }
 
 #[test]
@@ -308,7 +272,7 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
     );
     let segment = seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    let folder = rows_folder(&segment).unwrap();
+    let folder = folder_for(dir.path(), &segment).unwrap();
     let batches: Vec<_> = read_rows_batches(&folder, RowsTable::Links, Some(&[5, 1, 5]), 16)
         .unwrap()
         .map(|batch| batch.unwrap())
@@ -350,15 +314,11 @@ fn read_document_batches_splits_large_documents_by_byte_budget() {
     for n in 0..3 {
         keep(&mut store, &format!("/{n}.txt"), "unparsed", Some(&body));
     }
-    let segment = seal(dir.path(), &mut store);
+    seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    let folder = rows_folder(&segment).unwrap();
     let batches: Vec<_> = read_document_batches(
         &part(),
-        &DocumentsOf::Sealed(Sealed {
-            segment: segment.clone(),
-            rows: SealedRows::Folder(folder.clone()),
-        }),
+        &snapshot(dir.path()).unwrap()[0].archives[0],
         None,
         256,
     )

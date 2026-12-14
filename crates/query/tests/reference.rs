@@ -944,10 +944,10 @@ fn open_pieced_counts(dir: &Path) -> HashMap<Part, u64> {
     let mut counts = HashMap::new();
     for files in snapshot(dir).unwrap() {
         let count: u64 = files
-            .open
+            .archives
             .iter()
-            .flat_map(|open| &open.pieces)
-            .map(|piece| piece.last - piece.first + 1)
+            .filter(|of| of.open())
+            .map(|of| of.count())
             .sum();
         if count > 0 {
             counts.insert(files.part, count);
@@ -1023,10 +1023,10 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
         .into_iter()
         .find_map(|files| {
             files
-                .sealed
+                .archives
                 .into_iter()
-                .next()
-                .map(|sealed| (files.part, sealed.segment))
+                .find(|of| !of.open())
+                .map(|of| (files.part, of.archive.path))
         })
         .unwrap();
     let peer = hex(
@@ -1673,9 +1673,13 @@ async fn queries_return_the_same_answers_as_sqlite_on_the_same_corpus() {
         .iter()
         .find(|files| files.part == Part::whole_site("example.com"))
         .unwrap();
-    assert!(example.sealed.len() >= 2);
-    assert!(!example.open.is_empty());
-    assert!(example.open.iter().any(|open| !open.pieces.is_empty()));
+    assert!(example.archives.iter().filter(|of| !of.open()).count() >= 2);
+    assert!(
+        example
+            .archives
+            .iter()
+            .any(|of| of.open() && !of.folders.is_empty())
+    );
     let conn = populate_reference_db(&captures, &peer);
 
     for table in [

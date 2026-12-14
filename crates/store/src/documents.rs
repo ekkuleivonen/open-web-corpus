@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,20 +8,14 @@ use crate::part::Part;
 use crate::rows_folder::{
     FORMATS, RowsBatches, RowsTable, damage, documents_schema, first_header, read_rows_batches,
 };
-use crate::segment::{Archive, hex, segment_name};
-use crate::snapshot::{Open, Sealed, SealedRows};
+use crate::segment::hex;
+use crate::snapshot::DocumentsOf;
 use crate::store::Stored;
 use arrow_array::{Array, ArrayRef, RecordBatch, StringArray};
 use arrow_schema::SchemaRef;
 use owc_parse::{Format, characters};
 
 const MAX_DOCUMENT_BATCH_BYTES: usize = 4 * 1024 * 1024;
-
-#[derive(Clone, Debug)]
-pub enum DocumentsOf {
-    Sealed(Sealed),
-    Open(Open),
-}
 
 struct Folders {
     left: VecDeque<PathBuf>,
@@ -58,42 +52,29 @@ impl Iterator for Folders {
     }
 }
 
-struct DocumentCursor {
-    batches: Folders,
-    current: Option<(RecordBatch, usize)>,
-}
-
-impl DocumentCursor {
-    fn next_row(&mut self) -> io::Result<Option<(String, Option<String>)>> {
-        loop {
-            if let Some((batch, at)) = &mut self.current {
-                if *at < batch.num_rows() {
-                    let column = |index: usize| {
-                        batch
-                            .column(index)
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .ok_or_else(|| damage("documents.parquet is malformed".to_owned()))
-                    };
-                    let ids = column(0)?;
-                    let errors = column(1)?;
-                    if !ids.is_valid(*at) {
-                        return Err(damage("documents.parquet is malformed".to_owned()));
-                    }
-                    let id = ids.value(*at).to_owned();
-                    let error = errors.is_valid(*at).then(|| errors.value(*at).to_owned());
-                    *at += 1;
-                    return Ok(Some((id, error)));
-                }
-                self.current = None;
-            }
-            match self.batches.next() {
-                Some(Ok(batch)) => self.current = Some((batch, 0)),
-                Some(Err(error)) => return Err(error),
-                None => return Ok(None),
+fn document_errors(batches: Folders) -> io::Result<HashMap<String, Option<String>>> {
+    let mut rows = HashMap::new();
+    for batch in batches {
+        let batch = batch?;
+        let column = |index: usize| {
+            batch
+                .column(index)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| damage("documents.parquet is malformed".to_owned()))
+        };
+        let ids = column(0)?;
+        let errors = column(1)?;
+        for at in 0..ids.len() {
+            let error = errors.is_valid(at).then(|| errors.value(at).to_owned());
+            if ids.is_null(at) || rows.insert(ids.value(at).to_owned(), error).is_some() {
+                return Err(damage(
+                    "documents.parquet has missing or repeated ids".to_owned(),
+                ));
             }
         }
     }
+    Ok(rows)
 }
 
 struct TextBatches {
@@ -102,7 +83,7 @@ struct TextBatches {
     projection: Vec<usize>,
     batch_size: usize,
     source: Records,
-    doc_rows: DocumentCursor,
+    doc_rows: HashMap<String, Option<String>>,
     next_sequence: u64,
     stop_at: u64,
     whole: bool,
@@ -126,7 +107,7 @@ impl TextBatches {
                 self.label.display()
             )));
         }
-        if self.doc_rows.next_row()?.is_some() {
+        if !self.doc_rows.is_empty() {
             return Err(damage(format!(
                 "documents.parquet has more rows than {}",
                 self.label.display()
@@ -177,19 +158,14 @@ impl TextBatches {
             let content_type = first_header(&capture.record, b"content-type")
                 .map(|value| String::from_utf8_lossy(value).into_owned());
             let decoded = characters(&document, format, content_type.as_deref()).text;
-            let Some((doc_id, parse_error)) = self.doc_rows.next_row()? else {
-                return Err(damage(format!(
-                    "documents.parquet has fewer rows than {}",
-                    self.label.display()
-                )));
-            };
-            if doc_id != hex(&capture.capture_id) {
+            let doc_id = hex(&capture.capture_id);
+            let Some(parse_error) = self.doc_rows.remove(&doc_id) else {
                 return Err(damage(format!(
                     "documents.parquet does not match {} at capture {}",
                     self.label.display(),
                     capture.sequence
                 )));
-            }
+            };
             text_bytes += decoded.len();
             if need_id {
                 ids.push(doc_id);
@@ -267,29 +243,11 @@ pub fn read_document_batches(
             .project(&indices)
             .map_err(io::Error::other)?,
     );
-    let (folders, stop_at, whole) = match of {
-        DocumentsOf::Sealed(Sealed {
-            segment,
-            rows: SealedRows::Folder(folder),
-        }) => {
-            let name = segment_name(segment)?;
-            (vec![folder.clone()], Some(name.last), Some(name))
-        }
-        DocumentsOf::Sealed(Sealed {
-            rows: SealedRows::Pieces(pieces),
-            ..
-        })
-        | DocumentsOf::Open(Open { pieces, .. }) => (
-            pieces.iter().map(|piece| piece.folder.clone()).collect(),
-            pieces.last().map(|piece| piece.last),
-            None,
-        ),
-    };
-    let Some(stop_at) = stop_at else {
+    if of.folders.is_empty() {
         return Ok(DocumentBatches { kind: Kind::Empty });
-    };
+    }
     let folders = |projection: Option<Vec<usize>>| Folders {
-        left: folders.iter().cloned().collect(),
+        left: of.folders.iter().cloned().collect(),
         projection,
         batch_size,
         current: None,
@@ -307,25 +265,19 @@ pub fn read_document_batches(
             kind: Kind::MetadataOnly(Box::new(folders(Some(mapped)))),
         });
     }
-    let archive = match of {
-        DocumentsOf::Sealed(sealed) => Archive::sealed(&sealed.segment)?,
-        DocumentsOf::Open(open) => open.archive.clone(),
-    };
-    let source = Records::open(part, &archive, Bodies::All)?;
+    let archive = &of.archive;
+    let source = Records::open(part, archive, Bodies::All)?;
     Ok(DocumentBatches {
         kind: Kind::WithText(Box::new(TextBatches {
-            label: archive.path,
+            label: archive.path.clone(),
             schema: projected,
             projection: indices,
             batch_size,
             source,
-            doc_rows: DocumentCursor {
-                batches: folders(None),
-                current: None,
-            },
+            doc_rows: document_errors(folders(None))?,
             next_sequence: archive.name.first,
-            stop_at,
-            whole: whole.is_some(),
+            stop_at: of.through,
+            whole: of.ready(),
             done: false,
         })),
     })

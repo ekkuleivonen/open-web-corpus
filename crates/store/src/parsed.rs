@@ -1,0 +1,379 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use minicbor::{Decode, Encode, bytes::ByteArray};
+use owc_parse::{PARSER_VERSION, ParseProgram};
+use url::Url;
+
+use crate::disk::{make_dirs, sync_dir};
+use crate::record::sha256;
+use crate::rows_folder::{ALL_TABLES, Tables, stopped};
+use crate::store::corrupt;
+use crate::{Part, Stored, hex};
+
+pub(crate) const SPLIT_BYTES: u64 = 256 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+struct Key {
+    #[n(0)]
+    host: Vec<String>,
+    #[n(1)]
+    path: String,
+    #[n(2)]
+    query: Option<String>,
+    #[n(3)]
+    url: String,
+    #[n(4)]
+    visit: Option<(i64, ByteArray<32>)>,
+}
+
+impl Key {
+    fn of(stored: &Stored) -> io::Result<Self> {
+        let url = Url::parse(&stored.record.url).map_err(io::Error::other)?;
+        Ok(Self {
+            host: url
+                .host_str()
+                .unwrap_or_default()
+                .rsplit('.')
+                .map(String::from)
+                .collect(),
+            path: url.path().into(),
+            query: url.query().map(String::from),
+            url: stored.record.url.clone(),
+            visit: Some((stored.record.observed_at, stored.capture_id.into())),
+        })
+    }
+}
+
+#[derive(Encode, Decode)]
+struct Visit {
+    #[n(0)]
+    key: Key,
+    #[n(1)]
+    bytes: u64,
+}
+
+fn boundary(visits: &mut [&Visit]) -> io::Result<Key> {
+    visits.sort_unstable_by_key(|v| &v.key);
+    let history = visits[0].key.url == visits[visits.len() - 1].key.url;
+    let total = visits.iter().map(|v| v.bytes).sum::<u64>();
+    let mut left = 0;
+    let mut best = None;
+    for pair in visits.windows(2) {
+        left += pair[0].bytes;
+        if pair[0].key == pair[1].key {
+            return Err(corrupt("duplicate capture in parsed index".into()));
+        }
+        if history || pair[0].key.url != pair[1].key.url {
+            let difference = left.abs_diff(total - left);
+            if best.is_none_or(|(d, _)| difference < d) {
+                best = Some((difference, &pair[1].key));
+            }
+        }
+    }
+    let mut key = best
+        .ok_or_else(|| corrupt("no distinct visits to split".into()))?
+        .1
+        .clone();
+    if !history {
+        key.visit = None;
+    }
+    Ok(key)
+}
+
+#[derive(Encode, Decode)]
+pub(crate) struct Piece {
+    #[n(0)]
+    id: u64,
+    #[n(1)]
+    pub archive: u64,
+    #[n(2)]
+    pub through: u64,
+    #[n(3)]
+    count: usize,
+    #[n(4)]
+    pub bytes: u64,
+}
+
+impl Piece {
+    pub fn folder(&self, root: &Path) -> PathBuf {
+        root.join(self.id.to_string())
+    }
+}
+
+#[derive(Default, Encode, Decode)]
+pub(crate) struct Range {
+    #[n(0)]
+    lower: Option<Key>,
+    #[n(1)]
+    pub pieces: Vec<Piece>,
+}
+
+impl Range {
+    fn full(&self, threshold: u64) -> bool {
+        self.pieces.iter().map(|p| p.bytes).sum::<u64>() >= threshold
+            && self.pieces.iter().map(|p| p.count).sum::<usize>() > 1
+    }
+}
+
+#[derive(Encode, Decode)]
+pub(crate) struct Index {
+    #[n(0)]
+    next: u64,
+    #[n(1)]
+    pub ranges: Vec<Range>,
+    #[cbor(skip)]
+    pub root: PathBuf,
+    #[cbor(skip)]
+    head: PathBuf,
+}
+
+fn read<T: for<'a> Decode<'a, ()>>(path: &Path) -> io::Result<T> {
+    let data = fs::read(path)?;
+    let (bytes, digest) = data.split_at(data.len().saturating_sub(32));
+    if sha256(bytes) == digest
+        && let Ok(value) = minicbor::decode(bytes)
+    {
+        return Ok(value);
+    }
+    Err(corrupt(format!(
+        "{} is a damaged parsed index",
+        path.display()
+    )))
+}
+
+fn write(path: &Path, value: impl Encode<()>) -> io::Result<()> {
+    let bytes = minicbor::to_vec(value).map_err(io::Error::other)?;
+    let mut file = File::create(path)?;
+    file.write_all(&bytes)?;
+    file.write_all(&sha256(&bytes))?;
+    file.sync_all()
+}
+
+pub(crate) fn size(folder: &Path) -> io::Result<u64> {
+    ALL_TABLES.iter().try_fold(0, |sum, table| {
+        let path = folder.join(format!("{}.parquet", table.name()));
+        let bytes = fs::metadata(&path)
+            .map_err(|e| corrupt(format!("{}: {e}", path.display())))?
+            .len();
+        Ok(sum + bytes)
+    })
+}
+
+impl Index {
+    pub fn load(dir: &Path, part: &Part) -> io::Result<Self> {
+        let root = dir
+            .join("index/parsed")
+            .join(part.dir())
+            .join(format!("v{PARSER_VERSION}"));
+        let head = dir
+            .join("parts")
+            .join(part.dir())
+            .join(format!("parsed-v{PARSER_VERSION}"));
+        if !head.try_exists()? && !root.try_exists()? {
+            return Ok(Self {
+                next: 0,
+                ranges: vec![Range::default()],
+                root,
+                head,
+            });
+        }
+        let mut index: Self =
+            read(&head).map_err(|e| corrupt(format!("{}: {e}", head.display())))?;
+        index.root = root;
+        index.head = head;
+        Ok(index)
+    }
+
+    pub fn coverage(&self) -> BTreeMap<u64, u64> {
+        let mut ready = BTreeMap::new();
+        for piece in self.ranges.iter().flat_map(|range| &range.pieces) {
+            let last = ready.entry(piece.archive).or_insert(0);
+            *last = piece.through.max(*last);
+        }
+        ready
+    }
+
+    fn publish(&self) -> io::Result<()> {
+        let tmp = self.head.with_extension("tmp");
+        write(&tmp, self)?;
+        if self.next > 0 {
+            sync_dir(&self.root)?;
+        }
+        fs::rename(tmp, &self.head)?;
+        sync_dir(self.head.parent().unwrap())
+    }
+
+    pub fn unused(&self) -> io::Result<Vec<PathBuf>> {
+        if !self.root.try_exists()? {
+            return Ok(Vec::new());
+        }
+        sync_dir(self.head.parent().unwrap())?;
+        let live: HashSet<_> = self
+            .ranges
+            .iter()
+            .flat_map(|r| &r.pieces)
+            .map(|p| p.id)
+            .collect();
+        let mut unused = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if let Ok(id) = entry.file_name().to_string_lossy().parse::<u64>()
+                && !live.contains(&id)
+            {
+                unused.push(entry.path());
+            }
+        }
+        Ok(unused)
+    }
+
+    fn piece(
+        &mut self,
+        archive: u64,
+        through: u64,
+        mut visits: Vec<Visit>,
+        fill: impl FnOnce(&mut Tables, &mut [Visit]) -> io::Result<()>,
+    ) -> io::Result<Piece> {
+        let (id, folder) = loop {
+            let id = self.next;
+            self.next += 1;
+            let folder = self.root.join(id.to_string());
+            match fs::create_dir(&folder) {
+                Ok(()) => break (id, folder),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let mut tables = Tables::start(&folder)?;
+        fill(&mut tables, &mut visits)?;
+        tables.finish()?;
+        let bytes = size(&folder)?;
+        let overhead =
+            bytes.saturating_sub(visits.iter().map(|v| v.bytes).sum()) / visits.len() as u64;
+        for visit in &mut visits {
+            visit.bytes += overhead;
+        }
+        write(&folder.join("visits"), &visits)?;
+        sync_dir(&folder)?;
+        Ok(Piece {
+            id,
+            archive,
+            through,
+            count: visits.len(),
+            bytes,
+        })
+    }
+
+    fn copy(
+        &mut self,
+        from: &Path,
+        archive: u64,
+        through: u64,
+        visits: Vec<Visit>,
+        stop: &AtomicBool,
+    ) -> io::Result<Piece> {
+        self.piece(archive, through, visits, |tables, visits| {
+            let mut wanted = HashMap::new();
+            for visit in visits {
+                let (_, id) = visit
+                    .key
+                    .visit
+                    .as_ref()
+                    .ok_or_else(|| corrupt("missing capture id".into()))?;
+                visit.bytes = 0;
+                wanted.insert(hex(id.as_slice()), &mut visit.bytes);
+            }
+            tables.copy(from, &mut wanted, stop)
+        })
+    }
+
+    pub fn append(
+        &mut self,
+        archive: u64,
+        rows: Vec<Stored>,
+        source: Option<&Path>,
+        program: &ParseProgram,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
+        if self.next == 0 {
+            self.publish()?;
+            make_dirs(&self.root)?;
+        }
+        let through = rows.last().unwrap().sequence;
+        let mut groups = BTreeMap::<usize, Vec<_>>::new();
+        for row in rows {
+            let key = Key::of(&row)?;
+            let at = self
+                .ranges
+                .partition_point(|range| range.lower.as_ref().is_none_or(|lower| lower <= &key))
+                - 1;
+            groups.entry(at).or_default().push((key, row));
+        }
+        for (at, mut group) in groups {
+            group.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let (visits, rows): (Vec<_>, Vec<_>) = group
+                .into_iter()
+                .map(|(key, row)| (Visit { key, bytes: 0 }, row))
+                .unzip();
+            let piece = match source {
+                Some(source) => self.copy(source, archive, through, visits, stop)?,
+                None => self.piece(archive, through, visits, |tables, visits| {
+                    for (row, visit) in rows.into_iter().zip(visits) {
+                        visit.bytes = tables.parse(row, program, stop)?;
+                    }
+                    Ok(())
+                })?,
+            };
+            self.ranges[at].pieces.push(piece);
+        }
+        self.publish()
+    }
+
+    pub fn split(&mut self, threshold: u64, stop: &AtomicBool) -> io::Result<Vec<PathBuf>> {
+        let mut retired = Vec::new();
+        let mut changed = false;
+        while let Some(at) = self.ranges.iter().position(|range| range.full(threshold)) {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            let range = self.ranges.remove(at);
+            let visits = range
+                .pieces
+                .iter()
+                .map(|piece| read::<Vec<Visit>>(&piece.folder(&self.root).join("visits")))
+                .collect::<io::Result<Vec<_>>>()?;
+            let cut = boundary(&mut visits.iter().flatten().collect::<Vec<_>>())?;
+            let mut left = Range {
+                lower: range.lower,
+                pieces: Vec::new(),
+            };
+            let mut right = Range::default();
+            for (piece, visits) in range.pieces.into_iter().zip(visits) {
+                let (a, b): (Vec<_>, Vec<_>) = visits.into_iter().partition(|v| v.key < cut);
+                if b.is_empty() {
+                    left.pieces.push(piece);
+                } else if a.is_empty() {
+                    right.pieces.push(piece);
+                } else {
+                    let from = piece.folder(&self.root);
+                    left.pieces
+                        .push(self.copy(&from, piece.archive, piece.through, a, stop)?);
+                    right
+                        .pieces
+                        .push(self.copy(&from, piece.archive, piece.through, b, stop)?);
+                    retired.push(from);
+                }
+            }
+            right.lower = Some(cut);
+            self.ranges.splice(at..at, [left, right]);
+            changed = true;
+        }
+        if changed {
+            self.publish()?;
+        }
+        Ok(retired)
+    }
+}

@@ -17,7 +17,7 @@ use owc_control::{
 use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::{ParseLimits, ParseProgram};
-use owc_store::{Part, Store, rows_folder, sealed_segments};
+use owc_store::{Part, Store, snapshot};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
@@ -701,10 +701,11 @@ fn hanging_parse_program(dir: &Path, started: &Path) -> ParseProgram {
 }
 
 fn rows_built(data: &Path) -> bool {
-    sealed_segments(data)
+    snapshot(data)
         .unwrap()
         .iter()
-        .all(|(_, segment)| rows_folder(segment).is_some())
+        .flat_map(|files| &files.archives)
+        .all(|of| of.ready())
 }
 
 async fn stop(data: &Path, peer: JoinHandle<Result<(), String>>) {
