@@ -598,6 +598,40 @@ mod tests {
     }
 
     #[test]
+    fn retirement_keeps_every_unconfirmed_write_but_no_confirmed_one() -> Result<()> {
+        let dirs = [
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        ];
+        let [mut here, mut left, mut right] =
+            dirs.each_ref().map(|d| Store::open(d.path()).unwrap());
+        let path = dirs[0].path().join("queue");
+        let mut q = Queue::open(&path, "1p1", &request(), SystemTime::now())?;
+        let seed = q.assign(here.peer(), false)?.unwrap();
+        q.accept(
+            here.peer(),
+            &answer(&seed, &mut here, &["/left", "/right"])?,
+        )?;
+        let mut expected = std::collections::BTreeMap::new();
+        for helper in [&mut left, &mut right] {
+            let job = q.assign(helper.peer(), true)?.unwrap();
+            let mut page = answer(&job, helper, &[])?;
+            page.visit.archive = Archive::Unconfirmed(here.peer().into());
+            expected.insert(helper.peer(), page.visit.id.unwrap());
+            q.accept(helper.peer(), &page)?;
+        }
+        drop(q);
+        let checks = Queue::evidence(&path)?;
+        assert_eq!(checks.len(), 2);
+        for (peer, visit) in checks {
+            assert_eq!(expected.remove(&peer), visit.id);
+            assert!(matches!(visit.archive, Archive::Unconfirmed(addr) if addr.id == here.peer()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn two_helpers_find_the_same_new_page_while_the_last_place_is_outstanding() -> Result<()> {
         let dirs = [
             tempfile::tempdir()?,

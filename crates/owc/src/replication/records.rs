@@ -1,6 +1,7 @@
 mod catalogue;
 pub(super) use catalogue::{DIRECTORY, List, Notice};
 use std::{
+    collections::BTreeMap,
     io::BufReader,
     time::{Duration, UNIX_EPOCH},
 };
@@ -29,6 +30,7 @@ const BLOCK: usize = 1024;
 pub(super) struct Round {
     changed: Option<i64>,
     refresh: Option<i64>,
+    pending: BTreeMap<String, u64>,
 }
 
 impl Round {
@@ -364,10 +366,21 @@ impl Replication {
         let mut index = Index::open(&self.dir)?;
         index.upgrade(summary)?;
         let mut heads = None;
-        let mut offset = 0;
-        while offset < summary.archived {
+        let mut offset = self
+            .record_round
+            .lock()
+            .unwrap()
+            .pending
+            .remove(&summary.crawl)
+            .unwrap_or_default();
+        for _ in 0..8 {
+            if offset >= summary.archived {
+                return Ok(());
+            }
             let batch = index.batch(summary, offset, parsed::BATCH, true)?;
-            let Some((last, _)) = batch.last() else { break };
+            let Some((last, _)) = batch.last() else {
+                return Ok(());
+            };
             offset = last + 1;
             let ids = batch.iter().map(|(_, id)| *id).collect::<Vec<_>>();
             let op = Operation::Outcomes(PARSER_VERSION, site.clone(), None, ids.clone());
@@ -401,6 +414,13 @@ impl Replication {
                 index.confirmed(&summary.crawl, &ready)?;
             }
             tokio::task::yield_now().await;
+        }
+        if offset < summary.archived {
+            self.record_round
+                .lock()
+                .unwrap()
+                .pending
+                .insert(summary.crawl.clone(), offset);
         }
         Ok(())
     }

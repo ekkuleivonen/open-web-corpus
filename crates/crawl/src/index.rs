@@ -258,6 +258,7 @@ impl Index {
     pub fn protect(dir: &Path, s: &Summary, receipts: &[u8]) -> Result<()> {
         let db =
             Connection::open_with_flags(dir.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(std::time::Duration::from_secs(30))?;
         db.execute(
             "UPDATE records SET receipts=?1, dirty=(summary!=?2 OR (signature IS NULL AND ?3))
             WHERE crawl=?4 AND (signature IS NULL OR summary=?2)",

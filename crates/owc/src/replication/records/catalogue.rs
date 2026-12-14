@@ -6,7 +6,7 @@ use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use owc_crawl::index::{Index, Summary, extend};
 use owc_parse::PARSER_VERSION;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::super::{
@@ -115,6 +115,16 @@ impl Replication {
                     CREATE INDEX IF NOT EXISTS recent ON notices(started DESC,crawl);",
                 )?;
                 let s = &n.signed.summary;
+                let old = tx.query_row("SELECT data FROM notices WHERE crawl=? AND holder=?",
+                    params![s.crawl,from.as_bytes()], |row| row.get::<_,Vec<u8>>(0)).optional()?;
+                if let Some(bytes) = old
+                    && let Ok(old) = serde_json::from_slice::<Notice>(&bytes)
+                    && old.signed.signature == n.signed.signature
+                    && old.signed.summary == *s
+                    && old.holder.addr == n.holder.addr
+                {
+                    return Ok(());
+                }
                 tx.execute(
                     "INSERT INTO notices VALUES(?,?,?,?,?,?) ON CONFLICT(crawl,holder)
                     DO UPDATE SET updated=excluded.updated,data=excluded.data WHERE excluded.updated>=updated",

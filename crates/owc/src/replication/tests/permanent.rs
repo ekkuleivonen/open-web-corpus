@@ -648,3 +648,69 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_superseded_copy_cannot_repair_from_old_membership_after_restart() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let spare = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    a.service
+        .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
+        .await?;
+    db.append("1p1", [Ok([1; 32])])?;
+    b.service
+        .maintain_records(&[a.offer(&[INDEX])].into(), 1, true)
+        .await?;
+    let b = b.restart(&net, &lookup).await;
+    b.service.unreachable.lock().unwrap().insert(a.id());
+    let offers = [spare.offer(&[INDEX])].into();
+    b.service.maintain_records(&offers, 2, true).await?;
+    b.service.maintain_records(&offers, 86402, true).await?;
+    assert!(spare.service.signed_record("1p1")?.is_none());
+    assert!(planning::traffic(&b).0.is_empty());
+    a.service
+        .maintain_records(&[b.offer(&[INDEX])].into(), 86403, true)
+        .await?;
+    assert_eq!(b.service.signed_record("1p1")?.unwrap().summary.archived, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_long_list_of_missing_visits_yields_and_checks_its_tail_next_time() -> Result<()> {
+    use owc_store::{CaptureRecord, Part};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    let store = a.attach()?;
+    let visit = store.with_store(|s| {
+        let v = s.prepare(
+            CaptureRecord::new("https://example.org/", 1, "1p1"),
+            None,
+            None,
+        )?;
+        s.keep_rows(&Part::whole_site("example.org"), &v)?;
+        Ok::<_, std::io::Error>(v.id())
+    })?;
+    owc_store::build_missing_rows(
+        a.dir.path(),
+        &owc_parse::ParseProgram::new("unused", Default::default()),
+        &AtomicBool::new(false),
+    )?;
+    db.append(
+        "1p1",
+        (0..1024u32)
+            .map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes()))
+            .chain([Ok(visit)]),
+    )?;
+    for indexed in [0, 1] {
+        a.service
+            .maintain_records(&Default::default(), 0, false)
+            .await?;
+        assert_eq!(db.record("1p1")?.unwrap().0.indexed, indexed);
+    }
+    Ok(())
+}
