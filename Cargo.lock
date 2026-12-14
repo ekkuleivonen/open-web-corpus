@@ -3937,6 +3937,7 @@ dependencies = [
  "iroh-base",
  "libtest-mimic",
  "minicbor",
+ "owc-address",
  "owc-body",
  "owc-keys",
  "owc-parse",

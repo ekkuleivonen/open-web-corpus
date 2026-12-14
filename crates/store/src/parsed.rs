@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::{Part, Stored, hex};
 pub(crate) const SPLIT_BYTES: u64 = 256 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
-struct Key {
+pub struct Key {
     #[n(0)]
     host: Vec<String>,
     #[n(1)]
@@ -26,14 +26,14 @@ struct Key {
     #[n(2)]
     query: Option<String>,
     #[n(3)]
-    url: String,
+    pub url: String,
     #[n(4)]
-    visit: Option<(i64, ByteArray<32>)>,
+    pub visit: Option<(i64, ByteArray<32>)>,
 }
 
 impl Key {
-    fn of(stored: &Stored) -> io::Result<Self> {
-        let url = Url::parse(&stored.record.url).map_err(io::Error::other)?;
+    pub fn new(address: &str, visit: Option<(i64, [u8; 32])>) -> io::Result<Self> {
+        let url = Url::parse(address).map_err(io::Error::other)?;
         Ok(Self {
             host: url
                 .host_str()
@@ -43,8 +43,8 @@ impl Key {
                 .collect(),
             path: url.path().into(),
             query: url.query().map(String::from),
-            url: stored.record.url.clone(),
-            visit: Some((stored.record.observed_at, stored.capture_id.into())),
+            url: address.into(),
+            visit: visit.map(|(at, id)| (at, id.into())),
         })
     }
 }
@@ -98,6 +98,47 @@ fn boundary(visits: &mut [&Visit]) -> io::Result<Key> {
 }
 
 #[derive(Encode, Decode)]
+struct Summary {
+    #[n(0)]
+    first: Key,
+    #[n(1)]
+    last: Key,
+    #[n(2)]
+    sites: BTreeSet<String>,
+    #[n(3)]
+    digest: ByteArray<32>,
+}
+
+impl Summary {
+    fn of(visits: &[Visit]) -> io::Result<Self> {
+        let mut digest = blake3::Hasher::new();
+        let mut sites = BTreeSet::new();
+        for visit in visits {
+            let key = &visit.key;
+            let (_, id) = key
+                .visit
+                .ok_or_else(|| corrupt("missing capture id".into()))?;
+            digest.update(id.as_slice());
+            if let Some(host) = Url::parse(&key.url).map_err(io::Error::other)?.host_str()
+                && let Some(site) = owc_address::site(host)
+            {
+                sites.insert(site);
+            }
+        }
+        Ok(Self {
+            first: visits
+                .first()
+                .ok_or_else(|| corrupt("empty parsed piece".into()))?
+                .key
+                .clone(),
+            last: visits.last().unwrap().key.clone(),
+            sites,
+            digest: (*digest.finalize().as_bytes()).into(),
+        })
+    }
+}
+
+#[derive(Encode, Decode)]
 pub(crate) struct Piece {
     #[n(0)]
     id: u64,
@@ -109,6 +150,8 @@ pub(crate) struct Piece {
     count: usize,
     #[n(4)]
     pub bytes: u64,
+    #[n(5)]
+    summary: Option<Summary>,
 }
 
 impl Piece {
@@ -154,19 +197,27 @@ pub(crate) struct Index {
     next: u64,
     #[n(1)]
     pub ranges: Vec<Range>,
+    #[n(2)]
+    origin: Option<ByteArray<32>>,
     #[cbor(skip)]
     pub root: PathBuf,
     #[cbor(skip)]
     head: PathBuf,
+    #[cbor(skip)]
+    digest: [u8; 32],
 }
 
 fn read<T: for<'a> Decode<'a, ()>>(path: &Path) -> io::Result<T> {
+    checked(path).map(|(value, _)| value)
+}
+
+fn checked<T: for<'a> Decode<'a, ()>>(path: &Path) -> io::Result<(T, [u8; 32])> {
     let data = fs::read(path)?;
     let (bytes, digest) = data.split_at(data.len().saturating_sub(32));
     if sha256(bytes) == digest
         && let Ok(value) = minicbor::decode(bytes)
     {
-        return Ok(value);
+        return Ok((value, digest.try_into().unwrap()));
     }
     Err(corrupt(format!(
         "{} is a damaged parsed index",
@@ -206,15 +257,32 @@ impl Index {
             return Ok(Self {
                 next: 0,
                 ranges: vec![Range::default()],
+                origin: None,
+                digest: [0; 32],
                 root,
                 head,
             });
         }
-        let mut index: Self =
-            read(&head).map_err(|e| corrupt(format!("{}: {e}", head.display())))?;
+        let (mut index, digest) =
+            checked::<Self>(&head).map_err(|e| corrupt(format!("{}: {e}", head.display())))?;
+        index.digest = digest;
         index.root = root;
         index.head = head;
         Ok(index)
+    }
+
+    pub fn describe(&mut self, dir: &Path) -> io::Result<bool> {
+        if self.origin.is_some() {
+            return Ok(false);
+        }
+        self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
+        if self.next != 0 {
+            for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
+                piece.summary = Some(Summary::of(&piece.visits(&self.root)?)?);
+            }
+            self.publish()?;
+        }
+        Ok(self.next != 0)
     }
 
     pub fn coverage(&self) -> BTreeMap<u64, u64> {
@@ -326,6 +394,7 @@ impl Index {
             through,
             count: visits.len(),
             bytes,
+            summary: Some(Summary::of(&visits)?),
         })
     }
 
@@ -372,7 +441,10 @@ impl Index {
         let through = rows.last().unwrap().sequence;
         let mut groups = BTreeMap::<usize, Vec<_>>::new();
         for row in rows {
-            let key = Key::of(&row)?;
+            let key = Key::new(
+                &row.record.url,
+                Some((row.record.observed_at, row.capture_id)),
+            )?;
             let at = self
                 .ranges
                 .partition_point(|range| range.lower.as_ref().is_none_or(|lower| lower <= &key))
@@ -458,5 +530,146 @@ impl Index {
             self.publish()?;
         }
         Ok(retired)
+    }
+}
+
+pub fn parsed_source(origin: &[u8; 32], scope: &[u8; 32]) -> [u8; 32] {
+    *blake3::keyed_hash(origin, scope).as_bytes()
+}
+
+pub struct ParsedRange {
+    pub id: [u8; 32],
+    pub version: [u8; 32],
+    pub first: Key,
+    pub last: Key,
+    pub sites: BTreeSet<String>,
+    pub bytes: u64,
+    pub visits: u64,
+}
+
+pub struct Published {
+    pub source: [u8; 32],
+    pub origin: [u8; 32],
+    pub manifest: [u8; 32],
+    pub scope: [u8; 32],
+    pub pending_sites: Option<BTreeSet<String>>,
+    pub part: Part,
+    pub committed: u64,
+    pub ready: u64,
+    pub ranges: Vec<ParsedRange>,
+}
+
+impl Index {
+    pub fn published(
+        &self,
+        dir: &Path,
+        part: &Part,
+        committed: u64,
+        ready: u64,
+    ) -> io::Result<Published> {
+        let origin = match self.origin {
+            Some(id) => *id,
+            None => *owc_keys::load(dir)?.public().as_bytes(),
+        };
+        let scope = sha256(
+            &minicbor::to_vec(("owc:parsed:origin:v1", &part.site, &part.prefix))
+                .map_err(io::Error::other)?,
+        );
+        let source = parsed_source(&origin, &scope);
+        let pending_sites = if ready < committed {
+            crate::segment::Checkpoint::read(self.head.parent().unwrap())?
+                .and_then(|head| head.sites)
+        } else {
+            Some(BTreeSet::new())
+        };
+        let mut ranges = Vec::new();
+        for (i, range) in self.ranges.iter().enumerate() {
+            if range.pieces.is_empty() {
+                continue;
+            }
+            let mut sites = BTreeSet::from([part.site.clone()]);
+            let mut version = blake3::Hasher::new();
+            version.update(&PARSER_VERSION.to_be_bytes());
+            let mut bounds = None;
+            let mut bytes = 0;
+            let mut visits = 0;
+            for piece in &range.pieces {
+                let summary = piece
+                    .summary
+                    .as_ref()
+                    .ok_or_else(|| corrupt("parsed descriptions not built".into()))?;
+                let (first, last) = bounds.get_or_insert((&summary.first, &summary.last));
+                *first = (*first).min(&summary.first);
+                *last = (*last).max(&summary.last);
+                sites.extend(summary.sites.iter().cloned());
+                version.update(summary.digest.as_slice());
+                bytes += piece.bytes;
+                visits += piece.count as u64;
+            }
+            let (first, last) = bounds.unwrap();
+            let upper = self.ranges.get(i + 1).and_then(|r| r.lower.as_ref());
+            let id =
+                sha256(&minicbor::to_vec((source, &range.lower, upper)).map_err(io::Error::other)?);
+            ranges.push(ParsedRange {
+                id,
+                version: *version.finalize().as_bytes(),
+                first: first.clone(),
+                last: last.clone(),
+                sites,
+                bytes,
+                visits,
+            });
+        }
+        if ranges.iter().map(|r| r.visits).sum::<u64>() != ready {
+            return Err(corrupt(format!("wrong parsed coverage for {part}")));
+        }
+        Ok(Published {
+            source,
+            origin,
+            manifest: self.digest,
+            scope,
+            pending_sites,
+            part: part.clone(),
+            committed,
+            ready,
+            ranges,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CaptureRecord, Store, build_missing_rows, published_part};
+
+    #[test]
+    fn an_existing_manifest_gets_descriptions_without_rebuilding_its_rows() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        let part = Part::whole_site("example.com");
+        let mut store = Store::open(dir)?;
+        let record = CaptureRecord::new("https://example.com/terms", 7, "crawl-1");
+        let id = store.record_response(&part, record, None, None)?.capture_id;
+        let program = ParseProgram::new("unused", Default::default());
+        let stop = AtomicBool::new(false);
+        build_missing_rows(dir, &program, &stop)?;
+        let index = Index::load(dir, &part)?;
+        let piece = &index.ranges[0].pieces[0];
+        let old = (
+            piece.id,
+            piece.archive,
+            piece.through,
+            piece.count,
+            piece.bytes,
+        );
+        write(&index.head, (index.next, [(None::<Key>, [old])]))?;
+        assert_eq!(build_missing_rows(dir, &program, &stop)?, 0);
+        let before = published_part(dir, &part, |_| true)?.unwrap();
+        fs::remove_file(piece.folder(&index.root)?.join("visits"))?;
+        let after = published_part(dir, &part, |_| false)?.unwrap();
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.ranges[0].version, before.ranges[0].version);
+        assert_eq!(after.ranges[0].first.visit, Some((7, id.into())));
+        Ok(())
     }
 }

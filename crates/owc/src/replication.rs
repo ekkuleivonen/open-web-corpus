@@ -2,6 +2,7 @@ mod capture;
 mod disk;
 mod index;
 mod maintain;
+mod parsed;
 mod protocol;
 mod routes;
 mod transfer;
@@ -88,6 +89,7 @@ pub(crate) struct Replication {
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     book: Mutex<Servers>,
+    sources: Mutex<BTreeMap<Hash, parsed::LocalSource>>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, Verified>>,
@@ -101,6 +103,8 @@ pub(crate) struct Replication {
     pub open: AtomicBool,
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
+    #[cfg(test)]
+    traffic: Mutex<Vec<(EndpointId, usize)>>,
 }
 
 impl fmt::Debug for Replication {
@@ -124,6 +128,7 @@ impl Replication {
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
             book: Mutex::new(book),
+            sources: Mutex::default(),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
             checked: Mutex::default(),
@@ -137,6 +142,8 @@ impl Replication {
             open: AtomicBool::default(),
             changed: Notify::new(),
             progress: Mutex::default(),
+            #[cfg(test)]
+            traffic: Mutex::default(),
         })
     }
 

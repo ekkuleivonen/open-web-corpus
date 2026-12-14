@@ -1,5 +1,6 @@
 mod data;
 pub mod frame;
+pub mod parsed;
 pub mod protocol;
 
 #[cfg(unix)]

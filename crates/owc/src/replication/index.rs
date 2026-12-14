@@ -66,6 +66,32 @@ impl Pointer {
     }
 }
 
+pub(super) fn transaction(
+    dir: &Path,
+    used: &Arc<AtomicU64>,
+    database: &str,
+    space: u64,
+    write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
+) -> Result<()> {
+    let path = dir.join(database);
+    let old = path.metadata().map_or(0, |m| m.len());
+    let limit = old.saturating_add(space);
+    ensure!(limit >= 4096, "no space for the index");
+    disk::make_dir(path.parent().unwrap())?;
+    let mut db = Connection::open(path)?;
+    let page: u64 = db.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    db.pragma_update(None, "max_page_count", limit / page)?;
+    let tx = db.transaction()?;
+    write(&tx)?;
+    let pages: u64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    ensure!(pages * page <= limit, "index exceeds offered space");
+    let growth = (pages * page).saturating_sub(old);
+    let reservation = Reservation::new(used, dir, growth)?;
+    tx.commit()?;
+    reservation.commit(growth);
+    Ok(())
+}
+
 fn insert(
     dir: &Path,
     used: &Arc<AtomicU64>,
@@ -74,16 +100,18 @@ fn insert(
     hints: Option<&Servers>,
     space: u64,
 ) -> Result<()> {
-    let path = dir.join(DATABASE);
+    transaction(dir, used, DATABASE, space, |tx| {
+        insert_spans(tx, segment, spans, hints)
+    })
+}
+
+fn insert_spans(
+    tx: &rusqlite::Transaction<'_>,
+    segment: Segment,
+    spans: &[Span],
+    hints: Option<&Servers>,
+) -> Result<()> {
     let local = hints.is_none();
-    let old = path.metadata().map_or(0, |m| m.len());
-    let limit = old.saturating_add(space);
-    ensure!(limit >= 4096, "no space for the visit index");
-    disk::make_dir(path.parent().unwrap())?;
-    let mut db = Connection::open(path)?;
-    let page: u64 = db.pragma_query_value(None, "page_size", |r| r.get(0))?;
-    db.pragma_update(None, "max_page_count", limit / page)?;
-    let tx = db.transaction()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS files (
             file INTEGER PRIMARY KEY, day INTEGER NOT NULL, hash BLOB NOT NULL, UNIQUE(day, hash));
@@ -144,12 +172,6 @@ fn insert(
             );
         }
     }
-    let pages: u64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
-    ensure!(pages * page <= limit, "visit index exceeds offered space");
-    let growth = (pages * page).saturating_sub(old);
-    let reservation = Reservation::new(used, dir, growth)?;
-    tx.commit()?;
-    reservation.commit(growth);
     Ok(())
 }
 
@@ -188,7 +210,7 @@ impl Replication {
             .space(&self.dir)
             .context("cannot check index space")?;
         if !self.dir.join(DATABASE).try_exists()? {
-            ensure!(space >= 4096, "no space for the visit index");
+            ensure!(space >= 4096, "no space for the index");
             self.check_index()?;
         }
         let dir = self.dir.clone();
@@ -424,7 +446,7 @@ impl Replication {
             for span in &batch {
                 placements.push(
                     directory
-                        .targets(self, Key::CaptureV1(span.id), roots)
+                        .targets(self, Key::CaptureV1(span.id).prefix(), roots)
                         .await,
                 );
             }

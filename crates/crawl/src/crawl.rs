@@ -428,7 +428,8 @@ pub struct CrawlStore {
 }
 
 impl CrawlStore {
-    pub fn new(store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
+    pub fn new(mut store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
+        store.track_publications(Arc::clone(&readers));
         CrawlStore {
             network: None,
             inner: Mutex::new(SharedState {
@@ -444,6 +445,10 @@ impl CrawlStore {
     pub fn with_network(mut self, network: Arc<dyn Archival>) -> Self {
         self.network = Some(network);
         self
+    }
+
+    pub fn readers(&self) -> &Arc<Readers> {
+        &self.readers
     }
 
     pub fn with_store<R>(&self, action: impl FnOnce(&mut Store) -> R) -> R {

@@ -1,0 +1,253 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use anyhow::{Result, ensure};
+use iroh::EndpointId;
+use iroh_blobs::Hash;
+use owc_store::Part;
+use tokio::time::{Instant, MissedTickBehavior, interval};
+
+use super::super::protocol::MAX_METADATA;
+use super::{
+    Directory, INDEX_COPIES, Limits, Operation, Replication, Reply, SQL, Servers, Tree, Update,
+    heads,
+};
+
+const REFRESH: Duration = Duration::from_secs(1200);
+const BATCH: usize = 32;
+
+#[derive(Clone)]
+pub(in crate::replication) struct LocalSource {
+    pub part: Part,
+    pub version: Hash,
+    pub manifest: [u8; 32],
+    pub committed: u64,
+}
+
+struct Copies {
+    routing: Hash,
+    digest: Hash,
+    peers: BTreeSet<EndpointId>,
+    at: Instant,
+}
+
+#[derive(Default)]
+pub(in crate::replication) struct Publications {
+    sent: BTreeMap<(Hash, u8, u64), Copies>,
+    routing: Option<Hash>,
+    due: BTreeSet<(Instant, Part)>,
+    schedule: BTreeMap<Part, Instant>,
+    retry: BTreeMap<Part, Duration>,
+}
+
+impl Publications {
+    fn schedule(&mut self, part: Part, at: Instant) {
+        if self.schedule.get(&part).is_some_and(|&old| old <= at) {
+            return;
+        }
+        if let Some(old) = self.schedule.insert(part.clone(), at) {
+            self.due.remove(&(old, part.clone()));
+        }
+        self.due.insert((at, part));
+    }
+}
+
+struct Publisher<'a> {
+    peer: &'a Replication,
+    routing: Hash,
+    directory: Directory,
+    roots: Servers,
+    known: &'a mut Publications,
+}
+
+impl Publisher<'_> {
+    async fn distribute(
+        &mut self,
+        key: u64,
+        tag: (Hash, u8, u64),
+        digest: Hash,
+        update: Update,
+    ) -> Result<()> {
+        let prior = self
+            .known
+            .sent
+            .get(&tag)
+            .filter(|p| p.digest == digest && p.at.elapsed() < REFRESH);
+        if prior.is_some_and(|p| p.routing == self.routing) {
+            return Ok(());
+        }
+        let limits = Limits::read(&self.peer.dir).map_err(anyhow::Error::msg)?;
+        ensure!(
+            limits.allows(SQL) && limits.fits_in_memory(serde_json::to_vec(&update)?.len() as u64)
+        );
+        let targets = self.directory.targets(self.peer, key, &self.roots).await;
+        let mut peers = BTreeSet::new();
+        for addr in targets {
+            let id = addr.id;
+            let mut remaining = MAX_METADATA;
+            ensure!(self.peer.allows(SQL, 0));
+            if prior.is_some_and(|p| p.peers.contains(&id))
+                || matches!(
+                    self.peer
+                        .exchange_parsed(addr, Operation::Put(update.clone()), &mut remaining)
+                        .await,
+                    Ok(Reply::Published)
+                )
+            {
+                peers.insert(id);
+                if peers.len() == INDEX_COPIES {
+                    break;
+                }
+            }
+        }
+        ensure!(!peers.is_empty(), "parsed publication incomplete");
+        let at = prior.map_or_else(Instant::now, |p| p.at);
+        self.known.sent.insert(
+            tag,
+            Copies {
+                routing: self.routing,
+                digest,
+                peers,
+                at,
+            },
+        );
+        Ok(())
+    }
+
+    async fn publish(&mut self, tree: Tree) -> Result<()> {
+        let root = tree.root;
+        let version = root.version();
+        let source = root.source;
+        self.peer.sources.lock().unwrap().insert(
+            source,
+            LocalSource {
+                part: tree.part,
+                version,
+                manifest: tree.manifest,
+                committed: root.revision.committed,
+            },
+        );
+        let claim = self.peer.claim(root);
+        for (edge, page) in tree.pages.into_values() {
+            let slot = edge.slot;
+            self.distribute(
+                slot.key(),
+                (source, slot.level, slot.position),
+                edge.digest,
+                Update::Page(slot, claim.issued, page),
+            )
+            .await?;
+        }
+        let digest = Hash::new(serde_json::to_vec(&(version, &claim.addr))?);
+        let keys = claim
+            .root
+            .sites()
+            .iter()
+            .flat_map(|s| heads(s))
+            .collect::<BTreeSet<_>>();
+        for key in keys {
+            self.distribute(
+                key,
+                (source, u8::MAX, key),
+                digest,
+                Update::Head(Box::new(claim.clone())),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+impl Replication {
+    pub(in crate::replication) async fn publish_parsed(
+        &self,
+        known: &mut Publications,
+    ) -> Result<()> {
+        let roots = self.roots();
+        if roots.is_empty() || !self.allows(SQL, 0) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let readers = self.readers();
+        let routing = Hash::new(serde_json::to_vec(&(
+            roots.keys().collect::<Vec<_>>(),
+            self.endpoint.addr(),
+        ))?);
+        if known.routing != Some(routing) || readers.is_none() {
+            let dir = self.dir.clone();
+            for part in
+                tokio::task::spawn_blocking(move || owc_store::discovery_parts(&dir)).await??
+            {
+                if !known.retry.contains_key(&part) || readers.is_none() {
+                    known.schedule(part, now);
+                }
+            }
+            known.routing = Some(routing);
+        }
+        if let Some(readers) = &readers {
+            for part in readers.take_changes() {
+                if !known.retry.contains_key(&part) {
+                    known.schedule(
+                        part,
+                        now.checked_sub(Duration::from_secs(30)).unwrap_or(now),
+                    );
+                }
+            }
+        }
+        let mut publisher = Publisher {
+            peer: self,
+            routing,
+            directory: Directory::default(),
+            roots,
+            known,
+        };
+        let mut complete = true;
+        for _ in 0..BATCH {
+            if publisher.known.due.first().is_none_or(|(at, _)| *at > now) {
+                break;
+            }
+            let (_, part) = publisher.known.due.pop_first().unwrap();
+            publisher.known.schedule.remove(&part);
+            let result = match self.tree(part.clone(), None).await {
+                Ok(Some(tree)) => publisher.publish(tree).await,
+                Ok(None) => continue,
+                Err(e) => Err(e),
+            };
+            let delay = if result.is_ok() {
+                publisher.known.retry.remove(&part);
+                REFRESH
+            } else {
+                complete = false;
+                let retry = publisher
+                    .known
+                    .retry
+                    .entry(part.clone())
+                    .or_insert(Duration::from_secs(1));
+                *retry = (*retry * 2).min(Duration::from_secs(120));
+                *retry
+            };
+            publisher.known.schedule(part, Instant::now() + delay);
+        }
+        ensure!(complete, "parsed publication incomplete");
+        Ok(())
+    }
+
+    pub(in crate::replication) async fn share_parsed(&self) {
+        let mut periodic = interval(Duration::from_secs(1));
+        periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut known = Publications::default();
+        let mut cleanup = Instant::now();
+        loop {
+            periodic.tick().await;
+            if cleanup <= Instant::now() {
+                if let Err(error) = self.expire_parsed().await {
+                    eprintln!("owc: parsed index cleanup: {error:#}");
+                }
+                cleanup = Instant::now() + Duration::from_secs(300);
+            }
+            if let Err(error) = self.publish_parsed(&mut known).await {
+                eprintln!("owc: parsed index: {error:#}");
+            }
+        }
+    }
+}

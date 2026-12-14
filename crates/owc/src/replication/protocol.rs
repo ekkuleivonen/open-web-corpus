@@ -12,13 +12,14 @@ use tokio::time::timeout;
 use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, routes::Hit};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
-const MAX_METADATA: usize = 512 << 10;
+pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Routes,
+    ParsedV1(Box<super::parsed::Operation>),
     Find(Key),
     ReadV1(Pointer),
     PublishV1(super::index::Batch),
@@ -33,6 +34,13 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Routes(Servers),
+    ParsedHeads {
+        claims: Vec<super::parsed::Claim>,
+        damaged: bool,
+        limited: bool,
+    },
+    Stale,
+    ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,
     Index(EndpointAddr, Statements),
@@ -93,6 +101,16 @@ impl Replication {
     }
 
     pub(super) async fn ask(&self, peer: EndpointAddr, request: Request) -> Result<Reply> {
+        let mut remaining = MAX_METADATA;
+        self.ask_bounded(peer, request, &mut remaining).await
+    }
+
+    pub(super) async fn ask_bounded(
+        &self,
+        peer: EndpointAddr,
+        request: Request,
+        remaining: &mut usize,
+    ) -> Result<Reply> {
         let id = peer.id;
         ensure!(
             matches!(request, Request::Confirm(..))
@@ -102,20 +120,35 @@ impl Replication {
         let (conn, mut rx) = self.begin(peer, &request).await.inspect_err(|_| {
             self.unreachable.lock().unwrap().insert(id);
         })?;
-        let read = rx.read_to_end(MAX_METADATA);
+        let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
-        let wait = if let Request::Keep(segment, ..) = request {
+        let bytes = if let Request::Keep(segment, ..) = request {
             tokio::select! {
-                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => result??,
-                bytes = &mut read => return Ok(serde_json::from_slice(&bytes?)?),
+                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => {
+                    result??;
+                    timeout(TRANSFER, read).await??
+                },
+                bytes = &mut read => bytes?,
             }
-            TRANSFER
-        } else if matches!(request, Request::Confirm(..)) {
-            super::capture::CAPTURE
         } else {
-            HANDSHAKE
+            let wait = if matches!(request, Request::Confirm(..)) {
+                super::capture::CAPTURE
+            } else {
+                HANDSHAKE
+            };
+            timeout(wait, read).await?.inspect_err(|error| {
+                if matches!(error, iroh::endpoint::ReadToEndError::TooLong) {
+                    *remaining = 0;
+                }
+            })?
         };
-        Ok(serde_json::from_slice(&timeout(wait, read).await??)?)
+        *remaining -= bytes.len();
+        #[cfg(test)]
+        self.traffic
+            .lock()
+            .unwrap()
+            .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
@@ -140,6 +173,10 @@ impl Replication {
                 self.receive_capture(&conn, &mut tx, record, body).await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
+            Request::ParsedV1(op) => self
+                .parsed_request(conn.remote_id(), *op)
+                .await
+                .unwrap_or(Reply::Refused),
             Request::Routes => Reply::Routes(self.roots()),
             Request::Find(key) => self.find(key).await,
             Request::ReadV1(pointer) => {

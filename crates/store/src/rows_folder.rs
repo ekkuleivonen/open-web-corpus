@@ -683,7 +683,12 @@ impl Builder {
             self.retire(index.unused()?);
             self.collect(report);
         }
+        let upgraded = index.describe(&self.dir)?;
+        let before = index.ranges.len();
         self.retire(index.split(self.threshold, stop)?);
+        if upgraded || before != index.ranges.len() {
+            self.readers.changed(part);
+        }
         let ready = index.coverage();
         let archives = archives_in(root)?;
         for archive in &archives {
@@ -704,6 +709,7 @@ impl Builder {
                 self.readers.set_build_error(Some(error.to_string()));
                 report(error);
             }
+            self.readers.changed(part);
             return Ok(true);
         }
         if !self.upgraded.contains(root)

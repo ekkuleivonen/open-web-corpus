@@ -151,6 +151,33 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
+    let plan = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .parsed(
+            owc_control::parsed::Selection::Site("small.co.uk".into()),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(plan.indexes.is_empty());
+    assert_eq!(plan.views.len(), 1);
+    assert_eq!(plan.views[0].committed, 5);
+    assert_eq!(plan.views[0].available, [idle.peer_id]);
+    let shared = wait::until("parsed heads to be served", || async {
+        let plan = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .parsed(
+                owc_control::parsed::Selection::Site("small.co.uk".into()),
+                false,
+            )
+            .await
+            .unwrap();
+        (!plan.incomplete && !plan.indexes.is_empty()).then_some(plan)
+    })
+    .await;
+    assert_eq!(shared.views[0].parsed, 5);
 
     Client::connect(dir.path())
         .await
@@ -438,6 +465,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             crawls: None,
             sql: None,
             visit: None,
+            parsed: None,
         },
     )
     .await
@@ -457,6 +485,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             crawls: None,
             sql: None,
             visit: None,
+            parsed: None,
         },
     )
     .await

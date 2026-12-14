@@ -133,6 +133,10 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
         .join(super::index::DATABASE)
         .metadata()
         .map_or(0, |m| m.len());
+    total += dir
+        .join(super::parsed::DATABASE)
+        .metadata()
+        .map_or(0, |m| m.len());
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
