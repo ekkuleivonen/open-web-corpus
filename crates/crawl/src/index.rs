@@ -160,8 +160,22 @@ impl Index {
         self.read_summaries("SELECT summary FROM records")
     }
 
-    pub fn changes(&self) -> Result<Vec<Summary>> {
-        self.read_summaries("SELECT summary FROM records WHERE dirty=1")
+    pub fn due(&self, before: i64, changed: bool, limit: usize) -> Result<Vec<(i64, Summary)>> {
+        let sql = if changed {
+            "SELECT number,summary FROM records WHERE dirty=1 AND number<? ORDER BY number DESC LIMIT ?"
+        } else {
+            "SELECT number,summary FROM records WHERE number<? ORDER BY number DESC LIMIT ?"
+        };
+        let mut stmt = self.0.prepare(sql)?;
+        let mut rows = stmt.query(params![before, limit])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            result.push((
+                row.get(0)?,
+                serde_json::from_slice(row.get_ref(1)?.as_blob()?)?,
+            ));
+        }
+        Ok(result)
     }
 
     fn read_summaries(&self, query: &str) -> Result<Vec<Summary>> {
@@ -177,20 +191,16 @@ impl Index {
     pub fn list(
         &self,
         site: Option<&str>,
+        after: (i64, &str),
         limit: usize,
         mut visit: impl FnMut(Summary, Option<Signature>) -> Result<()>,
     ) -> Result<()> {
-        let query = if site.is_some() {
-            "SELECT summary,signature FROM records WHERE site=?2 ORDER BY started DESC,crawl LIMIT ?1"
-        } else {
-            "SELECT summary,signature FROM records ORDER BY started DESC,crawl LIMIT ?1"
-        };
-        let mut stmt = self.0.prepare(query)?;
-        let mut rows = if let Some(site) = site {
-            stmt.query(params![limit, site])?
-        } else {
-            stmt.query([limit])?
-        };
+        let mut stmt = self.0.prepare(
+            "SELECT summary,signature FROM records
+            WHERE (?1 IS NULL OR site=?1) AND started<=?2 AND (started<?2 OR crawl>?3)
+            ORDER BY started DESC,crawl LIMIT ?4",
+        )?;
+        let mut rows = stmt.query(params![site, after.0, after.1, limit])?;
         while let Some(row) = rows.next()? {
             visit(
                 serde_json::from_slice(row.get_ref(0)?.as_blob()?)?,

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
@@ -22,14 +23,34 @@ pub(in crate::replication) struct Notice {
     holder: Statement,
 }
 
+type Key = (Reverse<i64>, String);
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(in crate::replication) struct List {
+    site: Option<String>,
+    after: Key,
+    remaining: usize,
+}
+
+impl Notice {
+    fn key(&self) -> Key {
+        let s = &self.signed.summary;
+        (Reverse(s.started_at), s.crawl.clone())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Catalogue {
     records: BTreeMap<String, (Summary, Servers)>,
+    conflicts: BTreeSet<String>,
     pub partial: bool,
 }
 
 impl Catalogue {
-    fn add(&mut self, record: Summary, addr: EndpointAddr) -> Result<()> {
+    fn add(&mut self, record: Summary, addr: EndpointAddr) {
+        if self.conflicts.contains(&record.crawl) {
+            return;
+        }
         let (latest, holders) = self
             .records
             .entry(record.crawl.clone())
@@ -38,12 +59,14 @@ impl Catalogue {
             *latest = record;
             holders.clear();
         } else if latest.succeeds(&record) {
-            return Ok(());
-        } else {
-            ensure!(record == *latest, "conflicting crawl summaries");
+            return;
+        } else if record != *latest {
+            self.records.remove(&record.crawl);
+            self.conflicts.insert(record.crawl);
+            self.partial = true;
+            return;
         }
         holders.insert(addr.id, addr);
-        Ok(())
     }
 
     pub fn summaries(self) -> Vec<Summary> {
@@ -133,37 +156,23 @@ impl Replication {
         Ok(())
     }
 
-    pub(in crate::replication) fn serve_records(
-        &self,
-        site: Option<&str>,
-        recent: Option<usize>,
-    ) -> Result<Reply> {
+    pub(in crate::replication) fn serve_records(&self, query: &List) -> Result<Reply> {
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
         ensure!(limits.allows(INDEX));
-        let mut left = limits
-            .memory_allowance()
-            .min(super::MAX_METADATA as u64)
-            .saturating_sub(64) as usize;
-        ensure!(left > 0);
-        self.list_records(site, recent, &mut left)
-            .map(Reply::Records)
+        self.list_records(query, limits.memory_allowance() as usize)
     }
 
-    fn list_records(
-        &self,
-        site: Option<&str>,
-        recent: Option<usize>,
-        left: &mut usize,
-    ) -> Result<Vec<Notice>> {
-        let count = recent.unwrap_or(usize::MAX).min(*left / 128 + 1);
-        let mut notices = Vec::new();
+    fn list_records(&self, query: &List, memory: usize) -> Result<Reply> {
+        let mut left = memory.min(super::MAX_METADATA).saturating_sub(64);
+        let count = query.remaining.min(64);
+        let site = query.site.as_deref();
+        let (Reverse(time), crawl) = &query.after;
+        let mut page = BTreeMap::<Key, Vec<Notice>>::new();
+        let mut more = false;
         if let Some(db) = Index::read(&self.dir)? {
-            db.list(site, count, |s, signature| {
+            db.list(site, (*time, crawl), count, |s, signature| {
                 let n = self.notice(self.sign_record(s, signature)?);
-                *left = left
-                    .checked_sub(serde_json::to_vec(&n)?.len() + 1)
-                    .context("crawl lookup limit exceeded")?;
-                notices.push(n);
+                page.entry(n.key()).or_default().push(n);
                 Ok(())
             })?;
         }
@@ -171,20 +180,109 @@ impl Replication {
         if path.try_exists()? {
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let mut stmt = db.prepare(
-                "SELECT data FROM notices WHERE crawl IN (
-                SELECT DISTINCT crawl FROM notices WHERE ?1 IS NULL OR site=?1
-                ORDER BY started DESC,crawl LIMIT ?2)",
+                "SELECT data FROM notices WHERE (?1 IS NULL OR site=?1)
+                 AND started<=?2 AND (started<?2 OR crawl>?3) ORDER BY started DESC,crawl",
             )?;
-            let mut rows = stmt.query(params![site, count])?;
+            let mut rows = stmt.query(params![site, time, crawl])?;
+            let mut directory_bytes = 0;
             while let Some(row) = rows.next()? {
                 let bytes = row.get_ref(0)?.as_blob()?;
-                *left = left
-                    .checked_sub(bytes.len() + 1)
-                    .context("crawl lookup limit exceeded")?;
-                notices.push(serde_json::from_slice(bytes)?);
+                let n: Notice = serde_json::from_slice(bytes)?;
+                let key = n.key();
+                if page.len() >= count && page.last_key_value().is_some_and(|(last, _)| *last < key)
+                {
+                    more = true;
+                    break;
+                }
+                directory_bytes += bytes.len();
+                if directory_bytes > left {
+                    page.split_off(&key);
+                    more = true;
+                    break;
+                }
+                page.entry(key).or_default().push(n);
             }
         }
-        Ok(notices)
+        more |= page.len() >= count && query.remaining > count;
+        let mut notices = Vec::new();
+        for (_, group) in page.into_iter().take(count) {
+            let size = serde_json::to_vec(&group)?.len();
+            if size > left {
+                more = true;
+                break;
+            }
+            left -= size;
+            notices.extend(group);
+        }
+        ensure!(
+            !more || !notices.is_empty(),
+            "crawl summary exceeds reply limit"
+        );
+        Ok(Reply::Records(notices, more))
+    }
+
+    async fn collect_records(
+        &self,
+        addr: EndpointAddr,
+        mut query: List,
+        budget: &mut usize,
+        result: &mut Catalogue,
+    ) -> Result<()> {
+        while query.remaining > 0 {
+            ensure!(*budget > 0, "crawl lookup limit exceeded");
+            let page = if addr.id == self.endpoint.id() {
+                let page = self.list_records(&query, *budget)?;
+                *budget = budget
+                    .checked_sub(serde_json::to_vec(&page)?.len())
+                    .context("crawl lookup limit exceeded")?;
+                page
+            } else {
+                self.ask_bounded(addr.clone(), Request::ListRecords(query.clone()), budget)
+                    .await?
+            };
+            let Reply::Records(rows, more) = page else {
+                anyhow::bail!("crawl lookup refused")
+            };
+            let before = query.after.clone();
+            for n in rows {
+                self.verify_notice(&n)?;
+                let key = n.key();
+                ensure!(key > before && key >= query.after);
+                if key != query.after {
+                    query.remaining = query
+                        .remaining
+                        .checked_sub(1)
+                        .context("unexpected crawl summary")?;
+                    query.after = key;
+                }
+                result.add(n.signed.summary, n.holder.addr);
+            }
+            if !more {
+                break;
+            }
+            ensure!(query.after > before);
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+
+    async fn record_targets(
+        &self,
+        site: Option<&str>,
+        roots: &Servers,
+        directory: &mut Directory,
+        budget: &mut usize,
+    ) -> Servers {
+        let own = self.endpoint.id();
+        let mut peers = Servers::from([(own, self.endpoint.addr())]);
+        if roots.keys().any(|id| *id != own) {
+            for key in parsed::heads(site.unwrap_or_default()) {
+                let targets = directory.targets_bounded(self, key, roots, budget).await;
+                directory.partial |= targets.is_empty();
+                peers.extend(targets.into_iter().map(|addr| (addr.id, addr)));
+            }
+        }
+        peers
     }
 
     pub(in crate::replication) async fn catalogue(
@@ -195,36 +293,26 @@ impl Replication {
         directory: &mut Directory,
         budget: &mut usize,
     ) -> Result<Catalogue> {
-        let mut result = Catalogue::default();
-        let mut notices = self.list_records(site, recent, budget)?;
-        let mut asked = BTreeSet::from([self.endpoint.id()]);
-        if roots.keys().any(|id| *id != self.endpoint.id()) {
-            for key in parsed::heads(site.unwrap_or_default()) {
-                let targets = directory.targets_bounded(self, key, roots, budget).await;
-                result.partial |= targets.is_empty();
-                for addr in targets {
-                    if asked.insert(addr.id) {
-                        match self
-                            .ask_bounded(
-                                addr,
-                                Request::ListRecords(site.map(str::to_owned), recent),
-                                budget,
-                            )
-                            .await
-                        {
-                            Ok(Reply::Records(rows)) => notices.extend(rows),
-                            _ => result.partial = true,
-                        }
-                    }
-                }
+        let peers = self.record_targets(site, roots, directory, budget).await;
+        let mut result = Catalogue {
+            partial: directory.partial,
+            ..Default::default()
+        };
+        let query = List {
+            site: site.map(str::to_owned),
+            after: (Reverse(i64::MAX), String::new()),
+            remaining: recent.unwrap_or(usize::MAX),
+        };
+        for addr in peers.into_values() {
+            if self
+                .collect_records(addr, query.clone(), budget, &mut result)
+                .await
+                .is_err()
+            {
+                result.partial = true;
             }
         }
         ensure!(*budget > 0, "crawl lookup limit exceeded");
-        result.partial |= directory.partial;
-        for n in notices {
-            self.verify_notice(&n)?;
-            result.add(n.signed.summary, n.holder.addr)?;
-        }
         ensure!(
             !result.partial || !result.records.is_empty(),
             "incomplete crawl lookup"

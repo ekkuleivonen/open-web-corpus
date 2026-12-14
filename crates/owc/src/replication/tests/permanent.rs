@@ -267,8 +267,22 @@ async fn recent_summaries_are_bounded_even_on_a_peer_with_more_than_one_frame_of
             a.id(),
         )?;
     }
-    let query =
-        "SELECT crawl, capture_limit, started_at FROM crawls ORDER BY started_at DESC LIMIT 10";
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    let readers = owc_store::Readers::new();
+    let count = "SELECT count(*) FROM crawls";
+    let mut remote = reader
+        .service
+        .sql(count, &readers, limits)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        remote.next_rows().await.unwrap().unwrap(),
+        [vec![owc_query::Value::Integer(600)]]
+    );
+    assert!(remote.next_rows().await.unwrap().is_none());
+    remote.finish(&Ok(()));
+    planning::traffic(&reader);
+    let query = "SELECT crawl, capture_limit FROM crawls ORDER BY started_at DESC LIMIT 10";
     assert_eq!(owc_query::recent_limit(query).await, Some(10));
     let mut answer = reader
         .service
@@ -337,5 +351,180 @@ async fn changing_progress_neither_resets_grace_nor_spreads_the_queue_to_spares(
     for p in &peers {
         assert!(!p.dir.path().join("crawls").exists());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    db.append("1p1", [Ok([1; 32]), Ok([2; 32])])?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    db.confirmed("1p1", &[[1; 32]])?;
+    let mut old = db.record("1p1")?.unwrap().0;
+    old.parser -= 1;
+    let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
+    raw.execute("UPDATE records SET summary=?", [serde_json::to_vec(&old)?])?;
+    let signed = a.service.signed_record("1p1")?.unwrap();
+    let request = Request::KeepRecord(
+        Box::new(signed.clone()),
+        [(a.id(), a.service.statement(&signed, true))].into(),
+    );
+    assert!(matches!(a.service.ask(b.id().into(),request).await?,Reply::State(s) if s.stored));
+    let copy = rusqlite::Connection::open(b.dir.path().join(owc_crawl::index::DATABASE))?;
+    assert_eq!(
+        copy.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
+        "wal"
+    );
+    let offers = [b.offer(&[INDEX])].into();
+    a.service.maintain_records(&offers, 1, true).await?;
+    let current = b.service.signed_record("1p1")?.unwrap().summary;
+    assert!(current.succeeds(&old));
+    assert_eq!(
+        (current.parser, current.indexed, current.status()),
+        (owc_parse::PARSER_VERSION, 0, "indexing")
+    );
+    db.confirmed("1p1", &[[2; 32]])?;
+    assert_eq!(db.record("1p1")?.unwrap().0.status(), "indexing");
+    db.confirmed("1p1", &[[1; 32]])?;
+    a.service.maintain_records(&offers, 2, true).await?;
+    assert_eq!(
+        b.service.signed_record("1p1")?.unwrap().summary.status(),
+        "completed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_summary_sql_does_not_depend_on_network_budgets_or_a_working_queue() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
+    raw.execute_batch("WITH RECURSIVE batch(n) AS (VALUES (2) UNION ALL SELECT n+1 FROM batch WHERE n<5000)
+        INSERT INTO records(crawl,summary,site,started) SELECT printf('%xp1',n), CAST(json_set(CAST(summary AS TEXT),'$.crawl',printf('%xp1',n),'$.started_at',n) AS BLOB), site, n FROM records,batch WHERE crawl='1p1'")?;
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    use owc_query::Value::{Integer, Text};
+    let readers = owc_store::Readers::new();
+    for (sql, value) in [
+        ("SELECT count(*) FROM crawls", Integer(5000)),
+        (
+            "SELECT status FROM crawls WHERE crawl='1p1'",
+            Text("completed".into()),
+        ),
+        (
+            "SELECT crawl FROM crawls ORDER BY started_at DESC LIMIT 10",
+            Text("1388p1".into()),
+        ),
+    ] {
+        let mut answer = a
+            .service
+            .sql(sql, &readers, limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(answer.next_rows().await.unwrap().unwrap()[0], [value]);
+        answer.finish(&Ok(()));
+    }
+    assert!(planning::traffic(&a).0.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn conflicting_starters_and_forks_do_not_hide_unrelated_crawls() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    let _other = start(&b)?;
+    db.start(
+        &CrawlFile {
+            id: "2p1".into(),
+            pattern: "example.com/*".into(),
+            from: None,
+            limit: 2,
+            state: State::Running,
+        },
+        a.id(),
+    )?;
+    let reader = Peer::new(&net, &lookup).await;
+    reader.service.routes(
+        [
+            (a.id(), a.service.endpoint.addr()),
+            (b.id(), b.service.endpoint.addr()),
+        ]
+        .into(),
+    )?;
+    let query = "SELECT crawl FROM crawls";
+    let raw = rusqlite::Connection::open(b.dir.path().join(owc_crawl::index::DATABASE))?;
+    db.append("1p1", [Ok([1; 32])])?;
+    for fork in [false, true] {
+        if fork {
+            let mut conflicting = db.record("1p1")?.unwrap().0;
+            conflicting.archived = 0;
+            conflicting.digest = [0; 32];
+            conflicting.updated_at += 1;
+            let signature = a
+                .service
+                .endpoint
+                .secret_key()
+                .sign(&a.service.record_message(&conflicting)?);
+            raw.execute(
+                "UPDATE records SET summary=?,signature=?",
+                rusqlite::params![
+                    serde_json::to_vec(&conflicting)?,
+                    serde_json::to_vec(&signature)?
+                ],
+            )?;
+        }
+        let mut answer = reader
+            .service
+            .sql(
+                query,
+                &owc_store::Readers::new(),
+                owc_query::QueryLimits::of_this_machine().unwrap(),
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(answer.pending, Some(true));
+        assert_eq!(
+            answer.next_rows().await.unwrap().unwrap(),
+            [vec![owc_query::Value::Text("2p1".into())]]
+        );
+        assert!(answer.next_rows().await.unwrap().is_none());
+        answer.finish(&Ok(()));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_holder_queues_an_update_instead_of_spreading_a_third_copy() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let spare = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    a.service
+        .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
+        .await?;
+    db.append("1p1", [Ok([1; 32])])?;
+    let lock = b.service.record_write.lock().await;
+    let offers = [b.offer(&[INDEX]), spare.offer(&[INDEX])].into();
+    let maintain = a.service.maintain_records(&offers, 1, true);
+    tokio::pin!(maintain);
+    tokio::select! {
+        result = &mut maintain => panic!("skipped a busy holder: {result:?}"),
+        _ = b.service.reached_gate.notified() => (),
+    }
+    drop(lock);
+    maintain.await?;
+    assert_eq!(b.service.signed_record("1p1")?.unwrap().summary.archived, 1);
+    assert!(spare.service.signed_record("1p1")?.is_none());
     Ok(())
 }

@@ -33,7 +33,7 @@ pub(super) enum Request {
     CrawlV1(String),
     Index(Segment, Statements),
     AnnounceRecord(Box<super::records::Notice>),
-    ListRecords(Option<String>, Option<usize>),
+    ListRecords(super::records::List),
     ReadMembers(String, super::Hash, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
@@ -54,8 +54,9 @@ pub(super) enum Reply {
         damaged: bool,
         limited: bool,
     },
-    Records(Vec<super::records::Notice>),
+    Records(Vec<super::records::Notice>, bool),
     Members(Vec<super::Hash>),
+    NewerRecord(Box<super::records::Signed>),
     Stale,
     Outcomes(Vec<super::parsed::Outcome>),
     Writers(Vec<Option<iroh::EndpointId>>),
@@ -270,9 +271,7 @@ impl Replication {
                     }
                 }
             }
-            Request::ListRecords(site, recent) => self
-                .serve_records(site.as_deref(), recent)
-                .unwrap_or(Reply::Refused),
+            Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
             Request::ReadMembers(crawl, digest, from) => self
                 .read_members(&crawl, digest, from)
                 .unwrap_or(Reply::Refused),

@@ -1,5 +1,5 @@
 mod catalogue;
-pub(super) use catalogue::{DIRECTORY, Notice};
+pub(super) use catalogue::{DIRECTORY, List, Notice};
 use std::{
     io::BufReader,
     time::{Duration, UNIX_EPOCH},
@@ -25,6 +25,39 @@ use super::{
 
 const BLOCK: usize = 1024;
 
+#[derive(Default)]
+pub(super) struct Round {
+    changed: Option<i64>,
+    refresh: Option<i64>,
+}
+
+impl Round {
+    fn due(&mut self, db: &Index, full: bool) -> Result<Vec<(Summary, bool)>> {
+        let mut rows: Vec<(i64, Summary, bool)> = Vec::new();
+        let mut add = |batch: Vec<(i64, Summary)>, refresh| {
+            for (number, s) in batch {
+                if let Some((_, _, r)) = rows.iter_mut().find(|(n, _, _)| *n == number) {
+                    *r |= refresh;
+                } else {
+                    rows.push((number, s, refresh));
+                }
+            }
+        };
+        if self.changed.is_some() {
+            add(db.due(i64::MAX, true, 4)?, false);
+        }
+        let dirty = db.due(self.changed.unwrap_or(i64::MAX), true, 16)?;
+        self.changed = (dirty.len() == 16).then(|| dirty.last().unwrap().0);
+        add(dirty, false);
+        if full || self.refresh.is_some() {
+            let batch = db.due(self.refresh.unwrap_or(i64::MAX), false, 8)?;
+            self.refresh = (batch.len() == 8).then(|| batch.last().unwrap().0);
+            add(batch, true);
+        }
+        Ok(rows.into_iter().map(|(_, s, r)| (s, r)).collect())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
     pub summary: Summary,
@@ -35,6 +68,8 @@ pub(super) struct Signed {
 struct Receipts {
     version: Option<Hash>,
     history: History,
+    #[serde(default)]
+    superseded: bool,
 }
 
 impl Signed {
@@ -44,7 +79,7 @@ impl Signed {
 }
 
 impl Replication {
-    fn record_message(&self, summary: &Summary) -> Result<Vec<u8>> {
+    pub(super) fn record_message(&self, summary: &Summary) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
             "owc:crawl:v1",
             Hash::new(self.secret),
@@ -111,6 +146,8 @@ impl Replication {
                 })
                 .await??;
                 stored = true;
+            } else if local.summary.succeeds(summary) {
+                return Ok(Reply::NewerRecord(Box::new(local)));
             } else if !summary.succeeds(&local.summary) {
                 return Ok(Reply::Stale);
             }
@@ -150,6 +187,10 @@ impl Replication {
         signed: Signed,
         statements: Statements,
     ) -> Result<Reply> {
+        #[cfg(test)]
+        if self.record_write.try_lock().is_err() {
+            self.reached_gate.notify_one();
+        }
         let _permit = self.record_write.lock().await;
         ensure!(self.offers_records());
         self.verify_record(&signed)?;
@@ -216,6 +257,7 @@ impl Replication {
         let record = signed.clone();
         let receipts = serde_json::to_vec(&Receipts {
             version: Some(record.version()),
+            superseded: false,
             history: History {
                 statements,
                 ..Default::default()
@@ -239,6 +281,17 @@ impl Replication {
         Ok(Reply::State(self.statement(&signed, true)))
     }
 
+    pub(super) fn retire_record(&self, old: &Signed, new: &Signed) -> Result<()> {
+        self.verify_record(new)?;
+        ensure!(old.summary.peer != self.endpoint.id() && new.summary.succeeds(&old.summary));
+        let receipts = Receipts {
+            version: Some(old.version()),
+            superseded: true,
+            ..Default::default()
+        };
+        Index::protect(&self.dir, &old.summary, &serde_json::to_vec(&receipts)?)
+    }
+
     async fn protect_record(
         &self,
         previous: Option<Vec<u8>>,
@@ -254,9 +307,9 @@ impl Replication {
             .unwrap_or_default();
         let version = signed.version();
         let history = &mut receipts.history;
-        if !full
-            && receipts.version == Some(version)
-            && history.statements.contains_key(&self.endpoint.id())
+        if receipts.version == Some(version)
+            && (receipts.superseded
+                || (!full && history.statements.contains_key(&self.endpoint.id())))
         {
             return Ok(false);
         }
@@ -363,14 +416,19 @@ impl Replication {
         };
         let mut directory = super::routes::Directory::default();
         let roots = self.offered_roots(offers);
-        let records = if full {
-            index.summaries()?
-        } else {
-            index.changes()?
-        };
-        for summary in records {
-            if let Err(error) = self.progress_record(&summary, offers).await {
+        let records = self.record_round.lock().unwrap().due(&index, full)?;
+        let alone = roots.keys().all(|id| *id == self.endpoint.id())
+            && offers.keys().all(|id| *id == self.endpoint.id());
+        for (summary, _) in &records {
+            if let Err(error) = self.progress_record(summary, offers).await {
                 eprintln!("owc: checking crawl {}: {error:#}", summary.crawl);
+            }
+        }
+        for (summary, refresh) in records {
+            tokio::task::yield_now().await;
+            let receipts = index.receipts(&summary.crawl)?;
+            if alone && receipts.is_none() {
+                continue;
             }
             let signed = self
                 .signed_record(&summary.crawl)?
@@ -379,7 +437,7 @@ impl Replication {
                 continue;
             }
             match self
-                .protect_record(index.receipts(&summary.crawl)?, &signed, offers, now, full)
+                .protect_record(receipts, &signed, offers, now, refresh)
                 .await
             {
                 Ok(true) if self.offers_records() => {

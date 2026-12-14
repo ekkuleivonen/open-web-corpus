@@ -190,8 +190,14 @@ impl Replication {
         let shared =
             remote_contact || self.inviter.is_some() || self.dir.join(SHARED).try_exists()?;
         let tables = owc_query::references(sql).map_err(anyhow::Error::msg)?;
+        if tables == owc_query::Tables::Crawls && !shared {
+            let answer = owc_query::ask(&self.dir, sql, limits, readers)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], Some(false)));
+        }
         if tables == owc_query::Tables::Crawls {
-            let mut budget = limits.memory.min(4 << 20);
+            let mut budget = limits.memory.min(owc_control::MAX_FRAME_BYTES / 2);
             if remote_contact {
                 budget = budget.min(
                     Limits::read(&self.dir)

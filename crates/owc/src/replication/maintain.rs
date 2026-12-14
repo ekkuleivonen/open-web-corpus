@@ -440,6 +440,10 @@ impl Replication {
                     self.retire(&head)?;
                     anyhow::bail!("retired parsed part")
                 }
+                Ok(Reply::NewerRecord(new)) if let Work::Crawl(old) = work => {
+                    self.retire_record(old, &new)?;
+                    anyhow::bail!("superseded crawl")
+                }
                 Ok(Reply::Stale) if matches!(work, Work::Crawl(_)) => {
                     anyhow::bail!("superseded crawl")
                 }

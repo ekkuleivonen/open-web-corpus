@@ -63,7 +63,12 @@ pub async fn recent_limit(sql: &str) -> Option<usize> {
     else {
         return None;
     };
-    let LogicalPlan::Sort(sort) = limit.input.as_ref() else {
+    let plain = |expr: &Expr| matches!(expr, Expr::Column(_));
+    let input = match limit.input.as_ref() {
+        LogicalPlan::Projection(p) if p.expr.iter().all(plain) => p.input.as_ref(),
+        plan => plan,
+    };
+    let LogicalPlan::Sort(sort) = input else {
         return None;
     };
     let [key] = sort.expr.as_slice() else {
@@ -74,7 +79,7 @@ pub async fn recent_limit(sql: &str) -> Option<usize> {
     }
     let mut input = sort.input.as_ref();
     if let LogicalPlan::Projection(p) = input {
-        if !p.expr.iter().all(|e| matches!(e, Expr::Column(_))) {
+        if !p.expr.iter().all(plain) {
             return None;
         }
         input = p.input.as_ref();
