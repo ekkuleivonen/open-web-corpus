@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent,
-    ControlError, ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES,
+    COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP,
+    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES,
     MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, Value,
     read_frame_with_limit, write_frame,
 };
@@ -53,6 +53,9 @@ struct ConnectionContext {
     stop_tx: mpsc::UnboundedSender<UnixStream>,
     crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
     readers: Arc<Readers>,
+    crawl_store: Arc<CrawlStore>,
+    peer_id: Arc<str>,
+    doctor: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct CrawlSubmission {
@@ -184,6 +187,9 @@ where
         stop_tx: stop_tx.clone(),
         crawl_req_tx: crawl_req_tx.clone(),
         readers,
+        crawl_store: Arc::clone(&crawl_store),
+        peer_id: peer_id.as_str().into(),
+        doctor: Arc::default(),
     };
 
     let exchange = discovery.exchange(&data);
@@ -474,6 +480,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         stop_tx,
         crawl_req_tx,
         readers,
+        crawl_store,
+        peer_id,
+        doctor,
     } = ctx;
     let mut checked = false;
     let request = loop {
@@ -537,6 +546,25 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 write_bounded(&mut writer, &response, write_timeout).await
             };
             let _ = unless_hung_up(&mut reader, lookup).await;
+        }
+        COMMAND_DOCTOR => {
+            let (mut reader, mut writer) = stream.split();
+            let examining = async {
+                let _one = doctor.lock().await;
+                let response = match crate::doctor::examine(
+                    peer_id.to_string(),
+                    crawl_store,
+                    Arc::clone(&discovery.replication),
+                    readers,
+                )
+                .await
+                {
+                    Ok(report) => Response::doctor(report),
+                    Err(error) => Response::error(ErrorCode::Internal, error),
+                };
+                write_bounded(&mut writer, &response, write_timeout).await
+            };
+            let _ = unless_hung_up(&mut reader, examining).await;
         }
         COMMAND_INVITE => {
             let _ = write_bounded(

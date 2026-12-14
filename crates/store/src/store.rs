@@ -996,19 +996,55 @@ impl Store {
         Ok(all)
     }
 
+    pub fn part_check(&self, part: &Part) -> io::Result<Option<PartCheck>> {
+        let Some(state) = self.parts.get(part) else {
+            return Ok(None);
+        };
+        Ok(Some(PartCheck {
+            part: part.clone(),
+            snapshot: self.part_snapshot_existing(part)?,
+            recorded: state.next - 1,
+        }))
+    }
+
+    pub fn part_checks(&self) -> io::Result<Vec<PartCheck>> {
+        self.parts
+            .keys()
+            .filter_map(|part| self.part_check(part).transpose())
+            .collect()
+    }
+
     pub fn verify(&self) -> io::Result<u64> {
         let mut count = 0;
-        for (part, state) in &self.parts {
-            let held = self.each_capture(part, |stored| {
-                count += u64::from(stored.archived);
-                Ok(())
-            })?;
-            if held != state.next - 1 {
-                return Err(corrupt(format!(
-                    "{part} holds {held} captures, but {} were recorded",
-                    state.next - 1
-                )));
-            }
+        for check in self.part_checks()? {
+            count += check.run()?;
+        }
+        Ok(count)
+    }
+}
+
+pub struct PartCheck {
+    part: Part,
+    snapshot: PartSnapshot,
+    recorded: u64,
+}
+
+impl PartCheck {
+    pub fn part(&self) -> &Part {
+        &self.part
+    }
+
+    pub fn run(&self) -> io::Result<u64> {
+        let mut count = 0;
+        let held = self.snapshot.each_capture(|stored| {
+            count += u64::from(stored.archived);
+            Ok(())
+        })?;
+        if held != self.recorded {
+            return Err(corrupt(format!(
+                "{} holds {held} captures, but {} were recorded",
+                self.part, self.recorded
+            )));
         }
         Ok(count)
     }

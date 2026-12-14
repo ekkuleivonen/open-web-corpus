@@ -22,7 +22,7 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
 | Stop without deleting data | `owc peer stop` |
-| Check a stopped collection’s signed visits and bodies | `owc peer verify` |
+| Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
 
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
@@ -151,9 +151,9 @@ The directory is divided into eight groups by site. A site or URL lookup follows
 
 ### Recover a damaged parsed index
 
-If the error names a missing or damaged parsed file, stop the peer, back up the whole data folder and run `owc peer verify`. If verification fails, keep the data and check your backup. Don’t try to repair the archive by moving index files.
+If the error names a missing or damaged parsed file, run `owc doctor` while the peer is running. If it names damaged visits, sealed files or SQLite files, keep the data folder as it is and check your backup. Don’t try to repair the archive by moving index files.
 
-If verification succeeds and only the parsed index is damaged, move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/2-links.arrows`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
+If the doctor reports no other problem and only the parsed index is damaged, stop the peer and back up the whole data folder. Then move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/2-links.arrows`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
 
 ## Invite another computer
 
@@ -368,4 +368,19 @@ with open('example.warc.gz', 'rb') as archive:
 
 The default limit is 24 MiB both before and after gzip decompression. A refused, interrupted or over-limit fetch has metadata but no complete response. Check `captures.flags` in the [SQL reference](schema.md#captures). A complete HTTP error response, such as a 404, can still have a body. Keeping binary files uses extra disk space.
 
-With the peer stopped, `owc peer verify` recovers an interrupted append, then checks the visits, signatures, bodies and sealed hashes. It counts visits in this peer’s WARCs, including originals it kept for other peers, and reports replica files separately. It also checks local SQL inputs, but can’t verify a remote original offline. An unconfirmed tail can be discarded on recovery. If verification reports damage, keep the affected folder and check your backup. Listing captures alone doesn’t read every response body.
+## Check the collection
+
+After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. Starting the peer recovers an interrupted append first: it discards an unconfirmed tail and keeps every visit that was confirmed. You don’t need to run anything by hand.
+
+`owc doctor` asks the running peer to check, without stopping crawls or SQL:
+
+- every signed visit and response body in this peer’s WARCs, including originals it kept for other peers
+- the local SQL inputs
+- each SQLite file in `peer/index` with SQLite’s integrity check
+- the BLAKE3 hash of each sealed WARC, replica and sealed parsed file
+
+It also lists each sealed file’s confirmed copies from the peer’s most recent protection check, against the network’s copy target. It doesn’t contact other peers for the report. A holder that has a receipt but didn’t answer recently counts as unknown, not lost. A file without a recent check shows `copies unknown`. Fewer confirmed copies than the target is a shortfall, not damage. Peers offering storage fill it.
+
+The report ends with `healthy` or a list of problems. Each problem names the file or part and the next step. The command exits with a non-zero status if there is a problem. `owc doctor --json` gives the same report as the control socket.
+
+If the doctor reports damage, keep the data folder as it is, stop the peer and check your backup. Don’t move, truncate or delete files to make the report pass.

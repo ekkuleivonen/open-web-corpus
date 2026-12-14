@@ -349,13 +349,23 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
             .iter()
             .all(|part| part.id != parent.parts[0].id)
     );
+    let problems = || -> Result<Vec<owc_control::Problem>> {
+        let mut problems = Vec::new();
+        assert!(!b.service.sealed_parts(&mut problems)?.is_empty());
+        Ok(problems)
+    };
+    assert_eq!(problems()?, []);
     let catalog = Catalog::read(&dir)?;
     let damaged = catalog.blobs().next().unwrap();
     fs::write(damaged.path(&dir), vec![0; damaged.bytes as usize])?;
+    let found = problems()?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].what, damaged.path(&dir).display().to_string());
     let plan = b.service.parsed(selection, true).await?;
     assert!(plan.incomplete && plan.views.is_empty());
     b.service.copies.payload.store(0, Ordering::Relaxed);
     assert_eq!(a.service.maintain_parts(&offers, 6).await?.protected, 3);
+    assert_eq!(problems()?, []);
     assert_eq!(
         b.service.copies.payload.load(Ordering::Relaxed),
         damaged.bytes

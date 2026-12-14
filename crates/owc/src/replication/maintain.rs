@@ -20,15 +20,15 @@ pub(super) struct Check {
     pub(super) live: usize,
     pub(super) reachable: usize,
     pub(super) stored: usize,
-    at: Instant,
-    protected: Option<bool>,
+    pub(super) at: Instant,
+    pub(super) protected: Option<bool>,
     pub(super) offline: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Progress {
     pub(super) count: Option<u64>,
-    checks: BTreeMap<Segment, Check>,
+    pub(super) checks: BTreeMap<Segment, Check>,
 }
 
 #[derive(Clone, Copy, Serialize)]

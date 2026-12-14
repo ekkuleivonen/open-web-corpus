@@ -113,40 +113,141 @@ fn store_with_failed_fetches(peer_dir: &Path) {
     store.finish_index(&part).unwrap();
 }
 
+fn open_warc(peer: &Path) -> Option<std::path::PathBuf> {
+    fs::read_dir(peer.join("archive"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("open-")
+        })
+}
+
+async fn doctor(data: &str) -> (bool, String, serde_json::Value) {
+    let readable = run_cli(&["--data", data, "doctor"]).await;
+    let json = run_cli(&["--data", data, "doctor", "--json"]).await;
+    assert_eq!(readable.status.success(), json.status.success());
+    (
+        readable.status.success(),
+        String::from_utf8(readable.stdout).unwrap(),
+        serde_json::from_slice(&json.stdout).unwrap(),
+    )
+}
+
 #[tokio::test]
-async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
+async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
     let peer = peer_dir(dir.path());
-    let args = ["--data", dir.path().to_str().unwrap(), "peer", "verify"];
-    assert!(!run_cli(&args).await.status.success());
-    assert!(!peer.exists());
-    create_stopped(dir.path().to_str().unwrap()).await;
+    assert!(!run_cli(&["--data", data, "doctor"]).await.status.success());
+    create_stopped(data).await;
     let mut store = Store::open(&peer).unwrap();
-    let id = store.peer();
     let part = Part::whole_site("example.com");
-    let mut record = CaptureRecord::new("https://example.com/terms", 1, "r1");
-    record.http_status = Some(200);
-    store
-        .record_response(&part, record, Some(b"saved"), Some(b"saved"))
-        .unwrap();
-    let archive = store.seal().unwrap().unwrap();
+    for (n, url) in ["https://example.com/terms", "https://example.com/privacy"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut record = CaptureRecord::new(url, n as i64 + 1, "r1");
+        record.http_status = Some(200);
+        store
+            .record_response(&part, record, Some(b"saved"), Some(b"saved"))
+            .unwrap();
+        if n == 0 {
+            store.seal().unwrap().unwrap();
+        }
+    }
     store.finish_index(&part).unwrap();
-    assert!(!run_cli(&args).await.status.success());
     drop(store);
-    let verified = run_cli(&args).await;
-    assert!(verified.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&verified.stdout).trim(),
-        format!("verified 1 capture for peer {id}")
+    let open = open_warc(&peer).unwrap();
+    let committed = fs::metadata(&open).unwrap().len();
+    let mut torn = fs::OpenOptions::new().append(true).open(&open).unwrap();
+    std::io::Write::write_all(&mut torn, b"half of a record").unwrap();
+    drop(torn);
+    let database = peer.join("index/parsed-v1.sqlite");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE entries (holder BLOB NOT NULL, source BLOB NOT NULL, level INTEGER NOT NULL, position INTEGER NOT NULL, issued INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID",
+        )
+        .unwrap();
+
+    let mut running = Command::new(owc_bin())
+        .args(["--data", data, "peer", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for_status(&mut running, dir.path()).await;
+    if open.exists() {
+        assert_eq!(fs::metadata(&open).unwrap().len(), committed);
+    }
+
+    let (healthy, text, json) = doctor(data).await;
+    assert!(healthy, "{text}");
+    assert!(
+        text.contains("verified 2 signed visits and their bodies"),
+        "{text}"
     );
-    let mut bytes = fs::read(&archive).unwrap();
+    assert!(text.ends_with("healthy\n"), "{text}");
+    let report = owc_control::Client::connect(&peer)
+        .await
+        .unwrap()
+        .doctor()
+        .await
+        .unwrap();
+    let settled = |mut report: serde_json::Value| {
+        for file in report["sealed"].as_array_mut().unwrap() {
+            file["copies"] = serde_json::Value::Null;
+        }
+        report
+    };
+    assert_eq!(
+        settled(json),
+        settled(serde_json::to_value(&report).unwrap())
+    );
+    assert_eq!(report.visits, 2);
+    assert!(report.databases >= 1);
+    let sealed = report
+        .sealed
+        .iter()
+        .find(|file| file.kind == "archive")
+        .unwrap();
+    assert!(sealed.intact);
+
+    let warc = std::path::PathBuf::from(&sealed.path);
+    let mut bytes = fs::read(&warc).unwrap();
     let crc = bytes.len() - 8;
     bytes[crc] ^= 1;
-    fs::write(&archive, &bytes).unwrap();
-    let failed = run_cli(&args).await;
-    assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains(".warc.gz at byte 0"));
-    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    fs::write(&warc, &bytes).unwrap();
+    let mut header = fs::read(&database).unwrap();
+    header[..16].copy_from_slice(b"not a database!!");
+    fs::write(&database, &header).unwrap();
+
+    let (healthy, text, json) = doctor(data).await;
+    assert!(!healthy, "{text}");
+    assert!(!text.contains("healthy"), "{text}");
+    let named: Vec<&str> = json["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|problem| {
+            assert!(problem["next"].as_str().unwrap().contains("backup"));
+            problem["what"].as_str().unwrap()
+        })
+        .collect();
+    assert!(named.contains(&sealed.path.as_str()), "{text}");
+    assert!(named.contains(&database.to_str().unwrap()), "{text}");
+    assert!(text.contains("next: keep the data folder"), "{text}");
+    assert_eq!(fs::read(&warc).unwrap(), bytes);
+    assert_eq!(fs::read(&database).unwrap(), header);
+
+    let stopped = run_cli(&["--data", data, "peer", "stop"]).await;
+    assert!(stopped.status.success());
+    running.wait().await.unwrap();
 }
 
 #[tokio::test]
@@ -524,7 +625,7 @@ async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
 }
 
 #[tokio::test]
-async fn start_and_verify_cannot_create_or_replace_a_missing_or_damaged_identity() {
+async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
     let start = ["--data", data, "peer", "start"];
@@ -539,17 +640,15 @@ async fn start_and_verify_cannot_create_or_replace_a_missing_or_damaged_identity
         fs::metadata(&key).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    for command in [start, ["--data", data, "peer", "verify"]] {
-        fs::remove_file(&key).unwrap();
-        assert!(!run_cli(&command).await.status.success());
-        assert!(!key.exists());
-        for damaged in [vec![1, 2, 3], vec![0; 32]] {
-            fs::write(&key, &damaged).unwrap();
-            let failed = run_cli(&command).await;
-            assert!(!failed.status.success());
-            assert!(String::from_utf8_lossy(&failed.stderr).contains("peer.key"));
-            assert_eq!(fs::read(&key).unwrap(), damaged);
-        }
+    fs::remove_file(&key).unwrap();
+    assert!(!run_cli(&start).await.status.success());
+    assert!(!key.exists());
+    for damaged in [vec![1, 2, 3], vec![0; 32]] {
+        fs::write(&key, &damaged).unwrap();
+        let failed = run_cli(&start).await;
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("peer.key"));
+        assert_eq!(fs::read(&key).unwrap(), damaged);
     }
 }
 
