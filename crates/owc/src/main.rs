@@ -388,7 +388,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
-            Client::connect(&peer_dir)
+            let pending = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
                 .sql(sql, |part| {
@@ -397,7 +397,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 })
                 .await
                 .map_err(client_error)?;
-            Ok(Some(answer_table(&answer, started.elapsed())))
+            Ok(Some(answer_table(&answer, started.elapsed(), pending)))
         }
         Command::Crawl {
             pattern,

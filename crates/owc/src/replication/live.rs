@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Indexing, WriteResult};
 use owc_diary::{Diary, Line};
@@ -15,7 +15,10 @@ use tokio::{sync::OnceCell, time::timeout};
 use url::Url;
 
 use super::{
-    INDEX, Replication, Reply, Reservation, capture::Live, maintain::willing, parsed::WriterHeads,
+    INDEX, Replication, Reply, Reservation, Servers,
+    capture::Live,
+    maintain::{Offers, willing},
+    parsed::{Operation, WriterHeads},
     protocol::HANDSHAKE,
 };
 use crate::discovery::Discovery;
@@ -191,11 +194,13 @@ pub(super) fn accept(
     site: &str,
     capture: &SignedCapture,
     space: Reservation,
+    yield_to: Option<&tokio::sync::Mutex<()>>,
 ) -> Result<Reply> {
     let plan = writer.with_store(|store| store.plan_rows(&Part::whole_site(site), capture));
     let Ok(rows) = plan.prepare() else {
         return Ok(Reply::Refused);
     };
+    let _commit = yield_to.map(|live| live.try_lock()).transpose()?;
     writer.with_store(|store| {
         if !space.fits_capture(dir, INDEX) {
             return Ok(Reply::Refused);
@@ -213,25 +218,70 @@ pub(super) fn accept(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Fetcher(&'a Diary),
+    Sealed,
+}
+
+impl<'a> Source<'a> {
+    pub(super) fn diary(self) -> Option<&'a Diary> {
+        match self {
+            Self::Fetcher(diary) => Some(diary),
+            Self::Sealed => None,
+        }
+    }
+}
+
+pub(super) struct Placement<'a> {
+    pub site: &'a str,
+    pub writers: Vec<(String, EndpointAddr)>,
+    pub indexes: &'a [EndpointAddr],
+    pub owner: Option<EndpointId>,
+    pub source: Source<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Delivery<'a> {
+    pub job: Live,
+    pub source: Source<'a>,
+}
+
 impl Replication {
-    async fn candidates(
-        &self,
-        choices: &Choices,
-        site: &str,
-        url: &str,
-        space: u64,
-    ) -> Result<(String, usize, Vec<EndpointAddr>)> {
+    pub(super) async fn assign(&self, job: Live, capture: &SignedCapture) -> Result<()> {
+        let writer = self.endpoint.id();
+        let slot = iroh_blobs::Hash::new(capture.encoded());
+        let mut budget = super::protocol::MAX_METADATA;
+        let mut stored = false;
+        for id in job.indexes.into_iter().flatten() {
+            let op = Operation::Assign(job.parser, slot);
+            match self.exchange_parsed(id.into(), op, &mut budget).await? {
+                Reply::Published => stored = true,
+                Reply::Writers(prior) if prior.as_slice() == [None] => (),
+                Reply::Writers(prior) if prior.as_slice() == [Some(writer)] => stored = true,
+                _ => anyhow::bail!("could not confirm the writer"),
+            }
+        }
+        ensure!(stored, "no space for index placement");
+        Ok(())
+    }
+
+    pub(super) fn offered_roots(&self, offers: &Offers) -> Servers {
         let own = self.endpoint.id();
-        let offers = self.neighbours.lock().unwrap().offers();
         let mut roots = self.roots();
         if roots.keys().all(|id| *id == own) {
-            for (id, offer) in &offers {
+            for (id, offer) in offers {
                 if offer.offered_roles.iter().any(|role| role == INDEX) {
                     roots.entry(*id).or_insert_with(|| (*id).into());
                 }
             }
         }
-        if roots.keys().all(|id| *id == own) {
+        super::routes::bounded(own, roots)
+    }
+
+    fn writer_roots(&self, offers: &Offers) -> Servers {
+        let mut roots = self.offered_roots(offers);
+        if roots.keys().all(|id| *id == self.endpoint.id()) {
             for id in self.neighbours.lock().unwrap().unheard() {
                 roots.entry(id).or_insert_with(|| id.into());
             }
@@ -241,17 +291,17 @@ impl Replication {
                 roots.insert(addr.id, addr.clone());
             }
         }
-        let writers = if roots.is_empty() {
-            Vec::new()
-        } else {
-            let cell = choices.discovery(site);
-            let heads = cell
-                .get_or_init(|| async { self.writer_heads(site, roots).await.ok() })
-                .await
-                .as_ref()
-                .context("parsed lookup unavailable")?;
-            heads.writers(self, url).await?
-        };
+        roots
+    }
+
+    fn candidates(
+        &self,
+        placement: &Placement<'_>,
+        space: u64,
+    ) -> (String, usize, Vec<EndpointAddr>) {
+        let own = self.endpoint.id();
+        let offers = self.neighbours.lock().unwrap().offers();
+        let writers = &placement.writers;
         let mut candidates = BTreeMap::new();
         if self.admits(INDEX, space) {
             candidates.insert(own, own.into());
@@ -264,11 +314,17 @@ impl Replication {
                 candidates.insert(*id, (*id).into());
             }
         }
-        for (_, addr) in &writers {
+        for (_, addr) in writers {
             if candidates.contains_key(&addr.id)
                 || (addr.id != own && !offers.contains_key(&addr.id))
             {
                 candidates.insert(addr.id, addr.clone());
+            }
+        }
+        if let Some(owner) = placement.owner {
+            candidates.retain(|id, _| *id == owner);
+            if owner != own && !offers.contains_key(&owner) {
+                candidates.entry(owner).or_insert_with(|| owner.into());
             }
         }
         let reliable = self.reliable.lock().unwrap();
@@ -288,9 +344,9 @@ impl Replication {
         });
         let (range, preferred) = match writers.first() {
             Some((id, _)) => (id.clone(), candidates.partition_point(matching)),
-            None => (site.into(), candidates.len()),
+            None => (placement.site.into(), candidates.len()),
         };
-        Ok((range, preferred, candidates))
+        (range, preferred, candidates)
     }
 
     pub(super) async fn index_visit(
@@ -305,10 +361,45 @@ impl Replication {
         let Some(site) = Url::parse(url).ok().and_then(|url| owc_fetcher::site(&url)) else {
             return (None, WriteResult::Failed("no site for live indexing"));
         };
-        let Ok(Ok((range, mut preferred, mut candidates))) =
-            timeout(HANDSHAKE * 2, self.candidates(choices, &site, url, space)).await
-        else {
+        let offers = self.neighbours.lock().unwrap().offers();
+        let roots = self.writer_roots(&offers);
+        if roots.is_empty() {
+            return (None, WriteResult::Failed("no willing index writer"));
+        }
+        let cell = choices.discovery(&site);
+        let lookup = async {
+            let heads = cell
+                .get_or_init(|| async { self.writer_heads(&site, roots, false).await.ok() })
+                .await
+                .as_ref()
+                .context("parsed lookup unavailable")?;
+            Ok::<_, anyhow::Error>(Placement {
+                site: &site,
+                writers: heads.writers(self, url).await?,
+                indexes: &heads.indexes,
+                owner: None,
+                source: Source::Fetcher(diary),
+            })
+        };
+        let Ok(Ok(placement)) = timeout(HANDSHAKE * 2, lookup).await else {
             return (None, WriteResult::Failed("parsed lookup unavailable"));
+        };
+        self.place_visit(choices, capture, live, space, placement)
+            .await
+    }
+
+    pub(super) async fn place_visit(
+        &self,
+        choices: &Choices,
+        capture: &SignedCapture,
+        live: Live,
+        space: u64,
+        placement: Placement<'_>,
+    ) -> (Option<EndpointId>, WriteResult) {
+        let (range, mut preferred, mut candidates) = self.candidates(&placement, space);
+        let delivery = Delivery {
+            job: live.with_indexes(placement.indexes),
+            source: placement.source,
         };
         let mut last = (None, WriteResult::Failed("no willing index writer"));
         for _ in 0..ATTEMPTS {
@@ -322,15 +413,21 @@ impl Replication {
             #[cfg(test)]
             self.attempts.lock().unwrap().push(id);
             let outcome = if id == self.endpoint.id() {
-                match self.admit(INDEX, space).await {
+                let repair = matches!(placement.source, Source::Sealed);
+                match self.admit_transfer(INDEX, space, repair).await {
                     Some((_guard, writer, space)) => {
                         let dir = self.dir.clone();
                         let signed = capture.clone();
-                        let site = site.clone();
+                        let site = placement.site.to_owned();
+                        if self.assign(delivery.job, capture).await.is_err() {
+                            return (Some(id), WriteResult::Failed("index placement unresolved"));
+                        }
+                        let yield_to = repair.then(|| self.live_write.clone());
                         let saving = tokio::task::spawn_blocking(move || {
-                            accept(&dir, &writer, &site, &signed, space)
+                            accept(&dir, &writer, &site, &signed, space, yield_to.as_deref())
                         });
-                        match awaiting_receipt(Some(diary), capture, id, saving).await {
+                        match awaiting_receipt(placement.source.diary(), capture, id, saving).await
+                        {
                             Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,
                             Err(_) | Ok(Err(_)) => WriteResult::Unconfirmed,
                             _ => WriteResult::Failed("local writer refused the visit"),
@@ -339,7 +436,7 @@ impl Replication {
                     None => WriteResult::Failed("local writer unavailable"),
                 }
             } else {
-                self.deliver(addr, capture, Some((live, diary))).await
+                self.deliver(addr, capture, Some(delivery)).await
             };
             last = (Some(id), outcome);
             if !matches!(outcome, WriteResult::Failed(_)) {

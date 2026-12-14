@@ -1,18 +1,39 @@
 use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+const UNVERSIONED_INPUT: u32 = 2;
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, minicbor::Encode, minicbor::Decode,
+)]
 pub struct Part {
+    #[n(0)]
     pub site: String,
+    #[n(1)]
     pub prefix: String,
 }
 
 impl Part {
     pub fn whole_site(site: &str) -> Part {
+        Self::for_parser(site, owc_parse::PARSER_VERSION)
+    }
+
+    pub fn for_parser(site: &str, version: u32) -> Part {
         Part {
             site: site.to_owned(),
-            prefix: String::new(),
+            prefix: if version == UNVERSIONED_INPUT {
+                String::new()
+            } else {
+                format!("parsed-v{version}")
+            },
         }
+    }
+
+    pub(crate) fn parser(&self) -> Option<u32> {
+        if self.prefix.is_empty() {
+            return Some(UNVERSIONED_INPUT);
+        }
+        self.prefix.strip_prefix("parsed-v")?.parse().ok()
     }
 
     pub(crate) fn dir(&self) -> PathBuf {

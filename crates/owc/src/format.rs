@@ -179,7 +179,7 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
     )
 }
 
-pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
+pub fn answer_table(answer: &QueryAnswer, took: Duration, pending: Option<bool>) -> String {
     let cell = |value: &Value| match value {
         Value::Null => "NULL".to_owned(),
         Value::Integer(number) => number.to_string(),
@@ -227,7 +227,15 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
     );
     let count = answer.rows.len();
     let noun = if count == 1 { "row" } else { "rows" };
-    lines.push(format!("({count} {noun}, {:.1} s)", took.as_secs_f64()));
+    let coverage = match pending {
+        Some(true) => "indexing pending; results may be incomplete",
+        Some(false) => "network coverage not checked",
+        None => "index coverage unknown",
+    };
+    lines.push(format!(
+        "({count} {noun}, {:.1} s, local rows only; {coverage})",
+        took.as_secs_f64()
+    ));
     lines.join("\n")
 }
 

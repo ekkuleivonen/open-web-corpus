@@ -8,10 +8,10 @@ from testworld.world import World, WorldTest, run
 class OriginalResponse(WorldTest):
     world = World(peers=1, open_peers=1, auto_start=False)
 
-    def wait_for(self, field):
+    def wait_for(self, field, area="archives"):
         deadline = time.monotonic() + 40
         while True:
-            status = json.loads(self.world.owc("open-1", "status", "--json"))["peer"]["archives"]
+            status = json.loads(self.world.owc("open-1", "status", "--json"))["peer"][area]
             if status and status[field] == 1:
                 return status
             if time.monotonic() > deadline:
@@ -29,13 +29,16 @@ class OriginalResponse(WorldTest):
         for _ in range(2):
             self.world.owc("open-1", "crawl", url, "--limit", "1")
         query = "SELECT count(DISTINCT crawl) AS n FROM captures"
-        self.assertEqual(self.world.owc("open-1", "sql", query).splitlines()[1].strip(), "2")
+        self.wait_for_count("open-1", query, 2)
         self.assertEqual(self.wait_for("open")["protected"], 0)
         self.assertEqual(self.wait_for("under_replicated")["open"], 0)
         requests = self.world.requests()
         original = self.digest("open-1", "archive")
         ticket = self.world.owc("open-1", "network", "invite").strip()
-        self.world.owc(peer, "network", "join", ticket)
+        self.world.owc(peer, "network", "join", ticket, "--no-start")
+        run("docker", "exec", "-i", self.world.container(peer), "tee", "/root/.local/share/owc/peer/offer.json",
+            input='{"offered_roles":["storage:archive","storage:index"]}')
+        self.world.owc(peer, "peer", "start")
         self.assertEqual(self.wait_for("protected")["under_replicated"], 0)
         self.world.owc("open-1", "peer", "stop")
         self.world.owc(peer, "peer", "stop")
@@ -52,6 +55,37 @@ class OriginalResponse(WorldTest):
         self.assertNotEqual(records[2]["id"], records[5]["id"])
         for start in (0, 3):
             self.check_response(url, *records[start:start + 3])
+
+    def test_a_sealed_parsed_copy_answers_offline_without_a_warc(self):
+        alice, bob = "open-1", "laptop-1"
+        root = "/root/.local/share/owc/peer"
+        self.world.owc(alice, "network", "create", "--max-age-seconds", "6")
+        for _ in range(2):
+            self.world.owc(alice, "crawl", "http://size.test/terms", "--limit", "1")
+        pending = self.wait_for("under_replicated", "parsed")
+        self.assertEqual(pending["local_visits"], 2)
+        query = ("SELECT c.capture_id,c.url,c.observed_at,c.peer,d.text,t.text "
+                 "FROM captures c JOIN dom d USING(capture_id) JOIN documents t USING(capture_id) "
+                 "WHERE c.site='size.test' AND d.name='h2' ORDER BY c.observed_at")
+        expected = self.world.owc(alice, "sql", query).splitlines()[1:-1]
+        self.assertEqual(len(expected), 2)
+        self.assertTrue(all("<h2>Cancellation</h2>" in row for row in expected))
+        requests = self.world.requests()
+        ticket = self.world.owc(alice, "network", "invite").strip()
+        self.world.owc(bob, "network", "join", ticket, "--no-start")
+        run("docker", "exec", "-i", self.world.container(bob), "tee", f"{root}/offer.json",
+            input='{"offered_roles":["storage:index","compute:sql"]}')
+        self.world.owc(bob, "peer", "start")
+        self.assertEqual(self.wait_for("protected", "parsed")["ready_copies"], 2)
+        self.assertEqual(self.wait_for("under_replicated")["protected"], 0)
+        self.world.owc(alice, "peer", "stop")
+        self.world.owc(bob, "peer", "stop")
+        self.world.cut([bob], without_server=[bob])
+        self.world.owc(bob, "peer", "start")
+        self.assertEqual(self.world.owc(bob, "sql", query).splitlines()[1:-1], expected)
+        self.assertEqual(self.world.owc(bob, "sql", query.replace("'h2'", "'h3'")).splitlines()[1:-1], [])
+        self.assertFalse(run("docker", "exec", self.world.container(bob), "find", root, "-name", "*.warc.gz"))
+        self.assertEqual(self.world.requests(), requests)
 
     def test_the_home_peer_queries_before_the_archive_peer_seals_and_replicates(self):
         a, b = "laptop-1", "open-1"
@@ -111,6 +145,53 @@ class OriginalResponse(WorldTest):
         run("docker", "exec", self.world.container(a), "rm", f"{root}/offer.json")
         self.wait_for("protected")
         self.assertEqual(self.digest(a, "replicas"), self.digest(b, "archive"))
+        self.assertEqual(self.world.requests(), requests)
+
+    def test_sealed_repair_after_the_fetcher_and_site_are_gone(self):
+        archive, fetcher = "open-1", "laptop-1"
+        root = "/root/.local/share/owc/peer"
+        self.world.owc(archive, "network", "create", "--no-start", "--max-age-seconds", "2")
+        run("docker", "exec", "-i", self.world.container(archive), "tee", f"{root}/offer.json", input='{"offered_roles":["storage:archive"]}')
+        self.world.owc(archive, "peer", "start")
+        ticket = self.world.owc(archive, "network", "invite").strip()
+        self.world.owc(fetcher, "network", "join", ticket, "--no-start")
+        run("docker", "exec", "-i", self.world.container(fetcher), "tee", f"{root}/offer.json", input='{"offered_roles":["storage:index"],"cpu_millicores":0}')
+        self.world.owc(fetcher, "peer", "start")
+        deadline = time.monotonic() + 40
+        while True:
+            peer = json.loads(self.world.owc(fetcher, "status", "--json"))["peer"]
+            if any(peer["neighbours"].values()):
+                break
+            self.assertLess(time.monotonic(), deadline, "No archive offer")
+            time.sleep(0.5)
+        self.world.owc(fetcher, "crawl", "http://size.test/terms", "--limit", "1")
+        self.world.owc(fetcher, "peer", "stop")
+        self.world.cut([archive], without_server=[archive])
+        requests = self.world.requests()
+        self.assertEqual(len(requests), 1)
+        query = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
+        deadline = time.monotonic() + 40
+        while True:
+            before = self.world.owc(archive, "sql", query).splitlines()
+            self.assertEqual(before[1:-1], [])
+            if "indexing pending" in before[-1]:
+                break
+            self.assertLess(time.monotonic(), deadline, before)
+            time.sleep(0.5)
+        self.world.owc(archive, "peer", "stop")
+        run("docker", "exec", self.world.container(archive), "rm", f"{root}/offer.json")
+        self.world.owc(archive, "peer", "start")
+        deadline = time.monotonic() + 40
+        while True:
+            events = self.world.owc(archive, "peer", "diary", "--json", "--limit", "30")
+            fields = (entry["fields"] for entry in json.loads(events)["entries"])
+            if any(e["what"] == "index_check" and e["outcome"] == "complete" for e in fields):
+                break
+            self.assertLess(time.monotonic(), deadline, events)
+            time.sleep(0.5)
+        after = self.world.owc(archive, "sql", query).splitlines()
+        self.assertIn("network coverage not checked", after[-1])
+        self.assertEqual([r.split() for r in after[1:-1]], [[peer["peerId"], "Cancellation"]])
         self.assertEqual(self.world.requests(), requests)
 
     def check_response(self, url, metadata, request, response):

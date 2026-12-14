@@ -1,4 +1,9 @@
+mod copies;
+mod coverage;
 mod db;
+mod proof;
+pub(super) use copies::{Copies, stored};
+pub(super) use proof::{Head, PartKey};
 mod publish;
 mod tree;
 
@@ -9,13 +14,14 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Result, ensure};
 use iroh::{EndpointAddr, EndpointId, Signature};
 use iroh_blobs::Hash;
-use owc_control::parsed::{Candidate, Plan, Selection, View};
+use owc_control::parsed::{Candidate, Plan, Sealed, Selection, View};
 use serde::{Deserialize, Serialize};
 
 use super::{
     INDEX_COPIES, Limits, Replication, Reply, Request, Servers,
     routes::{CONTACTS, Directory, prefix},
 };
+pub(super) use coverage::{BATCH, Known, Outcome};
 pub(super) use db::DATABASE;
 pub(super) use publish::LocalSource;
 #[cfg(test)]
@@ -23,7 +29,7 @@ pub(super) use publish::Publications;
 pub(super) use tree::Page;
 use tree::{Edge, Filter, Root, Slot, Tree, select};
 
-const SQL: &str = "compute:sql";
+pub(super) const SQL: &str = "compute:sql";
 
 const SHARDS: u8 = 8;
 const LEASE: u64 = 3600 * 1_000_000_000;
@@ -48,6 +54,10 @@ pub(super) struct Claim {
     issued: u64,
     addr: EndpointAddr,
     signature: Signature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seal: Option<Head>,
+    #[serde(default)]
+    missing: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,36 +79,83 @@ impl Update {
 pub(super) enum Operation {
     Put(Update),
     Heads(Selection),
+    History(Selection),
     Read(EndpointId, Slot),
     Check(Hash, Hash, Selection),
+    Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
+    Assign(u32, Hash),
+    Writers(u32, Vec<Hash>),
+    Build(u32, Hash),
 }
 
 impl Replication {
-    fn head_message(&self, root: &Root, issued: u64, addr: &EndpointAddr) -> Vec<u8> {
+    fn head_message(
+        &self,
+        root: &Root,
+        issued: u64,
+        addr: &EndpointAddr,
+        sealed: Option<&Head>,
+        missing: bool,
+    ) -> Vec<u8> {
+        if let Some(head) = sealed {
+            return serde_json::to_vec(&(
+                "owc:parsed:sealed:v1",
+                Hash::new(self.secret),
+                root,
+                issued,
+                addr,
+                head,
+                missing,
+            ))
+            .unwrap();
+        }
         serde_json::to_vec(&("owc:parsed:v1", Hash::new(self.secret), root, issued, addr)).unwrap()
     }
 
-    fn claim(&self, root: Root) -> Claim {
+    fn claim(&self, tree: &Tree) -> Claim {
+        let root = tree.root.clone();
+        let seal = if let Some(seal) = &tree.seal {
+            Some(Head {
+                root: root.clone(),
+                seal: seal.clone(),
+            })
+        } else if root.origin == self.endpoint.id() && self.shares_parts() {
+            self.writer_head(root.source)
+        } else {
+            None
+        };
         let addr = self.endpoint.addr();
         let issued = now();
-        let signature = self
-            .endpoint
-            .secret_key()
-            .sign(&self.head_message(&root, issued, &addr));
+        let missing = tree.seal.is_some() && tree.held.is_empty();
+        let signature = self.endpoint.secret_key().sign(&self.head_message(
+            &root,
+            issued,
+            &addr,
+            seal.as_ref(),
+            missing,
+        ));
         Claim {
             root,
             issued,
             addr,
             signature,
+            seal,
+            missing,
         }
     }
 
     fn valid_head(&self, claim: &Claim) -> bool {
         let root = &claim.root;
         let revision = root.revision;
-        now().abs_diff(claim.issued) <= LEASE
-            && root.source.as_bytes()
-                == &owc_store::parsed_source(root.origin.as_bytes(), root.scope.as_bytes())
+        root.source.as_bytes()
+            == &owc_store::parsed_source(root.origin.as_bytes(), root.scope.as_bytes())
+            && (!claim.missing || (claim.seal.is_some() && claim.addr.id != root.origin))
+            && claim.seal.as_ref().is_none_or(|head| {
+                head.root.source == root.source
+                    && head.root.origin == root.origin
+                    && (claim.addr.id == root.origin || head.root == *root)
+                    && self.valid_certificate(&head.root, &head.seal)
+            })
             && revision.ready <= revision.committed
             && revision.parts <= revision.ready
             && (revision.ready > 0) == root.top.is_some()
@@ -110,13 +167,19 @@ impl Replication {
                 .addr
                 .id
                 .verify(
-                    &self.head_message(root, claim.issued, &claim.addr),
+                    &self.head_message(
+                        root,
+                        claim.issued,
+                        &claim.addr,
+                        claim.seal.as_ref(),
+                        claim.missing,
+                    ),
                     &claim.signature,
                 )
                 .is_ok()
     }
 
-    fn readers(&self) -> Option<std::sync::Arc<owc_store::Readers>> {
+    pub(super) fn readers(&self) -> Option<std::sync::Arc<owc_store::Readers>> {
         self.writer
             .get()
             .and_then(Weak::upgrade)
@@ -139,7 +202,7 @@ impl Replication {
         .await?
     }
 
-    async fn exchange_parsed(
+    pub(super) async fn exchange_parsed(
         &self,
         addr: EndpointAddr,
         op: Operation,
@@ -159,6 +222,7 @@ impl Replication {
 
 struct Contribution {
     root: Root,
+    sealed: Option<Sealed>,
     holders: Servers,
 }
 
@@ -176,31 +240,76 @@ fn contributions(
     local: &BTreeMap<Hash, Tree>,
     incomplete: &mut bool,
 ) -> BTreeMap<Hash, Contribution> {
+    let mut newest = BTreeMap::new();
     let mut all = BTreeMap::new();
     for claim in claims.values() {
         let root = &claim.root;
+        if let Some(head) = &claim.seal {
+            let generation = head.seal.generation;
+            let current = newest
+                .entry(root.source)
+                .or_insert((generation, &head.root));
+            if current.0 < generation {
+                *current = (generation, &head.root);
+            }
+        }
         if claim.addr.id == root.origin {
             all.insert(
                 root.source,
                 Contribution {
                     root: root.clone(),
+                    sealed: None,
                     holders: Servers::new(),
                 },
             );
         }
     }
+    for (source, (generation, root)) in newest {
+        let entry = all.entry(source).or_insert_with(|| Contribution {
+            root: root.clone(),
+            sealed: None,
+            holders: Servers::new(),
+        });
+        if claims
+            .get(&(source, root.origin))
+            .is_some_and(|claim| claim.issued < generation)
+            && root.revision.ready >= entry.root.revision.ready
+            && root.revision.committed >= entry.root.revision.committed
+        {
+            entry.root = root.clone();
+        }
+        entry.sealed = Some(Sealed {
+            version: root.version().to_string(),
+            visits: root.revision.ready,
+            holders: Vec::new(),
+        });
+    }
     for (source, tree) in local {
         all.entry(*source).or_insert_with(|| Contribution {
             root: tree.root.clone(),
+            sealed: None,
             holders: Servers::new(),
         });
     }
     for claim in claims.into_values() {
-        if let Some(entry) = all.get_mut(&claim.root.source)
-            && claim.root == entry.root
+        let Some(entry) = all.get_mut(&claim.root.source) else {
+            *incomplete = true;
+            continue;
+        };
+        if claim.missing {
+            continue;
+        }
+        if let Some(sealed) = &mut entry.sealed
+            && claim
+                .seal
+                .as_ref()
+                .is_some_and(|head| head.root.version().to_string() == sealed.version)
         {
+            sealed.holders.push(claim.addr.id.to_string());
+        }
+        if claim.root == entry.root {
             entry.holders.insert(claim.addr.id, claim.addr);
-        } else {
+        } else if claim.seal.is_none() {
             *incomplete = true;
         }
     }
@@ -224,6 +333,7 @@ struct Lookup<'a> {
     selection: Selection,
     filter: Filter,
     checks: usize,
+    expired: Option<BTreeMap<Hash, Root>>,
     budget: usize,
 }
 
@@ -267,11 +377,13 @@ impl Lookup<'_> {
             todo.push(top.clone());
         }
         while let Some(edge) = todo.pop() {
-            let page = if let Some(tree) = local {
-                let page = &tree.pages[&(edge.slot.level, edge.slot.position)].1;
+            let page = if let Some((_, page)) =
+                local.and_then(|tree| tree.pages.get(&(edge.slot.level, edge.slot.position)))
+            {
                 charge(&mut self.budget, page)?;
                 page.clone()
             } else {
+                ensure!(!self.roots.is_empty(), "missing local parsed branch");
                 self.page(&edge, &contribution.holders).await?
             };
             select(page, &self.filter, &mut todo, parts)?;
@@ -291,10 +403,19 @@ impl Lookup<'_> {
         let mut available = Vec::new();
         let mut stale = Vec::new();
         let mut unchecked = Vec::new();
+        let mut reachable = Vec::new();
+        let mut partial = BTreeMap::new();
         for addr in contribution.holders.values() {
-            if addr.id == self.peer.endpoint.id() {
-                if local.is_some() {
-                    available.push(addr.id.to_string());
+            let id = addr.id.to_string();
+            let reply = if addr.id == self.peer.endpoint.id() {
+                match local {
+                    Some(tree)
+                        if tree.seal.is_some() && tree.held.len() as u64 != root.revision.parts =>
+                    {
+                        Reply::ReadyParts(tree.held.iter().cloned().collect())
+                    }
+                    Some(_) => Reply::Ready,
+                    None => Reply::Stale,
                 }
             } else if self.checks < CONTACTS && self.budget > 0 {
                 self.checks += 1;
@@ -304,13 +425,33 @@ impl Lookup<'_> {
                     .exchange_parsed(addr.clone(), check, &mut self.budget)
                     .await
                 {
-                    Ok(Reply::Ready) => available.push(addr.id.to_string()),
-                    Ok(Reply::Stale) => stale.push(addr.id.to_string()),
-                    _ if self.budget == 0 => unchecked.push(addr.id.to_string()),
-                    _ => (),
+                    Ok(reply) => reply,
+                    Err(_) => {
+                        if self.budget == 0 {
+                            unchecked.push(id);
+                        }
+                        continue;
+                    }
                 }
             } else {
-                unchecked.push(addr.id.to_string());
+                unchecked.push(id);
+                continue;
+            };
+            reachable.push(id.clone());
+            match reply {
+                Reply::Ready => available.push(id),
+                Reply::ReadyParts(mut ids) => {
+                    ids.sort();
+                    ids.dedup();
+                    ids.retain(|id| parts.iter().any(|p| p.id == *id));
+                    if !missing_branch && !parts.is_empty() && ids.len() == parts.len() {
+                        available.push(id);
+                    } else {
+                        partial.insert(id, ids);
+                    }
+                }
+                Reply::Stale => stale.push(id),
+                _ => (),
             }
         }
         View {
@@ -324,6 +465,9 @@ impl Lookup<'_> {
                 .map(ToString::to_string)
                 .collect(),
             available,
+            reachable: Some(reachable),
+            sealed: contribution.sealed,
+            partial: (!partial.is_empty()).then_some(partial),
             unchecked,
             stale,
             limited: self.budget == 0,
@@ -337,7 +481,8 @@ impl Lookup<'_> {
         claims: &mut Claims,
         plan: &mut Plan,
         placing: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<EndpointAddr>> {
+        let mut indexes = Vec::new();
         let mut answered = BTreeMap::new();
         for key in heads(self.filter.site.as_deref().unwrap_or_default()) {
             let targets = self
@@ -355,13 +500,20 @@ impl Lookup<'_> {
                 if self.budget == 0 {
                     plan.limited = true;
                     plan.incomplete = true;
-                    return Ok(());
+                    return Ok(indexes);
+                }
+                if placing && (self.expired.is_some() || indexes.len() < INDEX_COPIES) {
+                    indexes.push(addr.clone());
                 }
                 let reply = self
                     .peer
                     .exchange_parsed(
                         addr,
-                        Operation::Heads(self.selection.clone()),
+                        if self.expired.is_some() {
+                            Operation::History(self.selection.clone())
+                        } else {
+                            Operation::Heads(self.selection.clone())
+                        },
                         &mut self.budget,
                     )
                     .await;
@@ -374,6 +526,7 @@ impl Lookup<'_> {
                     Ok(Reply::Missing) => (),
                     Ok(Reply::ParsedHeads {
                         claims: found,
+                        expired,
                         damaged,
                         limited,
                     }) => {
@@ -382,10 +535,30 @@ impl Lookup<'_> {
                         plan.indexes.push(id.to_string());
                         plan.incomplete |= damaged || limited;
                         plan.limited |= limited;
+                        if let Some(hints) = &mut self.expired {
+                            for claim in expired {
+                                if !self.peer.valid_head(&claim)
+                                    || !claim.root.matches(&self.filter)?
+                                {
+                                    plan.incomplete = true;
+                                } else if claim.root.revision.parser == owc_parse::PARSER_VERSION {
+                                    let root = claim.root;
+                                    if hints.get(&root.source).is_none_or(|old| {
+                                        old.revision.committed < root.revision.committed
+                                    }) {
+                                        hints.insert(root.source, root);
+                                    }
+                                }
+                            }
+                        }
                         for claim in found {
-                            if self.peer.valid_head(&claim)
+                            if now().abs_diff(claim.issued) <= LEASE
+                                && self.peer.valid_head(&claim)
                                 && claim.root.matches(&self.filter).unwrap_or(false)
                             {
+                                if claim.root.revision.parser != owc_parse::PARSER_VERSION {
+                                    continue;
+                                }
                                 if claim.addr.id != self.peer.endpoint.id()
                                     || !claims.contains_key(&(claim.root.source, claim.addr.id))
                                 {
@@ -402,13 +575,16 @@ impl Lookup<'_> {
             }
             plan.incomplete |= responses < expected || self.directory.partial;
         }
-        Ok(())
+        Ok(indexes)
     }
 }
 
 pub(super) struct WriterHeads {
+    pub indexes: Vec<EndpointAddr>,
     roots: Servers,
     all: BTreeMap<Hash, Contribution>,
+    local: BTreeMap<Hash, Tree>,
+    expired: BTreeMap<Hash, Root>,
     budget: usize,
 }
 
@@ -423,7 +599,7 @@ impl WriterHeads {
         let mut writers = Vec::new();
         for contribution in self.all.values() {
             let root = &contribution.root;
-            if root.revision.parser != owc_parse::PARSER_VERSION || !root.matches(&lookup.filter)? {
+            if !root.matches(&lookup.filter)? {
                 continue;
             }
             let Some(owner) = contribution.holders.get(&root.origin) else {
@@ -462,22 +638,62 @@ impl Replication {
             filter,
             selection,
             checks: 0,
+            expired: None,
             budget,
         })
     }
 
-    pub(super) async fn writer_heads(&self, site: &str, roots: Servers) -> Result<WriterHeads> {
+    async fn include_replicas(
+        &self,
+        lookup: &mut Lookup<'_>,
+        claims: &mut Claims,
+        trees: &mut BTreeMap<Hash, Tree>,
+        plan: &mut Plan,
+    ) -> Result<()> {
+        for source in self.copies_on_disk()? {
+            match self.replica_tree(source).await {
+                Ok(tree) if tree.root.matches(&lookup.filter)? => {
+                    let claim = self.claim(&tree);
+                    if charge(&mut lookup.budget, &claim).is_err() {
+                        plan.incomplete = true;
+                        break;
+                    }
+                    trees.insert(source, tree);
+                    remember(claims, claim);
+                }
+                Err(_) => plan.incomplete = true,
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn writer_heads(
+        &self,
+        site: &str,
+        roots: Servers,
+        repair: bool,
+    ) -> Result<WriterHeads> {
         let mut lookup = self.parsed_lookup(Selection::Site(site.into()), roots)?;
+        lookup.expired = repair.then(BTreeMap::new);
         let mut plan = Plan::default();
         let mut claims = Claims::new();
-        lookup.directory(&mut claims, &mut plan, true).await?;
-        let all = contributions(claims, &BTreeMap::new(), &mut plan.incomplete);
+        let mut local = BTreeMap::new();
+        if repair {
+            self.include_replicas(&mut lookup, &mut claims, &mut local, &mut plan)
+                .await?;
+        }
+        let indexes = lookup.directory(&mut claims, &mut plan, true).await?;
+        let all = contributions(claims, &local, &mut plan.incomplete);
         ensure!(
             !plan.incomplete && lookup.budget > 0,
             "parsed lookup unavailable"
         );
         Ok(WriterHeads {
+            indexes,
             roots: lookup.roots,
+            expired: lookup.expired.unwrap_or_default(),
+            local,
             all,
             budget: lookup.budget,
         })
@@ -486,7 +702,8 @@ impl Replication {
     pub(crate) async fn parsed(&self, selection: Selection, local: bool) -> Result<Plan> {
         let mut plan = Plan::default();
         let mut claims = Claims::new();
-        let mut lookup = self.parsed_lookup(selection, self.roots())?;
+        let mut lookup =
+            self.parsed_lookup(selection, if local { Servers::new() } else { self.roots() })?;
         if lookup.budget == 0 {
             plan.incomplete = true;
             plan.limited = true;
@@ -494,12 +711,18 @@ impl Replication {
         }
         let mut trees = BTreeMap::new();
         let dir = self.dir.clone();
-        let parts = tokio::task::spawn_blocking(move || owc_store::discovery_parts(&dir)).await?;
-        plan.incomplete |= parts.is_err();
+        let (parts, pending) = tokio::task::spawn_blocking(move || {
+            (
+                owc_store::discovery_parts(&dir),
+                super::catchup::pending(&dir),
+            )
+        })
+        .await?;
+        plan.incomplete |= parts.is_err() || pending.unwrap_or(true);
         for part in parts.unwrap_or_default() {
             match self.tree(part, Some(lookup.filter.clone())).await {
                 Ok(Some(tree)) if tree.root.matches(&lookup.filter)? => {
-                    let claim = self.claim(tree.root.clone());
+                    let claim = self.claim(&tree);
                     if charge(&mut lookup.budget, &claim).is_err() {
                         plan.incomplete = true;
                         break;
@@ -511,6 +734,8 @@ impl Replication {
                 _ => (),
             }
         }
+        self.include_replicas(&mut lookup, &mut claims, &mut trees, &mut plan)
+            .await?;
         if !local {
             lookup.directory(&mut claims, &mut plan, false).await?;
         }
@@ -519,8 +744,14 @@ impl Replication {
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
             let view = lookup.view(contribution, tree).await;
-            plan.incomplete |=
-                view.missing_branch || view.available.is_empty() || view.parsed < view.committed;
+            let covered = !view.available.is_empty()
+                || (!view.parts.is_empty()
+                    && view.partial.as_ref().is_some_and(|p| {
+                        view.parts
+                            .iter()
+                            .all(|part| p.values().any(|ids| ids.contains(&part.id)))
+                    }));
+            plan.incomplete |= view.missing_branch || !covered || view.parsed < view.committed;
             plan.views.push(view);
         }
         plan.limited |= lookup.budget == 0;

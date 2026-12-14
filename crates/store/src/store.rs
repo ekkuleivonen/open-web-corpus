@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 use iroh_base::{EndpointId, SecretKey};
+use parquet::bloom_filter::Sbbf;
 use sha2::{Digest, Sha256};
 
 use crate::SignedCapture;
@@ -59,10 +60,12 @@ impl PartSnapshot {
         peer: EndpointId,
         id: [u8; 32],
         received: bool,
+        mut observe: impl FnMut(&[u8; 32]),
     ) -> io::Result<(Option<Kept>, Option<i64>)> {
         let mut found = None;
         let mut newest = None;
         self.each_stored(Bodies::Only(id), |stored| {
+            observe(&stored.capture_id);
             if received && !stored.archived {
                 return Err(corrupt("received visit has no archive".into()));
             }
@@ -136,11 +139,13 @@ pub struct RowPlan<'a> {
     next: u64,
     newest: Option<i64>,
     check_origin: bool,
+    possible_replay: bool,
 }
 
 pub struct PreparedRows<'a> {
     plan: RowPlan<'a>,
     existing: Option<Kept>,
+    scanned: Option<Sbbf>,
     text: Vec<u8>,
 }
 
@@ -156,14 +161,19 @@ impl<'a> RowPlan<'a> {
             return Err(io::Error::other("cannot write to a parsed replica"));
         }
         let mut existing = None;
-        if self.next > 1
+        let mut scanned = None;
+        if self.possible_replay
+            && self.next > 1
             && self
                 .newest
                 .is_none_or(|time| signed.record.observed_at <= time)
         {
             let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
             let snapshot = PartSnapshot::open(&self.dir, &self.part)?;
-            (existing, self.newest) = snapshot.find(peer, signed.id(), false)?;
+            let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
+            (existing, self.newest) =
+                snapshot.find(peer, signed.id(), false, |id| filter.insert(id.as_slice()))?;
+            scanned = Some(filter);
         }
         let text = if existing.is_none() && signed.reference(&self.part, self.peer).is_none() {
             signed.compress()?
@@ -173,6 +183,7 @@ impl<'a> RowPlan<'a> {
         Ok(PreparedRows {
             plan: self,
             existing,
+            scanned,
             text,
         })
     }
@@ -202,6 +213,7 @@ pub struct Store {
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
+    replay_filter: Option<(Part, Sbbf)>,
     broken: bool,
     broken_rows: BTreeSet<Part>,
     unconfirmed: bool,
@@ -241,8 +253,12 @@ fn recovery_id(part: &Part) -> Option<&str> {
     }
 }
 
-fn parsed(part: &Part) -> bool {
+fn sql_input(part: &Part) -> bool {
     part.prefix != RECEIVED && recovery_id(part).is_none()
+}
+
+fn parsed(part: &Part) -> bool {
+    sql_input(part) && part.parser().is_none_or(|v| v == owc_parse::PARSER_VERSION)
 }
 
 fn offsets(dir: &Path) -> io::Result<u64> {
@@ -259,7 +275,7 @@ fn offsets(dir: &Path) -> io::Result<u64> {
 pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
     let root = dir.join("parts");
     let mut size = 0;
-    for part in parts_in(&root)?.into_iter().filter(parsed) {
+    for part in parts_in(&root)?.into_iter().filter(sql_input) {
         size += offsets(&root.join(part.dir()))?;
     }
     Ok(size)
@@ -277,7 +293,10 @@ pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
     let mut parts = parts_in(&dir.join("parts"))?;
     parts.retain(parsed);
     let present: HashSet<_> = parts.iter().collect();
-    if let Some(missing) = indexed.iter().find(|part| !present.contains(part)) {
+    if let Some(missing) = indexed
+        .iter()
+        .find(|part| parsed(part) && !present.contains(part))
+    {
         return Err(corrupt(format!("missing archive for {missing}")));
     }
     Ok(parts)
@@ -355,6 +374,7 @@ impl Store {
             changed: None,
             publications: None,
             parts: BTreeMap::new(),
+            replay_filter: None,
             broken: false,
             broken_rows: BTreeSet::new(),
             unconfirmed: false,
@@ -547,6 +567,9 @@ impl Store {
             next: state.map_or(1, |s| s.next),
             newest: state.and_then(|s| s.newest),
             check_origin: state.is_some_and(|s| !s.writable),
+            possible_replay: self.replay_filter.as_ref().is_none_or(|(cached, filter)| {
+                cached != part || filter.check(signed.id().as_slice())
+            }),
         }
     }
 
@@ -566,6 +589,9 @@ impl Store {
         if let Some(state) = state {
             state.writable = true;
             state.newest = plan.newest;
+        }
+        if let Some(filter) = rows.scanned {
+            self.replay_filter = Some((plan.part.clone(), filter));
         }
         if let Some(existing) = rows.existing {
             return Ok(existing);
@@ -596,7 +622,9 @@ impl Store {
         if !self.parts.contains_key(part) {
             return Ok(None);
         }
-        let (found, newest) = self.part_snapshot_existing(part)?.find(peer, id, true)?;
+        let (found, newest) = self
+            .part_snapshot_existing(part)?
+            .find(peer, id, true, |_| {})?;
         self.parts.get_mut(part).unwrap().newest = newest;
         Ok(found)
     }
@@ -761,6 +789,11 @@ impl Store {
             state.newest = state.newest.max(Some(signed.record.observed_at));
         }
         state.next += 1;
+        if let Some((cached, filter)) = &mut self.replay_filter
+            && cached == part
+        {
+            filter.insert(signed.id().as_slice());
+        }
         if state.next - open.first >= 1024 {
             self.try_finish_index(part)?;
         }
@@ -1024,4 +1057,48 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
             .sequence,
         2
     );
+}
+
+#[cfg(test)]
+#[test]
+fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_visit_still_checks_the_id() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(folder.path()).unwrap();
+    let part = Part::whole_site("example.com");
+    let visits = (0..128)
+        .rev()
+        .map(|at| {
+            store
+                .prepare(
+                    CaptureRecord::new("https://example.com/terms", at, "crawl"),
+                    None,
+                    None,
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut scans = 0;
+    for capture in &visits {
+        let prepared = store.plan_rows(&part, capture).prepare().unwrap();
+        scans += usize::from(prepared.scanned.is_some());
+        assert!(store.commit_rows(prepared).unwrap().input_bytes > 0);
+    }
+    assert!(scans < 3, "{scans} full replay scans");
+    let late = store
+        .prepare(
+            CaptureRecord::new("https://example.com/terms", -1, "crawl"),
+            None,
+            None,
+        )
+        .unwrap();
+    let stalled = store.plan_rows(&part, &late).prepare().unwrap();
+    store.keep_rows(&part, &late).unwrap();
+    assert_eq!(
+        store.commit_rows(stalled).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    for capture in [&visits[0], &visits[63], &late] {
+        assert_eq!(store.keep_rows(&part, capture).unwrap().input_bytes, 0);
+    }
+    assert_eq!(store.records(&part).unwrap().len(), visits.len() + 1);
 }

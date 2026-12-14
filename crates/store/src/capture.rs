@@ -132,7 +132,7 @@ impl SignedCapture {
         peer: EndpointId,
     ) -> Option<(u64, crate::writer::Location)> {
         let (site, sequence, location) = self.original.as_ref()?;
-        (part.prefix.is_empty() && site == &part.site && *self.record.peer == *peer.as_bytes())
+        (part.parser().is_some() && site == &part.site && *self.record.peer == *peer.as_bytes())
             .then_some((*sequence, *location))
     }
 

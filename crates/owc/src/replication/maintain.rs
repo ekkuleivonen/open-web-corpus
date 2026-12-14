@@ -17,10 +17,13 @@ pub(super) fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
         && offer.disk_bytes.is_some_and(|space| space >= bytes)
 }
 
-struct Check {
+pub(super) struct Check {
+    pub(super) live: usize,
+    pub(super) reachable: usize,
+    pub(super) stored: usize,
     at: Instant,
     protected: Option<bool>,
-    offline: u64,
+    pub(super) offline: u64,
 }
 
 #[derive(Default)]
@@ -35,6 +38,29 @@ pub(super) struct Progress {
     pub(super) covered: Option<u64>,
     checks: BTreeMap<Segment, Check>,
     published: BTreeMap<Segment, (Hash, u64)>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub(super) enum Work {
+    Archive(Segment),
+    Parsed(parsed::PartKey),
+}
+
+impl Work {
+    fn check(self) -> Request {
+        match self {
+            Self::Archive(segment) => Request::Check(segment),
+            Self::Parsed(key) => Request::CheckPart(key),
+        }
+    }
+
+    fn keep(self, size: u64, statements: Statements, servers: &Servers) -> Request {
+        match self {
+            Self::Archive(segment) => Request::Keep(segment, size, statements, servers.clone()),
+            Self::Parsed(key) => Request::KeepPart(key, statements),
+        }
+    }
 }
 
 impl Replication {
@@ -69,7 +95,12 @@ impl Replication {
                 self.publish_pending(&round).await;
             }
         };
-        tokio::join!(self.protect(offers, next), publish, self.share_parsed());
+        tokio::join!(
+            self.protect(&offers, next),
+            publish,
+            self.share_parsed(),
+            self.protect_parts(&offers)
+        );
     }
 
     async fn protect(&self, offers: impl Fn() -> Offers, next: watch::Sender<Arc<Round>>) {
@@ -131,6 +162,7 @@ impl Replication {
             .unwrap()
             .retain(|id| offers.contains_key(id));
         self.refresh(offers).await?;
+        self.copies.dirty.notify_one();
         let mut ready = Vec::new();
         let mut directory = routes::Directory::default();
         let mut covered = true;
@@ -310,15 +342,47 @@ impl Replication {
                 .insert(own, self.statement(segment, true));
         }
         let mut servers = self.sync(segment, &mut history, now, directory).await?;
+        let (mut check, refresh) = self
+            .top_up(
+                offers,
+                Work::Archive(segment),
+                size,
+                now,
+                &mut history,
+                &servers,
+            )
+            .await?;
+        disk::save(&path, &history)?;
+        if refresh && !servers.is_empty() {
+            servers = self.sync(segment, &mut history, now, directory).await?;
+            disk::save(&path, &history)?;
+        }
+        if servers.is_empty() || !history.statements[&own].stored {
+            check.protected = None;
+        }
+        Ok((check, servers))
+    }
+
+    pub(super) async fn top_up(
+        &self,
+        offers: &Offers,
+        work: Work,
+        size: u64,
+        now: u64,
+        history: &mut History,
+        servers: &Servers,
+    ) -> Result<(Check, bool)> {
+        let own = self.endpoint.id();
         let statements = &mut history.statements;
         history
             .offline
             .retain(|id, _| statements.get(id).is_some_and(|s| s.stored));
         let mut live = BTreeSet::from([own]);
+        let mut refused = BTreeSet::new();
         let mut waiting = 0;
         let mut refresh = !statements[&own].stored;
         if refresh {
-            statements.insert(own, self.statement(segment, true));
+            statements.insert(own, self.statement(work, true));
         }
         let goal = usize::from(self.policy.copies.get());
         let grace = u64::from(self.policy.offline_grace_seconds);
@@ -334,15 +398,13 @@ impl Replication {
             });
         }
         let probes = stream::iter(check)
-            .map(|(id, receipt)| async move {
-                (id, self.ask(receipt.addr, Request::Check(segment)).await)
-            })
+            .map(|(id, receipt)| async move { (id, self.ask(receipt.addr, work.check()).await) })
             .buffer_unordered(4);
         tokio::pin!(probes);
         while let Some((id, reply)) = probes.next().await {
             self.reliable.lock().unwrap().remove(&id);
             match reply {
-                Ok(Reply::State(reply)) if self.valid(segment, id, &reply) => {
+                Ok(Reply::State(reply)) if self.valid(work, id, &reply) => {
                     history.offline.remove(&id);
                     if reply.stored {
                         live.insert(id);
@@ -353,6 +415,17 @@ impl Replication {
                         refresh = true;
                     }
                 }
+                Ok(Reply::Superseded(head)) if matches!(work, Work::Parsed(key) if self.newer(key, &head)) =>
+                {
+                    self.retire(&head)?;
+                    anyhow::bail!("retired parsed part")
+                }
+                Ok(Reply::Refused | Reply::Stale | Reply::Superseded(_))
+                    if matches!(work, Work::Parsed(_)) =>
+                {
+                    refused.insert(id);
+                    history.offline.remove(&id);
+                }
                 _ => {
                     let since = *history.offline.entry(id).or_insert(now);
                     if now.saturating_sub(since) < grace {
@@ -361,20 +434,66 @@ impl Replication {
                 }
             }
         }
-        if live.len() + waiting < goal && self.allows(ARCHIVE, 0) {
-            self.progress.lock().unwrap().checks.remove(&segment);
+        let sharing = match work {
+            Work::Archive(_) => self.allows(ARCHIVE, 0),
+            Work::Parsed(_) => self.shares_parts(),
+        };
+        if live.len() + waiting < goal
+            && sharing
+            && let Work::Parsed(key) = work
+        {
+            let alternatives = self.alternatives(key).await?;
+            for (id, addr) in alternatives
+                .into_iter()
+                .filter(|(id, _)| *id != own)
+                .take(routes::CONTACTS)
+            {
+                if !statements.contains_key(&id)
+                    && let Ok(Reply::State(receipt)) = self.ask(addr, work.check()).await
+                    && receipt.stored
+                    && self.valid(work, id, &receipt)
+                {
+                    live.insert(id);
+                    statements.insert(id, receipt);
+                    if live.len() + waiting >= goal {
+                        break;
+                    }
+                }
+            }
+        }
+        if live.len() + waiting < goal && sharing {
+            if let Work::Archive(segment) = work {
+                self.progress.lock().unwrap().checks.remove(&segment);
+            }
             let mut available: Vec<_> = offers
                 .iter()
                 .filter(|(id, offer)| {
                     !live.contains(*id)
                         && !history.offline.contains_key(*id)
-                        && willing(offer, ARCHIVE, size)
+                        && !refused.contains(*id)
+                        && match work {
+                            Work::Archive(_) => willing(offer, ARCHIVE, size),
+                            Work::Parsed(_) => {
+                                willing(
+                                    offer,
+                                    INDEX,
+                                    if history.previous.contains(*id) {
+                                        1
+                                    } else {
+                                        size
+                                    },
+                                ) && willing(offer, parsed::SQL, 0)
+                                    && offer.cpu_millicores != Some(0)
+                                    && offer.memory_bytes.is_none_or(|n| n >= size)
+                            }
+                        }
                 })
                 .collect();
             {
                 let reliable = self.reliable.lock().unwrap();
                 available.sort_by_key(|(id, offer)| {
                     (
+                        matches!(work, Work::Parsed(_)) && !history.previous.contains(*id),
                         !reliable.contains(*id),
                         statements.contains_key(*id),
                         Reverse(offer.disk_bytes),
@@ -382,24 +501,35 @@ impl Replication {
                     )
                 });
             }
+            if matches!(work, Work::Parsed(_)) {
+                available.truncate(routes::FANOUT.max(goal));
+            }
             for (&id, _) in available {
                 self.reliable.lock().unwrap().remove(&id);
                 let result = self
-                    .ask(
-                        id.into(),
-                        Request::Keep(segment, size, statements.clone(), servers.clone()),
-                    )
+                    .ask(id.into(), work.keep(size, statements.clone(), servers))
                     .await;
                 let reply = match result {
                     Ok(reply) => reply,
-                    Err(_) => match self.ask(id.into(), Request::Check(segment)).await {
+                    Err(_) => match self.ask(id.into(), work.check()).await {
                         Ok(reply) => reply,
                         Err(_) => continue,
                     },
                 };
+                if let Reply::Superseded(head) = &reply
+                    && let Work::Parsed(key) = work
+                    && self.newer(key, head)
+                {
+                    self.retire(head)?;
+                    anyhow::bail!("retired parsed part");
+                }
+                if matches!(work, Work::Parsed(_)) && matches!(reply, Reply::Staged { fresh: true })
+                {
+                    break;
+                }
                 if let Reply::State(receipt) = reply
                     && receipt.stored
-                    && self.valid(segment, id, &receipt)
+                    && self.valid(work, id, &receipt)
                 {
                     live.insert(id);
                     self.reliable.lock().unwrap().insert(id);
@@ -411,19 +541,16 @@ impl Replication {
                 }
             }
         }
-        disk::save(&path, &history)?;
-        if refresh && !servers.is_empty() {
-            servers = self.sync(segment, &mut history, now, directory).await?;
-            disk::save(&path, &history)?;
-        }
         Ok((
             Check {
                 at: Instant::now(),
-                protected: (!servers.is_empty() && history.statements[&own].stored)
-                    .then_some(live.len() >= goal),
+                protected: Some(live.len() >= goal),
                 offline: waiting as u64,
+                live: live.len(),
+                reachable: live.len() + refused.len(),
+                stored: statements.values().filter(|s| s.stored).count(),
             },
-            servers,
+            refresh,
         ))
     }
 }

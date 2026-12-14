@@ -16,19 +16,31 @@ pub(crate) struct Reservation {
 
 impl Reservation {
     pub(super) fn new(used: &Arc<AtomicU64>, dir: &Path, bytes: u64) -> Result<Self> {
-        let limits = Limits::read(dir).map_err(anyhow::Error::msg)?;
-        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            let space = limits.clone().after_storing(current).space(dir)?;
-            (bytes <= space).then(|| current.checked_add(bytes))?
-        })
-        .map_err(|_| anyhow::anyhow!("not enough archive space"))?;
-        Ok(Self {
+        let mut reservation = Self {
             used: Arc::clone(used),
-            bytes,
-        })
+            bytes: 0,
+        };
+        reservation.grow(dir, bytes)?;
+        Ok(reservation)
     }
 
-    fn fits(&self, dir: &Path, limits: Limits) -> bool {
+    pub(super) fn grow(&mut self, dir: &Path, bytes: u64) -> Result<()> {
+        if bytes <= self.bytes {
+            return Ok(());
+        }
+        let extra = bytes - self.bytes;
+        let limits = Limits::read(dir).map_err(anyhow::Error::msg)?;
+        self.used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                let space = limits.clone().after_storing(current).space(dir)?;
+                (extra <= space).then(|| current.checked_add(extra))?
+            })
+            .map_err(|_| anyhow::anyhow!("not enough storage space"))?;
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    pub(super) fn fits(&self, dir: &Path, limits: Limits) -> bool {
         let others = self.used.load(Ordering::Relaxed) - self.bytes;
         limits
             .after_storing(others)
@@ -144,6 +156,7 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
         .metadata()
         .map_or(0, |m| m.len());
     total += owc_store::index_input_bytes(dir)?;
+    total += super::parsed::stored(dir)?;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
@@ -153,7 +166,7 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
             }
         }
     }
-    for area in ["archive", "replicas", "index/archive"] {
+    for area in ["archive", "replicas", "index/archive", "index/checks"] {
         for file in files(&dir.join(area))? {
             if area == "replicas"
                 && file

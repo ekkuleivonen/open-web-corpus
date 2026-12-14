@@ -11,9 +11,10 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 - **Ask a new question without visiting the site again.** Use SQL to compare versions, follow links and inspect HTML, JSON and CSV. Check how much I collected and how recent it is before drawing conclusions.
 - **Run the collection myself.** Start or stop a peer, see what it’s doing and return to the saved pages later. A peer is one running copy of OWC. SQL reads local rows. In builds from `main`, [willing peers can fetch pages for the same crawl](running-a-peer.md#share-a-crawl) while the peer I asked keeps the queue.
 - **Save originals on another computer.** In builds from `main`, I can [use a trusted peer’s archive space](running-a-peer.md#where-the-first-copy-goes) and [query each visit on the peer that indexes it](running-a-peer.md#where-to-query-a-visit), even before the archive seals.
+- **Catch up without a recrawl.** In builds from `main`, a peer can [fill gaps in the index](running-a-peer.md#fill-gaps-from-sealed-archives) or build a new parser version from a sealed original or replica, even with the fetching computer offline.
 - **Plan a query.** In builds from `main`, a Rust client can [find parsed parts](running-a-peer.md#find-parsed-parts-before-running-sql) for a site or URL, including which peers have them and what is still pending, without downloading rows.
 - **Find a signed visit.** In builds from `main`, I can [save one visit by capture ID](running-a-peer.md#find-one-signed-visit) from a sealed archive here or on another peer, without fetching the page again.
-- **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. These copies aren’t SQL tables.
+- **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. The archive copy doesn’t include SQL tables. A [separate parsed copy](running-a-peer.md#query-a-copy-offline) lets me query the same visits offline, even without the archive.
 
 [Try a first query](getting-started.md) · [Run a peer](running-a-peer.md) · [Explore the tables](schema.md)
 

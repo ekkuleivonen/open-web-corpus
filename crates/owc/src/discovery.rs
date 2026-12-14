@@ -217,6 +217,7 @@ impl Discovery {
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
             archives: self.replication.status(Instant::now()),
+            parsed: self.replication.parsed_status(Instant::now()),
             neighbours: self.neighbours().current(Instant::now()),
         }
     }

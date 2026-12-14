@@ -134,6 +134,7 @@ pub(crate) fn open_path(dir: &Path, first: u64) -> PathBuf {
 
 #[derive(Clone, Debug)]
 pub struct Archive {
+    pub(crate) standalone: bool,
     pub path: PathBuf,
     pub(crate) name: SegmentName,
     pub(crate) length: Option<u64>,
@@ -161,6 +162,7 @@ pub(crate) fn archives_in(dir: &Path) -> io::Result<Vec<Archive>> {
         let mut archives = segments_in(dir)?
             .into_iter()
             .map(|(name, path)| Archive {
+                standalone: false,
                 name,
                 path,
                 length: None,
@@ -178,6 +180,7 @@ pub(crate) fn archives_in(dir: &Path) -> io::Result<Vec<Archive>> {
             }
             Some(head) if head.name.first == last + 1 => {
                 archives.push(Archive {
+                    standalone: false,
                     path: open_path(dir, head.name.first),
                     name: head.name.clone(),
                     length: Some(head.length),

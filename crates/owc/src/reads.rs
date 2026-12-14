@@ -38,6 +38,14 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
     if let Some(age) = info.archives.as_ref().and_then(|a| a.oldest_check_seconds) {
         lines.push(format!("oldest protection check: {age}s ago"));
     }
+    match &info.parsed {
+        Some(p) => lines.push(format!(
+            "parsed parts (target {copies}): {} protected, {} under-replicated, {} unknown; {} sealed visits here, {} newer visits not sealed; {} confirmed copies, {} reachable, {} SQL-ready now, {} offline in grace",
+            p.protected, p.under_replicated, p.unknown, p.local_visits, p.open_visits,
+            p.confirmed_copies, p.reachable_copies, p.ready_copies, p.offline_copies
+        )),
+        None => lines.push("parsed parts: protection unknown".into()),
+    }
     for (id, offer) in &info.neighbours {
         let current = offer
             .as_ref()
@@ -90,6 +98,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "protection": saved.network.protection,
         "archives": status.as_ref().and_then(|s| s.archives.as_ref()),
+        "parsed": status.as_ref().and_then(|s| s.parsed.as_ref()),
         "offer": status.as_ref().map(|s| &s.offer),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "neighbours": status.as_ref().map(|s| &s.neighbours),

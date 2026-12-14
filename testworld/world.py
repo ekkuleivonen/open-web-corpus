@@ -674,6 +674,16 @@ class WorldTest(unittest.TestCase):
     def setUp(self):
         self.world.up(re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower())
 
+    def wait_for_count(self, peer, query, expected):
+        deadline = time.monotonic() + 5
+        while True:
+            answer = self.world.owc(peer, "sql", query)
+            count = int(answer.splitlines()[1])
+            if count >= expected or time.monotonic() >= deadline:
+                self.assertEqual(count, expected, answer)
+                return
+            time.sleep(0.1)
+
     def run(self, result=None):
         result = result or self.defaultTestResult()
         problems = len(result.failures) + len(result.errors)

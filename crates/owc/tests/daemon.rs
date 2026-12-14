@@ -151,7 +151,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
-    let plan = wait::until("five visits committed to the SQL writer", || async {
+    let plan = wait::until("all five visits to reach the local index", || async {
         let plan = Client::connect(dir.path())
             .await
             .unwrap()
@@ -161,10 +161,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
             )
             .await
             .unwrap();
-        plan.views
-            .first()
-            .is_some_and(|view| view.committed == 5)
-            .then_some(plan)
+        (plan.views.iter().map(|v| v.committed).sum::<u64>() >= 5).then_some(plan)
     })
     .await;
     assert!(plan.indexes.is_empty());
@@ -706,9 +703,9 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
     daemon.await.unwrap().unwrap();
 }
 
-async fn links_counted(data: &Path) -> i64 {
+async fn links_counted(data: &Path) -> (i64, Option<bool>) {
     let mut rows = Vec::new();
-    Client::connect(data)
+    let pending = Client::connect(data)
         .await
         .unwrap()
         .sql("SELECT count(*) FROM links".to_owned(), |answer| {
@@ -717,7 +714,7 @@ async fn links_counted(data: &Path) -> i64 {
         .await
         .unwrap();
     match rows[0][0] {
-        Value::Integer(count) => count,
+        Value::Integer(count) => (count, pending),
         ref other => panic!("{other:?}"),
     }
 }
@@ -796,7 +793,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
             links_counted(dir.path())
         )
         .await,
-        0
+        (0, Some(true))
     );
     assert!(
         !rows_built(dir.path()),
@@ -816,7 +813,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     });
     wait::peer_answers(dir.path(), &daemon).await;
     wait::until("the links to be counted", || async {
-        (links_counted(dir.path()).await == 1).then_some(())
+        (links_counted(dir.path()).await == (1, Some(false))).then_some(())
     })
     .await;
     stop(dir.path(), daemon).await;
@@ -849,7 +846,7 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         )
         .await
         .unwrap();
-    wait::until("both visits in SQL", || async {
+    let rows = wait::until("both visits to reach SQL", || async {
         let mut rows = 0;
         Client::connect(dir.path())
             .await
@@ -860,9 +857,10 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
             )
             .await
             .unwrap();
-        (rows == 2).then_some(())
+        (rows >= 2).then_some(rows)
     })
     .await;
+    assert_eq!(rows, 2);
     let refused = Client::connect(dir.path())
         .await
         .unwrap()

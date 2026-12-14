@@ -1,4 +1,5 @@
 mod capture;
+mod catchup;
 mod crawl;
 mod disk;
 mod index;
@@ -30,6 +31,7 @@ use crate::{
     network::{Network, Protection},
     offer::Limits,
 };
+pub(crate) use catchup::pending as sealed_pending;
 use disk::Reservation;
 use index::{Pointer, Span};
 pub(crate) use protocol::ALPN;
@@ -70,6 +72,8 @@ fn merge(known: &mut Statements, updates: Statements) {
 
 #[derive(Default, Serialize, Deserialize)]
 struct History {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    previous: BTreeSet<EndpointId>,
     statements: Statements,
     indexes: BTreeSet<EndpointId>,
     index_offline_since: Option<u64>,
@@ -99,13 +103,16 @@ pub(crate) struct Replication {
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     book: Mutex<Servers>,
+    builds: Mutex<catchup::Claims>,
+    sealed: Notify,
     sources: Mutex<BTreeMap<Hash, parsed::LocalSource>>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, Verified>>,
     retry_bytes: Arc<Semaphore>,
     write: tokio::sync::Mutex<()>,
-    live_write: tokio::sync::Mutex<()>,
+    live_write: Arc<tokio::sync::Mutex<()>>,
+    repair_write: tokio::sync::Mutex<()>,
     pub(crate) live_bytes: Arc<Semaphore>,
     database: Arc<tokio::sync::Mutex<()>>,
     receipts: Mutex<()>,
@@ -115,8 +122,11 @@ pub(crate) struct Replication {
     pub open: AtomicBool,
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
+    copies: parsed::Copies,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
+    #[cfg(test)]
+    short_reply: AtomicBool,
     #[cfg(test)]
     reply_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
@@ -163,13 +173,16 @@ impl Replication {
                 .as_ref()
                 .map(|ticket| ticket.endpoint_addr().clone()),
             book: Mutex::new(book),
+            builds: Mutex::default(),
+            sealed: Notify::new(),
             sources: Mutex::default(),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             retry_bytes: Arc::new(Semaphore::new(16 << 20)),
             write: tokio::sync::Mutex::new(()),
-            live_write: tokio::sync::Mutex::new(()),
+            live_write: Arc::default(),
+            repair_write: tokio::sync::Mutex::new(()),
             live_bytes: Arc::new(Semaphore::new(128 << 20)),
             database: Arc::default(),
             receipts: Mutex::default(),
@@ -179,8 +192,11 @@ impl Replication {
             open: AtomicBool::default(),
             changed: Notify::new(),
             progress: Mutex::default(),
+            copies: Default::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
+            #[cfg(test)]
+            short_reply: AtomicBool::default(),
             #[cfg(test)]
             reply_gate: tokio::sync::Mutex::default(),
             #[cfg(test)]
@@ -207,6 +223,7 @@ impl Replication {
             *count += 1;
         }
         self.changed.notify_one();
+        self.sealed.notify_one();
     }
 
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
@@ -306,7 +323,13 @@ impl Replication {
         Ok((path, stamp.size()))
     }
 
-    fn message(&self, segment: Segment, addr: &EndpointAddr, issued: u64, stored: bool) -> Vec<u8> {
+    fn message(
+        &self,
+        segment: impl Serialize + Copy,
+        addr: &EndpointAddr,
+        issued: u64,
+        stored: bool,
+    ) -> Vec<u8> {
         serde_json::to_vec(&(
             "owc:stored:v1",
             blake3::hash(&self.secret).to_hex().as_str(),
@@ -318,7 +341,7 @@ impl Replication {
         .unwrap()
     }
 
-    fn statement(&self, segment: Segment, stored: bool) -> Statement {
+    fn statement(&self, segment: impl Serialize + Copy, stored: bool) -> Statement {
         let addr = self.endpoint.addr();
         let issued = std::time::UNIX_EPOCH
             .elapsed()
@@ -336,7 +359,12 @@ impl Replication {
         }
     }
 
-    fn valid(&self, segment: Segment, peer: EndpointId, statement: &Statement) -> bool {
+    fn valid(
+        &self,
+        segment: impl Serialize + Copy,
+        peer: EndpointId,
+        statement: &Statement,
+    ) -> bool {
         statement.addr.id == peer
             && peer
                 .verify(
@@ -346,7 +374,7 @@ impl Replication {
                 .is_ok()
     }
 
-    fn verify(&self, segment: Segment, statements: &Statements) -> Result<()> {
+    fn verify(&self, segment: impl Serialize + Copy, statements: &Statements) -> Result<()> {
         ensure!(statements.len() <= 512);
         for (id, statement) in statements {
             ensure!(self.valid(segment, *id, statement));

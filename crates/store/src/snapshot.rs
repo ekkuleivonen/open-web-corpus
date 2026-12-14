@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
@@ -63,6 +63,40 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
     Ok(archives)
 }
 
+pub fn parsed_outcomes(
+    dir: &Path,
+    part: &Part,
+    ids: &[[u8; 32]],
+    expected: Option<([u8; 32], u64)>,
+) -> io::Result<HashMap<[u8; 32], bool>> {
+    let mut found = HashMap::new();
+    if expected.is_none()
+        && !dir.join("parts").join(part.dir()).try_exists()?
+        && !dir.join("index/parsed").join(part.dir()).try_exists()?
+    {
+        return Ok(found);
+    }
+    let index = Index::load(dir, part)?;
+    let archives = coverage(dir, part, &index)?;
+    let committed = archives.last().map_or(0, |a| a.archive.name.last);
+    let ready = archives.iter().map(DocumentsOf::count).sum();
+    let view = index.published(dir, part, committed, ready)?;
+    if expected.is_some_and(|e| e != (view.manifest, committed)) {
+        return Err(corrupt("stale parsed view".into()));
+    }
+    let wanted = ids.iter().copied().collect::<HashSet<_>>();
+    index.outcomes(&wanted, &mut found)?;
+    for of in archives.into_iter().filter(|a| !a.ready()) {
+        let mut records = crate::Records::open(part, &of.archive, crate::Bodies::None)?;
+        while let Some(record) = records.read()? {
+            if record.sequence > of.through && wanted.contains(&record.capture_id) {
+                found.insert(record.capture_id, false);
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub fn published_part(
     dir: &Path,
     part: &Part,
@@ -83,15 +117,7 @@ pub fn published_part(
         .zip(&view.ranges)
     {
         if check(description) {
-            for piece in &range.pieces {
-                piece.files(&index.root)?;
-            }
-            if let Some(streams) = &range.streams {
-                let folder = streams.folder(&index.root);
-                for file in &streams.files {
-                    file.snapshot(&folder)?;
-                }
-            }
+            range.check_files(&index.root)?;
         }
     }
     Ok(Some(view))
@@ -163,6 +189,12 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
             ranges,
             parsed_bytes,
         });
+    }
+    for folder in crate::sealed::folders(dir, false)? {
+        let catalog = crate::sealed::Catalog::read(&folder)?;
+        for entry in catalog.active {
+            parts.push(entry.view.files(&folder)?);
+        }
     }
     Ok(parts)
 }
