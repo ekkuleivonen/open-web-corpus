@@ -532,6 +532,19 @@ impl Builder {
         });
     }
 
+    fn maintain(&mut self, part: &Part, index: &mut Index, stop: &AtomicBool) -> io::Result<()> {
+        if let Some(retired) = index.seal(&self.policy, stop)? {
+            self.retire(retired);
+            self.readers.changed(part);
+        }
+        let retired = index.split(&self.policy, stop)?;
+        if !retired.is_empty() {
+            self.retire(retired);
+            self.readers.changed(part);
+        }
+        Ok(())
+    }
+
     fn advance(
         &mut self,
         part: &Part,
@@ -544,12 +557,10 @@ impl Builder {
             self.retire(index.recover()?);
             self.collect(report);
         }
-        let upgraded = index.describe(&self.dir)?;
-        let (changed, retired) = index.maintain(&self.policy, stop)?;
-        self.retire(retired);
-        if upgraded || changed {
+        if index.describe(&self.dir)? {
             self.readers.changed(part);
         }
+        self.maintain(part, &mut index, stop)?;
         if let Some(deadline) = index.deadline(&self.policy) {
             self.deadline = Some(
                 self.deadline

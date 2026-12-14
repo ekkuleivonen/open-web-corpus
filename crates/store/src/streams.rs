@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ use crate::disk::sync_dir;
 use crate::rows_folder::{ALL_TABLES, stopped};
 use crate::store::corrupt;
 use crate::{ArchivePolicy, RowsTable, read_rows_batches};
+
+const SMALL_FILES: usize = 8;
 
 pub struct RowsPolicy {
     pub max_age: Duration,
@@ -321,7 +324,8 @@ impl Streams {
         let mut changed = false;
         for file in &mut self.files {
             if let RowsFormat::Open(start) = file.format
-                && (start.saturating_add(policy.max_age) <= now
+                && (start > now
+                    || start.saturating_add(policy.max_age) <= now
                     || file.bytes >= policy.stream_bytes)
             {
                 resume(&file.path(&folder), file.bytes)?.sync_all()?;
@@ -330,16 +334,30 @@ impl Streams {
             }
         }
         for table in ALL_TABLES {
-            let sealed = |f: &TableFile| f.table == table && f.format == RowsFormat::Arrow;
-            let bytes = self
+            let mut inputs: Vec<_> = self
                 .files
                 .iter()
-                .filter(|f| sealed(f))
+                .filter(|f| {
+                    f.table == table
+                        && (f.format == RowsFormat::Arrow
+                            || (f.format == RowsFormat::Parquet
+                                && f.bytes < policy.stream_bytes / SMALL_FILES as u64))
+                })
+                .collect();
+            let bytes = inputs
+                .iter()
+                .filter(|f| f.format == RowsFormat::Arrow)
                 .map(|f| f.bytes)
                 .sum::<u64>();
-            if bytes == 0 || bytes < policy.stream_bytes {
+            if bytes != 0 && bytes >= policy.stream_bytes {
+                inputs.retain(|f| f.format == RowsFormat::Arrow);
+            } else if inputs.len() >= SMALL_FILES {
+                inputs.sort_by_key(|f| f.bytes);
+                inputs.truncate(SMALL_FILES / 2);
+            } else {
                 continue;
             }
+            let selected: BTreeSet<_> = inputs.into_iter().map(|f| f.number).collect();
             let (mut combined, out) = self.create(&folder, table, RowsFormat::Parquet)?;
             let properties = WriterProperties::builder()
                 .set_compression(Compression::ZSTD(ZstdLevel::default()))
@@ -347,7 +365,7 @@ impl Streams {
                 .build();
             let mut writer = ArrowWriter::try_new(out, table.schema(), Some(properties))
                 .map_err(io::Error::other)?;
-            for file in self.files.iter().filter(|f| sealed(f)) {
+            for file in self.files.iter().filter(|f| selected.contains(&f.number)) {
                 let source = file.snapshot(&folder)?;
                 for batch in read_rows_batches(&source, None, 8192)? {
                     if stop.load(Ordering::Relaxed) {
@@ -365,7 +383,7 @@ impl Streams {
             out.sync_all()?;
             combined.bytes = out.metadata()?.len();
             sync_dir(&folder)?;
-            self.files.retain(|f| !sealed(f));
+            self.files.retain(|f| !selected.contains(&f.number));
             self.files.push(combined);
             changed = true;
         }

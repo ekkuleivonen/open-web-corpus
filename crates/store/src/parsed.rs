@@ -586,11 +586,11 @@ impl Index {
             .min()
     }
 
-    pub fn maintain(
+    pub fn seal(
         &mut self,
         policy: &RowsPolicy,
         stop: &AtomicBool,
-    ) -> io::Result<(bool, Vec<PathBuf>)> {
+    ) -> io::Result<Option<Vec<PathBuf>>> {
         let mut retired = Vec::new();
         let mut changed = false;
         for range in &mut self.ranges {
@@ -598,6 +598,15 @@ impl Index {
                 changed |= streams.seal(&self.root, policy, stop, &mut retired)?;
             }
         }
+        if !changed {
+            return Ok(None);
+        }
+        self.publish()?;
+        Ok(Some(retired))
+    }
+
+    pub fn split(&mut self, policy: &RowsPolicy, stop: &AtomicBool) -> io::Result<Vec<PathBuf>> {
+        let mut retired = Vec::new();
         while let Some(at) = self
             .ranges
             .iter()
@@ -647,12 +656,11 @@ impl Index {
                     streams.seal(&self.root, policy, stop, &mut retired)?;
                 }
             }
-            changed = true;
         }
-        if changed {
+        if !retired.is_empty() {
             self.publish()?;
         }
-        Ok((changed, retired))
+        Ok(retired)
     }
 }
 

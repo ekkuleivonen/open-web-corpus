@@ -306,4 +306,58 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
     }
     assert_eq!(links_in(&ranges[1]), 1);
     assert_eq!(pieced_through(dir), 2);
+    drop(split);
+    minute.store(13, Ordering::SeqCst);
+    let earlier = start(1);
+    wait_until("restart after a backwards clock change", || {
+        earlier.is_waiting()
+    });
+    assert!(
+        snapshot(dir).unwrap()[0]
+            .ranges
+            .iter()
+            .flatten()
+            .all(|f| f.format == RowsFormat::Arrow)
+    );
+}
+
+#[test]
+fn hourly_visits_do_not_leave_a_file_per_table_per_hour() {
+    use owc_store::{RowsFormat, RowsPolicy};
+    use std::time::UNIX_EPOCH;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let readers = Readers::new();
+    for hour in 0..=32 {
+        if hour < 32 {
+            keep(&mut store, &format!("/{hour}"), Some(&page("/home")));
+        }
+        let builder = RowsBuilder::start_with(
+            dir.to_owned(),
+            program(),
+            readers.clone(),
+            RowsPolicy {
+                now: Box::new(move || UNIX_EPOCH + Duration::from_secs(hour * 3600)),
+                ..Default::default()
+            },
+            |e| panic!("{e}"),
+        );
+        wait_until("the hour's rows are ready", || builder.is_waiting());
+        let tables = files(dir);
+        for table in [RowsTable::Documents, RowsTable::Dom, RowsTable::Links] {
+            assert!(tables.iter().filter(|file| file.table == table).count() <= 8);
+        }
+        assert_eq!(links_in(&tables), (hour as usize + 1).min(32));
+    }
+    let tables = files(dir);
+    assert!(tables.iter().any(|f| f.format == RowsFormat::Parquet));
+    assert!(
+        tables
+            .iter()
+            .all(|f| !matches!(f.format, RowsFormat::Open(_)))
+    );
+    let view = snapshot(dir).unwrap().remove(0);
+    let documents = owc_store::read_document_batches(&part(), &view.archives[0], None, 64).unwrap();
+    assert_eq!(documents.map(|b| b.unwrap().num_rows()).sum::<usize>(), 32);
 }

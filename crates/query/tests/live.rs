@@ -712,13 +712,16 @@ async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
         .path
         .with_file_name("visits");
     let saved = fs::read(&visits).unwrap();
-    fs::write(&visits, b"damaged").unwrap();
+    let mut damaged = saved.clone();
+    damaged[0] ^= 1;
+    fs::write(&visits, damaged).unwrap();
     let (errors, reported) = std::sync::mpsc::channel();
     let running = RowsBuilder::start_with(
         dir.to_owned(),
         program(),
         readers.clone(),
         RowsPolicy {
+            stream_bytes: 1,
             split_bytes: 1,
             ..Default::default()
         },
@@ -728,9 +731,12 @@ async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
     );
     store.tell_when_changed(running.waker());
     reported.recv_timeout(Duration::from_secs(10)).unwrap();
+    let converted = snapshot(dir).unwrap().remove(0).ranges;
+    assert!(converted[0].iter().all(|f| f.format == RowsFormat::Parquet));
     assert_eq!(headings(dir, &readers).await.len(), 2);
     keep(&mut store, 2, ("/wiki/C", "html", Some("<h2>New</h2>")));
     reported.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(snapshot(dir).unwrap()[0].ranges, converted);
     let error = ask(dir, HEADINGS, limits(), &readers)
         .await
         .err()
