@@ -9,11 +9,12 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 - **Collect public pages.** Save one page or follow links within a site. Choose where to start and when to stop. See which visits failed, redirected or returned a challenge.
 - **Keep history.** Visit a page again without losing the earlier version. Check the address, time and source of each visit. Read the original text even when OWC couldn’t turn it into tables.
 - **Ask a new question without visiting the site again.** Use SQL to compare versions, follow links and inspect HTML, JSON and CSV. Check how much I collected and how recent it is before drawing conclusions.
-- **Run the collection myself.** Start or stop a peer, see what it’s doing and return to the saved pages later. A peer is one running copy of OWC. Crawls and SQL run locally.
-- **Save originals on another computer.** In builds from `main`, I can [use a trusted peer’s archive space](running-a-peer.md#where-the-first-copy-goes) and [query each visit on the peer that indexes it](running-a-peer.md#where-to-query-a-visit), even before the archive seals.
+- **Run the collection myself.** Start or stop a peer, see what it’s doing and return to the saved pages later. A peer is one running copy of OWC. On a network of one, crawls and SQL run locally.
+- **Save originals on another computer.** In builds from `main`, I can [use a trusted peer’s archive space](running-a-peer.md#where-the-first-copy-goes) and [query a visit from any peer](running-a-peer.md#where-to-query-a-visit), even before the archive seals.
+- **Ask from any peer.** In builds from `main`, I can [read headings or count matches](running-a-peer.md#ask-from-any-peer) across published indexes without downloading the collection. A missing part is an error, not zero matches.
 - **Plan a query.** In builds from `main`, a Rust client can [find parsed parts](running-a-peer.md#find-parsed-parts-before-running-sql) for a site or URL, including which peers have them and what is still pending, without downloading rows.
 - **Find a signed visit.** In builds from `main`, I can [save one visit by capture ID](running-a-peer.md#find-one-signed-visit) from a sealed archive here or on another peer, without fetching the page again.
-- **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. The archive copy doesn’t include SQL tables. A [separate parsed copy](running-a-peer.md#query-a-copy-offline) lets me query the same visits offline, even without the archive.
+- **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. The archive copy doesn’t include SQL tables. A [separate parsed copy](running-a-peer.md#query-a-parsed-copy) can answer for the same visits without the archive when the network can confirm coverage.
 
 [Try a first query](getting-started.md) · [Run a peer](running-a-peer.md) · [Explore the tables](schema.md)
 
@@ -37,7 +38,6 @@ These are goals, not promises about how they will work or the order we’ll buil
 
 ### Ask bigger questions
 
-- Ask about the whole collection without downloading it. If I ask for a count, let computers holding the pages do the filtering and counting.
 - Answer questions that would run out of memory or take too long on one machine. Get the same answer for the same evidence, however the work is divided.
 - Know when evidence is missing. Never mistake an incomplete answer for “no matches” or count the same visit twice after a retry.
 - Let other people investigate the same pages at the same time. Reuse useful work from earlier questions without exposing someone else’s private questions.
