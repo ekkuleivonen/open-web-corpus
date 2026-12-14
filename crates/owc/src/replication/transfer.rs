@@ -20,7 +20,7 @@ use iroh_blobs::{
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-use super::{ARCHIVE, Holders, Replication, Segment, Servers, disk};
+use super::{ARCHIVE, Replication, Segment, Servers, Statements, disk};
 
 pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
     let root = dir.join("blob-cache");
@@ -78,7 +78,7 @@ impl Replication {
         connection: Connection,
         segment: Segment,
         size: u64,
-        holders: Holders,
+        statements: Statements,
         servers: Servers,
     ) -> Result<()> {
         let _permit = self.write.try_lock()?;
@@ -113,7 +113,7 @@ impl Replication {
         file.sync_all().await?;
         let staged = temp.path().to_owned();
         tokio::task::spawn_blocking(move || segment.check(&staged)).await??;
-        self.remember(segment, holders, servers)?;
+        self.remember(segment, statements, servers)?;
         temp.persist_noclobber(&path)?;
         self.charge(size);
         File::open(dir)?.sync_all()?;

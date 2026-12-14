@@ -119,7 +119,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     let status = a.service.maintain(&offers, 0).await?;
     assert_eq!(status.under_replicated, 1);
     assert!(!replica.exists());
-    assert_eq!(disk::read::<Holders>(&index)?.len(), 1);
+    assert_eq!(disk::read::<Statements>(&index)?.len(), 1);
     fs::write(&limits, r#"{"offered_roles":["storage:index"]}"#)?;
     assert_eq!(a.service.maintain(&offers, 1).await?.under_replicated, 1);
     assert!(!replica.exists());
@@ -136,13 +136,13 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
         day: segment.day.succ_opt().unwrap(),
         ..segment
     };
-    let claims = [(a.id(), a.service.receipt(segment))].into();
+    let claims = [(a.id(), a.service.statement(segment, true))].into();
     assert!(c.service.index(wrong, claims).is_err());
     let keep = || {
         Request::Keep(
             segment,
             bytes.len() as u64,
-            [(a.id(), a.service.receipt(segment))].into(),
+            [(a.id(), a.service.statement(segment, true))].into(),
             [(c.id(), c.service.endpoint.addr())].into(),
         )
     };
@@ -150,10 +150,10 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     a.service.ask(b.id().into(), keep()).await?;
     assert_eq!(fs::read(&replica)?, bytes);
     let before = disk::Stamp::read(&replica)?;
-    assert_eq!(disk::read::<Holders>(&index)?.len(), 1);
+    assert_eq!(disk::read::<Statements>(&index)?.len(), 1);
     assert_eq!(a.service.maintain(&offers, 2).await?.protected, 1);
     assert_eq!(before, disk::Stamp::read(&replica)?);
-    assert_eq!(disk::read::<Holders>(&index)?.len(), 2);
+    assert_eq!(disk::read::<Statements>(&index)?.len(), 2);
     println!(
         "{} blob bytes, {} replica bytes, {} daily index bytes",
         bytes.len(),
@@ -171,7 +171,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     assert_eq!(a.service.maintain(&replacement, 86402).await?.unknown, 1);
     assert_eq!(a.service.maintain(&replacement, 86403).await?.protected, 1);
     assert_eq!(
-        disk::read::<Holders>(&segment.index(a.dir.path()))?.len(),
+        disk::read::<Statements>(&segment.index(a.dir.path()))?.len(),
         2
     );
     let b = b.restart(&net, &lookup).await;
@@ -195,7 +195,7 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     assert_eq!(a.service.maintain(&offered(&a), 0).await?.protected, 1);
     for peer in [&a, &b] {
         assert_eq!(
-            disk::read::<Holders>(&segment.index(peer.dir.path()))?.len(),
+            disk::read::<Statements>(&segment.index(peer.dir.path()))?.len(),
             2
         );
     }
@@ -205,7 +205,7 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     let server = c.service.book.lock().unwrap()[&segment.day][&b.id()].clone();
     let Reply::Index(_, known) = c
         .service
-        .ask(server, Request::Index(segment, Holders::new()))
+        .ask(server, Request::Index(segment, Statements::new()))
         .await?
     else {
         panic!("surviving index did not return holders");
@@ -280,7 +280,7 @@ async fn disconnecting_mid_blob_leaves_no_holder_and_the_same_file_can_be_retrie
     assert!(disk::files(&staging)?.is_empty());
     assert_eq!(b.service.used(), 0);
     assert_eq!(
-        disk::read::<Holders>(&segment.index(a.dir.path()))?.len(),
+        disk::read::<Statements>(&segment.index(a.dir.path()))?.len(),
         1
     );
     drop(permit);
@@ -318,11 +318,28 @@ async fn only_the_shortfall_goes_to_willing_peers_even_with_three_to_choose_from
     let copy = next.path(b.dir.path(), "replicas");
     assert!(copy.exists());
     assert_eq!(c.service.used() + d.service.used(), 0);
-    fs::remove_file(copy)?;
+    assert_eq!(b.service.maintain(&offers, 1).await?.protected, 2);
+    let stale = a.service.index(next, Statements::new())?;
+    let mut forged = stale[&b.id()].clone();
+    forged.stored = false;
+    assert!(a.service.index(next, [(b.id(), forged)].into()).is_err());
+    let saved = fs::read(&copy)?;
+    fs::remove_file(&copy)?;
     assert_eq!(b.service.maintain(&offers, 2).await?.unknown, 1);
     assert!(verify_archives(b.dir.path()).is_err());
     assert_eq!(a.service.maintain(&offers, 3).await?.protected, 2);
     assert_ne!(c.service.used() == 0, d.service.used() == 0);
+    a.service.index(next, stale)?;
+    let current = a.service.index(next, Statements::new())?;
+    assert!(!current.contains_key(&b.id()));
+    assert_eq!(current.len(), 2);
+    fs::write(copy, saved)?;
+    b.service.maintain(&offers, 4).await?;
+    assert!(
+        a.service
+            .index(next, Statements::new())?
+            .contains_key(&b.id())
+    );
     Ok(())
 }
 
@@ -350,7 +367,7 @@ async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> R
     assert_eq!(b.service.maintain(&offers, 2).await?.protected, 1);
     assert_eq!(a.service.maintain(&offers, 3).await?.protected, 1);
     assert_eq!(
-        disk::read::<Holders>(&segment.index(a.dir.path()))?.len(),
+        disk::read::<Statements>(&segment.index(a.dir.path()))?.len(),
         3
     );
     assert_eq!(verify_archives(b.dir.path())?, 1);
@@ -393,7 +410,7 @@ async fn losing_both_indexes_does_not_delay_a_first_copy_or_prevent_rebuilding()
     assert_eq!(verify_archives(d.dir.path())?, 1);
     assert!(!segment.index(d.dir.path()).exists());
     assert_eq!(a.service.maintain(&after, 86401).await?.protected, 1);
-    let known: Holders = disk::read(&segment.index(d.dir.path()))?;
+    let known: Statements = disk::read(&segment.index(d.dir.path()))?;
     assert_eq!(
         known.keys().copied().collect::<BTreeSet<_>>(),
         [a.id(), d.id()].into()

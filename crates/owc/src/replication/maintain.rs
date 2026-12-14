@@ -79,7 +79,7 @@ impl Replication {
         history: &mut History,
         now: u64,
     ) -> Result<Servers> {
-        let holders = &mut history.holders;
+        let statements = &mut history.statements;
         let indexes = &mut history.indexes;
         let wait_for_index = !indexes.is_empty()
             && now.saturating_sub(history.index_offline_since.unwrap_or(now))
@@ -111,13 +111,13 @@ impl Replication {
                 break;
             }
             let (server, found) = if peer == self.endpoint.id() {
-                let Ok(found) = self.index(segment, holders.clone()) else {
+                let Ok(found) = self.index(segment, statements.clone()) else {
                     continue;
                 };
                 (self.endpoint.addr(), found)
             } else {
                 let Ok(Reply::Index(server, found)) = self
-                    .ask(addr, Request::Index(segment, holders.clone()))
+                    .ask(addr, Request::Index(segment, statements.clone()))
                     .await
                 else {
                     continue;
@@ -131,9 +131,7 @@ impl Replication {
                 (server, found)
             };
             servers.insert(peer, server);
-            for (id, receipt) in found {
-                holders.entry(id).or_insert(receipt);
-            }
+            merge(statements, found);
             if servers.len() == INDEX_COPIES {
                 break;
             }
@@ -159,15 +157,41 @@ impl Replication {
         let (_, size) = self.local(segment).await?;
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
-        self.verify(segment, &history.holders)?;
-        history.holders.insert(own, self.receipt(segment));
+        self.verify(segment, &history.statements)?;
+        if history
+            .statements
+            .get(&own)
+            .is_none_or(|s| !s.stored || s.addr != self.endpoint.addr())
+        {
+            history
+                .statements
+                .insert(own, self.statement(segment, true));
+        }
         let mut servers = self.sync(segment, offers, &mut history, now).await?;
-        let holders = &mut history.holders;
+        let statements = &mut history.statements;
+        history
+            .offline
+            .retain(|id, _| statements.get(id).is_some_and(|s| s.stored));
         let mut live = BTreeSet::from([own]);
         let mut waiting = 0;
-        let mut refresh = false;
-        let probes = stream::iter(holders.clone())
-            .filter(|(id, _)| std::future::ready(*id != own))
+        let mut refresh = !statements[&own].stored;
+        if refresh {
+            statements.insert(own, self.statement(segment, true));
+        }
+        let goal = usize::from(self.policy.copies.get());
+        let grace = u64::from(self.policy.offline_grace_seconds);
+        let mut check = statements.clone();
+        check.retain(|id, statement| *id != own && statement.stored);
+        if check.len().saturating_sub(history.offline.len()) + 1 >= goal {
+            check.retain(|id, _| {
+                offers.contains_key(id)
+                    || history
+                        .offline
+                        .get(id)
+                        .is_none_or(|since| now.saturating_sub(*since) < grace)
+            });
+        }
+        let probes = stream::iter(check)
             .map(|(id, receipt)| async move {
                 (id, self.ask(receipt.addr, Request::Check(segment)).await)
             })
@@ -176,25 +200,25 @@ impl Replication {
         while let Some((id, reply)) = probes.next().await {
             self.reliable.lock().unwrap().remove(&id);
             match reply {
-                Ok(Reply::Held(receipt)) if self.valid(segment, id, &receipt) => {
+                Ok(Reply::State(reply)) if self.valid(segment, id, &reply) => {
                     history.offline.remove(&id);
-                    live.insert(id);
-                    self.reliable.lock().unwrap().insert(id);
-                    refresh |= holders[&id] != receipt;
-                    holders.insert(id, receipt);
-                }
-                Ok(Reply::Missing) => {
-                    history.offline.remove(&id);
+                    if reply.stored {
+                        live.insert(id);
+                        self.reliable.lock().unwrap().insert(id);
+                    }
+                    if !reply.stored || statements[&id].addr != reply.addr {
+                        statements.insert(id, reply);
+                        refresh = true;
+                    }
                 }
                 _ => {
                     let since = *history.offline.entry(id).or_insert(now);
-                    if now.saturating_sub(since) < u64::from(self.policy.offline_grace_seconds) {
+                    if now.saturating_sub(since) < grace {
                         waiting += 1;
                     }
                 }
             }
         }
-        let goal = usize::from(self.policy.copies.get());
         if live.len() + waiting < goal && self.allows(ARCHIVE, 0) {
             let mut available: Vec<_> = offers
                 .iter()
@@ -209,7 +233,7 @@ impl Replication {
                 available.sort_by_key(|(id, offer)| {
                     (
                         !reliable.contains(*id),
-                        holders.contains_key(*id),
+                        statements.contains_key(*id),
                         Reverse(offer.disk_bytes),
                         **id,
                     )
@@ -220,7 +244,7 @@ impl Replication {
                 let result = self
                     .ask(
                         id.into(),
-                        Request::Keep(segment, size, holders.clone(), servers.clone()),
+                        Request::Keep(segment, size, statements.clone(), servers.clone()),
                     )
                     .await;
                 let reply = match result {
@@ -230,12 +254,13 @@ impl Replication {
                         Err(_) => continue,
                     },
                 };
-                if let Reply::Held(receipt) = reply
+                if let Reply::State(receipt) = reply
+                    && receipt.stored
                     && self.valid(segment, id, &receipt)
                 {
                     live.insert(id);
                     self.reliable.lock().unwrap().insert(id);
-                    holders.insert(id, receipt);
+                    statements.insert(id, receipt);
                     refresh = true;
                     if live.len() + waiting >= goal {
                         break;
@@ -249,7 +274,7 @@ impl Replication {
             disk::save(&path, &history)?;
         }
         status.offline_copies += waiting as u64;
-        if servers.is_empty() {
+        if servers.is_empty() || !history.statements[&own].stored {
             status.unknown += 1;
         } else if live.len() >= goal {
             status.protected += 1;
@@ -257,12 +282,5 @@ impl Replication {
             status.under_replicated += 1;
         }
         Ok(())
-    }
-
-    fn valid(&self, segment: Segment, peer: EndpointId, receipt: &Receipt) -> bool {
-        receipt.addr.id == peer
-            && peer
-                .verify(&self.message(segment, &receipt.addr), &receipt.signature)
-                .is_ok()
     }
 }

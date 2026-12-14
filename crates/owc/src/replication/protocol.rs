@@ -9,7 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{Book, Holders, Receipt, Replication, Segment, Servers};
+use super::{Book, Replication, Segment, Servers, Statement, Statements};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 const MAX_METADATA: usize = 512 << 10;
@@ -19,17 +19,16 @@ const TRANSFER: Duration = Duration::from_secs(3600);
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Routes,
-    Index(Segment, Holders),
+    Index(Segment, Statements),
     Check(Segment),
-    Keep(Segment, u64, Holders, Servers),
+    Keep(Segment, u64, Statements, Servers),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Routes(Book),
-    Index(EndpointAddr, Holders),
-    Held(Receipt),
-    Missing,
+    Index(EndpointAddr, Statements),
+    State(Statement),
     Refused,
 }
 
@@ -109,34 +108,31 @@ impl Replication {
         .await??;
         let reply = match request {
             Request::Routes => Reply::Routes(self.book.lock().unwrap().clone()),
-            Request::Index(segment, holders) => match self.index(segment, holders) {
+            Request::Index(segment, statements) => match self.index(segment, statements) {
                 Ok(found) => Reply::Index(self.endpoint.addr(), found),
                 Err(_) => Reply::Refused,
             },
             Request::Check(segment) => {
-                if self.local(segment).await.is_ok() {
-                    Reply::Held(self.receipt(segment))
-                } else {
-                    Reply::Missing
-                }
+                let stored = self.local(segment).await.is_ok();
+                Reply::State(self.statement(segment, stored))
             }
-            Request::Keep(segment, size, holders, servers) => {
+            Request::Keep(segment, size, statements, servers) => {
                 ensure!(
                     servers.len() <= super::INDEX_COPIES
                         && servers.iter().all(|(id, addr)| *id == addr.id)
                 );
-                ensure!(holders.contains_key(&conn.remote_id()));
-                self.verify(segment, &holders)?;
+                ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
+                self.verify(segment, &statements)?;
                 if self.local(segment).await.is_ok() {
-                    Reply::Held(self.receipt(segment))
+                    Reply::State(self.statement(segment, true))
                 } else {
                     match timeout(
                         TRANSFER,
-                        self.receive(conn.clone(), segment, size, holders, servers),
+                        self.receive(conn.clone(), segment, size, statements, servers),
                     )
                     .await?
                     {
-                        Ok(()) => Reply::Held(self.receipt(segment)),
+                        Ok(()) => Reply::State(self.statement(segment, true)),
                         Err(_) => Reply::Refused,
                     }
                 }

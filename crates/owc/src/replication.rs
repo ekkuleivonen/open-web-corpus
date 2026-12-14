@@ -32,7 +32,7 @@ const INDEX_COPIES: usize = 2;
 
 type Servers = BTreeMap<EndpointId, EndpointAddr>;
 type Book = BTreeMap<NaiveDate, Servers>;
-type Holders = BTreeMap<EndpointId, Receipt>;
+type Statements = BTreeMap<EndpointId, Statement>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 struct Segment {
@@ -41,14 +41,27 @@ struct Segment {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Receipt {
+struct Statement {
     addr: EndpointAddr,
+    issued: u64,
+    stored: bool,
     signature: Signature,
+}
+
+fn merge(known: &mut Statements, updates: Statements) {
+    for (id, update) in updates {
+        if known
+            .get(&id)
+            .is_none_or(|old| (old.issued, !old.stored) < (update.issued, !update.stored))
+        {
+            known.insert(id, update);
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct History {
-    holders: Holders,
+    statements: Statements,
     indexes: BTreeSet<EndpointId>,
     index_offline_since: Option<u64>,
     offline: BTreeMap<EndpointId, u64>,
@@ -155,30 +168,50 @@ impl Replication {
         Ok((path, stamp.size()))
     }
 
-    fn message(&self, segment: Segment, addr: &EndpointAddr) -> Vec<u8> {
+    fn message(&self, segment: Segment, addr: &EndpointAddr, issued: u64, stored: bool) -> Vec<u8> {
         serde_json::to_vec(&(
             "owc:stored:v1",
             blake3::hash(&self.secret).to_hex().as_str(),
             segment,
             addr,
+            issued,
+            stored,
         ))
         .unwrap()
     }
 
-    fn receipt(&self, segment: Segment) -> Receipt {
+    fn statement(&self, segment: Segment, stored: bool) -> Statement {
         let addr = self.endpoint.addr();
+        let issued = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_nanos() as u64;
         let signature = self
             .endpoint
             .secret_key()
-            .sign(&self.message(segment, &addr));
-        Receipt { addr, signature }
+            .sign(&self.message(segment, &addr, issued, stored));
+        Statement {
+            addr,
+            issued,
+            stored,
+            signature,
+        }
     }
 
-    fn verify(&self, segment: Segment, holders: &Holders) -> Result<()> {
-        ensure!(holders.len() <= 512);
-        for (id, receipt) in holders {
-            ensure!(receipt.addr.id == *id);
-            id.verify(&self.message(segment, &receipt.addr), &receipt.signature)?;
+    fn valid(&self, segment: Segment, peer: EndpointId, statement: &Statement) -> bool {
+        statement.addr.id == peer
+            && peer
+                .verify(
+                    &self.message(segment, &statement.addr, statement.issued, statement.stored),
+                    &statement.signature,
+                )
+                .is_ok()
+    }
+
+    fn verify(&self, segment: Segment, statements: &Statements) -> Result<()> {
+        ensure!(statements.len() <= 512);
+        for (id, statement) in statements {
+            ensure!(self.valid(segment, *id, statement));
         }
         Ok(())
     }
@@ -204,21 +237,22 @@ impl Replication {
         Ok(())
     }
 
-    fn index(&self, segment: Segment, holders: Holders) -> Result<Holders> {
+    fn index(&self, segment: Segment, statements: Statements) -> Result<Statements> {
         ensure!(self.allows(INDEX, 0));
-        self.verify(segment, &holders)?;
+        self.verify(segment, &statements)?;
         let path = segment.index(&self.dir);
-        if holders.is_empty() {
-            let known = disk::read(&path)?;
+        if statements.is_empty() {
+            let mut known = disk::read(&path)?;
             self.verify(segment, &known)?;
             ensure!(!known.is_empty());
+            known.retain(|_, statement| statement.stored);
             return Ok(known);
         }
         let _permit = self.write.try_lock()?;
-        let mut known: Holders = disk::read(&path)?;
+        let mut known: Statements = disk::read(&path)?;
         self.verify(segment, &known)?;
         let old = path.metadata().map_or(0, |m| m.len());
-        known.extend(holders);
+        merge(&mut known, statements);
         ensure!(!known.is_empty() && known.len() <= 512);
         let extra = (serde_json::to_vec(&known)?.len() as u64).saturating_sub(old);
         ensure!(self.allows(INDEX, extra));
@@ -241,10 +275,10 @@ impl Replication {
             .join(segment.hash.to_hex())
     }
 
-    fn remember(&self, segment: Segment, holders: Holders, servers: Servers) -> Result<()> {
+    fn remember(&self, segment: Segment, statements: Statements, servers: Servers) -> Result<()> {
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
-        history.holders.extend(holders);
+        merge(&mut history.statements, statements);
         history.indexes.extend(servers.keys());
         self.routes([(segment.day, servers)].into())?;
         disk::save(&path, &history)
