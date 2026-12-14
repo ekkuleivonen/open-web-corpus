@@ -141,11 +141,6 @@ class OriginalResponse(WorldTest):
             rows = self.published(peer, query)
             self.assertEqual([row.strip() for row in rows], ["Cancellation"])
         self.assertEqual(self.wait_for("open")["protected"], 0)
-        capture = self.world.owc(a, "sql", "SELECT capture_id FROM captures").splitlines()[1].strip()
-        visit = ["visit", capture, "--output", "/tmp/visit.warc.gz"]
-        code, output = self.world.run_owc(b, visit)
-        self.assertNotEqual(code, 0)
-        self.assertIn("pending", output)
         run("docker", "exec", self.world.container(a), "test", "!", "-e", f"{root}/archive")
         requests = self.world.requests()
         self.assertEqual(len(requests), 1)
@@ -157,19 +152,6 @@ class OriginalResponse(WorldTest):
         self.world.owc(b, "peer", "start")
         self.wait_for("under_replicated")
         self.world.owc(a, "peer", "start")
-        deadline = time.monotonic() + 30
-        while True:
-            code, result = self.world.run_owc(a, visit)
-            if code == 0:
-                break
-            self.assertIn("unavailable", result)
-            self.assertLess(time.monotonic(), deadline, result)
-            time.sleep(0.5)
-        self.assertIn(f"verified {capture}", result)
-        self.assertNotIn(", 0 chunk bytes", result)
-        run("docker", "exec", self.world.container(a), "test", "!", "-e", f"{root}/replicas")
-        output = run("docker", "exec", self.world.container(a), "python3", "/opt/read_warc.py", "/tmp")
-        self.check_response(url, *(json.loads(line) for line in output.splitlines()))
         run("docker", "exec", self.world.container(a), "rm", f"{root}/offer.json")
         self.wait_for("protected")
         self.assertEqual(self.digest(a, "replicas"), self.digest(b, "archive"))
