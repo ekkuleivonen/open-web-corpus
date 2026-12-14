@@ -14,7 +14,7 @@ mod store;
 mod writer;
 pub use writer::ArchivePolicy;
 
-pub use archive::{Bodies, Records, read_warc};
+pub use archive::{Bodies, MAX_VISIT, Records, read_warc, verify_visit};
 pub use documents::{DocumentBatches, read_document_batches};
 pub use part::Part;
 pub use readers::{Pause, ReaderGuard, Readers};

@@ -20,7 +20,7 @@ use tokio::{sync::MutexGuard, time::timeout};
 use url::Url;
 
 use super::{
-    ARCHIVE, Replication, Reply, Request,
+    ARCHIVE, Replication, Reply, Request, Reservation,
     maintain::willing,
     protocol::{HANDSHAKE, send},
 };
@@ -42,11 +42,11 @@ impl Archival for Discovery {
         Box::pin(async move {
             let service = &self.replication;
             let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
-            let Some((_permit, writer)) = service.admit(bytes).await else {
+            let Some((_permit, writer, space)) = service.admit(bytes).await else {
                 return Ok(false);
             };
             let kept = writer.with_store(|store| store.archive(part, capture))?;
-            service.charge(kept.warc_bytes);
+            space.commit(kept.warc_bytes);
             Ok(true)
         })
     }
@@ -131,10 +131,16 @@ impl Replication {
         })
     }
 
-    pub(crate) async fn admit(&self, bytes: u64) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>)> {
+    pub(crate) async fn admit(
+        &self,
+        bytes: u64,
+    ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
         let permit = timeout(HANDSHAKE, self.write.lock()).await.ok()?;
         let writer = self.writer.get()?.upgrade()?;
-        (!writer.is_broken() && self.admits(bytes)).then_some((permit, writer))
+        if writer.is_broken() || !self.admits(bytes) {
+            return None;
+        }
+        Some((permit, writer, self.reserve(bytes).ok()?))
     }
 
     pub(super) async fn send_capture(
@@ -205,7 +211,7 @@ impl Replication {
         let Ok(space) = SignedCapture::space_for(record, body) else {
             return Ok(Reply::Refused);
         };
-        let Some((_permit, writer)) = self.admit(space).await else {
+        let Some((_permit, writer, reservation)) = self.admit(space).await else {
             return Ok(Reply::Refused);
         };
         send(tx, &Reply::Ready).await?;
@@ -213,27 +219,31 @@ impl Replication {
         *tx = reply;
         let peer = conn.remote_id();
         let bytes = timeout(CAPTURE, rx.read_to_end(64 + record + body)).await??;
-        if bytes.len() != 64 + record + body || !self.admits(space) {
+        if bytes.len() != 64 + record + body
+            || !reservation.fits(&self.dir)
+            || !super::Limits::read(&self.dir).is_ok_and(|l| l.fits_in_memory(space))
+        {
             return Ok(Reply::Refused);
         }
-        let (reply, written) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let (signature, bytes) = bytes.split_first_chunk::<64>().unwrap();
             let (encoded, bytes) = bytes.split_at(record);
             let Ok(capture) = SignedCapture::from_peer(peer, encoded.into(), *signature, bytes)
             else {
-                return Ok((Reply::Refused, 0));
+                return Ok(Reply::Refused);
             };
             let Some(site) = site(&Url::parse(&capture.record().url)?) else {
-                return Ok((Reply::Refused, 0));
+                return Ok(Reply::Refused);
             };
             writer.with_store(|store| match store.receive(&site, &capture) {
-                Ok(written) => Ok((Reply::Saved(capture.id()), written)),
+                Ok(written) => {
+                    reservation.commit(written);
+                    Ok(Reply::Saved(capture.id()))
+                }
                 Err(error) if store.unconfirmed() => Err(anyhow::Error::from(error)),
-                Err(_) => Ok((Reply::Refused, 0)),
+                Err(_) => Ok(Reply::Refused),
             })
         })
-        .await??;
-        self.charge(written);
-        Ok(reply)
+        .await?
     }
 }

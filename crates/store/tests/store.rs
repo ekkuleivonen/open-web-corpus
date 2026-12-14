@@ -215,12 +215,13 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         now.store(deadline - 60.min(deadline - start), Ordering::Relaxed);
         let other = Part::whole_site("another.test");
         let record = CaptureRecord::new("https://another.test/", 2, "r2");
-        store.record_response(&other, record, None, None).unwrap();
+        let visit = store.record_response(&other, record, None, None).unwrap();
         assert_eq!(store.verify().unwrap(), 2);
         assert_eq!(open_warc(dir.path()).as_ref(), Some(&path));
         let bytes = fs::read(&path).unwrap();
         drop(store);
         let mut store = open(dir.path());
+        assert_eq!(store.pending(visit.capture_id), Some(true));
         now.store(deadline, Ordering::Relaxed);
         if start == 36000 {
             store.seal_due().unwrap();
@@ -229,13 +230,19 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             store = open(dir.path());
         }
         assert!(open_warc(dir.path()).is_none());
+        assert_eq!(store.pending(visit.capture_id), Some(false));
         assert_eq!(store.verify().unwrap(), 2);
         let sealed = dir
             .path()
             .join("archive/1970-01-01")
             .join(format!("{}.warc.gz", blake3::hash(&bytes)));
         let mut crawls = Vec::new();
-        owc_store::read_warc(&sealed, |visit| {
+        owc_store::read_warc(&sealed, |visit, span| {
+            let one = &bytes[span.start as usize..span.end as usize];
+            assert_eq!(owc_store::verify_visit(one, visit.capture_id)?, visit);
+            assert!(owc_store::verify_visit(one, [0; 32]).is_err());
+            assert!(owc_store::verify_visit(&bytes, visit.capture_id).is_err());
+            assert!(owc_store::verify_visit(&one[..one.len() - 1], visit.capture_id).is_err());
             crawls.push(visit.record.crawl);
             Ok(())
         })

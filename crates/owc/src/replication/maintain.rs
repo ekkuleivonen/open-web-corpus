@@ -5,11 +5,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use futures::{StreamExt, stream};
 use owc_control::{ArchiveStatus, Offer};
+use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::*;
 
-type Offers = BTreeMap<EndpointId, Offer>;
+pub(super) type Offers = BTreeMap<EndpointId, Offer>;
 
 pub(super) fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
     offer.offered_roles.iter().any(|s| s == role)
@@ -23,9 +24,17 @@ struct Check {
 }
 
 #[derive(Default)]
+struct Round {
+    now: u64,
+    ready: Vec<(Segment, Servers)>,
+}
+
+#[derive(Default)]
 pub(super) struct Progress {
     pub(super) count: Option<u64>,
+    pub(super) covered: Option<u64>,
     checks: BTreeMap<Segment, Check>,
+    published: BTreeMap<Segment, (Hash, u64)>,
 }
 
 impl Replication {
@@ -53,6 +62,17 @@ impl Replication {
     }
 
     pub async fn run(&self, offers: impl Fn() -> Offers) {
+        let (next, mut rounds) = watch::channel(Arc::new(Round::default()));
+        let publish = async {
+            while rounds.changed().await.is_ok() {
+                let round = Arc::clone(&rounds.borrow_and_update());
+                self.publish_pending(&round).await;
+            }
+        };
+        tokio::join!(self.protect(offers, next), publish);
+    }
+
+    async fn protect(&self, offers: impl Fn() -> Offers, next: watch::Sender<Arc<Round>>) {
         let mut periodic = interval(Duration::from_secs(60));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -64,43 +84,73 @@ impl Replication {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            if let Err(error) = self.maintain(&offers(), now).await {
-                eprintln!("owc: archive protection: {error:#}");
-                *self.progress.lock().unwrap() = Progress::default();
+            match self.check_archives(&offers(), now).await {
+                Ok(round) => {
+                    next.send_replace(Arc::new(round));
+                }
+                Err(error) => {
+                    eprintln!("owc: archive protection: {error:#}");
+                    *self.progress.lock().unwrap() = Progress::default();
+                }
             }
         }
     }
 
+    pub(super) fn check_index(&self) -> Result<()> {
+        if !self.dir.join(index::DATABASE).try_exists()? {
+            let mut progress = self.progress.lock().unwrap();
+            for file in self.checked.lock().unwrap().values_mut() {
+                file.indexed = false;
+            }
+            progress.covered = None;
+            progress.published.clear();
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
+        let round = self.check_archives(offers, now).await?;
+        self.publish_pending(&round).await;
+        Ok(self.status(Instant::now()).unwrap())
+    }
+
+    async fn check_archives(&self, offers: &Offers, now: u64) -> Result<Round> {
         let generation = self.generation.load(Ordering::Relaxed);
         let segments = disk::inventory(&self.dir)?;
+        self.check_index()?;
         {
             let mut progress = self.progress.lock().unwrap();
             let arrivals = self.generation.load(Ordering::Relaxed) - generation;
             progress.count = Some(segments.len() as u64 + arrivals);
             progress.checks.retain(|id, _| segments.contains_key(id));
+            progress.published.retain(|id, _| segments.contains_key(id));
         }
-        self.unreachable.lock().unwrap().clear();
         self.reliable
             .lock()
             .unwrap()
             .retain(|id| offers.contains_key(id));
-        for &peer in offers
-            .keys()
-            .filter(|id| **id != self.endpoint.id())
-            .take(2)
-        {
-            if let Ok(Reply::Routes(routes)) = self.ask(peer.into(), Request::Routes).await {
-                self.routes(routes)?;
-            }
-        }
+        self.refresh(offers).await?;
+        let mut ready = Vec::new();
+        let mut directory = routes::Directory::default();
+        let mut covered = true;
         let mut order: Vec<_> = segments.into_iter().rev().collect();
         order.sort_by_key(|(_, has_history)| *has_history);
         for (segment, _) in order {
-            let result = self.repair(offers, segment, now).await;
+            let result = self.repair(offers, segment, now, &mut directory).await;
+            let indexed = self
+                .checked
+                .lock()
+                .unwrap()
+                .get(&segment)
+                .is_some_and(|f| f.indexed);
+            covered &= indexed && result.is_ok();
             let mut progress = self.progress.lock().unwrap();
             match result {
-                Ok(check) => {
+                Ok((check, servers)) => {
+                    if indexed {
+                        ready.push((segment, servers));
+                    }
                     progress.checks.insert(segment, check);
                 }
                 Err(error) => {
@@ -109,47 +159,99 @@ impl Replication {
                 }
             }
         }
-        Ok(self.status(Instant::now()).unwrap())
+        {
+            let mut progress = self.progress.lock().unwrap();
+            covered &= progress.count
+                == Some(
+                    self.checked
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|f| f.indexed)
+                        .count() as u64,
+                );
+            progress.covered = covered.then_some(generation);
+        }
+        Ok(Round { now, ready })
+    }
+
+    async fn publish_pending(&self, round: &Round) {
+        let roots = self.book.lock().unwrap().clone();
+        if roots.is_empty() || !self.allows(ARCHIVE, 0) {
+            return;
+        }
+        let mut routing = blake3::Hasher::new();
+        for id in roots.keys() {
+            routing.update(id.as_bytes());
+        }
+        let mut directory = routes::Directory::default();
+        for (segment, servers) in &round.ready {
+            let revision = Hash::from(
+                routing
+                    .clone()
+                    .update(&serde_json::to_vec(servers).unwrap())
+                    .finalize(),
+            );
+            let due = self
+                .progress
+                .lock()
+                .unwrap()
+                .published
+                .get(segment)
+                .is_none_or(|(version, at)| {
+                    *version != revision || round.now.saturating_sub(*at) >= 3600
+                });
+            if !due {
+                continue;
+            }
+            match self
+                .publish(*segment, &roots, servers, &mut directory)
+                .await
+            {
+                Ok(_) => {
+                    self.progress
+                        .lock()
+                        .unwrap()
+                        .published
+                        .insert(*segment, (revision, round.now));
+                }
+                Err(error) => eprintln!("owc: {} visit index: {error:#}", segment.hash),
+            }
+        }
     }
 
     async fn sync(
         &self,
         segment: Segment,
-        offers: &Offers,
         history: &mut History,
         now: u64,
+        directory: &mut routes::Directory,
     ) -> Result<Servers> {
         let statements = &mut history.statements;
         let indexes = &mut history.indexes;
         let wait_for_index = !indexes.is_empty()
             && now.saturating_sub(history.index_offline_since.unwrap_or(now))
                 < u64::from(self.policy.offline_grace_seconds);
-        let mut candidates = self
-            .book
-            .lock()
-            .unwrap()
-            .get(&segment.day)
-            .cloned()
-            .unwrap_or_default();
-        for (id, offer) in offers {
-            if willing(offer, INDEX, 1) {
-                candidates.entry(*id).or_insert_with(|| (*id).into());
+        let book = self.book.lock().unwrap().clone();
+        let mut candidates = directory
+            .targets(self, Key::HoldersV1(segment), &book)
+            .await;
+        for id in indexes.iter() {
+            if !candidates.iter().any(|addr| addr.id == *id) {
+                candidates.push(book.get(id).cloned().unwrap_or_else(|| (*id).into()));
             }
         }
-        let mut candidates: Vec<_> = candidates.into_values().collect();
-        candidates.sort_by_key(|addr| {
-            (
-                !indexes.contains(&addr.id),
-                !offers.get(&addr.id).is_some_and(|o| willing(o, INDEX, 1)),
-                Hash::new(format!("{}:{}", segment.day, addr.id)),
-            )
-        });
         let mut servers = Servers::new();
-        for addr in candidates.into_iter().take(4) {
-            let peer = addr.id;
-            if wait_for_index && servers.is_empty() && !indexes.contains(&peer) {
+        for _ in 0..routes::FANOUT {
+            let previous = wait_for_index && servers.is_empty();
+            let Some(i) = candidates
+                .iter()
+                .position(|addr| !previous || indexes.contains(&addr.id))
+            else {
                 break;
-            }
+            };
+            let addr = candidates.remove(i);
+            let peer = addr.id;
             let (server, found) = if peer == self.endpoint.id() {
                 let Ok(found) = self.index(segment, statements.clone()) else {
                     continue;
@@ -180,15 +282,21 @@ impl Replication {
             history.index_offline_since.get_or_insert(now);
         } else {
             history.index_offline_since = None;
-            self.routes([(segment.day, servers.clone())].into())?;
+            self.routes(servers.clone())?;
             *indexes = servers.keys().copied().collect();
         }
         Ok(servers)
     }
 
-    async fn repair(&self, offers: &Offers, segment: Segment, now: u64) -> Result<Check> {
+    async fn repair(
+        &self,
+        offers: &Offers,
+        segment: Segment,
+        now: u64,
+        directory: &mut routes::Directory,
+    ) -> Result<(Check, Servers)> {
         let own = self.endpoint.id();
-        let (_, size) = self.local(segment).await?;
+        let (_, size) = self.local(segment, true).await?;
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
         self.verify(segment, &history.statements)?;
@@ -201,7 +309,7 @@ impl Replication {
                 .statements
                 .insert(own, self.statement(segment, true));
         }
-        let mut servers = self.sync(segment, offers, &mut history, now).await?;
+        let mut servers = self.sync(segment, &mut history, now, directory).await?;
         let statements = &mut history.statements;
         history
             .offline
@@ -305,14 +413,17 @@ impl Replication {
         }
         disk::save(&path, &history)?;
         if refresh && !servers.is_empty() {
-            servers = self.sync(segment, offers, &mut history, now).await?;
+            servers = self.sync(segment, &mut history, now, directory).await?;
             disk::save(&path, &history)?;
         }
-        Ok(Check {
-            at: Instant::now(),
-            protected: (!servers.is_empty() && history.statements[&own].stored)
-                .then_some(live.len() >= goal),
-            offline: waiting as u64,
-        })
+        Ok((
+            Check {
+                at: Instant::now(),
+                protected: (!servers.is_empty() && history.statements[&own].stored)
+                    .then_some(live.len() >= goal),
+                offline: waiting as u64,
+            },
+            servers,
+        ))
     }
 }

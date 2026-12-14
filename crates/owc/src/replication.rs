@@ -1,14 +1,17 @@
 mod capture;
 mod disk;
+mod index;
 mod maintain;
 mod protocol;
+mod routes;
 mod transfer;
+mod visit;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Mutex, OnceLock, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -18,21 +21,23 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, Signature};
 use iroh_blobs::{Hash, store::fs::FsStore};
 use owc_crawl::CrawlStore;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, OnceCell};
+use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     network::{Network, Protection},
     offer::Limits,
 };
+use disk::Reservation;
+use index::{Pointer, Span};
 pub(crate) use protocol::ALPN;
 use protocol::{Reply, Request};
+use routes::Key;
 
 const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
 const INDEX_COPIES: usize = 2;
 
 type Servers = BTreeMap<EndpointId, EndpointAddr>;
-type Book = BTreeMap<NaiveDate, Servers>;
 type Statements = BTreeMap<EndpointId, Statement>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -68,6 +73,12 @@ struct History {
     offline: BTreeMap<EndpointId, u64>,
 }
 
+struct Verified {
+    stamp: disk::Stamp,
+    indexed: bool,
+    pending: Option<(Arc<[Span]>, OwnedSemaphorePermit)>,
+}
+
 pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
@@ -76,12 +87,15 @@ pub(crate) struct Replication {
     cache: OnceCell<FsStore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
-    book: Mutex<Book>,
+    book: Mutex<Servers>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
-    checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
+    checked: Mutex<BTreeMap<Segment, Verified>>,
+    retry_bytes: Arc<Semaphore>,
     write: tokio::sync::Mutex<()>,
-    used: AtomicU64,
+    database: Arc<tokio::sync::Mutex<()>>,
+    receipts: Mutex<()>,
+    used: Arc<AtomicU64>,
     uploaded: AtomicU64,
     generation: AtomicU64,
     pub open: AtomicBool,
@@ -99,6 +113,7 @@ impl fmt::Debug for Replication {
 
 impl Replication {
     pub fn open(dir: &Path, network: &Network, endpoint: Endpoint) -> Result<Self> {
+        let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
             endpoint,
@@ -108,12 +123,15 @@ impl Replication {
             cache: OnceCell::new(),
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
-            book: Mutex::new(disk::read(&dir.join("archive-days.json"))?),
+            book: Mutex::new(book),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
             checked: Mutex::default(),
+            retry_bytes: Arc::new(Semaphore::new(16 << 20)),
             write: tokio::sync::Mutex::new(()),
-            used: AtomicU64::new(disk::stored(dir)?),
+            database: Arc::default(),
+            receipts: Mutex::default(),
+            used: Arc::new(AtomicU64::new(disk::stored(dir)?)),
             uploaded: AtomicU64::default(),
             generation: AtomicU64::default(),
             open: AtomicBool::default(),
@@ -140,8 +158,8 @@ impl Replication {
         ((speed > 0).then_some(speed), crate::offer::disk(&self.dir))
     }
 
-    fn charge(&self, bytes: u64) {
-        self.used.fetch_add(bytes, Ordering::Relaxed);
+    fn reserve(&self, bytes: u64) -> Result<Reservation> {
+        Reservation::new(&self.used, &self.dir, bytes)
     }
 
     fn allows(&self, role: &str, bytes: u64) -> bool {
@@ -155,7 +173,7 @@ impl Replication {
         })
     }
 
-    async fn local(&self, segment: Segment) -> Result<(PathBuf, u64)> {
+    async fn local(&self, segment: Segment, index: bool) -> Result<(PathBuf, u64)> {
         let original = segment.path(&self.dir, "archive");
         let path = if original.try_exists()? {
             original
@@ -163,12 +181,71 @@ impl Replication {
             segment.path(&self.dir, "replicas")
         };
         let stamp = disk::Stamp::read(&path)?;
-        if self.checked.lock().unwrap().get(&segment) != Some(&stamp) {
+        let saved = {
+            let checked = self.checked.lock().unwrap();
+            if let Some(file) = checked.get(&segment).filter(|f| f.stamp == stamp) {
+                if !index || file.indexed {
+                    return Ok((path, stamp.size()));
+                }
+                if file.pending.is_none()
+                    && !Limits::read(&self.dir).is_ok_and(|l| {
+                        l.after_storing(self.used())
+                            .space(&self.dir)
+                            .is_some_and(|n| n >= 4096)
+                    })
+                {
+                    return Ok((path, stamp.size()));
+                }
+                file.pending.as_ref().map(|(spans, _)| Arc::clone(spans))
+            } else {
+                None
+            }
+        };
+        let retry = saved.is_some();
+        let spans = if let Some(saved) = saved {
+            saved
+        } else {
             let file = path.clone();
-            let checked = tokio::task::spawn_blocking(move || segment.check(&file)).await??;
+            let (checked, spans) = tokio::task::spawn_blocking(move || {
+                let mut spans = Vec::new();
+                let checked = segment.check(&file, |span| spans.push(span))?;
+                Ok::<_, anyhow::Error>((checked, Arc::<[Span]>::from(spans)))
+            })
+            .await??;
             ensure!(stamp == checked);
             std::fs::File::open(path.parent().unwrap())?.sync_all()?;
-            self.checked.lock().unwrap().insert(segment, checked);
+            let bytes = std::mem::size_of_val(&*spans);
+            let pending = u32::try_from(bytes)
+                .ok()
+                .filter(|_| Limits::read(&self.dir).is_ok_and(|l| l.fits_in_memory(bytes as u64)))
+                .and_then(|n| Arc::clone(&self.retry_bytes).try_acquire_many_owned(n).ok())
+                .map(|permit| (Arc::clone(&spans), permit));
+            self.checked.lock().unwrap().insert(
+                segment,
+                Verified {
+                    stamp: checked,
+                    indexed: false,
+                    pending,
+                },
+            );
+            spans
+        };
+        if !index {
+            return Ok((path, stamp.size()));
+        }
+        if let Err(error) = self.add_spans(segment, &spans, None).await {
+            if !retry {
+                eprintln!("owc: local visit index pending: {error:#}");
+            }
+        } else if let Some(file) = self
+            .checked
+            .lock()
+            .unwrap()
+            .get_mut(&segment)
+            .filter(|f| f.stamp == stamp)
+        {
+            file.indexed = true;
+            file.pending = None;
         }
         Ok((path, stamp.size()))
     }
@@ -221,27 +298,6 @@ impl Replication {
         Ok(())
     }
 
-    fn routes(&self, routes: Book) -> Result<()> {
-        let mut book = self.book.lock().unwrap();
-        let mut changed = false;
-        for (day, servers) in routes {
-            let entry = book.entry(day).or_default();
-            for (peer, addr) in servers {
-                if peer == addr.id
-                    && entry.get(&peer) != Some(&addr)
-                    && (entry.len() < 8 || entry.contains_key(&peer))
-                {
-                    entry.insert(peer, addr);
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            disk::save(&self.dir.join("archive-days.json"), &*book)?;
-        }
-        Ok(())
-    }
-
     fn index(&self, segment: Segment, statements: Statements) -> Result<Statements> {
         ensure!(self.allows(INDEX, 0));
         self.verify(segment, &statements)?;
@@ -253,7 +309,10 @@ impl Replication {
             known.retain(|_, statement| statement.stored);
             return Ok(known);
         }
-        let _permit = self.write.try_lock()?;
+        let _permit = self
+            .receipts
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("busy day index"))?;
         let mut known: Statements = disk::read(&path)?;
         self.verify(segment, &known)?;
         let old = path.metadata().map_or(0, |m| m.len());
@@ -261,15 +320,9 @@ impl Replication {
         ensure!(!known.is_empty() && known.len() <= 512);
         let extra = (serde_json::to_vec(&known)?.len() as u64).saturating_sub(old);
         ensure!(self.allows(INDEX, extra));
+        let space = self.reserve(extra)?;
         disk::save(&path, &known)?;
-        self.charge(extra);
-        self.routes(
-            [(
-                segment.day,
-                [(self.endpoint.id(), self.endpoint.addr())].into(),
-            )]
-            .into(),
-        )?;
+        space.commit(extra);
         Ok(known)
     }
 
@@ -285,7 +338,7 @@ impl Replication {
         let mut history: History = disk::read(&path)?;
         merge(&mut history.statements, statements);
         history.indexes.extend(servers.keys());
-        self.routes([(segment.day, servers)].into())?;
+        self.routes(servers)?;
         disk::save(&path, &history)
     }
 }
@@ -296,9 +349,9 @@ pub fn verify_archives(dir: &Path) -> Result<u64> {
         let original = segment.path(dir, "archive");
         let replica = segment.path(dir, "replicas");
         if original.try_exists()? {
-            segment.check(&original)?;
+            segment.check(&original, |_| {})?;
         } else {
-            segment.check(&replica)?;
+            segment.check(&replica, |_| {})?;
             replicas += 1;
         }
     }

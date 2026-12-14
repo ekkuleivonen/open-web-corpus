@@ -1,6 +1,6 @@
 use crate::writer::{Location, resolve};
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use bytes::{Buf, Bytes};
@@ -21,6 +21,7 @@ use crate::segment::Archive;
 use crate::store::{Stored, corrupt};
 
 pub(crate) const MAX_METADATA: u64 = 4 << 20;
+pub const MAX_VISIT: u64 = 3 * MAX_METADATA + MAX_BODY + (1 << 20);
 
 #[derive(Clone, Debug, Encode, Decode)]
 pub(crate) struct Metadata {
@@ -292,7 +293,7 @@ struct Member {
 }
 
 impl Member {
-    fn read(file: &mut BufReader<File>, kind: &str) -> io::Result<Self> {
+    fn read(file: &mut impl BufRead, kind: &str) -> io::Result<Self> {
         let bytes = Bytes::from(limited(GzDecoder::new(file), member_limit(kind))?);
         let Ok(([], ("1.1", fields, block))) = warc::parser::record(&bytes) else {
             return Err(corrupt(format!("invalid WARC {kind} member")));
@@ -341,7 +342,7 @@ pub(crate) fn decompress(record: &CaptureRecord, body: &[u8]) -> io::Result<Opti
 }
 
 fn document(
-    file: &mut BufReader<File>,
+    file: &mut impl BufRead,
     metadata: &Metadata,
     record: &CaptureRecord,
 ) -> io::Result<Option<Vec<u8>>> {
@@ -532,14 +533,20 @@ impl Records {
         }
         let (_, path, source) = self.source.as_mut().unwrap();
         source.seek(SeekFrom::Start(position.start))?;
-        let stored =
-            visit(source, Some((&self.part, self.cursor.next)), self.bodies).map_err(|error| {
-                corrupt(format!(
-                    "{} at byte {}: {error}",
-                    path.display(),
-                    position.start
-                ))
-            })?;
+        let limit = source.get_ref().metadata()?.len();
+        let stored = visit(
+            source,
+            Some((&self.part, self.cursor.next)),
+            self.bodies,
+            limit,
+        )
+        .map_err(|error| {
+            corrupt(format!(
+                "{} at byte {}: {error}",
+                path.display(),
+                position.start
+            ))
+        })?;
         if source.stream_position()? != position.end {
             return Err(corrupt("wrong compressed visit length".into()));
         }
@@ -547,10 +554,11 @@ impl Records {
     }
 }
 
-fn visit(
-    reader: &mut BufReader<File>,
+pub(crate) fn visit(
+    reader: &mut (impl BufRead + Seek),
     expected: Option<(&Part, u64)>,
     bodies: Bodies,
+    limit: u64,
 ) -> io::Result<Stored> {
     let member = Member::read(reader, "metadata")?;
     let meta = Metadata::decode(&member.block)?;
@@ -560,6 +568,9 @@ fn visit(
         .stream_position()?
         .checked_add(meta.following)
         .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
+    if end > limit {
+        return Err(corrupt("visit extends past the archive".into()));
+    }
     let document = if bodies.includes(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
@@ -567,23 +578,39 @@ fn visit(
         }
         bytes
     } else {
-        if end > reader.get_ref().metadata()?.len() {
-            return Err(corrupt("visit extends past the archive".into()));
-        }
         reader.seek(SeekFrom::Start(end))?;
         None
     };
     Ok(meta.stored(record, document, true))
 }
 
-pub fn read_warc(path: &Path, mut take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<()> {
+pub fn verify_visit(bytes: &[u8], id: [u8; 32]) -> io::Result<Stored> {
+    let mut reader = io::Cursor::new(bytes);
+    let size = bytes.len() as u64;
+    let stored = visit(&mut reader, None, Bodies::All, size)?;
+    if stored.capture_id != id || reader.position() != size {
+        return Err(corrupt(
+            "range does not contain exactly the requested visit".into(),
+        ));
+    }
+    Ok(stored)
+}
+
+pub fn read_warc(
+    path: &Path,
+    mut take: impl FnMut(Stored, std::ops::Range<u64>) -> io::Result<()>,
+) -> io::Result<()> {
     let mut reader = BufReader::new(File::open(path)?);
     let end = reader.get_ref().metadata()?.len();
     if end == 0 {
         return Err(corrupt("empty WARC".into()));
     }
-    while reader.stream_position()? < end {
-        take(visit(&mut reader, None, Bodies::All)?)?;
+    let mut start = 0;
+    while start < end {
+        let stored = visit(&mut reader, None, Bodies::All, end)?;
+        let next = reader.stream_position()?;
+        take(stored, start..next)?;
+        start = next;
     }
     Ok(())
 }

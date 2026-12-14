@@ -9,7 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{Book, Replication, Segment, Servers, Statement, Statements};
+use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, routes::Hit};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 const MAX_METADATA: usize = 512 << 10;
@@ -19,6 +19,9 @@ const TRANSFER: Duration = Duration::from_secs(3600);
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Routes,
+    Find(Key),
+    ReadV1(Pointer),
+    PublishV1(super::index::Batch),
     FindArchive(u64),
     Capture(usize, usize),
     Confirm(String, [u8; 32]),
@@ -29,7 +32,9 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Routes(Book),
+    Routes(Servers),
+    Found(Servers, Option<Hit>),
+    Published,
     Index(EndpointAddr, Statements),
     State(Statement),
     Candidate(EndpointAddr),
@@ -101,7 +106,7 @@ impl Replication {
         tokio::pin!(read);
         let wait = if let Request::Keep(segment, ..) = request {
             tokio::select! {
-                result = timeout(TRANSFER, self.provide(&conn, segment)) => result??,
+                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => result??,
                 bytes = &mut read => return Ok(serde_json::from_slice(&bytes?)?),
             }
             TRANSFER
@@ -135,13 +140,24 @@ impl Replication {
                 self.receive_capture(&conn, &mut tx, record, body).await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
-            Request::Routes => Reply::Routes(self.book.lock().unwrap().clone()),
+            Request::Routes => Reply::Routes(self.roots()),
+            Request::Find(key) => self.find(key).await,
+            Request::ReadV1(pointer) => {
+                let range = pointer.start..pointer.end()?;
+                timeout(
+                    pointer.deadline(),
+                    self.provide(&conn, pointer.segment, Some(range)),
+                )
+                .await??;
+                Reply::Ready
+            }
+            Request::PublishV1(batch) => self.receive_batch(&conn, &mut tx, batch).await?,
             Request::Index(segment, statements) => match self.index(segment, statements) {
                 Ok(found) => Reply::Index(self.endpoint.addr(), found),
                 Err(_) => Reply::Refused,
             },
             Request::Check(segment) => {
-                let stored = self.local(segment).await.is_ok();
+                let stored = self.local(segment, false).await.is_ok();
                 Reply::State(self.statement(segment, stored))
             }
             Request::Keep(segment, size, statements, servers) => {
@@ -151,7 +167,7 @@ impl Replication {
                 );
                 ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
                 self.verify(segment, &statements)?;
-                if self.local(segment).await.is_ok() {
+                if self.local(segment, false).await.is_ok() {
                     Reply::State(self.statement(segment, true))
                 } else {
                     match timeout(

@@ -1,11 +1,12 @@
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
 
-use crate::archive::Metadata;
+use crate::archive::{Bodies, Metadata, visit};
 use crate::disk::{make_dirs, sync_dir};
 use crate::segment::Checkpoint;
 use crate::store::corrupt;
@@ -169,6 +170,7 @@ pub(crate) struct Writer {
     pub length: u64,
     active: Active,
     pub deadline: SystemTime,
+    pub pending: HashSet<[u8; 32]>,
     hash: blake3::Hasher,
 }
 
@@ -182,6 +184,7 @@ impl Writer {
             id,
             active,
             length: 0,
+            pending: HashSet::new(),
             deadline: UNIX_EPOCH + start.saturating_add(policy.max_age).min(midnight),
             hash: blake3::Hasher::new(),
         }
@@ -272,6 +275,12 @@ impl Writer {
             self.file.set_len(self.length)?;
             self.file.sync_all()?;
         }
+        let mut reader = BufReader::new(&self.file);
+        reader.rewind()?;
+        while reader.stream_position()? < self.length {
+            self.pending
+                .insert(visit(&mut reader, None, Bodies::None, self.length)?.capture_id);
+        }
         Ok(())
     }
 
@@ -285,6 +294,7 @@ impl Writer {
         meta.write(&mut self.file, &mut self.hash, record, body)?;
         self.file.sync_data()?;
         self.length = self.file.stream_position()?;
+        self.pending.insert(meta.capture_id);
         Ok(Location {
             id: self.id,
             start,

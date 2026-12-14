@@ -21,6 +21,7 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 | Check on it | `owc status` or `owc peer diary --json --limit 20` for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
+| [Save a signed visit](#find-one-signed-visit) | `owc visit <capture_id> --output terms.warc.gz` |
 | Stop without deleting data | `owc peer stop` |
 | Check a stopped collection’s signed visits and bodies | `owc peer verify` |
 
@@ -74,13 +75,13 @@ The joining peer saves the inviter’s contact details and retries about once a 
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
-Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, or the original archive day, file hash and signed holder details, which can include contact addresses. Membership gives no access to the private control socket or diary and no permission to start crawls or run SQL on your computer.
+Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, capture IDs, byte ranges, the original archive day, file hash and signed holder details, which can include contact addresses. Index peers can see the IDs you ask for. A holder serving a range can see which part of which file you requested. Membership gives no access to the private control socket or diary and no permission to start crawls or run SQL on your computer.
 
 The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Offers go only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). A five-role example is 100 bytes, about 6 kB per hour per neighbour in each direction before transport overhead and extra updates. Delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
 
 ### Limit what you offer
 
-Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving daily archive indexes (`storage:index`). The three compute roles don’t assign work. Remove `storage:archive` to stop accepting new originals and sharing sealed files. **Your own crawls can then send each new visit to another peer.** Remove `storage:index` to stop serving the index. This doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity. SQL and parsing still run locally.
+Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving capture and daily archive indexes (`storage:index`). The three compute roles don’t assign work. Remove `storage:archive` to stop accepting new originals and sharing sealed files. **Your own crawls can then send each new visit to another peer.** Remove `storage:index` to stop serving the index. This doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity. SQL and parsing still run locally.
 
 OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. Under a cgroup limit, file cache can reduce the estimate even when the system could reclaim it. A missing reading is `null`, not zero. Inbound speed is unknown. Outbound speed starts unknown and uses actual archive uploads lasting at least one second. The first sets the estimate; each later sample contributes a quarter. This measures recent transfers, not unused bandwidth.
 
@@ -95,7 +96,7 @@ To offer SQL and up to 64 MiB for indexes without accepting originals or sharing
 }
 ```
 
-Caps can only reduce the automatic share. **The archive limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas and daily index entries count against `disk_bytes`. Leave extra room for local SQL data, bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
+Caps can only reduce the automatic share. **The archive limits apply to your own crawls too**, even on a network of one. Each writer checks its current limits, not just the last offer. Open and sealed WARCs, replicas and both archive indexes count against `disk_bytes`. Leave extra room for local SQL data, bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
 
 ### Optional IP country
 
@@ -162,7 +163,35 @@ Each file starts with a target of one minute’s estimated upload, or 64 MiB wit
 
 Each holder tries to fill only the shortfall, preferring willing neighbours that have confirmed files before and have enough space. Iroh Blobs transfers the sealed file. The receiver checks its BLAKE3 hash, signed visits and bodies, then confirms only after saving it durably. A retry can confirm an existing file without another transfer or another visit. A second copy costs one file’s worth of transfer and disk space, plus verification, indexes and protocol overhead.
 
-Peers keep a small address book by UTC day. Up to two willing index peers per lookup keep signed receipts in `peer/index/archive/<original-day>/<file-hash>`. They needn’t hold the file. Checking a file asks for that entry, not all the day’s files. A receipt records possession, not whether the holder is reachable now. If a holder reports that it can no longer verify the file, its signed update removes it from lookup results. The index keeps the latest signed statement per peer so an older receipt can’t reinstate a missing copy. If all known index peers disappear or stop serving the index, holders still check copies and fill shortfalls using their saved receipts. Status stays unknown until an index answers. After the grace period holders can rebuild the entry on another willing index peer.
+Peers keep a small address book of index peers. Up to two willing index peers per lookup keep signed receipts in `peer/index/archive/<original-day>/<file-hash>`. They needn’t hold the file. Checking a file asks for that entry, not all the day’s files. A receipt records possession, not whether the holder is reachable now. If a holder reports that it can no longer verify the file, its signed update removes it from lookup results. The index keeps the latest signed statement per peer so an older receipt can’t reinstate a missing copy. If all known index peers disappear or stop serving the index, holders still check copies and fill shortfalls using their saved receipts. Status stays unknown until an index answers. After the grace period holders can rebuild the entry on another willing index peer.
+
+## Find one signed visit
+
+In builds from `main`, keep the `capture_id` from the diary or a query such as:
+
+```sh
+owc sql "SELECT capture_id, observed_at FROM captures WHERE url = 'https://example.com/terms' ORDER BY observed_at"
+```
+
+On any running peer in the same network, replace the example ID with the 64 hexadecimal digits for the visit you want:
+
+```sh
+owc visit 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output terms.warc.gz
+```
+
+OWC checks the ID, the fetching peer’s signature, the request and response against the signed headers, and the recorded hashes. It saves the original compressed WARC records for just that visit, including the metadata and any request and response. It won’t overwrite an existing file. [Read the response offline](#read-a-saved-response-offline) using the file you just saved. A visit without a complete response has only metadata.
+
+OWC tries this computer’s sealed files first. Add `--local` to stop there. Otherwise it asks for the capture’s location, then for holders of that file. Iroh Blobs checks the covering chunks against the sealed file hash. OWC discards the neighbouring bytes and tries another holder if necessary. The command reports the size saved and the chunk and verification bytes for the successful read, excluding failed attempts, index requests and transport overhead. For a small file the chunks may cover the whole file. Reading a visit doesn’t revisit the site, confirm a replica or add rows to SQL.
+
+- **Publication pending**: this computer knows the visit is in its open file. Leave it running to seal. A durable write and local SQL don’t wait for publication.
+- **Unavailable**: the lookup is incomplete or no verified answer arrived. A remote file may still be open. Check connectivity, offers and free space, then retry. An absent index, an offline holder or a failed check cannot prove a visit never existed.
+- **No such capture**: `--local` checked a complete local index and found no match. This says nothing about other computers.
+
+Each holder rebuilds the capture index from verified sealed files, including replicas. `peer/index/visits-v1.sqlite` maps each ID to the file’s original UTC day, hash, offset and compressed length. The day comes from the archive, not the signed fetch time. Separate visits to the same URL keep separate IDs. A peer can serve the index without storing any WARC. It needs space for the database as well as the daily receipts.
+
+After sealing, holders follow referrals towards matching ID prefixes and send batches to up to two willing `storage:index` peers per ID. An index peer remembers the hash of each saved batch. After a restart or interruption, the holder checks those hashes before sending missing batches. If the set of index peers changes, a batch can change too. Publication runs separately from checks on archive copies, so a protected file needn’t be searchable yet.
+
+A lookup can ask up to 12 index peers for the capture’s location. The answer can point to different index peers for the daily receipts. OWC tries up to 12 index peers for those receipts and up to 12 holders per location, preferring current neighbours. It stops when it verifies a visit. It doesn’t search every peer or every day.
 
 ## Protect the evidence
 
