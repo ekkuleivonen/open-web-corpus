@@ -38,7 +38,7 @@ fn now() -> u64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() as u64
 }
 
-fn heads(site: &str) -> impl Iterator<Item = u64> {
+pub(super) fn heads(site: &str) -> impl Iterator<Item = u64> {
     let bucket = blake3::hash(site.as_bytes()).as_bytes()[0] % SHARDS;
     let shards = if site.is_empty() {
         0..SHARDS
@@ -739,7 +739,9 @@ impl Replication {
         if !local {
             lookup.directory(&mut claims, &mut plan, false).await?;
         }
+        let mut servers = Servers::new();
         for (source, contribution) in contributions(claims, &trees, &mut plan.incomplete) {
+            servers.extend(contribution.holders.clone());
             let tree = trees
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
@@ -753,6 +755,19 @@ impl Replication {
                     }));
             plan.incomplete |= view.missing_branch || !covered || view.parsed < view.committed;
             plan.views.push(view);
+        }
+        if !local
+            && !plan.incomplete
+            && let Selection::Site(site) = &lookup.selection
+        {
+            let check = async {
+                let catalogue = self
+                    .catalogue(Some(site), None, &lookup.roots, &mut lookup.budget)
+                    .await?;
+                self.check_coverage(&catalogue, &plan, &servers, &mut lookup.budget)
+                    .await
+            };
+            plan.incomplete |= check.await.is_err();
         }
         plan.limited |= lookup.budget == 0;
         plan.incomplete |= plan.limited;

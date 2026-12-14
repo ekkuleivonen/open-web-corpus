@@ -1,3 +1,5 @@
+mod catalogue;
+pub(super) use catalogue::{DIRECTORY, Notice};
 use std::{
     io::BufReader,
     path::PathBuf,
@@ -83,13 +85,20 @@ impl Replication {
         self.dir.join("crawl-receipts").join(&signed.summary.crawl)
     }
 
-    fn offers_records(&self) -> bool {
+    pub(super) fn offers_records(&self) -> bool {
         Limits::read(&self.dir)
             .is_ok_and(|l| l.allows(INDEX) && l.fits_in_memory(MAX_METADATA as u64))
     }
 
+    pub(super) fn can_send_record(&self, signed: &Signed) -> bool {
+        Limits::read(&self.dir).is_ok_and(|limits| {
+            (signed.summary.peer == self.endpoint.id() || limits.allows(INDEX))
+                && limits.fits_in_memory(MAX_METADATA as u64)
+        })
+    }
+
     pub(super) async fn check_record(&self, signed: &Signed) -> Result<Reply> {
-        ensure!(self.offers_records());
+        ensure!(self.can_send_record(signed));
         self.verify_record(signed)?;
         let summary = &signed.summary;
         let mut stored = false;
@@ -121,7 +130,7 @@ impl Replication {
         ensure!(offset <= signed.summary.archived);
         let index = Index::read(&self.dir)?.context("missing crawl index")?;
         while offset < signed.summary.archived {
-            ensure!(self.offers_records());
+            ensure!(self.can_send_record(signed));
             let batch = index.batch(&signed.summary, offset, BLOCK, false)?;
             ensure!(!batch.is_empty());
             let mut bytes = Vec::with_capacity(32 * batch.len());
@@ -151,7 +160,16 @@ impl Replication {
         ensure!(s.peer != self.endpoint.id() && s.parser == PARSER_VERSION);
         let start = match self.signed_record(&s.crawl)? {
             Some(old) if old.summary == *s => return self.check_record(&signed).await,
-            Some(old) if s.succeeds(&old.summary) => old.summary.archived,
+            Some(old) if s.succeeds(&old.summary) => {
+                let dir = self.dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    Index::read(&dir)?
+                        .context("missing crawl index")?
+                        .verify(&old.summary)?;
+                    Ok::<_, anyhow::Error>(old.summary.archived)
+                })
+                .await??
+            }
             Some(_) => return Ok(Reply::Stale),
             None => 0,
         };
@@ -230,11 +248,15 @@ impl Replication {
         let version = signed.version();
         let history = &mut receipts.history;
         if receipts.version != Some(version) {
-            history.previous = history
-                .statements
-                .iter()
-                .filter_map(|(id, s)| s.stored.then_some(*id))
-                .collect();
+            history
+                .previous
+                .retain(|id| history.offline.contains_key(id));
+            history.previous.extend(
+                history
+                    .statements
+                    .iter()
+                    .filter_map(|(id, s)| s.stored.then_some(*id)),
+            );
             history.statements.clear();
             receipts.version = Some(version);
         }
@@ -256,9 +278,10 @@ impl Replication {
             &Default::default(),
         )
         .await?;
-        if self
-            .signed_record(&signed.summary.crawl)?
-            .is_some_and(|s| s.version() == version)
+        if signed.summary.peer == own
+            || self
+                .signed_record(&signed.summary.crawl)?
+                .is_some_and(|s| s.version() == version)
         {
             disk::save(&path, &receipts)?;
         }
@@ -325,6 +348,8 @@ impl Replication {
         let Some(index) = Index::read(&self.dir)? else {
             return Ok(());
         };
+        let mut directory = super::routes::Directory::default();
+        let roots = self.offered_roots(offers);
         for summary in index.summaries()? {
             if !full
                 && self.record_versions.lock().unwrap().get(&summary.crawl)
@@ -333,14 +358,22 @@ impl Replication {
             {
                 continue;
             }
-            self.progress_record(&summary, offers).await?;
-            if !self.offers_records() {
-                continue;
+            if let Err(error) = self.progress_record(&summary, offers).await {
+                eprintln!("owc: checking crawl {}: {error:#}", summary.crawl);
             }
             let signed = self
                 .signed_record(&summary.crawl)?
                 .context("missing crawl record")?;
-            self.protect_record(&signed, offers, now).await?;
+            if !self.can_send_record(&signed) {
+                continue;
+            }
+            if let Err(error) = self.protect_record(&signed, offers, now).await {
+                eprintln!("owc: protecting crawl {}: {error:#}", summary.crawl);
+                continue;
+            }
+            if self.offers_records() {
+                self.publish_record(&signed, &roots, &mut directory).await?;
+            }
             self.record_versions
                 .lock()
                 .unwrap()
@@ -354,7 +387,10 @@ impl Replication {
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last = None;
         loop {
-            tokio::select! { _=periodic.tick()=>(), _=self.records_changed.notified()=>() }
+            tokio::select! {
+                _ = periodic.tick() => (),
+                _ = self.records_changed.notified() => last = None,
+            }
             let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
             let full = last.is_none_or(|t| now.saturating_sub(t) >= 60);
             if full {

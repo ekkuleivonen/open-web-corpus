@@ -1,7 +1,7 @@
 mod captures;
 mod column;
 mod crawls;
-pub use crawls::summaries_only;
+pub use crawls::{recent_limit, summaries_only};
 mod dom;
 mod hosts;
 pub mod resources;

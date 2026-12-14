@@ -58,7 +58,7 @@ async fn build(peer: &Peer, threshold: u64) -> Result<()> {
     Ok(())
 }
 
-fn traffic(peer: &Peer) -> (BTreeSet<EndpointId>, usize) {
+pub(super) fn traffic(peer: &Peer) -> (BTreeSet<EndpointId>, usize) {
     let messages = std::mem::take(&mut *peer.service.traffic.lock().unwrap());
     (
         messages.iter().map(|m| m.0).collect(),

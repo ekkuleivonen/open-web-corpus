@@ -31,6 +31,47 @@ pub fn summaries_only(sql: &str) -> Result<bool, String> {
     Ok(!tables.is_empty() && tables.iter().all(|t| t.table() == "crawls"))
 }
 
+pub async fn recent_limit(sql: &str) -> Option<usize> {
+    use datafusion::logical_expr::{
+        Expr, LogicalPlan,
+        logical_plan::{FetchType, SkipType},
+    };
+    let ctx = SessionContext::new();
+    ctx.register_table("crawls", table(&[]).ok()?).ok()?;
+    let frame = ctx
+        .sql_with_options(sql, crate::only_questions())
+        .await
+        .ok()?;
+    let LogicalPlan::Limit(limit) = frame.logical_plan() else {
+        return None;
+    };
+    let (FetchType::Literal(Some(fetch)), SkipType::Literal(skip)) =
+        (limit.get_fetch_type().ok()?, limit.get_skip_type().ok()?)
+    else {
+        return None;
+    };
+    let LogicalPlan::Sort(sort) = limit.input.as_ref() else {
+        return None;
+    };
+    let [key] = sort.expr.as_slice() else {
+        return None;
+    };
+    if key.asc || !matches!(&key.expr, Expr::Column(c) if c.name == "started_at") {
+        return None;
+    }
+    let mut input = sort.input.as_ref();
+    if let LogicalPlan::Projection(p) = input {
+        if !p.expr.iter().all(|e| matches!(e, Expr::Column(_))) {
+            return None;
+        }
+        input = p.input.as_ref();
+    }
+    if !matches!(input, LogicalPlan::TableScan(scan) if scan.filters.is_empty()) {
+        return None;
+    }
+    fetch.checked_add(skip)
+}
+
 pub(super) fn table(summaries: &[Summary]) -> Result<Arc<dyn TableProvider>, String> {
     let schema = schema_of(CRAWLS);
     let mut batches = Vec::new();

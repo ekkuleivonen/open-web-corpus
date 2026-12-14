@@ -31,6 +31,9 @@ pub(super) enum Request {
     ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
     CrawlV1(String),
     Index(Segment, Statements),
+    AnnounceRecord(Box<super::records::Notice>),
+    ListRecords(Option<String>, Option<usize>),
+    ReadMembers(String, super::Hash, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
     Check(Segment),
@@ -50,6 +53,8 @@ pub(super) enum Reply {
         damaged: bool,
         limited: bool,
     },
+    Records(Vec<super::records::Notice>),
+    Members(Vec<super::Hash>),
     Stale,
     Outcomes(Vec<super::parsed::Outcome>),
     Writers(Vec<Option<iroh::EndpointId>>),
@@ -259,6 +264,18 @@ impl Replication {
                     }
                 }
             }
+            Request::ListRecords(site, recent) if self.offers_records() => self
+                .list_records(site.as_deref(), recent, MAX_METADATA - 64)
+                .map(Reply::Records)
+                .unwrap_or(Reply::Refused),
+            Request::ListRecords(..) => Reply::Refused,
+            Request::ReadMembers(crawl, digest, from) => self
+                .read_members(&crawl, digest, from)
+                .unwrap_or(Reply::Refused),
+            Request::AnnounceRecord(n) => self
+                .announce(conn.remote_id(), *n)
+                .await
+                .unwrap_or(Reply::Refused),
             Request::CheckRecord(signed) => {
                 self.check_record(&signed).await.unwrap_or(Reply::Refused)
             }

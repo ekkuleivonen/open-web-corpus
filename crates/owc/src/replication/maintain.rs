@@ -379,9 +379,10 @@ impl Replication {
     ) -> Result<(Check, bool)> {
         let own = self.endpoint.id();
         let statements = &mut history.statements;
-        history
-            .offline
-            .retain(|id, _| statements.get(id).is_some_and(|s| s.stored));
+        let crawl = matches!(work, Work::Crawl(_));
+        history.offline.retain(|id, _| {
+            statements.get(id).is_some_and(|s| s.stored) || (crawl && history.previous.contains(id))
+        });
         let mut live = BTreeSet::from([own]);
         let mut refused = BTreeSet::new();
         let mut waiting = 0;
@@ -391,8 +392,18 @@ impl Replication {
         }
         let goal = usize::from(self.policy.copies.get());
         let grace = u64::from(self.policy.offline_grace_seconds);
-        let mut check = statements.clone();
-        check.retain(|id, statement| *id != own && statement.stored);
+        let mut check: Servers = statements
+            .iter()
+            .filter(|(id, s)| **id != own && s.stored)
+            .map(|(id, s)| (*id, s.addr.clone()))
+            .collect();
+        if crawl {
+            for &id in &history.previous {
+                if id != own && !statements.contains_key(&id) {
+                    check.insert(id, id.into());
+                }
+            }
+        }
         if check.len().saturating_sub(history.offline.len()) + 1 >= goal {
             check.retain(|id, _| {
                 offers.contains_key(id)
@@ -403,7 +414,7 @@ impl Replication {
             });
         }
         let probes = stream::iter(check)
-            .map(|(id, receipt)| async move { (id, self.ask(receipt.addr, work.check()).await) })
+            .map(|(id, addr)| async move { (id, self.ask(addr, work.check()).await) })
             .buffer_unordered(4);
         tokio::pin!(probes);
         while let Some((id, reply)) = probes.next().await {
@@ -415,7 +426,11 @@ impl Replication {
                         live.insert(id);
                         self.reliable.lock().unwrap().insert(id);
                     }
-                    if !reply.stored || statements[&id].addr != reply.addr {
+                    if !reply.stored
+                        || statements
+                            .get(&id)
+                            .is_none_or(|s| !s.stored || s.addr != reply.addr)
+                    {
                         statements.insert(id, reply);
                         refresh = true;
                     }
@@ -433,6 +448,10 @@ impl Replication {
                 {
                     refused.insert(id);
                     history.offline.remove(&id);
+                    if crawl {
+                        history.previous.remove(&id);
+                        statements.remove(&id);
+                    }
                 }
                 _ => {
                     let since = *history.offline.entry(id).or_insert(now);
@@ -443,7 +462,7 @@ impl Replication {
             }
         }
         let sharing = match work {
-            Work::Crawl(_) => self.allows(INDEX, 0),
+            Work::Crawl(s) => self.can_send_record(s),
             Work::Archive(_) => self.allows(ARCHIVE, 0),
             Work::Parsed(_) => self.shares_parts(),
         };

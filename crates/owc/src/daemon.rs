@@ -547,7 +547,13 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
-            let answering = send_answer(&mut writer, &data, request.sql, &readers);
+            let answering = send_answer(
+                &mut writer,
+                &data,
+                request.sql,
+                &readers,
+                &discovery.replication,
+            );
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_STOP => {
@@ -677,8 +683,9 @@ async fn send_answer(
     data: &std::path::Path,
     sql: Option<String>,
     readers: &Arc<Readers>,
+    replication: &crate::replication::Replication,
 ) {
-    let last = match send_rows(writer, data, sql, readers).await {
+    let last = match send_rows(writer, data, sql, readers, replication).await {
         Ok(pending) => Response::answer_done(pending),
         Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
         Err(None) => return,
@@ -691,16 +698,27 @@ async fn send_rows(
     data: &std::path::Path,
     sql: Option<String>,
     readers: &Arc<Readers>,
+    replication: &crate::replication::Replication,
 ) -> Result<Option<bool>, Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
     let limits = QueryLimits::of_this_machine()?;
-    let dir = data.to_path_buf();
-    let sealed_pending =
-        tokio::task::spawn_blocking(move || crate::replication::sealed_pending(&dir).ok())
-            .await
-            .ok()
-            .flatten();
-    let mut answer = owc_query::ask(data, &sql, limits, readers).await?;
+    let (mut answer, sealed_pending) = if owc_query::summaries_only(&sql)? {
+        (
+            replication.crawl_answer(&sql, limits, readers).await?,
+            Some(false),
+        )
+    } else {
+        let dir = data.to_path_buf();
+        let sealed_pending =
+            tokio::task::spawn_blocking(move || crate::replication::sealed_pending(&dir).ok())
+                .await
+                .ok()
+                .flatten();
+        (
+            owc_query::ask(data, &sql, limits, readers).await?,
+            sealed_pending,
+        )
+    };
     let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {
         for row in rows? {

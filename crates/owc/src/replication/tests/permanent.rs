@@ -1,0 +1,249 @@
+use super::*;
+use owc_crawl::{
+    file::{CrawlFile, State},
+    index::{Index, Phase},
+};
+
+fn start(peer: &Peer) -> Result<Index> {
+    let mut db = Index::open(peer.dir.path())?;
+    db.start(
+        &CrawlFile {
+            id: "1p1".into(),
+            pattern: "https://example.org/*".into(),
+            from: None,
+            limit: 3000,
+            state: State::Running,
+        },
+        peer.id(),
+    )?;
+    Ok(db)
+}
+
+#[tokio::test]
+async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    let offers = [b.offer(&[INDEX])].into();
+    let old = a.service.signed_record("1p1")?.unwrap();
+    let keep = |s: &crate::replication::records::Signed| {
+        Request::KeepRecord(
+            Box::new(s.clone()),
+            [(a.id(), a.service.statement(s, true))].into(),
+        )
+    };
+    fs::write(b.dir.path().join("offer.json"), r#"{"disk_bytes":1}"#)?;
+    a.service.maintain_records(&offers, 0, true).await?;
+    assert!(b.service.signed_record("1p1")?.is_none());
+    fs::remove_file(b.dir.path().join("offer.json"))?;
+    a.service.maintain_records(&offers, 1, true).await?;
+    assert_eq!(
+        old.summary,
+        b.service.signed_record("1p1")?.unwrap().summary
+    );
+    db.append(
+        "1p1",
+        (0..2500_u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes())),
+    )?;
+    let new = a.service.signed_record("1p1")?.unwrap();
+    let (conn, mut reply) = a.service.begin(b.id().into(), &keep(&new)).await?;
+    let (mut send, mut offset) = timeout(Duration::from_secs(5), conn.accept_bi()).await??;
+    assert_eq!(offset.read_to_end(8).await?, 0u64.to_be_bytes());
+    send.write_all(&[1; 320]).await?;
+    send.finish()?;
+    assert!(matches!(
+        serde_json::from_slice(&reply.read_to_end(256).await?)?,
+        Reply::Refused
+    ));
+    let b = b.restart(&net, &lookup).await;
+    assert_eq!(
+        old.summary,
+        b.service.signed_record("1p1")?.unwrap().summary
+    );
+    a.service
+        .maintain_records(&[b.offer(&[INDEX])].into(), 2, true)
+        .await?;
+    assert_eq!(
+        new.summary,
+        b.service.signed_record("1p1")?.unwrap().summary
+    );
+    assert!(matches!(
+        a.service.ask(b.id().into(), keep(&old)).await?,
+        Reply::Stale
+    ));
+    let mut forged = new.clone();
+    forged.summary.phase = Phase::Capped;
+    assert!(matches!(
+        a.service.ask(b.id().into(), keep(&forged)).await?,
+        Reply::Refused
+    ));
+    assert_eq!(
+        new.summary,
+        b.service.signed_record("1p1")?.unwrap().summary
+    );
+    Index::read(b.dir.path())?.unwrap().verify(&new.summary)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_copy() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    db.append("1p1", [Ok([123; 32])])?;
+    let running = db.summaries()?.pop().unwrap();
+    a.service
+        .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
+        .await?;
+    let spare = [c.offer(&[INDEX])].into();
+    a.router.shutdown().await?;
+    b.service.maintain_records(&spare, 1, true).await?;
+    assert!(c.service.signed_record("1p1")?.is_none());
+    drop(db);
+    let a = a.restart(&net, &lookup).await;
+    let offers = [a.offer(&[INDEX]), c.offer(&[INDEX])].into();
+    b.service.refresh(&offers).await?;
+    b.service.maintain_records(&offers, 86400, true).await?;
+    assert!(c.service.signed_record("1p1")?.is_none());
+    a.router.shutdown().await?;
+    b.service.maintain_records(&spare, 86401, true).await?;
+    let b = b.restart(&net, &lookup).await;
+    b.service.maintain_records(&spare, 172800, true).await?;
+    assert!(c.service.signed_record("1p1")?.is_none());
+    b.service.maintain_records(&spare, 172801, true).await?;
+    assert_eq!(c.service.signed_record("1p1")?.unwrap().summary, running);
+    assert!(owc_crawl::file::CrawlFile::all(c.dir.path())?.is_empty());
+    assert!(!c.dir.path().join("crawls").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() -> Result<()> {
+    use owc_control::parsed::Selection;
+    use owc_store::{CaptureRecord, Part, Readers, Store};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    fs::write(
+        reader.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    reader
+        .service
+        .routes([(a.id(), a.service.endpoint.addr())].into())?;
+    fs::write(
+        a.dir.path().join("peer.key"),
+        a.service.endpoint.secret_key().to_bytes(),
+    )?;
+    let mut store = Store::open(a.dir.path())?;
+    let mut db = start(&a)?;
+    let part = Part::whole_site("example.org");
+    let visit = |time| {
+        store.prepare(
+            CaptureRecord::new("https://example.org/", time, "1p1"),
+            None,
+            None,
+        )
+    };
+    let (first, extra, missing) = (visit(1)?, visit(2)?, visit(3)?);
+    db.append("1p1", [Ok(first.id()), Ok(missing.id())])?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    let build = || {
+        owc_store::build_missing_rows(
+            a.dir.path(),
+            &owc_parse::ParseProgram::new("unused", Default::default()),
+            &AtomicBool::new(false),
+        )
+    };
+    let site = Selection::Site("example.org".into());
+    store.keep_rows(&part, &first)?;
+    store.keep_rows(&part, &extra)?;
+    build()?;
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    let readers = Readers::new();
+    let empty = "SELECT count(*) FROM captures WHERE http_status=404";
+    for incomplete in [true, false] {
+        if !incomplete {
+            store.keep_rows(&part, &missing)?;
+            build()?;
+        }
+        a.service
+            .maintain_records(&Default::default(), 0, true)
+            .await?;
+        let s = db.record("1p1")?.unwrap().0;
+        assert_eq!(s.indexed, if incomplete { 1 } else { 2 });
+        assert!(a.service.traffic.lock().unwrap().is_empty());
+        let mut answer = owc_query::ask(a.dir.path(), empty, limits, &readers)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(answer.rows_pending, incomplete);
+        assert_eq!(
+            answer.next_rows().await.unwrap().unwrap(),
+            [vec![owc_query::Value::Integer(0)]]
+        );
+        a.service
+            .publish_parsed(&mut parsed::Publications::default())
+            .await?;
+        let plan = reader.service.parsed(site.clone(), false).await?;
+        assert_eq!(plan.incomplete, incomplete, "{plan:?}");
+        assert_eq!(plan.views[0].parsed, if incomplete { 2 } else { 3 });
+    }
+    a.service.short_reply.store(true, Ordering::Relaxed);
+    assert!(reader.service.parsed(site, false).await?.incomplete);
+    Ok(())
+}
+
+#[tokio::test]
+async fn recent_summaries_are_bounded_even_on_a_peer_with_more_than_one_frame_of_history()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    reader
+        .service
+        .routes([(a.id(), a.service.endpoint.addr())].into())?;
+    let mut db = start(&a)?;
+    for i in 2..=600 {
+        db.start(
+            &CrawlFile {
+                id: format!("{i:x}p1"),
+                pattern: "https://example.org/*".into(),
+                from: None,
+                limit: i,
+                state: State::Running,
+            },
+            a.id(),
+        )?;
+    }
+    let query =
+        "SELECT crawl, capture_limit, started_at FROM crawls ORDER BY started_at DESC LIMIT 10";
+    assert_eq!(owc_query::recent_limit(query).await, Some(10));
+    let mut answer = reader
+        .service
+        .crawl_answer(
+            query,
+            owc_query::QueryLimits::of_this_machine().unwrap(),
+            &owc_store::Readers::new(),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let rows = answer.next_rows().await.unwrap().unwrap();
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[9][1], owc_query::Value::Integer(591));
+    assert!(planning::traffic(&reader).1 < 16000);
+    assert_eq!(
+        owc_query::recent_limit(
+            "SELECT * FROM crawls WHERE archived > 0 ORDER BY started_at DESC LIMIT 10"
+        )
+        .await,
+        None
+    );
+    Ok(())
+}

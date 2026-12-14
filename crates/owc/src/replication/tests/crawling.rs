@@ -205,6 +205,18 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
         .await?;
     assert_eq!(report.ending, Ending::Finished);
     assert_eq!(report.captured, 13);
+    let index = owc_crawl::index::Index::read(first.dir.path())?.unwrap();
+    let summary = index.record(&report.crawl)?.unwrap().0;
+    assert_eq!(summary.phase, owc_crawl::index::Phase::Finished);
+    assert_eq!(
+        (summary.capture_limit, summary.archived, summary.indexed),
+        (100, 13, 0)
+    );
+    let mut accepted = index
+        .batch(&summary, 0, 13, false)?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect::<BTreeSet<_>>();
     let mut urls = BTreeSet::new();
     for (i, m) in members.iter().enumerate() {
         let originals = m.originals()?;
@@ -214,11 +226,13 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
             assert!(!m.dir.path().join("crawls").exists());
         }
         for stored in originals {
+            assert!(accepted.remove(&stored.capture_id));
             assert_eq!(*stored.record.peer, *m.id().as_bytes());
             assert_eq!(stored.record.crawl, report.crawl);
             assert!(urls.insert(stored.record.url));
         }
     }
+    assert!(accepted.is_empty());
     assert_eq!(urls, progress);
     assert_eq!(server.log().await.len(), 13);
     assert!(urls.iter().any(|url| url.ends_with("/from/rss2/1")));
@@ -514,6 +528,14 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
         }
         if let Some(saved) = saved {
             assert!(failure.contains(&owc_store::hex(&saved.capture_id)));
+            let accepted = |dir: &std::path::Path| -> Result<Vec<[u8; 32]>> {
+                let index = owc_crawl::index::Index::read(dir)?.unwrap();
+                let s = index.record(&saved.record.crawl)?.unwrap().0;
+                let ids = index.batch(&s, 0, 3, false)?;
+                assert_eq!(s.archived, ids.len() as u64);
+                Ok(ids.into_iter().map(|(_, id)| id).collect())
+            };
+            assert!(!accepted(first.dir.path())?.contains(&saved.capture_id));
             let path = first
                 .dir
                 .path()
@@ -563,6 +585,9 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 .await?;
             assert_eq!(report.crawl, saved.record.crawl);
             assert_eq!(report.captured, 3);
+            let ids = accepted(restarted.dir.path())?;
+            assert_eq!(ids.len(), 3);
+            assert_eq!(ids.iter().filter(|id| **id == saved.capture_id).count(), 1);
             assert_eq!(
                 server
                     .log()
@@ -905,6 +930,34 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     a.maintain_records(&offers, 0, true).await?;
     let (pending, rows) = sql(other.dir.path(), PROGRESS).await?;
     assert!(!pending);
+    let reader = Peer::new(&net, &lookup).await;
+    fs::write(
+        reader.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    reader
+        .service
+        .routes([(first.id(), a.endpoint.addr())].into())?;
+    let mut answer = reader
+        .service
+        .crawl_answer(
+            PROGRESS,
+            owc_query::QueryLimits::of_this_machine().unwrap(),
+            &Readers::new(),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(!answer.rows_pending);
+    assert_eq!(answer.next_rows().await.unwrap().unwrap(), rows);
+    assert!(answer.next_rows().await.is_none());
+    let (summary_peers, summary_bytes) = planning::traffic(&reader);
+    assert_eq!(summary_peers.len(), 1);
+    assert!(summary_bytes < 4096);
+    let site = owc_control::parsed::Selection::Site("size.test".into());
+    a.publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    let before = reader.service.parsed(site.clone(), false).await?;
+    assert!(before.incomplete && !before.views.is_empty(), "{before:?}");
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0][..7],
@@ -933,6 +986,20 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     assert_eq!(sql(other.dir.path(), PROGRESS).await?.1, rows);
     build()?;
     a.maintain_records(&offers, 2, true).await?;
+    a.publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    planning::traffic(&reader);
+    let plan = reader.service.parsed(site, false).await?;
+    assert!(!plan.incomplete, "{plan:?}");
+    let (coverage_peers, coverage_bytes) = planning::traffic(&reader);
+    assert_eq!(coverage_peers.len(), 1);
+    assert!(coverage_bytes > 32000);
+    assert!(Index::read(reader.dir.path())?.is_none());
+    println!(
+        "summary: {} peer, {summary_bytes} bytes; site coverage: {} peer, {coverage_bytes} bytes",
+        summary_peers.len(),
+        coverage_peers.len()
+    );
     let (pending, errors) =
         sql(first.dir.path(), "SELECT count(parse_error) FROM documents").await?;
     assert!(!pending);
