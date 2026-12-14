@@ -714,7 +714,7 @@ pub fn parsed_source(origin: &[u8; 32], scope: &[u8; 32]) -> [u8; 32] {
     *blake3::keyed_hash(origin, scope).as_bytes()
 }
 
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct ParsedRange {
     #[n(0)]
     pub id: [u8; 32],

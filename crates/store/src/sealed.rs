@@ -4,8 +4,9 @@ use crate::segment::{SegmentName, archives_in};
 use crate::{DocumentsOf, PartFiles};
 use minicbor::bytes::ByteVec;
 use sha2::{Digest, Sha256};
+use std::os::unix::fs::MetadataExt;
 
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Blob {
     #[n(0)]
     pub hash: ByteArray<32>,
@@ -15,7 +16,7 @@ pub struct Blob {
     kind: Kind,
 }
 
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 enum Kind {
     #[n(0)]
     Table(#[n(0)] RowsTable, #[n(1)] RowsFormat, #[n(2)] Option<usize>),
@@ -23,7 +24,7 @@ enum Kind {
     Input(#[n(0)] SegmentName),
 }
 
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct View {
     #[n(0)]
     pub part: Part,
@@ -54,7 +55,7 @@ pub struct Catalog {
     #[n(1)]
     pub pending: Vec<Entry>,
     #[n(2)]
-    pub mark: [u8; 32],
+    pub marks: BTreeSet<[u8; 32]>,
     #[n(3)]
     pub observed: u64,
 }
@@ -289,14 +290,25 @@ impl Input {
         }
     }
 
-    fn add(&mut self, part: &Part, row: Stored) -> io::Result<()> {
-        let mut file = File::options().create(true).append(true).open(&self.path)?;
+    fn add(
+        &mut self,
+        part: &Part,
+        row: Stored,
+        reserve: &mut impl FnMut(u64) -> io::Result<()>,
+    ) -> io::Result<()> {
         self.count += 1;
         self.hash.update(row.capture_id);
         let mut meta = Metadata::signed(row.record.encode(), row.signature);
         meta.part = part.to_string();
         meta.sequence = self.count;
-        meta.write_rows(&mut file, &compress(row.document.as_deref())?)
+        let mut bytes = Vec::new();
+        meta.write_rows(&mut bytes, &compress(row.document.as_deref())?)?;
+        reserve(bytes.len() as u64)?;
+        File::options()
+            .create(true)
+            .append(true)
+            .open(&self.path)?
+            .write_all(&bytes)
     }
 
     fn finish(self, folder: &Path) -> io::Result<Blob> {
@@ -313,6 +325,7 @@ impl Input {
 fn complete_files(
     files: Vec<RowsFile>,
     folder: &Path,
+    reserve: &mut impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<(Vec<RowsFile>, HashSet<String>)> {
     let (open, sealed): (Vec<_>, Vec<_>) = files
         .into_iter()
@@ -356,12 +369,13 @@ fn complete_files(
             for i in 0..=ids.len() {
                 if i == ids.len() || excluded.contains(ids.value(i)) {
                     if i > start {
-                        mixed.append(
+                        mixed.append_checked(
                             folder,
                             file.table,
                             &batch.slice(start, i - start),
                             1,
                             RowsFormat::Arrow,
+                            &mut *reserve,
                         )?;
                     }
                     start = i + 1;
@@ -376,52 +390,95 @@ fn complete_files(
     Ok((complete, excluded))
 }
 
-impl Index {
-    fn sealed_mark(&self) -> io::Result<[u8; 32]> {
+impl Range {
+    fn sealed_mark(&self, upper: Option<&Key>) -> io::Result<[u8; 32]> {
         let mut hash = blake3::Hasher::new();
-        for range in &self.ranges {
-            hash.update(
-                &minicbor::to_vec((&range.lower, &range.pieces)).map_err(io::Error::other)?,
-            );
-            if let Some(streams) = &range.streams {
-                hash.update(&streams.id.to_be_bytes());
-                let mut documents = 0;
-                for file in &streams.files {
-                    documents += file.documents.iter().map(|(_, n)| n).sum::<usize>();
-                    if !matches!(file.format, RowsFormat::Open(_)) {
-                        hash.update(&minicbor::to_vec(file).map_err(io::Error::other)?);
-                    }
+        hash.update(
+            &minicbor::to_vec((&self.lower, upper, &self.pieces)).map_err(io::Error::other)?,
+        );
+        if let Some(streams) = &self.streams {
+            hash.update(&streams.id.to_be_bytes());
+            let mut documents = 0;
+            for file in &streams.files {
+                documents += file.documents.iter().map(|(_, n)| n).sum::<usize>();
+                if !matches!(file.format, RowsFormat::Open(_)) {
+                    hash.update(&minicbor::to_vec(file).map_err(io::Error::other)?);
                 }
-                hash.update(
-                    &streams
-                        .count
-                        .checked_sub(documents)
-                        .ok_or_else(|| damaged(&self.head))?
-                        .to_be_bytes(),
-                );
             }
+            let empty = streams
+                .count
+                .checked_sub(documents)
+                .ok_or_else(|| corrupt("wrong parsed visit count".into()))?;
+            hash.update(&empty.to_be_bytes());
         }
         Ok(*hash.finalize().as_bytes())
     }
 }
 
+enum Group {
+    Existing(Vec<Blob>),
+    New(Option<RowsFile>, Option<Box<Input>>),
+}
+
+fn existing(view: &View, file: &RowsFile, folder: &Path) -> io::Result<Option<Group>> {
+    let meta = file.path.metadata()?;
+    for (i, blob) in view.blobs.iter().enumerate() {
+        if blob.kind != Kind::Table(file.table, file.format, file.rows) || file.bytes != blob.bytes
+        {
+            continue;
+        }
+        let old = blob.path(folder).metadata()?;
+        if old.dev() == meta.dev() && old.ino() == meta.ino() {
+            let end = i + 1 + usize::from(file.table == RowsTable::Documents);
+            let files = view.blobs.get(i..end).ok_or_else(|| damaged(folder))?;
+            return Ok(Some(Group::Existing(files.to_vec())));
+        }
+    }
+    Ok(None)
+}
+
 pub struct Export {
     pub published: Published,
-    pub mark: [u8; 32],
+    pub marks: BTreeSet<[u8; 32]>,
     pub views: Vec<View>,
 }
 
 pub fn export(
     dir: &Path,
     part: &Part,
-    previous: [u8; 32],
+    previous: &Catalog,
     stage: &Path,
+    memory: u64,
+    mut reserve: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<Option<Export>> {
     let index = Index::load(dir, part)?;
-    let mark = index.sealed_mark()?;
-    if previous == mark {
+    let folder = stage.parent().ok_or_else(|| damaged(stage))?;
+    let mut marks = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+    let mut working = 0u64;
+    for (at, range) in index.ranges.iter().enumerate() {
+        let mark = range.sealed_mark(index.ranges.get(at + 1).and_then(|r| r.lower.as_ref()))?;
+        marks.insert(mark);
+        if !previous.marks.contains(&mark) {
+            changed.insert(at);
+            working = working
+                .saturating_add((range.count() as u64).saturating_mul(512))
+                .saturating_add(
+                    range
+                        .streams
+                        .as_ref()
+                        .map_or(0, |s| s.visit_bytes.saturating_mul(2)),
+                )
+                .saturating_add(range.bytes());
+        }
+    }
+    if previous.marks == marks {
         return Ok(None);
     }
+    if working > memory {
+        return Err(io::Error::other("not enough memory to export parsed parts"));
+    }
+    reserve(32)?;
     let archives = archives_in(&dir.join("parts").join(part.dir()))?;
     let committed = archives.last().map_or(0, |a| a.name.last);
     let ready = index.ranges.iter().map(|r| r.count() as u64).sum();
@@ -430,6 +487,7 @@ pub fn export(
     let mut views = Vec::new();
     let mut groups = Vec::new();
     let mut wanted = HashMap::new();
+    let mut needed = HashSet::new();
     for (at, range) in index
         .ranges
         .iter()
@@ -437,23 +495,41 @@ pub fn export(
         .filter(|(_, r)| r.count() > 0)
     {
         let mut description = descriptions.next().unwrap();
+        let prior = previous
+            .active
+            .iter()
+            .find(|e| e.view.range.id == description.id);
+        if !changed.contains(&at) {
+            if let Some(e) = prior {
+                let mut view = e.view.clone();
+                view.lower = range.lower.clone();
+                views.push(view);
+                groups.push(None);
+            }
+            continue;
+        }
         let mut visits = Vec::new();
         let mut files = Vec::new();
         for piece in &range.pieces {
-            visits.extend(piece.visits(&index.root)?);
+            visits.extend(
+                piece
+                    .visits(&index.root)?
+                    .into_iter()
+                    .map(|v| (piece.archive, v)),
+            );
             files.extend(piece.files(&index.root)?);
         }
         if let Some(streams) = &range.streams {
             let folder = streams.folder(&index.root);
-            visits.extend(streams.visits(&folder)?.into_iter().map(|(_, v)| v));
+            visits.extend(streams.visits(&folder)?);
             for file in &streams.files {
                 files.push(file.snapshot(&folder)?);
             }
         }
-        let folder = stage.join(at.to_string());
-        fs::create_dir(&folder)?;
-        let (files, excluded) = complete_files(files, &folder)?;
-        visits.retain(|v| {
+        let work = stage.join(at.to_string());
+        fs::create_dir(&work)?;
+        let (files, excluded) = complete_files(files, &work, &mut reserve)?;
+        visits.retain(|(_, v)| {
             !v.document || (!files.is_empty() && v.id().is_ok_and(|id| !excluded.contains(&id)))
         });
         if visits.is_empty() {
@@ -461,6 +537,12 @@ pub fn export(
         }
         let mut inputs = Vec::new();
         for (i, file) in files.into_iter().enumerate() {
+            if let Some(e) = prior
+                && let Some(group) = existing(&e.view, &file, folder)?
+            {
+                inputs.push(group);
+                continue;
+            }
             let group = if file.table == RowsTable::Documents {
                 let mut count = 0;
                 each_id(&file, |id| {
@@ -476,26 +558,30 @@ pub fn export(
                 if count == 0 {
                     continue;
                 }
-                Some(Input::new(folder.join(format!("doc{i}"))))
+                Some(Box::new(Input::new(work.join(format!("doc{i}")))))
             } else {
                 None
             };
-            inputs.push((Some(file), group));
+            inputs.push(Group::New(Some(file), group));
         }
         let mut empty = false;
-        for visit in &visits {
+        for (archive, visit) in &visits {
             if !visit.document {
                 empty = true;
                 wanted.insert(visit.id()?, (views.len(), inputs.len()));
-            } else if !wanted.contains_key(&visit.id()?) {
-                return Err(damaged(&index.head));
+            }
+            if wanted.contains_key(&visit.id()?) {
+                needed.insert(*archive);
             }
         }
         if empty {
-            inputs.push((None, Some(Input::new(folder.join("empty")))));
+            inputs.push(Group::New(
+                None,
+                Some(Box::new(Input::new(work.join("empty")))),
+            ));
         }
         if description.visits != visits.len() as u64 {
-            let summary = Summary::extend(None, visits.iter())?;
+            let summary = Summary::extend(None, visits.iter().map(|(_, visit)| visit))?;
             description.first = summary.first;
             description.last = summary.last;
             description.sites = summary.sites;
@@ -503,7 +589,7 @@ pub fn export(
             description.visits = visits.len() as u64;
             description.version = *summary.digest;
         }
-        groups.push(inputs);
+        groups.push(Some(inputs));
         views.push(View {
             part: part.clone(),
             range: description,
@@ -512,17 +598,32 @@ pub fn export(
             blobs: Vec::new(),
         });
     }
-    for archive in archives {
-        if wanted.is_empty() {
-            break;
-        }
-        let mut records = Records::open(part, &archive, Bodies::All)?;
-        while let Some(row) = records.read()? {
+    for archive in archives
+        .into_iter()
+        .filter(|a| needed.contains(&a.name.first))
+    {
+        let mut records = Records::open(part, &archive, Bodies::None)?;
+        let mut bodies = Records::open(part, &archive, Bodies::All)?;
+        while !wanted.is_empty() {
+            let cursor = records.cursor.clone();
+            let Some(mut row) = records.read()? else {
+                break;
+            };
             if let Some((i, j)) = wanted.remove(&hex(&row.capture_id)) {
-                groups[i][j].1.as_mut().unwrap().add(part, row)?;
-                if wanted.is_empty() {
-                    break;
+                if row.record.fingerprint.is_some() {
+                    let size = row.record.byte_length.unwrap_or(owc_body::MAX_BODY);
+                    if working.saturating_add(size.saturating_mul(3)) > memory {
+                        return Err(io::Error::other(
+                            "not enough memory to export document text",
+                        ));
+                    }
+                    bodies.resume(&cursor)?;
+                    row = bodies.read()?.ok_or_else(|| damaged(&archive.path))?;
                 }
+                let Group::New(_, Some(input)) = &mut groups[i].as_mut().unwrap()[j] else {
+                    return Err(damaged(&index.head));
+                };
+                input.add(part, row, &mut reserve)?;
             }
         }
     }
@@ -530,21 +631,46 @@ pub fn export(
         return Err(damaged(&index.head));
     }
     published.ready = 0;
+    let mut upper = None;
+    for view in views.iter_mut().rev() {
+        view.upper = upper;
+        upper = view.lower.clone();
+    }
+    if let Some(first) = views.first_mut() {
+        first.lower = None;
+    }
     for (view, inputs) in views.iter_mut().zip(groups) {
-        view.range.bytes = 0;
-        for (file, input) in inputs {
-            if let Some(file) = file {
-                let blob = Blob::stage(
-                    stage,
-                    &file.path,
-                    Kind::Table(file.table, file.format, file.rows),
-                )?;
-                view.range.bytes += blob.bytes;
-                view.blobs.push(blob);
+        if let Some(inputs) = inputs {
+            view.range.bytes = 0;
+            for group in inputs {
+                match group {
+                    Group::Existing(blobs) => {
+                        view.range.bytes += blobs[0].bytes;
+                        for blob in blobs {
+                            let path = blob.path(stage);
+                            if !path.try_exists()? {
+                                fs::hard_link(blob.path(folder), path)?;
+                            }
+                            view.blobs.push(blob);
+                        }
+                    }
+                    Group::New(file, input) => {
+                        if let Some(file) = file {
+                            let blob = Blob::stage(
+                                stage,
+                                &file.path,
+                                Kind::Table(file.table, file.format, file.rows),
+                            )?;
+                            view.range.bytes += blob.bytes;
+                            view.blobs.push(blob);
+                        }
+                        if let Some(input) = input {
+                            view.blobs.push(input.finish(stage)?);
+                        }
+                    }
+                }
             }
-            if let Some(input) = input {
-                view.blobs.push(input.finish(stage)?);
-            }
+            view.verify(stage)?;
         }
         published.ready += view.range.visits;
         published.ranges.push(view.range.clone());
@@ -554,7 +680,7 @@ pub fn export(
     }
     Ok(Some(Export {
         published,
-        mark,
+        marks,
         views,
     }))
 }

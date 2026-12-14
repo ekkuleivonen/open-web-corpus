@@ -680,3 +680,90 @@ async fn a_false_supersession_cannot_stop_a_healthy_holder_repairing_a_shortfall
     assert_eq!(rows(query(&c, &spare, SQL).await).await.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_open_only_split_child_does_not_hold_a_sealed_sibling_hostage() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let writer = attach(&a)?;
+    let reader = attach(&b)?;
+    let offers = [b.offer(ROLES)].into();
+    visit(&writer, 1)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    let folder = folder(&b)?;
+    let parent = Catalog::read(&folder)?.active[0].view.range.id;
+    visit(&writer, 2)?;
+    build(
+        &a,
+        &writer,
+        RowsPolicy {
+            split_bytes: 1,
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(owc_store::snapshot(&a.service.dir)?[0].ranges.len(), 2);
+    let status = a.service.maintain_parts(&offers, 1).await?;
+    assert_eq!((status.open_visits, status.protected), (1, 1), "{status:?}");
+    let split = Catalog::read(&folder)?;
+    assert!(split.pending.is_empty());
+    assert_ne!(split.active[0].view.range.id, parent);
+    assert_eq!(rows(query(&b, &reader, SQL).await).await.len(), 1);
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    a.service.maintain_parts(&offers, 2).await?;
+    assert_eq!(a.service.maintain_parts(&offers, 3).await?.protected, 2);
+    assert_eq!(
+        rows(query(&b, &reader, SQL).await).await,
+        rows(query(&a, &writer, SQL).await).await
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_capped_export_keeps_protecting_the_last_seal_and_reuses_unchanged_ranges() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let writer = attach(&a)?;
+    let reader = attach(&b)?;
+    let offers = [b.offer(ROLES)].into();
+    visit(&writer, 1)?;
+    visit(&writer, 2)?;
+    seal(&a, &writer, 1, 1).await?;
+    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 2);
+    let outgoing = sealed::folders(a.dir.path(), true)?.remove(0);
+    let old = Catalog::read(&outgoing)?;
+    let untouched = old.active[0].view.blobs[0].path(&outgoing);
+    let stamp = disk::Stamp::read(&untouched)?;
+    let used = a.service.used();
+    visit(&writer, 3)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    for limits in [r#"{"disk_bytes":1}"#, r#"{"memory_bytes":16}"#] {
+        settings(&a, limits)?;
+        let status = a.service.maintain_parts(&offers, 1).await?;
+        assert_eq!(
+            (status.protected, status.unknown, status.open_visits),
+            (2, 1, 1),
+            "{status:?}"
+        );
+        assert_eq!(a.service.used(), used);
+        assert_eq!(Catalog::read(&outgoing)?.marks, old.marks);
+        assert_eq!(rows(query(&b, &reader, SQL).await).await.len(), 2);
+    }
+    assert_eq!(b.service.copies.verifications.swap(0, Ordering::Relaxed), 2);
+    settings(&a, "{}")?;
+    a.service.maintain_parts(&offers, 2).await?;
+    assert_eq!(a.service.maintain_parts(&offers, 3).await?.protected, 2);
+    assert_eq!(b.service.copies.verifications.load(Ordering::Relaxed), 1);
+    assert_eq!(disk::Stamp::read(&untouched)?, stamp);
+    assert_eq!(
+        rows(query(&b, &reader, SQL).await).await,
+        rows(query(&a, &writer, SQL).await).await
+    );
+    Ok(())
+}

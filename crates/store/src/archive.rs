@@ -201,7 +201,7 @@ impl Metadata {
         Ok(())
     }
 
-    pub fn write_rows(&mut self, file: &mut File, text: &[u8]) -> io::Result<()> {
+    pub fn write_rows(&mut self, file: &mut impl Write, text: &[u8]) -> io::Result<()> {
         self.following = text.len() as u64;
         let metadata = minicbor::to_vec(self).map_err(io::Error::other)?;
         file.write_all(&Location::ROWS.to_le_bytes())?;

@@ -37,6 +37,8 @@ pub(in crate::replication) struct Copies {
     #[cfg(test)]
     pub(in crate::replication) manifests: std::sync::atomic::AtomicU64,
     #[cfg(test)]
+    pub(in crate::replication) verifications: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
     pub(in crate::replication) interrupt: std::sync::atomic::AtomicBool,
 }
 
@@ -542,6 +544,7 @@ impl Replication {
                 .pending
                 .iter()
                 .any(|e| e.view.range.id == entry.view.range.id);
+        let reuse = missing.is_empty() && catalog.active.iter().any(|e| e.view == entry.view);
         let active = include(&mut catalog, entry.clone())?;
         if staged && !active {
             return Ok(Reply::Staged { fresh: false });
@@ -575,21 +578,27 @@ impl Replication {
                 anyhow::bail!("interrupted update");
             }
         }
-        for blob in &entry.view.blobs {
-            let path = blob.path(stage.path());
-            if !path.try_exists()? {
-                fs::hard_link(blob.path(&folder), path)?;
-            }
-        }
-        let stage = tokio::task::spawn_blocking(move || -> Result<_> {
-            let checked = Mutex::default();
+        let stage = if reuse {
+            stage
+        } else {
+            #[cfg(test)]
+            self.copies.verifications.fetch_add(1, Ordering::Relaxed);
             for blob in &entry.view.blobs {
-                ensure!(matching(blob, stage.path(), &checked)?);
+                let path = blob.path(stage.path());
+                if !path.try_exists()? {
+                    fs::hard_link(blob.path(&folder), path)?;
+                }
             }
-            entry.view.verify(stage.path())?;
-            Ok(stage)
-        })
-        .await??;
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let checked = Mutex::default();
+                for blob in &entry.view.blobs {
+                    ensure!(matching(blob, stage.path(), &checked)?);
+                }
+                entry.view.verify(stage.path())?;
+                Ok(stage)
+            })
+            .await??
+        };
         if active && switching {
             for sibling in &catalog.active {
                 if sibling.view.range.id != *key.id.as_bytes() {
@@ -628,7 +637,8 @@ impl Replication {
         let guard = self.readers().map(|r| r.enter());
         let dir = self.dir.clone();
         let own = self.endpoint.id();
-        let Some((folder, old, committed, stage, export)) =
+        let used = self.used.clone();
+        let Some((folder, old, committed, stage, export, mut reservation)) =
             tokio::task::spawn_blocking(move || -> Result<_> {
                 let _guard = guard;
                 let Some(view) = owc_store::published_part(&dir, &part, |_| false)? else {
@@ -643,13 +653,31 @@ impl Replication {
                 let stage = tempfile::Builder::new()
                     .prefix(".partial-")
                     .tempdir_in(&folder)?;
-                let export = sealed::export(&dir, &part, old.mark, stage.path())?;
-                if let Some(export) = &export {
-                    for view in &export.views {
-                        view.verify(stage.path())?;
-                    }
-                }
-                Ok(Some((folder, old, view.committed, stage, export)))
+                let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
+                ensure!(limits.allows(SQL) && limits.allows_capture(INDEX, 1));
+                let mut reservation = disk::Reservation::new(&used, &dir, 0)?;
+                let mut staged = 0u64;
+                let export = sealed::export(
+                    &dir,
+                    &part,
+                    &old,
+                    stage.path(),
+                    limits.memory_allowance(),
+                    |bytes| {
+                        staged = staged.saturating_add(bytes);
+                        reservation
+                            .grow(&dir, staged)
+                            .map_err(std::io::Error::other)
+                    },
+                )?;
+                Ok(Some((
+                    folder,
+                    old,
+                    view.committed,
+                    stage,
+                    export,
+                    reservation,
+                )))
             })
             .await??
         else {
@@ -660,7 +688,7 @@ impl Replication {
             let source = tree.root.source;
             let generation = now().max(generation(&old).saturating_add(1));
             let mut catalog = Catalog {
-                mark: export.mark,
+                marks: export.marks,
                 ..Default::default()
             };
             let mut previous = Vec::new();
@@ -704,8 +732,13 @@ impl Replication {
                 .sum::<u64>()
                 + minicbor::to_vec(&catalog)?.len() as u64
                 + 32;
-            let reservation = self.reserve(bytes)?;
-            ensure!(self.shares_parts());
+            reservation.grow(&self.dir, bytes)?;
+            let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
+            ensure!(
+                limits.allows(SQL)
+                    && limits.allows_capture(INDEX, 1)
+                    && reservation.fits(&self.dir, limits)
+            );
             self.install(&folder, stage.path(), &catalog, reservation)?;
             self.copies.sealed.lock().unwrap().insert(tree.part);
         }
@@ -758,12 +791,20 @@ impl Replication {
                 status.unknown += 1;
                 continue;
             }
-            match self.prepare_parts(part).await {
+            match self.prepare_parts(part.clone()).await {
                 Ok(Some(pair)) => folders.push(pair),
                 Ok(None) => (),
                 Err(e) => {
                     eprintln!("owc: sealing parsed copy: {e:#}");
                     status.unknown += 1;
+                    if let Ok(Some(view)) = owc_store::published_part(&self.dir, &part, |_| false)
+                        && view.origin == *self.endpoint.id().as_bytes()
+                    {
+                        let folder = sealed::folder(&self.dir, true, &view.source);
+                        if folder.join("current").is_file() {
+                            folders.push((folder, view.committed));
+                        }
+                    }
                 }
             }
         }
