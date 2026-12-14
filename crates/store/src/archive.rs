@@ -554,7 +554,7 @@ impl Records {
     }
 }
 
-fn visit(
+pub(crate) fn visit(
     reader: &mut (impl BufRead + Seek),
     expected: Option<(&Part, u64)>,
     bodies: Bodies,

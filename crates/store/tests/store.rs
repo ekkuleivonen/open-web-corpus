@@ -215,12 +215,13 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         now.store(deadline - 60.min(deadline - start), Ordering::Relaxed);
         let other = Part::whole_site("another.test");
         let record = CaptureRecord::new("https://another.test/", 2, "r2");
-        store.record_response(&other, record, None, None).unwrap();
+        let visit = store.record_response(&other, record, None, None).unwrap();
         assert_eq!(store.verify().unwrap(), 2);
         assert_eq!(open_warc(dir.path()).as_ref(), Some(&path));
         let bytes = fs::read(&path).unwrap();
         drop(store);
         let mut store = open(dir.path());
+        assert!(store.pending(visit.capture_id));
         now.store(deadline, Ordering::Relaxed);
         if start == 36000 {
             store.seal_due().unwrap();
@@ -229,6 +230,7 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             store = open(dir.path());
         }
         assert!(open_warc(dir.path()).is_none());
+        assert!(!store.pending(visit.capture_id));
         assert_eq!(store.verify().unwrap(), 2);
         let sealed = dir
             .path()
