@@ -110,7 +110,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
                 &fresh,
                 Some(live::Delivery {
                     job: job.with_indexes(&[index.service.endpoint.addr()]),
-                    source: live::Source::Fetcher(&owc_diary::Diary::default())
+                    source: live::Source::Fetcher(&owc_logs::Logs::default())
                 })
             )
             .await,

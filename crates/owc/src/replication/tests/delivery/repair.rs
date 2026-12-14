@@ -50,7 +50,7 @@ async fn publish(peer: &Peer) -> Result<()> {
 }
 
 async fn check(peer: &Peer, segment: Segment) -> Result<catchup::Batch> {
-    peer.service.check_segment(segment, &Diary::default()).await
+    peer.service.check_segment(segment, &Logs::default()).await
 }
 
 #[tokio::test]
@@ -539,13 +539,13 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     assert!(!peer.service.book.lock().unwrap().contains_key(&signer.id()));
     assert!(attempts(&peer).is_empty());
     signer.router.shutdown().await?;
-    let diary = Diary::open(peer.dir.path());
+    let logs = Logs::open(peer.dir.path());
     tokio::select! {
-        _ = peer.service.check_sealed_warcs(diary.clone()) => unreachable!(),
+        _ = peer.service.check_sealed_warcs(logs.clone()) => unreachable!(),
         result = ready(&peer.service,1) => result?,
     }
-    diary.close();
-    assert!(fs::read_to_string(peer.dir.path().join(owc_diary::NEWEST))?.contains("index_repair"));
+    logs.close();
+    assert!(written(peer.dir.path()).contains("index_repair"));
     assert_eq!(attempts(&peer), [peer.id()]);
     assert_eq!(
         headings(&peer.service, &rows, "terms").await[0][0],

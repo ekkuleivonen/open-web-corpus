@@ -526,6 +526,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             crawls: None,
             sql: None,
             parsed: None,
+            logs: None,
         },
     )
     .await
@@ -545,6 +546,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             crawls: None,
             sql: None,
             parsed: None,
+            logs: None,
         },
     )
     .await
@@ -869,7 +871,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
 }
 
 #[tokio::test]
-async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
+async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let data = dir.path().to_path_buf();
@@ -916,20 +918,57 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         .sql("SELECT * FROM asked_in_secret".to_owned(), |_| {})
         .await;
     assert!(refused.is_err());
+    let asked = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .logs(250)
+        .await
+        .unwrap();
+    let status = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(asked.peer_id, status.peer_id);
+    let kept: Vec<_> = owc_logs::recent(dir.path(), 250)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.id, e.line))
+        .collect();
+    let sent: Vec<_> = asked
+        .entries
+        .iter()
+        .map(|e| (e.id.clone(), e.line.clone()))
+        .collect();
+    assert!(
+        !sent.is_empty() && kept.ends_with(&sent),
+        "{sent:?} {kept:?}"
+    );
+    let newest = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .logs(1)
+        .await
+        .unwrap();
+    assert_eq!(newest.entries, asked.entries[..1]);
+    for limit in [0, 251] {
+        let refused = Client::connect(dir.path()).await.unwrap().logs(limit).await;
+        assert!(
+            matches!(&refused, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::InvalidRequest),
+            "{refused:?}"
+        );
+    }
     Client::connect(dir.path())
         .await
         .unwrap()
         .stop()
         .await
         .unwrap();
-    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
     daemon.await.unwrap().unwrap();
-
-    assert!(!diary.contains("secret"), "{diary}");
-    let lines: Vec<serde_json::Value> = diary
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines = written(dir.path());
+    let logs = serde_json::to_string(&lines).unwrap();
+    assert!(!logs.contains("secret"), "{logs}");
     let what: Vec<&str> = lines
         .iter()
         .map(|line| line["what"].as_str().unwrap())
@@ -940,11 +979,11 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         .iter()
         .filter(|line| line["what"] == "fetch" && line["crawl"] == reports[0].crawl.as_str())
         .count();
-    assert_eq!(fetched, 2, "{diary}");
+    assert_eq!(fetched, 2, "{logs}");
 }
 
 #[tokio::test]
-async fn a_peer_that_fails_to_start_says_why_in_its_diary() {
+async fn a_peer_that_fails_to_start_says_why_in_its_logs() {
     let server = TestServer::start().await;
     let dir = short_dir();
     prepare_run_dir(dir.path()).unwrap();
@@ -957,11 +996,7 @@ async fn a_peer_that_fails_to_start_says_why_in_its_diary() {
     )
     .await
     .unwrap_err();
-    let diary = fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap();
-    let lines: Vec<serde_json::Value> = diary
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines = written(dir.path());
     let what: Vec<&str> = lines
         .iter()
         .map(|line| line["what"].as_str().unwrap())
@@ -1152,10 +1187,8 @@ async fn without_an_archive_offer_the_visit_is_fetched_but_not_counted_as_saved(
     assert_eq!(crawl().await.unwrap().captured, 1);
     stop(data, peer).await;
     assert_eq!(Store::open(data).unwrap().verify().unwrap(), 1);
-    let diary = fs::read_to_string(data.join(owc_diary::NEWEST)).unwrap();
-    let writes: Vec<serde_json::Value> = diary
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+    let writes: Vec<serde_json::Value> = written(data)
+        .into_iter()
         .filter(|entry: &serde_json::Value| entry["what"] == "archive")
         .collect();
     assert_eq!(writes[0]["outcome"], "failed");
@@ -1164,4 +1197,13 @@ async fn without_an_archive_offer_the_visit_is_fetched_but_not_counted_as_saved(
         writes[1]["peer"],
         Store::open(data).unwrap().peer().to_string()
     );
+}
+
+fn written(folder: &Path) -> Vec<serde_json::Value> {
+    let mut entries = owc_logs::recent(folder, usize::MAX).unwrap();
+    entries.reverse();
+    entries
+        .iter()
+        .map(|entry| serde_json::from_str(&entry.line).unwrap())
+        .collect()
 }

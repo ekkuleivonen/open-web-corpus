@@ -101,8 +101,9 @@ class RecommendedFetcher(WorldTest):
         remote = {f"http://feeds.test{r['target']}" for r in requests if r["client"].split(":")[0] == world.peer_address(bob)}
         self.assertGreater(len(remote), 1, requests)
         world.owc(alice, "peer", "stop")
+        report = json.loads(world.owc(bob, "doctor", "--json"))
+        self.assertEqual((report["visits"], report["problems"]), (len(remote), []))
         world.owc(bob, "peer", "stop")
-        confirmed = {line["address"] for line in world.diary(alice) if line["what"] == "archive"
+        confirmed = {line["address"] for line in world.events_on(alice) if line["what"] == "archive"
                      and line["fetcher"] == fetcher and line["outcome"] == "confirmed"}
         self.assertEqual(confirmed, remote)
-        self.assertIn(f"verified {len(remote)} capture", world.owc(bob, "peer", "verify"))

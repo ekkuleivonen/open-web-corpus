@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, ensure};
 use iroh_base::EndpointId;
-use owc_diary::{Diary, Line};
+use owc_logs::{Line, Logs};
 use owc_parse::normal_form;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::time::Instant;
@@ -206,7 +206,7 @@ impl Queue {
         }))
     }
 
-    pub fn expire(&mut self, now: Instant, diary: &Diary) -> Result<()> {
+    pub fn expire(&mut self, now: Instant, logs: &Logs) -> Result<()> {
         while let Some(peer) = self
             .due
             .iter()
@@ -218,7 +218,7 @@ impl Queue {
                 |r| r.get(0),
             )?;
             self.retry(peer)?;
-            diary.write(
+            logs.write(
                 Line::new("crawl_retry")
                     .text("crawl", &self.id)
                     .text("fetcher", peer)
@@ -534,12 +534,12 @@ mod tests {
             assert_eq!(q.ending()?, None);
             let start = Instant::now();
             tokio::time::advance(Duration::from_millis(119_999)).await;
-            q.expire(Instant::now(), &Diary::default())?;
+            q.expire(Instant::now(), &Logs::default())?;
             assert!(q.assign(here.peer(), false)?.is_none());
             assert_eq!(q.ending()?, None);
             tokio::time::advance(Duration::from_millis(1)).await;
             assert_eq!(start.elapsed(), Duration::from_secs(120));
-            q.expire(Instant::now(), &Diary::default())?;
+            q.expire(Instant::now(), &Logs::default())?;
             let replacement = q.assign(here.peer(), false)?.unwrap();
             assert_eq!(job.address, replacement.address);
             assert_ne!(job.attempt, replacement.attempt);
@@ -573,7 +573,7 @@ mod tests {
         let job = q.assign(peer, true)?.unwrap();
         drop(q);
         let mut q = Queue::open(&path, "1p1", &request(), now + Duration::from_secs(90))?;
-        q.expire(Instant::now() + Duration::from_secs(29), &Diary::default())?;
+        q.expire(Instant::now() + Duration::from_secs(29), &Logs::default())?;
         assert_eq!(q.ready, 0);
         let mut page = answer(&job, &mut store, &["/next"])?;
         page.visit.archive = Archive::Unconfirmed(peer.into());
@@ -586,7 +586,7 @@ mod tests {
         assert!(q.accept(peer, &page)?);
         drop(q);
         let mut q = Queue::open(&path, "1p1", &request(), now + Duration::from_secs(900))?;
-        q.expire(Instant::now(), &Diary::default())?;
+        q.expire(Instant::now(), &Logs::default())?;
         assert_eq!((q.ready, q.saved, q.ending()?), (0, 0, None));
         let (signer, mut recovered) = q.checking()?.unwrap();
         assert_eq!(signer, peer);

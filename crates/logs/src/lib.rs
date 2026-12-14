@@ -1,21 +1,23 @@
 use std::fmt::{self, Display, Write as _};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const NEWEST: &str = "diary.jsonl";
-pub const OLDER: &str = "diary.older.jsonl";
+const NEWEST: &str = "logs.jsonl";
+const OLDER: &str = "logs.older.jsonl";
+const RENAMED: [(&str, &str); 2] = [("diary.older.jsonl", OLDER), ("diary.jsonl", NEWEST)];
+const READ_BYTES: usize = 32 << 20;
 const FILE_BYTES: u64 = 16 << 20;
 const WAITING_LINES: usize = 4096;
 const VALUE_BYTES: usize = 4096;
 
 #[derive(Clone, Default)]
-pub struct Diary {
+pub struct Logs {
     writer: Option<Arc<Writer>>,
 }
 
@@ -24,19 +26,19 @@ struct Writer {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl Diary {
-    pub fn open(folder: &Path) -> Diary {
-        Diary::open_with(folder, FILE_BYTES)
+impl Logs {
+    pub fn open(folder: &Path) -> Logs {
+        Logs::open_with(folder, FILE_BYTES)
     }
 
-    fn open_with(folder: &Path, file_bytes: u64) -> Diary {
+    fn open_with(folder: &Path, file_bytes: u64) -> Logs {
         let (lines, waiting) = sync_channel(WAITING_LINES);
         let folder = folder.to_owned();
         let thread = std::thread::Builder::new()
-            .name("owc-diary".to_owned())
+            .name("owc-logs".to_owned())
             .spawn(move || keep(&folder, file_bytes, waiting))
             .ok();
-        Diary {
+        Logs {
             writer: thread.map(|thread| {
                 Arc::new(Writer {
                     lines: Mutex::new(Some(lines)),
@@ -84,9 +86,9 @@ impl Writer {
     }
 }
 
-impl fmt::Debug for Diary {
+impl fmt::Debug for Logs {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Diary").finish_non_exhaustive()
+        formatter.debug_struct("Logs").finish_non_exhaustive()
     }
 }
 
@@ -97,6 +99,7 @@ impl Drop for Writer {
 }
 
 fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
+    carry_over(folder);
     let newest = folder.join(NEWEST);
     let mut file: Option<(File, u64)> = None;
     for line in waiting {
@@ -132,6 +135,75 @@ fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
             }
         }
     }
+}
+
+fn carry_over(folder: &Path) {
+    let missing = |name| matches!(fs::symlink_metadata(folder.join(name)), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    if missing(NEWEST) && missing(OLDER) {
+        for (old, new) in RENAMED {
+            let _ = fs::rename(folder.join(old), folder.join(new));
+        }
+    }
+}
+
+pub struct Entry {
+    pub id: String,
+    pub line: String,
+}
+
+pub fn recent(folder: &Path, limit: usize) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    let mut budget = READ_BYTES;
+    let mut previous = None;
+    for name in [NEWEST, OLDER] {
+        let mut file = match File::open(folder.join(name)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let metadata = file.metadata()?;
+        let inode = metadata.ino();
+        if previous == Some(inode) {
+            break;
+        }
+        previous = Some(inode);
+        let mut end = metadata.len();
+        let mut tail = Vec::<u8>::new();
+        while end > 0 {
+            let start = end.saturating_sub((64 * 1024).max(tail.len() as u64));
+            let mut bytes = vec![0; (end - start) as usize];
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut bytes)?;
+            bytes.append(&mut tail);
+            let mut offset = bytes.len();
+            for line in bytes.split_inclusive(|byte| *byte == b'\n').rev() {
+                offset -= line.len();
+                if offset == 0 && start != 0 {
+                    tail.extend_from_slice(line);
+                } else if let Some(text) = complete(line) {
+                    let Some(left) = budget.checked_sub(text.len()) else {
+                        return Ok(entries);
+                    };
+                    budget = left;
+                    entries.push(Entry {
+                        id: format!("{inode}:{}", start + offset as u64),
+                        line: text.to_owned(),
+                    });
+                    if entries.len() == limit {
+                        return Ok(entries);
+                    }
+                }
+            }
+            end = start;
+        }
+    }
+    Ok(entries)
+}
+
+fn complete(line: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(line.strip_suffix(b"\n")?).ok()?;
+    let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
+    (fields.get("time")?.is_string() && fields.get("what")?.is_string()).then_some(text)
 }
 
 fn append(path: &PathBuf) -> Option<(File, u64)> {
@@ -277,13 +349,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_diary_never_grows_past_its_size_and_keeps_the_newest_lines() {
+    fn the_logs_never_grow_past_their_size_and_keep_the_newest_lines() {
         let folder = tempfile::tempdir().unwrap();
-        let diary = Diary::open_with(folder.path(), 1_000);
+        let logs = Logs::open_with(folder.path(), 1_000);
         for number in 0..500 {
-            diary.write(Line::new("counted").number("number", number));
+            logs.write(Line::new("counted").number("number", number));
         }
-        drop(diary);
+        drop(logs);
         let read = |name| fs::read_to_string(folder.path().join(name)).unwrap();
         let (older, newest) = (read(OLDER), read(NEWEST));
         assert!(older.len() + newest.len() <= 2_000);
@@ -302,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_owner_can_read_the_diary_files() {
+    fn only_the_owner_can_read_the_log_files() {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = tempfile::tempdir().unwrap();
         let mode = |name| {
@@ -312,27 +384,27 @@ mod tests {
                 .mode()
                 & 0o777
         };
-        let diary = Diary::open_with(folder.path(), 1_000);
-        diary.write(Line::new("first"));
-        drop(diary);
+        let logs = Logs::open_with(folder.path(), 1_000);
+        logs.write(Line::new("first"));
+        drop(logs);
         assert_eq!(mode(NEWEST), 0o600);
-        let diary = Diary::open_with(folder.path(), 1_000);
+        let logs = Logs::open_with(folder.path(), 1_000);
         for number in 0..50 {
-            diary.write(Line::new("counted").number("number", number));
+            logs.write(Line::new("counted").number("number", number));
         }
-        drop(diary);
+        drop(logs);
         assert_eq!((mode(NEWEST), mode(OLDER)), (0o600, 0o600));
     }
 
     #[test]
     fn closing_one_copy_writes_every_waiting_line_and_ends_the_others() {
         let folder = tempfile::tempdir().unwrap();
-        let diary = Diary::open_with(folder.path(), 1 << 20);
-        let copy = diary.clone();
+        let logs = Logs::open_with(folder.path(), 1 << 20);
+        let copy = logs.clone();
         for number in 0..100 {
             copy.write(Line::new("counted").number("number", number));
         }
-        diary.close();
+        logs.close();
         let count = || {
             fs::read_to_string(folder.path().join(NEWEST))
                 .unwrap()
@@ -346,12 +418,12 @@ mod tests {
     }
 
     #[test]
-    fn the_size_holds_for_a_diary_opened_again() {
+    fn the_size_holds_for_logs_opened_again() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join(NEWEST), "x".repeat(990) + "\n").unwrap();
-        let diary = Diary::open_with(folder.path(), 1_000);
-        diary.write(Line::new("after"));
-        drop(diary);
+        let logs = Logs::open_with(folder.path(), 1_000);
+        logs.write(Line::new("after"));
+        drop(logs);
         let size = fs::metadata(folder.path().join(NEWEST)).unwrap().len();
         assert!(size <= 1_000, "{size}");
     }
@@ -360,9 +432,9 @@ mod tests {
     fn a_line_after_a_half_written_one_starts_on_its_own() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join(NEWEST), "{\"time\":\"2026-").unwrap();
-        let diary = Diary::open_with(folder.path(), 1_000);
-        diary.write(Line::new("after"));
-        drop(diary);
+        let logs = Logs::open_with(folder.path(), 1_000);
+        logs.write(Line::new("after"));
+        drop(logs);
         let newest = fs::read_to_string(folder.path().join(NEWEST)).unwrap();
         let last: serde_json::Value = serde_json::from_str(newest.lines().last().unwrap()).unwrap();
         assert_eq!(last["what"], "after");
@@ -372,15 +444,73 @@ mod tests {
     fn a_failed_swap_of_the_files_keeps_the_newest_lines() {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join(OLDER)).unwrap();
-        let diary = Diary::open_with(folder.path(), 1_000);
+        let logs = Logs::open_with(folder.path(), 1_000);
         for number in 0..50 {
-            diary.write(Line::new("counted").number("number", number));
+            logs.write(Line::new("counted").number("number", number));
         }
-        drop(diary);
+        drop(logs);
         let newest = fs::read_to_string(folder.path().join(NEWEST)).unwrap();
         let first: serde_json::Value =
             serde_json::from_str(newest.lines().next().unwrap()).unwrap();
         assert_eq!(first["number"], 0);
+    }
+
+    #[test]
+    fn recent_entries_keep_their_ids_across_rotation_and_skip_incomplete_lines() {
+        let folder = tempfile::tempdir().unwrap();
+        let newest = folder.path().join(NEWEST);
+        let what = |entry: &Entry| {
+            serde_json::from_str::<serde_json::Value>(&entry.line).unwrap()["what"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        fs::write(&newest, "{\"time\":\"a\",\"what\":\"first\"}\n").unwrap();
+        let first = recent(folder.path(), 250).unwrap().remove(0).id;
+        fs::rename(&newest, folder.path().join(OLDER)).unwrap();
+        let lines: String = (0..249)
+            .map(|i| {
+                format!(
+                    "{{\"time\":\"b\",\"what\":\"{i}\",\"note\":\"{}\"}}\n",
+                    "x".repeat(1200)
+                )
+            })
+            .collect();
+        fs::write(
+            &newest,
+            format!("{lines}broken\n{{\"time\":\"c\",\"what\":\"partial\"}}"),
+        )
+        .unwrap();
+        let entries = recent(folder.path(), 250).unwrap();
+        assert_eq!(entries.len(), 250);
+        assert_eq!(entries[249].id, first);
+        for (i, entry) in entries[..249].iter().enumerate() {
+            assert_eq!(what(entry), (248 - i).to_string());
+        }
+        let one = recent(folder.path(), 1).unwrap();
+        assert_eq!((one.len(), &one[0].id), (1, &entries[0].id));
+    }
+
+    #[test]
+    fn logs_kept_under_the_old_diary_names_are_carried_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let line = |what: &str| format!("{{\"time\":\"a\",\"what\":\"{what}\"}}\n");
+        fs::write(folder.path().join("diary.older.jsonl"), line("oldest")).unwrap();
+        fs::write(folder.path().join("diary.jsonl"), line("before")).unwrap();
+        let logs = Logs::open_with(folder.path(), 1_000);
+        logs.write(Line::new("after"));
+        drop(logs);
+        let said: Vec<String> = recent(folder.path(), 250)
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                serde_json::from_str::<serde_json::Value>(&entry.line).unwrap()["what"].to_string()
+            })
+            .collect();
+        assert_eq!(said, ["\"after\"", "\"before\"", "\"oldest\""]);
+        fs::write(folder.path().join("diary.jsonl"), line("stale")).unwrap();
+        drop(Logs::open_with(folder.path(), 1_000));
+        assert_eq!(recent(folder.path(), 250).unwrap().len(), 3);
     }
 
     #[test]

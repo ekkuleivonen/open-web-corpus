@@ -7,7 +7,7 @@ use capture::Live;
 use live::Choices;
 use owc_control::parsed::Selection;
 use owc_crawl::{CrawlOutcome, CrawlRequest, Pattern, archival::WriteResult, crawl_shared};
-use owc_diary::Diary;
+use owc_logs::Logs;
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store, hex};
 use test_server::TestServer;
@@ -157,7 +157,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
         Stall::Writer => Some(index.live_write.lock().await),
         Stall::None => None,
     };
-    let diary = Diary::open(dir.path());
+    let logs = Logs::open(dir.path());
     let (_send, cancel) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let started = chrono::Utc::now();
     let result = timeout(
@@ -172,7 +172,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
                 limit: 1,
             },
             cancel,
-            &diary,
+            &logs,
             |_| {},
         ),
     )
@@ -193,7 +193,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
         })?
         .remove(0);
     let id = hex(&original.capture_id);
-    let log = || fs::read_to_string(dir.path().join(owc_diary::NEWEST)).unwrap_or_default();
+    let log = || written(dir.path());
     if stall != Stall::None {
         timeout(Duration::from_secs(2), async {
             if stall == Stall::Lookup {
@@ -225,7 +225,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
     let queried = chrono::Utc::now() - started;
     let mut jobs = std::mem::take(&mut *discovery.indexing.lock().unwrap());
     jobs.join_next().await.unwrap()?;
-    diary.close();
+    logs.close();
     assert!(log().contains("\"accepted\""));
     assert_eq!(
         originals.with_store(|s| s.pending(original.capture_id)),
@@ -288,7 +288,7 @@ async fn submit(
         .space(capture.encoded().len(), capture.body().len())
         .unwrap();
     a.service
-        .index_visit(choices, capture, live, space, &Diary::default())
+        .index_visit(choices, capture, live, space, &Logs::default())
         .await
 }
 
@@ -510,7 +510,7 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
                 &capture,
                 Some(live::Delivery {
                     job,
-                    source: live::Source::Fetcher(&Diary::default())
+                    source: live::Source::Fetcher(&Logs::default())
                 })
             )
             .await,
@@ -656,7 +656,7 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pend
     let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
     let a = &discovery.replication;
     let (fetcher, _builder) = writer(a, Some(discovery.clone()))?;
-    let diary = Diary::open(dir.path());
+    let logs = Logs::open(dir.path());
     let (_send, cancel) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let request = CrawlRequest {
         pattern: Pattern::parse(&format!("http://size.test:{}/terms", server.main))?,
@@ -670,7 +670,7 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pend
             dir.path(),
             &request,
             cancel.clone(),
-            &diary,
+            &logs,
             |_| {},
         )
         .await?;
@@ -696,8 +696,8 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pend
     a.routes([(missing, missing.into())].into())?;
     a.unreachable.lock().unwrap().insert(missing);
     let unavailable = crawl().await?;
-    diary.close();
-    let log = fs::read_to_string(dir.path().join(owc_diary::NEWEST))?;
+    logs.close();
+    let log = written(dir.path());
     for (id, reason) in [
         (no_writer, "no willing index writer"),
         (full, "live queue full"),
@@ -791,9 +791,9 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
     offer(a, b.id(), INDEX, 1 << 30);
     let capture = visit(&fetcher, TERMS, 1);
     let id = hex(&capture.id());
-    let diary = Diary::open(dir.path());
+    let logs = Logs::open(dir.path());
     let _held = b.service.reply_gate.lock().await;
-    peer.clone().indexing().submit(capture, &diary);
+    peer.clone().indexing().submit(capture, &logs);
     timeout(Duration::from_secs(3), b.service.reached_gate.notified()).await?;
     assert_eq!(
         rows.with_store(|store| store.records(&Part::whole_site("example.com")))?
@@ -801,8 +801,8 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
         1
     );
     peer.shutdown().await;
-    diary.close();
-    let log = fs::read_to_string(dir.path().join(owc_diary::NEWEST))?;
+    logs.close();
+    let log = written(dir.path());
     assert!(
         log.lines().any(|line| line.contains(&id)
             && line.contains(&b.id().to_string())

@@ -63,6 +63,11 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     let stderr = String::from_utf8_lossy(&before.stderr);
     assert!(stderr.contains("status stopped"));
     assert!(stderr.contains(&format!("owc --data {data_arg} peer start")));
+    let logs = run_cli(&["--data", data_arg, "logs"]).await;
+    assert!(!logs.status.success() && logs.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&logs.stderr);
+    assert!(stderr.contains("peer is not running"), "{stderr}");
+    assert!(stderr.contains(&format!("owc --data {data_arg} peer start")));
 
     let mut first = Command::new(owc_bin())
         .args(["--data", data_arg, "peer", "run"])
@@ -76,6 +81,33 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     assert!(status.contains("neighbours 0"));
     assert!(status.contains("status running"));
     assert!(status.contains("active crawls 0"));
+    let peer = line_value(&status, "peer ").unwrap().to_owned();
+
+    let logs = run_cli(&["--data", data_arg, "logs"]).await;
+    assert!(logs.status.success(), "{logs:?}");
+    let readable = String::from_utf8(logs.stdout).unwrap();
+    let started = readable.lines().next().unwrap();
+    assert!(
+        started.contains(" peer_started ") && started.ends_with(&format!(" peer={peer}")),
+        "{readable}"
+    );
+    let json = |limit: &'static str| {
+        let args = ["--data", data_arg, "logs", "--json", "--limit", limit];
+        async move { run_cli(&args).await }
+    };
+    let all: serde_json::Value = serde_json::from_slice(&json("250").await.stdout).unwrap();
+    assert_eq!(
+        (all["version"].as_u64(), all["peerId"].as_str()),
+        (Some(1), Some(peer.as_str()))
+    );
+    let entries = all["entries"].as_array().unwrap();
+    assert_eq!(entries.last().unwrap()["fields"]["what"], "peer_started");
+    let one: serde_json::Value = serde_json::from_slice(&json("1").await.stdout).unwrap();
+    assert_eq!(one["entries"], serde_json::json!([entries[0]]));
+    for limit in ["0", "251"] {
+        let refused = json(limit).await;
+        assert!(!refused.status.success() && refused.stdout.is_empty());
+    }
 
     let second = run_cli(&["--data", data_arg, "peer", "run"]).await;
     assert!(!second.status.success());
@@ -568,60 +600,6 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
     assert!(stopped.status.success());
     assert!(peer.wait().await.unwrap().success());
-}
-
-#[tokio::test]
-async fn stopped_diary_keeps_ids_across_rotation_and_limits_complete_entries() {
-    let dir = short_dir();
-    let data = dir.path().to_str().unwrap();
-    let created = run_cli(&[
-        "--data",
-        data,
-        "network",
-        "create",
-        "--name",
-        "My collection",
-        "--no-start",
-    ])
-    .await;
-    let text = String::from_utf8(created.stdout).unwrap();
-    let folder = peer_dir(dir.path());
-    let newest = folder.join(owc_diary::NEWEST);
-    let args = ["--data", data, "peer", "diary", "--json"];
-    fs::write(&newest, "{\"time\":\"a\",\"what\":\"first\"}\n").unwrap();
-    let first: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
-    fs::rename(&newest, folder.join(owc_diary::OLDER)).unwrap();
-    let lines: String = (0..249)
-        .map(|i| {
-            format!(
-                "{{\"time\":\"b\",\"what\":\"{i}\",\"note\":\"{}\"}}\n",
-                "x".repeat(1200)
-            )
-        })
-        .collect();
-    fs::write(
-        &newest,
-        format!("{lines}broken\n{{\"time\":\"c\",\"what\":\"partial\"}}"),
-    )
-    .unwrap();
-    let reply: serde_json::Value = serde_json::from_slice(&run_cli(&args).await.stdout).unwrap();
-    assert_eq!(reply["peerId"], line_value(&text, "peer ").unwrap());
-    let entries = reply["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 250);
-    assert_eq!(entries[249], first["entries"][0]);
-    for (i, entry) in entries[..249].iter().enumerate() {
-        assert_eq!(entry["fields"]["what"], (248 - i).to_string());
-    }
-    for limit in ["0", "251", "1"] {
-        let output = run_cli(&[args.as_slice(), &["--limit", limit]].concat()).await;
-        if limit == "1" {
-            let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(reply["entries"], serde_json::json!([entries[0]]));
-        } else {
-            assert!(!output.status.success() && output.stdout.is_empty());
-        }
-    }
-    assert!(!socket_path(&folder).exists());
 }
 
 #[tokio::test]

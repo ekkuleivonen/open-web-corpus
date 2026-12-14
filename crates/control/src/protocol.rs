@@ -15,6 +15,7 @@ pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
 pub const COMMAND_PARSED: u32 = 8;
 pub const COMMAND_DOCTOR: u32 = 9;
+pub const COMMAND_LOGS: u32 = 10;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -26,6 +27,9 @@ pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
 pub const RESPONSE_PARSED: u32 = 10;
 pub const RESPONSE_DOCTOR: u32 = 11;
+pub const RESPONSE_LOGS: u32 = 12;
+
+pub const MAX_LOG_ENTRIES: u16 = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -371,6 +375,8 @@ pub struct Request {
     pub sql: Option<String>,
     #[n(5)]
     pub parsed: Option<(crate::parsed::Selection, bool)>,
+    #[n(6)]
+    pub logs: Option<u16>,
 }
 
 impl Request {
@@ -381,7 +387,14 @@ impl Request {
             crawls: None,
             sql: None,
             parsed: None,
+            logs: None,
         }
+    }
+
+    pub fn logs(limit: u16) -> Request {
+        let mut req = Request::base(COMMAND_LOGS);
+        req.logs = Some(limit);
+        req
     }
 
     pub fn parsed(selection: crate::parsed::Selection, local: bool) -> Self {
@@ -427,6 +440,24 @@ impl Request {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct LogEntry {
+    #[n(0)]
+    pub id: String,
+    #[n(1)]
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct RecentLogs {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub entries: Vec<LogEntry>,
+}
+
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct Response {
@@ -452,6 +483,8 @@ pub struct Response {
     pub local_index_pending: Option<bool>,
     #[n(11)]
     pub doctor: Option<DoctorReport>,
+    #[n(12)]
+    pub logs: Option<RecentLogs>,
 }
 
 impl Response {
@@ -468,12 +501,19 @@ impl Response {
             parsed: None,
             local_index_pending: None,
             doctor: None,
+            logs: None,
         }
     }
 
     pub fn doctor(report: DoctorReport) -> Response {
         let mut resp = Response::base(RESPONSE_DOCTOR);
         resp.doctor = Some(report);
+        resp
+    }
+
+    pub fn logs(logs: RecentLogs) -> Response {
+        let mut resp = Response::base(RESPONSE_LOGS);
+        resp.logs = Some(logs);
         resp
     }
 

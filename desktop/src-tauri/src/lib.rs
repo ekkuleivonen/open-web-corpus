@@ -242,6 +242,33 @@ async fn crawl(
     Ok((report.crawl, report.captured, report.capped))
 }
 
+#[derive(Debug, Serialize)]
+struct LogEntry {
+    id: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+async fn recent_logs(session: &Session) -> Result<Vec<LogEntry>, String> {
+    let logs = session
+        .call(false, |client| client.logs(owc_control::MAX_LOG_ENTRIES))
+        .await?;
+    logs.entries
+        .into_iter()
+        .map(|entry| {
+            Ok(LogEntry {
+                id: entry.id,
+                fields: serde_json::from_str(&entry.line)
+                    .map_err(|_| "The peer sent an unreadable log entry.")?,
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn logs(state: State<'_, Connections>, generation: u64) -> Result<Vec<LogEntry>, String> {
+    recent_logs(&state.session(generation)?).await
+}
+
 const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
@@ -250,7 +277,7 @@ const GO_ITEMS: [(&str, &str, &str); 4] = [
     ("go-query", "Query", "CmdOrCtrl+1"),
     ("go-crawls", "Crawls", "CmdOrCtrl+2"),
     ("go-peer", "Peer", "CmdOrCtrl+3"),
-    ("go-diary", "Diary", "CmdOrCtrl+4"),
+    ("go-logs", "Logs", "CmdOrCtrl+4"),
 ];
 
 fn is_app_command(id: &str) -> bool {
@@ -387,12 +414,12 @@ pub fn run() {
             connection::select_connection,
             connection::confirm_connection,
             crawl,
+            logs,
             status,
             connection::peer_action,
             sql,
             cancel_sql,
             export_csv,
-            reads::diary,
             reads::discover,
             setup::check_remote,
             setup::prepare_remote,

@@ -4072,9 +4072,9 @@ dependencies = [
  "minicbor",
  "owc-control",
  "owc-crawl",
- "owc-diary",
  "owc-fetcher",
  "owc-keys",
+ "owc-logs",
  "owc-parse",
  "owc-query",
  "owc-store",
@@ -4127,8 +4127,8 @@ dependencies = [
  "libtest-mimic",
  "minicbor",
  "owc-body",
- "owc-diary",
  "owc-fetcher",
+ "owc-logs",
  "owc-parse",
  "owc-store",
  "reqwest",
@@ -4138,14 +4138,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
-]
-
-[[package]]
-name = "owc-diary"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -4180,6 +4172,14 @@ name = "owc-keys"
 version = "0.1.0"
 dependencies = [
  "iroh-base",
+ "tempfile",
+]
+
+[[package]]
+name = "owc-logs"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
  "tempfile",
 ]
 

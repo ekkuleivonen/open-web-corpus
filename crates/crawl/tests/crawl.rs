@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::{Peer, TestServer, addresses, parse_program};
 use owc_crawl::{CEILING, CrawlRequest, CrawlStore, Ending, Pattern, crawl_shared};
-use owc_diary::Diary;
+use owc_logs::Logs;
 use owc_parse::ParseLimits;
 use serde_json::Value;
 
@@ -521,7 +521,7 @@ async fn an_answer_too_large_after_its_status_keeps_its_response_time() {
 }
 
 #[tokio::test]
-async fn the_diary_gives_both_the_status_and_the_problem_of_a_fetch() {
+async fn the_logs_give_both_the_status_and_the_problem_of_a_fetch() {
     let server = TestServer::start().await;
     let Peer { data, store } = Peer::new();
     let store = CrawlStore::new(
@@ -529,7 +529,7 @@ async fn the_diary_gives_both_the_status_and_the_problem_of_a_fetch() {
         parse_program(ParseLimits::default()),
         owc_store::Readers::new(),
     );
-    let diary = Diary::open(data.path());
+    let logs = Logs::open(data.path());
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("size.test/over-limit/stated")).unwrap(),
         from: None,
@@ -542,16 +542,16 @@ async fn the_diary_gives_both_the_status_and_the_problem_of_a_fetch() {
         data.path(),
         &request,
         cancelled,
-        &diary,
+        &logs,
         |_| {},
     )
     .await
     .unwrap();
-    diary.close();
-    let written = std::fs::read_to_string(data.path().join(owc_diary::NEWEST)).unwrap();
-    let fetch: Value = written
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    logs.close();
+    let fetch: Value = owc_logs::recent(data.path(), 250)
+        .unwrap()
+        .iter()
+        .map(|entry| serde_json::from_str::<Value>(&entry.line).unwrap())
         .find(|line| line["what"] == "fetch")
         .unwrap();
     assert_eq!(fetch["status"], 200);
