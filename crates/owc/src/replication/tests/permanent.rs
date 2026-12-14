@@ -4,7 +4,7 @@ use owc_crawl::{
     index::{Index, Phase},
 };
 
-fn start(peer: &Peer) -> Result<Index> {
+pub(super) fn start(peer: &Peer) -> Result<Index> {
     let mut db = Index::open(peer.dir.path())?;
     db.start(
         &CrawlFile {
@@ -116,6 +116,23 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
     a.router.shutdown().await?;
     b.service.maintain_records(&spare, 1, true).await?;
     assert!(c.service.signed_record("1p1")?.is_none());
+    let mut answer = b
+        .service
+        .sql(
+            "SELECT status, archived, finished_at FROM crawls",
+            &owc_store::Readers::new(),
+            owc_query::QueryLimits::of_this_machine().unwrap(),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(answer.pending, Some(true));
+    use owc_query::Value::{Integer, Null, Text};
+    assert_eq!(
+        answer.next_rows().await.unwrap().unwrap(),
+        [vec![Text("crawling".into()), Integer(1), Null]]
+    );
+    assert!(answer.next_rows().await.unwrap().is_none());
+    answer.finish(&Ok(()));
     drop(db);
     let a = a.restart(&net, &lookup).await;
     let offers = [a.offer(&[INDEX]), c.offer(&[INDEX])].into();

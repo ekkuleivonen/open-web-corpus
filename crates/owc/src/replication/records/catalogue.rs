@@ -133,18 +133,34 @@ impl Replication {
         Ok(())
     }
 
-    pub(in crate::replication) fn list_records(
+    pub(in crate::replication) fn serve_records(
         &self,
         site: Option<&str>,
         recent: Option<usize>,
-        mut left: usize,
+    ) -> Result<Reply> {
+        let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
+        ensure!(limits.allows(INDEX));
+        let mut left = limits
+            .memory_allowance()
+            .min(super::MAX_METADATA as u64)
+            .saturating_sub(64) as usize;
+        ensure!(left > 0);
+        self.list_records(site, recent, &mut left)
+            .map(Reply::Records)
+    }
+
+    fn list_records(
+        &self,
+        site: Option<&str>,
+        recent: Option<usize>,
+        left: &mut usize,
     ) -> Result<Vec<Notice>> {
-        let count = recent.unwrap_or(usize::MAX).min(left / 128 + 1);
+        let count = recent.unwrap_or(usize::MAX).min(*left / 128 + 1);
         let mut notices = Vec::new();
         if let Some(db) = Index::read(&self.dir)? {
             db.list(site, count, |s, signature| {
                 let n = self.notice(self.sign_record(s, signature)?);
-                left = left
+                *left = left
                     .checked_sub(serde_json::to_vec(&n)?.len() + 1)
                     .context("crawl lookup limit exceeded")?;
                 notices.push(n);
@@ -162,7 +178,7 @@ impl Replication {
             let mut rows = stmt.query(params![site, count])?;
             while let Some(row) = rows.next()? {
                 let bytes = row.get_ref(0)?.as_blob()?;
-                left = left
+                *left = left
                     .checked_sub(bytes.len() + 1)
                     .context("crawl lookup limit exceeded")?;
                 notices.push(serde_json::from_slice(bytes)?);
@@ -180,11 +196,13 @@ impl Replication {
         budget: &mut usize,
     ) -> Result<Catalogue> {
         let mut result = Catalogue::default();
-        let mut notices = self.list_records(site, recent, *budget)?;
+        let mut notices = self.list_records(site, recent, budget)?;
         let mut asked = BTreeSet::from([self.endpoint.id()]);
         if roots.keys().any(|id| *id != self.endpoint.id()) {
             for key in parsed::heads(site.unwrap_or_default()) {
-                for addr in directory.targets_bounded(self, key, roots, budget).await {
+                let targets = directory.targets_bounded(self, key, roots, budget).await;
+                result.partial |= targets.is_empty();
+                for addr in targets {
                     if asked.insert(addr.id) {
                         match self
                             .ask_bounded(

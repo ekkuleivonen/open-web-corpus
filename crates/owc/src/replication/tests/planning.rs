@@ -656,6 +656,48 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
     assert!(traffic(&small).1 <= 1024);
     assert_eq!(small.service.book.lock().unwrap().len(), 1);
     assert!(indexes.iter().filter(|p| p.service.used() > 0).count() <= 2 * INDEX_COPIES);
+    permanent::start(&indexes[0])?;
+    let offers = indexes[1..].iter().map(|p| p.offer(&[INDEX])).collect();
+    indexes[0]
+        .service
+        .maintain_records(&offers, 0, true)
+        .await?;
+    assert_eq!(
+        indexes
+            .iter()
+            .filter(|p| p.dir.path().join(owc_crawl::index::DATABASE).exists())
+            .count(),
+        2
+    );
+    let recent = "SELECT crawl, started_at FROM crawls ORDER BY started_at DESC LIMIT 10";
+    assert!(
+        small
+            .service
+            .sql(recent, &readers, caps)
+            .await
+            .err()
+            .unwrap()
+            .contains("limit")
+    );
+    assert!(traffic(&small).1 <= 1024);
+    limits(&small, r#"{"offered_roles":[]}"#);
+    let mut run = small
+        .service
+        .sql(recent, &readers, caps)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(run.pending, Some(false));
+    let rows = run.next_rows().await.unwrap().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], owc_query::Value::Text("1p1".into()));
+    assert!(run.next_rows().await.unwrap().is_none());
+    run.finish(&Ok(()));
+    let (asked, bytes) = traffic(&small);
+    println!(
+        "100 indexes, crawl summaries: {} peers contacted, {bytes} metadata bytes",
+        asked.len()
+    );
+    assert!(asked.len() <= 1 + 8 * routes::FANOUT);
     Ok(())
 }
 

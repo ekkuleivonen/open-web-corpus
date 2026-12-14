@@ -270,11 +270,9 @@ impl Replication {
                     }
                 }
             }
-            Request::ListRecords(site, recent) if self.offers_records() => self
-                .list_records(site.as_deref(), recent, MAX_METADATA - 64)
-                .map(Reply::Records)
+            Request::ListRecords(site, recent) => self
+                .serve_records(site.as_deref(), recent)
                 .unwrap_or(Reply::Refused),
-            Request::ListRecords(..) => Reply::Refused,
             Request::ReadMembers(crawl, digest, from) => self
                 .read_members(&crawl, digest, from)
                 .unwrap_or(Reply::Refused),

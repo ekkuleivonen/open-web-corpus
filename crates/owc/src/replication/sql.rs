@@ -180,6 +180,13 @@ impl Replication {
         let tables = owc_query::references(sql).map_err(anyhow::Error::msg)?;
         if tables == owc_query::Tables::Crawls {
             let mut budget = limits.memory.min(4 << 20);
+            if remote_contact {
+                budget = budget.min(
+                    Limits::read(&self.dir)
+                        .map_err(anyhow::Error::msg)?
+                        .memory_allowance() as usize,
+                );
+            }
             let recent = owc_query::recent_limit(sql).await;
             let catalogue = self
                 .catalogue(None, recent, &roots, &mut Default::default(), &mut budget)
