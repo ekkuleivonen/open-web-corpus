@@ -742,3 +742,19 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
             .contains(ticket)
     );
 }
+
+#[tokio::test]
+async fn a_network_without_protection_settings_needs_a_separate_collection() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    create_stopped(data).await;
+    let path = peer_dir(dir.path()).join("network.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["network"].as_object_mut().unwrap().remove("protection");
+    let bytes = serde_json::to_vec(&old).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let result = run_cli(&["--data", data, "peer", "start"]).await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("start a separate collection"));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}

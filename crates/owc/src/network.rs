@@ -60,8 +60,12 @@ impl Membership {
         let file = dir.join(FILE);
         let bytes = fs::read(&file)
             .map_err(|e| format!("{}: {e}; create or join a network first", file.display()))?;
-        let saved: Self =
-            serde_json::from_slice(&bytes).map_err(|_| format!("{} is damaged", file.display()))?;
+        let saved: Self = serde_json::from_slice(&bytes).map_err(|_| {
+            format!(
+                "{} is damaged or from an older build; keep the original folder and use `owc --data <fresh-folder> network create` to start a separate collection",
+                file.display()
+            )
+        })?;
         let key = owc_keys::load(dir).map_err(|e| format!("cannot load peer.key: {e}"))?;
         if key.public() != saved.peer {
             return Err("peer.key does not match the saved peer identity".into());
