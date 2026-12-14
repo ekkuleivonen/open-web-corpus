@@ -217,7 +217,9 @@ Bob reads local files, not Alice, the website or a WARC. Separate visits keep th
 
 `owc status --json` reports `peer.parsed` separately from `peer.archives`. `local_visits` counts checked sealed visits here; `open_visits` counts visits at the writer not yet in a sealed copy. `protected`, `under_replicated` and `unknown` refer to parts, not visits. `confirmed_copies` sums distinct holders per part, including previously confirmed holders that couldn’t be reached. `reachable_copies` counts holders that answered, even if they stopped offering SQL. `ready_copies` counts those that checked out now; `offline_copies` counts those still in the grace period. A missing or expired check is unknown, not zero. A surviving holder can replace a missing copy after the same offline grace as for WARCs.
 
-A visit waits for all its tables. If only its links are still open, the writer can answer locally but the copy won’t show even its heading yet. Whole sealed files travel unchanged. Where one sealed file also contains incomplete visits, the writer saves just the complete rows in sealed Arrow without parsing again. Holders exchange a signed file list, reuse verified files and transfer only missing content. Allow space for the file list, text and temporary files as well as the tables. A failed update leaves the previous view in place. Replacement files, including the children of a split, become visible together; running queries keep their earlier files.
+A visit waits for all its tables. If only its links are still open, the writer can answer locally but the copy won’t show even its heading yet. Whole sealed files travel unchanged. Where one sealed file also contains incomplete visits, the writer saves just the complete rows in sealed Arrow without parsing again. Holders exchange a signed file list, reuse verified files and transfer only missing content. Allow space for the file list, text and temporary files as well as the tables. Replacement files, including the children of a split, become visible together; running queries keep their earlier files.
+
+If Bob misses an update, he can still query his previous complete copy. Once he learns of a newer signed version, he reports the gap instead of offering the old part for repair. He can catch up from Alice or another holder, even if the copy target is already met. If nobody has the new files, coverage stays incomplete. Don’t delete the earlier copy.
 
 ### What gets copied
 
@@ -266,6 +268,8 @@ A signature identifies the signer. It doesn’t prove the fetch happened as reco
 ## Read a saved response offline
 
 In this build, look in `peer/archive/YYYY-MM-DD/` for your sealed files or `peer/replicas/YYYY-MM-DD/` for copies. The day is when the file opened in UTC, not the transfer date. Each `.warc.gz` is named by its complete BLAKE3 hash. Sealing renames the `open-` file without rewriting it. Back up the whole folder, including `peer/locations`, `peer/parts` (offsets, signed SQL inputs, checkpoints and parsed index manifests) and `peer/index/parsed` (parsed tables). Archive copies contain the WARC, not those tables. Keep `peer/index/outgoing-v…` and `peer/index/copies-v…` too: these are the sealed parsed collections prepared here or received from other peers. The transfer cache isn’t needed to query them.
+
+After a parser change, older collections still count against the disk limit. OWC releases its own older exports only after checking a complete replacement. It keeps copies received from other peers: they may be your only copy. They count as unknown, not as current SQL tables. Keep a backup and the matching build to read them.
 
 This build refuses older per-site WARC, Arrow or Parquet archives. Leave the old folder in place and use `owc --data /path/to/fresh-folder network create` to start a separate collection.
 
