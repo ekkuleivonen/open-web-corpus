@@ -99,6 +99,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "protection": saved.network.protection,
         "archives": status.as_ref().and_then(|s| s.archives.as_ref()),
         "parsed": status.as_ref().and_then(|s| s.parsed.as_ref()),
+        "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "offer": status.as_ref().map(|s| &s.offer),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "neighbours": status.as_ref().map(|s| &s.neighbours),

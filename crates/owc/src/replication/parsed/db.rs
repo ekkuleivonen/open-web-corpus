@@ -10,7 +10,7 @@ use super::super::{
     INDEX, Limits, Replication, Reply, index,
     protocol::{HANDSHAKE, MAX_METADATA},
 };
-use super::{Filter, LEASE, Operation, Update, now, tree::span};
+use super::{Availability, Filter, LEASE, Operation, Update, now, tree::span};
 
 pub(in crate::replication) const DATABASE: &str = "index/parsed-v1.sqlite";
 
@@ -216,6 +216,51 @@ impl Replication {
         .await?
     }
 
+    async fn check_view(
+        &self,
+        source: iroh_blobs::Hash,
+        version: iroh_blobs::Hash,
+        filter: Filter,
+    ) -> Result<Availability> {
+        let local = self
+            .sources
+            .lock()
+            .unwrap()
+            .get(&source)
+            .cloned()
+            .context("unknown source")?;
+        if local.replica {
+            ensure!(self.shares_parts());
+            let tree = self.replica_tree(source).await?;
+            if tree.root.version() != version || tree.held.is_empty() {
+                return Ok(Availability::Stale);
+            }
+            if tree.held.len() as u64 == tree.root.revision.parts {
+                return Ok(Availability::Ready);
+            }
+            let ids: Vec<_> = tree.held.into_iter().collect();
+            return Ok(Availability::Parts(ids));
+        }
+        let guard = self.readers().map(|r| r.enter());
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<Availability> {
+            let _guard = guard;
+            let view = owc_store::published_part(&dir, &local.part, |range| {
+                filter.matches(&range.sites, &range.first, &range.last)
+            })?
+            .context("missing parsed part")?;
+            ensure!(view.source == *source.as_bytes());
+            if local.version != version
+                || view.manifest != local.manifest
+                || view.committed != local.committed
+            {
+                return Ok(Availability::Stale);
+            }
+            Ok(Availability::Ready)
+        })
+        .await?
+    }
+
     pub(in crate::replication) async fn parsed_request(
         &self,
         peer: EndpointId,
@@ -229,47 +274,24 @@ impl Replication {
             ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
             return self.outcomes(peer, site, view, ids).await;
         }
-        if let Operation::Check(source, version, selection) = op {
-            ensure!(limits.allows(super::SQL));
+        if let Operation::CheckViews(views, selection) = op {
+            ensure!((1..=super::BATCH).contains(&views.len()));
+            ensure!(
+                limits.allows_capture(super::SQL, super::super::sql::MIN_MEMORY)
+                    && self.sql.workers.available_permits() > 0
+            );
             let filter = Filter::new(&selection)?;
-            let local = self
-                .sources
-                .lock()
-                .unwrap()
-                .get(&source)
-                .cloned()
-                .context("unknown source")?;
-            if local.replica {
-                ensure!(self.shares_parts());
-                let tree = self.replica_tree(source).await?;
-                if tree.root.version() != version || tree.held.is_empty() {
-                    return Ok(Reply::Stale);
-                }
-                if tree.held.len() as u64 == tree.root.revision.parts {
-                    return Ok(Reply::Ready);
-                }
-                let ids: Vec<_> = tree.held.into_iter().collect();
-                ensure!(limits.fits_in_memory(serde_json::to_vec(&ids)?.len() as u64));
-                return Ok(Reply::ReadyParts(ids));
+            let mut checks = Vec::with_capacity(views.len());
+            let mut left = MAX_METADATA;
+            for (source, version) in views {
+                let check = self
+                    .check_view(source, version, filter.clone())
+                    .await
+                    .unwrap_or(Availability::Refused);
+                super::charge(&mut left, &check)?;
+                checks.push(check);
             }
-            let guard = self.readers().map(|r| r.enter());
-            let dir = self.dir.clone();
-            return tokio::task::spawn_blocking(move || -> Result<Reply> {
-                let _guard = guard;
-                let view = owc_store::published_part(&dir, &local.part, |range| {
-                    filter.matches(&range.sites, &range.first, &range.last)
-                })?
-                .context("missing parsed part")?;
-                ensure!(view.source == *source.as_bytes());
-                if local.version != version
-                    || view.manifest != local.manifest
-                    || view.committed != local.committed
-                {
-                    return Ok(Reply::Stale);
-                }
-                Ok(Reply::Ready)
-            })
-            .await?;
+            return Ok(Reply::Checked(checks));
         }
         ensure!(limits.allows(INDEX));
         let dir = self.dir.clone();

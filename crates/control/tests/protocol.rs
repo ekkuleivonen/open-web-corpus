@@ -126,6 +126,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             offer: Default::default(),
             archives: None,
             parsed: None,
+            sql: None,
             neighbours: Default::default(),
         })
     );

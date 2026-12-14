@@ -125,6 +125,37 @@ pub struct StatusInfo {
     pub archives: Option<ArchiveStatus>,
     #[n(9)]
     pub parsed: Option<ParsedStatus>,
+    #[n(10)]
+    pub sql: Option<Vec<SqlStats>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+#[cbor(map)]
+pub struct SqlStats {
+    #[n(0)]
+    pub optimiser: u8,
+    #[n(1)]
+    pub role: String,
+    #[n(2)]
+    pub pattern: String,
+    #[n(3)]
+    pub outcome: String,
+    #[n(4)]
+    pub calls: u64,
+    #[n(5)]
+    pub workers: u64,
+    #[n(6)]
+    pub rows: u64,
+    #[n(7)]
+    pub sent_bytes: u64,
+    #[n(8)]
+    pub received_bytes: u64,
+    #[n(9)]
+    pub elapsed_ms: u64,
+    #[n(10)]
+    pub peak_memory_bytes: u64,
+    #[n(11)]
+    pub spilled_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]

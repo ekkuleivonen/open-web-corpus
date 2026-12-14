@@ -25,6 +25,18 @@ pub(in crate::replication) struct LocalSource {
     pub replica: bool,
 }
 
+impl LocalSource {
+    pub(super) fn of(tree: &Tree) -> Self {
+        Self {
+            part: tree.part.clone(),
+            version: tree.root.version(),
+            manifest: tree.manifest,
+            committed: tree.root.revision.committed,
+            replica: tree.seal.is_some(),
+        }
+    }
+}
+
 struct Copies {
     routing: Hash,
     digest: Hash,
@@ -118,19 +130,14 @@ impl Publisher<'_> {
 
     async fn publish(&mut self, tree: Tree) -> Result<()> {
         let claim = self.peer.claim(&tree);
-        let root = tree.root;
+        let root = &tree.root;
         let version = root.version();
         let source = root.source;
-        self.peer.sources.lock().unwrap().insert(
-            source,
-            LocalSource {
-                part: tree.part,
-                version,
-                manifest: tree.manifest,
-                committed: root.revision.committed,
-                replica: tree.seal.is_some(),
-            },
-        );
+        self.peer
+            .sources
+            .lock()
+            .unwrap()
+            .insert(source, LocalSource::of(&tree));
         for (edge, page) in tree.pages.into_values() {
             let slot = edge.slot;
             self.distribute(

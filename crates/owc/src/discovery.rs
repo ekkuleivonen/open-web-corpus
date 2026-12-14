@@ -259,6 +259,7 @@ impl Discovery {
             offer: self.own.lock().unwrap().clone(),
             archives: self.replication.status(Instant::now()),
             parsed: self.replication.parsed_status(Instant::now()),
+            sql: Some(self.replication.sql_status()),
             neighbours: self.neighbours().current(Instant::now()),
         }
     }
@@ -338,6 +339,9 @@ impl Discovery {
                         let Some(event) = event else { return Ok(()) };
                         match event? {
                             Event::NeighborUp(id) => {
+                                if let Err(e) = self.replication.shared() {
+                                    eprintln!("owc: recording network membership: {e}");
+                                }
                                 let mut peers = self.neighbours();
                                 peers.recommended.remove(&id);
                                 peers.direct.entry(id).or_default();

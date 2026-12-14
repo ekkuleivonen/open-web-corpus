@@ -123,72 +123,85 @@ pub fn published_part(
     Ok(Some(view))
 }
 
+pub fn snapshot_part(dir: &Path, part: Part) -> io::Result<(Published, PartFiles)> {
+    let index = Index::load(dir, &part)?;
+    let archives = coverage(dir, &part, &index)?;
+    let committed = archives.last().map_or(0, |a| a.archive.name.last);
+    let ready = archives.iter().map(DocumentsOf::count).sum();
+    let view = index.published(dir, &part, committed, ready)?;
+    Ok((view, files(part, index, archives)?))
+}
+
+fn files(part: Part, index: Index, mut archives: Vec<DocumentsOf>) -> io::Result<PartFiles> {
+    let mut by_archive = BTreeMap::<u64, Vec<RowsFile>>::new();
+    let mut ranges = Vec::new();
+    let mut parsed_bytes = 0;
+    for range in index.ranges {
+        let mut files = Vec::new();
+        for piece in range.pieces {
+            let sources = piece.files(&index.root)?;
+            parsed_bytes += piece.bytes;
+            by_archive.entry(piece.archive).or_default().extend(
+                sources
+                    .iter()
+                    .filter(|f| f.table == RowsTable::Documents)
+                    .cloned(),
+            );
+            files.extend(sources);
+        }
+        if let Some(streams) = range.streams {
+            let folder = streams.folder(&index.root);
+            for file in streams.files {
+                let source = file.snapshot(&folder)?;
+                parsed_bytes += source.bytes;
+                let mut offset = 0;
+                for (archive, count) in file.documents {
+                    let mut slice = source.clone();
+                    slice.slice = Some((offset, count));
+                    by_archive.entry(archive).or_default().push(slice);
+                    offset += count;
+                }
+                files.push(source);
+            }
+        }
+        ranges.push(files);
+    }
+    for of in &mut archives {
+        let archive = &of.archive;
+        of.files = by_archive.remove(&archive.name.first).unwrap_or_default();
+        if of.through < archive.name.first
+            && archive.length.is_none()
+            && let Some(folder) = legacy_folder(&archive.path)?
+        {
+            let sources = legacy_files(&folder)?;
+            parsed_bytes += sources.iter().map(|f| f.bytes).sum::<u64>();
+            of.through = archive.name.last;
+            of.files.extend(
+                sources
+                    .iter()
+                    .filter(|f| f.table == RowsTable::Documents)
+                    .cloned(),
+            );
+            ranges[0].extend(sources);
+        }
+    }
+    if !by_archive.is_empty() {
+        return Err(corrupt(format!("missing archive for {part}")));
+    }
+    Ok(PartFiles {
+        part,
+        archives,
+        ranges,
+        parsed_bytes,
+    })
+}
+
 pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
     let mut parts = Vec::new();
     for part in parts_on_disk(dir)? {
         let index = Index::load(dir, &part)?;
-        let mut archives = coverage(dir, &part, &index)?;
-        let mut by_archive = BTreeMap::<u64, Vec<RowsFile>>::new();
-        let mut ranges = Vec::new();
-        let mut parsed_bytes = 0;
-        for range in index.ranges {
-            let mut files = Vec::new();
-            for piece in range.pieces {
-                let sources = piece.files(&index.root)?;
-                parsed_bytes += piece.bytes;
-                by_archive.entry(piece.archive).or_default().extend(
-                    sources
-                        .iter()
-                        .filter(|f| f.table == RowsTable::Documents)
-                        .cloned(),
-                );
-                files.extend(sources);
-            }
-            if let Some(streams) = range.streams {
-                let folder = streams.folder(&index.root);
-                for file in streams.files {
-                    let source = file.snapshot(&folder)?;
-                    parsed_bytes += source.bytes;
-                    let mut offset = 0;
-                    for (archive, count) in file.documents {
-                        let mut slice = source.clone();
-                        slice.slice = Some((offset, count));
-                        by_archive.entry(archive).or_default().push(slice);
-                        offset += count;
-                    }
-                    files.push(source);
-                }
-            }
-            ranges.push(files);
-        }
-        for of in &mut archives {
-            let archive = &of.archive;
-            of.files = by_archive.remove(&archive.name.first).unwrap_or_default();
-            if of.through < archive.name.first
-                && archive.length.is_none()
-                && let Some(folder) = legacy_folder(&archive.path)?
-            {
-                let sources = legacy_files(&folder)?;
-                parsed_bytes += sources.iter().map(|f| f.bytes).sum::<u64>();
-                of.through = archive.name.last;
-                of.files.extend(
-                    sources
-                        .iter()
-                        .filter(|f| f.table == RowsTable::Documents)
-                        .cloned(),
-                );
-                ranges[0].extend(sources);
-            }
-        }
-        if !by_archive.is_empty() {
-            return Err(corrupt(format!("missing archive for {part}")));
-        }
-        parts.push(PartFiles {
-            part,
-            archives,
-            ranges,
-            parsed_bytes,
-        });
+        let archives = coverage(dir, &part, &index)?;
+        parts.push(files(part, index, archives)?);
     }
     for folder in crate::sealed::folders(dir, false)? {
         let catalog = crate::sealed::Catalog::read(&folder)?;

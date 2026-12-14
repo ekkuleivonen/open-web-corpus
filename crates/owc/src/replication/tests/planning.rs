@@ -608,12 +608,51 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
         asked.len()
     );
     assert!(asked.len() <= 2 + 2 * routes::FANOUT);
+    drop(store);
+    let _writer = writer.attach()?;
+    let sql = "select count(*) from captures where site='example.com'";
+    let caps = owc_query::QueryLimits::of_this_machine().unwrap();
+    let readers = Readers::new();
+    let mut run = small
+        .service
+        .sql(sql, &readers, caps)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(run.workers(), [writer.id()]);
+    assert_eq!(
+        run.next_rows().await.map_err(anyhow::Error::msg)?.unwrap(),
+        [vec![owc_query::Value::Integer(1)]]
+    );
+    assert!(run.next_rows().await.map_err(anyhow::Error::msg)?.is_none());
+    run.finish(&Ok(()));
+    drop(run);
+    let (asked, bytes) = traffic(&small);
+    println!(
+        "100 indexes, SQL: {} peers contacted, {bytes} metadata bytes",
+        asked.len()
+    );
+    assert!(asked.len() <= 2 + 2 * routes::FANOUT);
+    assert!(
+        indexes
+            .iter()
+            .all(|p| p.service.sql.plans.lock().unwrap().is_empty())
+    );
     limits(&small, r#"{"offered_roles":[],"memory_bytes":1024}"#);
     let limited = small
         .service
         .parsed(Selection::Url(TERMS.into()), false)
         .await?;
     assert!(limited.limited && limited.incomplete && limited.views.is_empty());
+    assert!(traffic(&small).1 <= 1024);
+    assert!(
+        small
+            .service
+            .sql(sql, &readers, caps)
+            .await
+            .err()
+            .unwrap()
+            .contains("limit")
+    );
     assert!(traffic(&small).1 <= 1024);
     assert_eq!(small.service.book.lock().unwrap().len(), 1);
     assert!(indexes.iter().filter(|p| p.service.used() > 0).count() <= 2 * INDEX_COPIES);
@@ -733,6 +772,19 @@ async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_ret
         .await?;
     assert!(exact.iter().all(|outcome| outcome.ready));
     assert!(last.stale.is_empty() && last.available.is_empty());
+    let sql = "select count(*) from captures where site='example.com'";
+    let caps = owc_query::QueryLimits::of_this_machine().unwrap();
+    let readers = Readers::new();
+    let truncated = async || {
+        let error = index
+            .service
+            .sql(sql, &readers, caps)
+            .await
+            .err()
+            .expect("accepted incomplete SQL coverage");
+        assert!(error.contains("discovery exceeded its limit"), "{error}");
+    };
+    truncated().await;
     let path = index.dir.path().join(parsed::DATABASE);
     let db = Connection::open(path)?;
     db.execute(
@@ -765,5 +817,6 @@ async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_ret
             && full.views.len() < writers.len()
     );
     assert!(full.views.iter().all(|v| v.parts[0].visits == 2));
+    truncated().await;
     Ok(())
 }

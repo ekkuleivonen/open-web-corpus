@@ -150,7 +150,9 @@ impl Directory {
                 }
             }
         }
-        nearest(target, &candidates, FANOUT)
+        let closest = nearest(target, &candidates, FANOUT);
+        self.partial |= closest.iter().any(|id| !asked.contains(id));
+        closest
             .into_iter()
             .filter(|id| asked.contains(id))
             .map(|id| candidates[&id].clone())
@@ -205,6 +207,13 @@ impl Replication {
         servers.retain(|id, _| !remove.contains(id));
         let next = bounded(self.endpoint.id(), servers);
         if next != *book {
+            if next
+                .keys()
+                .chain(book.keys())
+                .any(|id| *id != self.endpoint.id())
+            {
+                self.shared()?;
+            }
             disk::save(&self.dir.join(ROOTS), &next)?;
             *book = next;
         }

@@ -1017,7 +1017,7 @@ impl Replication {
         Ok((result.context("missing parsed copy")?, catalog.active))
     }
 
-    pub(super) fn copies_on_disk(&self) -> Result<Vec<Hash>> {
+    pub(in crate::replication) fn copies_on_disk(&self) -> Result<Vec<Hash>> {
         sealed::folders(&self.dir, false)?
             .into_iter()
             .filter(|p| !Catalog::read(p).is_ok_and(|c| c.active.is_empty()))
