@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, QueryAnswer, Value};
+use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, DoctorReport, QueryAnswer, Value};
 use owc_crawl::work::Visit;
 use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use url::Url;
@@ -177,6 +177,82 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
         "crawl {} of {}: {how}, {} {pages} captured{carried}",
         report.crawl, report.pattern, report.captured
     )
+}
+
+fn counted(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+pub fn doctor_report(report: &DoctorReport) -> String {
+    let goal = report.copies_goal;
+    let mut lines = vec![
+        format!("peer {}", report.peer_id),
+        format!(
+            "verified {} and their bodies",
+            counted(report.visits, "signed visit", "signed visits")
+        ),
+        format!(
+            "checked local SQL inputs for {}",
+            counted(report.sql_parts, "part", "parts")
+        ),
+        format!(
+            "checked {}",
+            counted(report.databases, "SQLite file", "SQLite files")
+        ),
+        format!(
+            "checked {}; copy target {goal} including this one",
+            counted(report.sealed.len() as u64, "sealed file", "sealed files")
+        ),
+    ];
+    let mut short = 0;
+    let mut unchecked = 0;
+    for file in &report.sealed {
+        let state = if file.intact { "intact" } else { "damaged" };
+        let copies = match &file.copies {
+            None => {
+                unchecked += 1;
+                "copies unknown".to_owned()
+            }
+            Some(copies) => {
+                short += u64::from(copies.confirmed < goal);
+                let mut text = format!("{} confirmed", copies.confirmed);
+                if copies.unknown > 0 {
+                    text.push_str(&format!(", {} unknown", copies.unknown));
+                }
+                text
+            }
+        };
+        lines.push(format!(
+            "  {} {} {} bytes {state}, {copies}",
+            file.kind, file.hash, file.bytes
+        ));
+    }
+    if short > 0 {
+        lines.push(format!(
+            "shortfall: {} below the copy target; this is not damage, and peers offering storage fill it",
+            counted(short, "sealed file is", "sealed files are")
+        ));
+    }
+    if unchecked > 0 {
+        lines.push(format!(
+            "{} no recent copy check yet; unreachable holders count as unknown, not lost",
+            counted(unchecked, "sealed file has", "sealed files have")
+        ));
+    }
+    if report.healthy() {
+        lines.push("healthy".into());
+    } else {
+        lines.push(counted(
+            report.problems.len() as u64,
+            "problem:",
+            "problems:",
+        ));
+        for problem in &report.problems {
+            lines.push(format!("  {}: {}", problem.what, problem.detail));
+            lines.push(format!("    next: {}", problem.next));
+        }
+    }
+    lines.join("\n")
 }
 
 pub fn answer_table(answer: &QueryAnswer, took: Duration, pending: Option<bool>) -> String {

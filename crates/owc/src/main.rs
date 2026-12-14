@@ -11,7 +11,8 @@ use std::time::Duration;
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::serve;
 use owc::format::{
-    answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
+    answer_table, crawl_file, crawl_summary, doctor_report, log_line, parse_crawl_request,
+    start_command_hint,
 };
 use owc::network::{Membership, Network, Protection};
 use owc_control::{
@@ -55,6 +56,11 @@ enum Command {
         #[arg(long, help = "Only look in sealed files on this computer")]
         local: bool,
     },
+    /// Check the running peer's visits, sealed files, SQL inputs and copies.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a read-only SQL query over the corpus.
     #[command(group(
         ArgGroup::new("sql_input")
@@ -89,7 +95,7 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Start, run, stop or verify this machine's peer.
+    /// Start, run or stop this machine's peer.
     Peer {
         #[command(subcommand)]
         command: PeerCommand,
@@ -103,8 +109,6 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PeerCommand {
-    #[command(about = "Recover a stopped collection and check every signed visit and body")]
-    Verify,
     Diary {
         #[arg(long, required = true)]
         json: bool,
@@ -376,6 +380,27 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 output.display()
             )))
         }
+        Command::Doctor { json } => {
+            let report = Client::connect(&peer_dir)
+                .await
+                .map_err(client_error)?
+                .doctor()
+                .await
+                .map_err(client_error)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&report).map_err(|error| error.to_string())?
+                );
+            } else {
+                println!("{}", doctor_report(&report));
+            }
+            return Ok(if report.healthy() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
+        }
         Command::Sql { query, file } => {
             let sql = match (query, file) {
                 (Some(query), _) => query,
@@ -440,22 +465,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Peer { command } => match command {
             PeerCommand::Diary { limit, .. } => {
                 reads::diary(&peer_dir, usize::from(limit)).map(Some)
-            }
-            PeerCommand::Verify => {
-                let (saved, _, store) = Membership::open_store(&peer_dir)?;
-                let id = saved.peer;
-                let count = store
-                    .verify()
-                    .map_err(|error| format!("verifying {id}: {error}"))?;
-                let noun = if count == 1 { "capture" } else { "captures" };
-                let replicas = owc::verify_archives(&peer_dir)
-                    .map_err(|error| format!("verifying archives: {error:#}"))?;
-                let mut message = format!("verified {count} {noun} for peer {id}");
-                if replicas != 0 {
-                    let noun = if replicas == 1 { "replica" } else { "replicas" };
-                    message.push_str(&format!("; {replicas} {noun}"));
-                }
-                Ok(Some(message))
             }
             PeerCommand::Start => run_peer_start(&data).await,
             PeerCommand::Run => {
