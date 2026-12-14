@@ -11,6 +11,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 - **Ask a new question without visiting the site again.** Use SQL to compare versions, follow links and inspect HTML, JSON and CSV. Check how much I collected and how recent it is before drawing conclusions.
 - **Run the collection myself.** Start or stop a peer, see what it’s doing and return to the saved pages later. A peer is one running copy of OWC. Crawls and SQL run locally.
 - **Save originals on another computer.** In builds from `main`, I can [use a trusted peer’s archive space](running-a-peer.md#where-the-first-copy-goes) and query the pages locally.
+- **Plan a query.** In builds from `main`, a Rust client can [find parsed parts](running-a-peer.md#find-parsed-parts-before-running-sql) for a site or URL, including which peers have them and what is still pending, without downloading rows.
 - **Find a signed visit.** In builds from `main`, I can [save one visit by capture ID](running-a-peer.md#find-one-signed-visit) from a sealed archive here or on another peer, without fetching the page again.
 - **Keep a second copy.** In builds from `main`, I can [invite a trusted computer](running-a-peer.md#invite-another-computer), check whether it has a confirmed copy and read the original response there offline. These copies aren’t SQL tables.
 
