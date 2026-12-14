@@ -20,7 +20,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
 
 use super::{
-    INDEX, Limits, Replication, Reply, Request,
+    Limits, Replication, Reply, Request,
     parsed::{Assignment, SQL},
     protocol::{HANDSHAKE, MAX_METADATA, send},
     routes::CONTACTS,
@@ -167,19 +167,12 @@ impl Replication {
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, Option<bool>)> {
         let own = self.endpoint.id();
-        let mut roots = self.roots();
         let offers = self.neighbours.lock().unwrap().offers();
-        if roots.keys().all(|id| *id == own) {
-            for (id, offer) in &offers {
-                if offer.offered_roles.iter().any(|s| s == INDEX) {
-                    roots.insert(*id, (*id).into());
-                }
-            }
-            if roots.keys().all(|id| *id == own)
-                && let Some(&contact) = offers.keys().find(|id| **id != own)
-            {
-                roots.insert(contact, contact.into());
-            }
+        let mut roots = self.offered_roots(&offers);
+        if roots.keys().all(|id| *id == own)
+            && let Some(&contact) = offers.keys().find(|id| **id != own)
+        {
+            roots.insert(contact, contact.into());
         }
         let remote_contact = roots.keys().any(|id| *id != own);
         let shared = remote_contact

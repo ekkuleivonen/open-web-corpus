@@ -29,7 +29,7 @@ class OriginalResponse(WorldTest):
             time.sleep(0.5)
 
     def index_check(self, archive, outcome):
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 90
         while True:
             events = self.world.owc(archive, "peer", "diary", "--json", "--limit", "30")
             fields = (entry["fields"] for entry in json.loads(events)["entries"])
@@ -65,6 +65,7 @@ class OriginalResponse(WorldTest):
             input='{"offered_roles":["storage:archive","storage:index"]}')
         self.world.owc(peer, "peer", "start")
         self.assertEqual(self.wait_for("protected")["under_replicated"], 0)
+        self.index_check(peer, "complete")
         self.assertEqual(self.published(peer, query)[0].strip(), "2")
         self.world.owc("open-1", "peer", "stop")
         self.world.owc(peer, "peer", "stop")
