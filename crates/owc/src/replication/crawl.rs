@@ -1,26 +1,27 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    EndpointId, Signature,
+    EndpointAddr, EndpointId, Signature,
     endpoint::{Connection, SendStream},
 };
 use owc_control::Offer;
 use owc_crawl::{
     CrawlStore,
-    archival::{Indexing, Pending},
-    work::{Archive, Job, MAX_HELPERS, MAX_LINKS, MAX_REPORT, Pull, ResultPage, SILENCE},
+    archival::{Fetchers, Indexing, Invitation, Pending},
+    work::{Archive, Job, MAX_LINKS, MAX_REPORT, Pull, ResultPage, SILENCE},
 };
 use owc_diary::Diary;
 use owc_fetcher::{AddressCheck, Fetcher, Lookup, site};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{OwnedSemaphorePermit, mpsc, oneshot},
     time::{Instant, timeout, timeout_at},
 };
 
 use super::{
     ARCHIVE, Limits, Replication, Reply, Request,
     protocol::{HANDSHAKE, MAX_METADATA, send},
+    recommend::Search,
 };
 
 const ROLE: &str = "compute:crawl";
@@ -65,6 +66,162 @@ fn receipt(starter: EndpointId, receiver: EndpointId, id: [u8; 32]) -> Vec<u8> {
     serde_json::to_vec(&("owc:check-crawl-write:v1", starter, receiver, id)).unwrap()
 }
 
+const REPORT_MEMORY: u64 = (3 * MAX_REPORT + MAX_LINKS) as u64;
+
+#[derive(Default)]
+pub(super) struct Load {
+    pub(super) active: BTreeSet<EndpointId>,
+    processing: Option<Duration>,
+    #[cfg(test)]
+    pub(super) invitations: Vec<EndpointId>,
+    #[cfg(test)]
+    pub(super) peak: usize,
+}
+
+impl Load {
+    fn capacity(&self, offered: &Offer) -> usize {
+        let (Some(cpu), Some(memory)) = (offered.cpu_millicores, offered.memory_bytes) else {
+            return 0;
+        };
+        let cost = self.processing.unwrap_or(Duration::from_millis(50));
+        let per_second = Duration::from_millis(cpu).as_nanos() / cost.as_nanos().max(1);
+        let reports = (memory / REPORT_MEMORY) as u128;
+        reports.min(per_second.max(u128::from(cpu > 0))) as usize
+    }
+
+    fn processed(&mut self, elapsed: Duration) {
+        self.processing = Some(
+            self.processing
+                .map_or(elapsed, |old| (old * 3 + elapsed) / 4),
+        );
+    }
+}
+
+struct Slot {
+    service: Arc<Replication>,
+    peer: EndpointId,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.service
+            .load
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .remove(&self.peer);
+    }
+}
+
+struct Team {
+    service: Arc<Replication>,
+    site: String,
+    pulls: mpsc::Sender<Pull>,
+    search: Search,
+    query: Option<Pending<'static, ()>>,
+    paused: bool,
+}
+
+impl Fetchers for Team {
+    fn recruit(
+        &mut self,
+        wanted: usize,
+        eligible: &mut dyn FnMut(&EndpointId) -> bool,
+    ) -> Vec<Invitation> {
+        let service = &self.service;
+        self.paused = false;
+        if wanted == 0
+            || service
+                .neighbours
+                .lock()
+                .unwrap()
+                .contacts()
+                .next()
+                .is_none()
+        {
+            self.query = None;
+            return Vec::new();
+        }
+        let capacity = service.capacity();
+        let mut load = service.load.lock().unwrap();
+        let mut left = wanted.min(load.capacity(&capacity).saturating_sub(load.active.len()));
+        let mut invites: Vec<Invitation> = Vec::new();
+        for candidate in service.neighbours.lock().unwrap().candidates(ROLE) {
+            if left == 0 {
+                break;
+            }
+            let peer = candidate.addr.id;
+            if peer == service.endpoint.id()
+                || !willing(&candidate.offer)
+                || !eligible(&peer)
+                || load.active.contains(&peer)
+            {
+                continue;
+            }
+            let Ok(dial) = service.dials.clone().try_acquire_owned() else {
+                break;
+            };
+            load.active.insert(peer);
+            #[cfg(test)]
+            {
+                load.invitations.push(peer);
+                load.peak = load.peak.max(load.active.len());
+            }
+            let slot = Slot {
+                service: service.clone(),
+                peer,
+            };
+            let site = self.site.clone();
+            let pulls = self.pulls.clone();
+            invites.push((
+                peer,
+                Box::pin(
+                    async move { slot.service.share(candidate.addr, site, pulls, dial).await },
+                ),
+            ));
+            left -= 1;
+        }
+        drop(load);
+        if left == 0 {
+            self.query = None;
+            self.paused = invites.len() < wanted;
+        } else if self.query.is_none() {
+            self.query = self.search.next(service, ROLE);
+            self.paused = self.query.is_none() && service.dials.available_permits() == 0;
+        }
+        invites
+    }
+
+    fn discovery(&mut self) -> Pending<'_, ()> {
+        Box::pin(async {
+            match &mut self.query {
+                Some(query) => query.await,
+                None if self.paused => tokio::time::sleep(Duration::from_secs(1)).await,
+                None => std::future::pending().await,
+            }
+            self.query = None;
+        })
+    }
+
+    fn can_assign(&self, peer: EndpointId, received: Option<Instant>) -> bool {
+        let capacity = self.service.capacity();
+        let mut load = self.service.load.lock().unwrap();
+        if let Some(received) = received {
+            load.processed(received.elapsed());
+        }
+        if load.active.len() > load.capacity(&capacity) {
+            return false;
+        }
+        drop(load);
+        self.service
+            .neighbours
+            .lock()
+            .unwrap()
+            .known_offer(&peer)
+            .is_some_and(willing)
+    }
+}
+
 impl Replication {
     pub(crate) fn enable_crawling<L: Lookup, C: AddressCheck>(
         &self,
@@ -74,49 +231,46 @@ impl Replication {
         assert!(self.helper.set(Box::new(Local { fetcher, diary })).is_ok());
     }
 
-    pub(super) fn helpers(&self) -> Vec<EndpointId> {
-        self.neighbours
-            .lock()
-            .unwrap()
-            .offers()
-            .into_iter()
-            .filter_map(|(id, offer)| willing(&offer).then_some(id))
-            .collect()
-    }
-
-    fn crawl_allowance(&self, limits: &Limits) -> u64 {
-        #[cfg(test)]
-        if let Some(memory) = self.crawl_memory.get() {
-            return limits.share_of(Some(*memory));
-        }
-        limits.memory_allowance()
-    }
-
-    fn can_help(&self) -> bool {
-        Limits::read(&self.dir).is_ok_and(|limits| {
-            let minimum = owc_store::SignedCapture::space_for(1, 0).unwrap();
-            limits.allows_fetch(FETCH_MEMORY)
-                && self.crawl_allowance(&limits) >= FETCH_MEMORY
-                && (self.admits(ARCHIVE, minimum)
-                    || self.preferred(self.endpoint.id(), minimum).is_some())
+    pub(super) fn fetchers(
+        self: &Arc<Self>,
+        site: &str,
+        pulls: mpsc::Sender<Pull>,
+    ) -> Box<dyn Fetchers> {
+        Box::new(Team {
+            service: self.clone(),
+            site: site.into(),
+            pulls,
+            search: Search::default(),
+            query: None,
+            paused: false,
         })
     }
 
-    pub(super) async fn share(
+    fn capacity(&self) -> Offer {
+        self.local_offer(&Limits::read(&self.dir), None)
+    }
+
+    fn can_help(&self) -> bool {
+        let minimum = owc_store::SignedCapture::space_for(1, 0).unwrap();
+        willing(&self.capacity())
+            && (self.admits(ARCHIVE, minimum)
+                || self.preferred(self.endpoint.id(), minimum).is_some())
+    }
+
+    async fn share(
         &self,
-        peer: EndpointId,
+        addr: EndpointAddr,
         site: String,
         pulls: mpsc::Sender<Pull>,
+        dial: OwnedSemaphorePermit,
     ) -> Result<()> {
-        let _permit = self.replies.try_acquire()?;
-        let allowance = self.crawl_allowance(&Limits::read(&self.dir).map_err(anyhow::Error::msg)?);
-        let busy = MAX_HELPERS - self.replies.available_permits();
-        ensure!(allowance >= (busy * (3 * MAX_REPORT + MAX_LINKS)) as u64);
-        let (conn, mut rx) = self.begin(peer.into(), &Request::CrawlV1(site)).await?;
+        let peer = addr.id;
+        let (conn, mut rx) = self.begin(addr, &Request::CrawlV1(site)).await?;
         ensure!(matches!(
             serde_json::from_slice(&timeout(HANDSHAKE, rx.read_to_end(256)).await??)?,
             Reply::Ready
         ));
+        drop(dial);
         let mut first = true;
         loop {
             let wait = if first { HANDSHAKE } else { SILENCE };
@@ -125,6 +279,7 @@ impl Replication {
             let bytes = timeout_at(deadline, rx.read_to_end(MAX_REPORT + 1)).await??;
             let (&ready, bytes) = bytes.split_first().context("incomplete pull")?;
             ensure!(ready <= 1 && bytes.is_empty() == first);
+            let received = (!first).then(Instant::now);
             let page = if first {
                 None
             } else {
@@ -156,6 +311,7 @@ impl Replication {
                     peer,
                     page,
                     ready: ready == 1,
+                    received,
                     reply,
                 })
                 .await
@@ -245,5 +401,30 @@ impl Replication {
     ) -> Result<Reply> {
         fetcher.verify(&receipt(starter, self.endpoint.id(), id), &permission)?;
         self.confirm(fetcher, site, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_processing_reduces_admission_even_with_spare_memory() {
+        let mut load = Load::default();
+        let mut resources = Offer::default();
+        assert_eq!(load.capacity(&resources), 0);
+        resources.memory_bytes = Some(30 * REPORT_MEMORY);
+        assert_eq!(load.capacity(&resources), 0);
+        resources.cpu_millicores = Some(500);
+        load.processed(Duration::from_millis(10));
+        assert_eq!(load.capacity(&resources), 30);
+        load.processed(Duration::from_millis(500));
+        assert!(load.capacity(&resources) < 5);
+        for _ in 0..15 {
+            load.processed(Duration::from_millis(10));
+        }
+        assert_eq!(load.capacity(&resources), 30);
+        resources.memory_bytes = None;
+        assert_eq!(load.capacity(&resources), 0);
     }
 }

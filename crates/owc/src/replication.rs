@@ -7,6 +7,7 @@ mod live;
 mod maintain;
 mod parsed;
 mod protocol;
+mod recommend;
 mod routes;
 mod transfer;
 mod visit;
@@ -29,7 +30,7 @@ use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     network::{Network, Protection},
-    offer::Limits,
+    offer::{Capacity, Limits},
 };
 pub(crate) use catchup::pending as sealed_pending;
 use disk::Reservation;
@@ -94,11 +95,12 @@ pub(crate) struct Replication {
     cache: OnceCell<FsStore>,
     helper: OnceLock<Box<dyn crawl::Helper>>,
     #[cfg(test)]
-    crawl_memory: OnceLock<u64>,
+    capacity: OnceLock<Capacity>,
     #[cfg(test)]
     edit_report: OnceLock<fn(&mut Vec<u8>)>,
     fetching: tokio::sync::Mutex<()>,
-    replies: Semaphore,
+    load: Mutex<crawl::Load>,
+    dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
@@ -136,6 +138,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     payloads: Mutex<Vec<(EndpointId, usize)>>,
     #[cfg(test)]
+    lookups: Mutex<Vec<(EndpointId, usize)>>,
+    #[cfg(test)]
     traffic: Mutex<Vec<(EndpointId, usize)>>,
     #[cfg(test)]
     reports: Mutex<Vec<(EndpointId, usize, usize)>>,
@@ -161,11 +165,12 @@ impl Replication {
             cache: OnceCell::new(),
             helper: OnceLock::new(),
             #[cfg(test)]
-            crawl_memory: OnceLock::new(),
+            capacity: OnceLock::new(),
             #[cfg(test)]
             edit_report: OnceLock::new(),
             fetching: tokio::sync::Mutex::new(()),
-            replies: Semaphore::new(owc_crawl::work::MAX_HELPERS),
+            load: Mutex::default(),
+            dials: Arc::new(Semaphore::new(routes::FANOUT)),
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
             inviter: network
@@ -206,10 +211,27 @@ impl Replication {
             #[cfg(test)]
             payloads: Mutex::default(),
             #[cfg(test)]
+            lookups: Mutex::default(),
+            #[cfg(test)]
             traffic: Mutex::default(),
             #[cfg(test)]
             reports: Mutex::default(),
         })
+    }
+
+    pub(crate) fn local_offer(
+        &self,
+        limits: &Result<Limits, String>,
+        country: Option<String>,
+    ) -> owc_control::Offer {
+        let Ok(limits) = limits else {
+            return owc_control::Offer::default();
+        };
+        #[cfg(test)]
+        if let Some(capacity) = self.capacity.get() {
+            return capacity.offer(limits, country);
+        }
+        Capacity::measure(&self.dir).offer(limits, country)
     }
 
     pub fn used(&self) -> u64 {

@@ -13,7 +13,6 @@ use url::Url;
 use crate::Pattern;
 
 pub const SILENCE: Duration = Duration::from_secs(120);
-pub const MAX_HELPERS: usize = 16;
 pub const MAX_REPORT: usize = 1 << 20;
 pub const MAX_LINKS: usize = 8 << 20;
 const MAX_URL: usize = 64 << 10;
@@ -63,6 +62,7 @@ pub struct Pull {
     pub peer: EndpointId,
     pub page: Option<ResultPage>,
     pub ready: bool,
+    pub received: Option<tokio::time::Instant>,
     pub reply: oneshot::Sender<Option<Job>>,
 }
 

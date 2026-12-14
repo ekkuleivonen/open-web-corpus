@@ -9,7 +9,7 @@ use super::{INDEX, Replication, Reply, Request, Segment, Servers, disk, maintain
 pub(super) const CONTACTS: usize = 12;
 pub(super) const FANOUT: usize = 4;
 pub(super) const MAX_ROOTS: usize = 128;
-const MAX_ADDRESS: usize = 2048;
+pub(super) const MAX_ADDRESS: usize = 2048;
 pub(super) const ROOTS: &str = "archive-roots.json";
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

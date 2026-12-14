@@ -20,7 +20,7 @@ fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
     let mut peers = Neighbours::default();
     peers.receive(peer, DeliveryScope::Neighbors, &bytes, now);
     assert!(peers.current(now).is_empty());
-    peers.0.insert(peer, None);
+    peers.direct.insert(peer, None);
     for t in [0, 60, 180] {
         if t == 180 {
             assert!(peers.current(at(t))[&id].is_some());
@@ -227,7 +227,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     };
     let ids: Vec<_> = (0..100).map(|_| SecretKey::generate().public()).collect();
     for &id in &ids {
-        a.neighbours().0.insert(id, offer(1));
+        a.neighbours().direct.insert(id, offer(1));
     }
     let (_cancel, active) = tokio::sync::watch::channel(false);
     let crawl = async || {
@@ -260,10 +260,10 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
     assert!(dials.lock().unwrap().is_empty());
     fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
-    a.neighbours().0.insert(ids[75], offer(1 << 20));
+    a.neighbours().direct.insert(ids[75], offer(1 << 20));
     assert_eq!(a.destination(8192).await, Some(ids[75].into()));
     assert!(dials.lock().unwrap().is_empty());
-    a.neighbours().0.insert(ids[75], offer(1));
+    a.neighbours().direct.insert(ids[75], offer(1));
     assert!(
         crawl()
             .await
@@ -374,9 +374,11 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
         .endpoint()
         .connect(b.router.endpoint().addr(), replication::ALPN)
         .await?;
-    a.neighbours().0.insert(hub.router.endpoint().id(), None);
+    a.neighbours()
+        .direct
+        .insert(hub.router.endpoint().id(), None);
     hub.neighbours()
-        .0
+        .direct
         .insert(receiver, Some((Instant::now(), b.status(0).offer)));
     let (_cancel, active) = tokio::sync::watch::channel(false);
     let server = test_server::TestServer::start().await;

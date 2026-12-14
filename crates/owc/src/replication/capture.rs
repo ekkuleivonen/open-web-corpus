@@ -62,17 +62,12 @@ impl Live {
 }
 
 impl Archival for Discovery {
-    fn helpers(&self) -> Vec<EndpointId> {
-        self.replication.helpers()
-    }
-
-    fn invite_fetcher(
-        self: Arc<Self>,
-        peer: EndpointId,
-        site: String,
+    fn fetchers(
+        &self,
+        site: &str,
         pulls: tokio::sync::mpsc::Sender<owc_crawl::work::Pull>,
-    ) -> Pending<'static, Result<()>> {
-        Box::pin(async move { self.replication.share(peer, site, pulls).await })
+    ) -> Box<dyn owc_crawl::archival::Fetchers> {
+        self.replication.fetchers(site, pulls)
     }
 
     fn indexing(self: Arc<Self>) -> Box<dyn owc_crawl::archival::Indexing> {

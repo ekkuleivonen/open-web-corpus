@@ -29,6 +29,7 @@ pub(super) enum Request {
     ForwardV1(usize, usize, super::capture::Live, iroh::EndpointId),
     Confirm(String, [u8; 32]),
     ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
+    RecommendV1(String),
     CrawlV1(String),
     Index(Segment, Statements),
     Check(Segment),
@@ -63,6 +64,7 @@ pub(super) enum Reply {
     State(Statement),
     Replacement(super::parsed::PartKey, Statement),
     Candidate(EndpointAddr),
+    Recommendations(Vec<super::recommend::Suggestion>),
     Ready,
     Saved([u8; 32]),
     Accepted([u8; 32]),
@@ -169,10 +171,14 @@ impl Replication {
         };
         *remaining -= bytes.len();
         #[cfg(test)]
-        self.traffic
-            .lock()
-            .unwrap()
-            .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
+        if matches!(request, Request::RecommendV1(..)) {
+            &self.lookups
+        } else {
+            &self.traffic
+        }
+        .lock()
+        .unwrap()
+        .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         Ok(serde_json::from_slice(&bytes)?)
     }
 
@@ -206,6 +212,7 @@ impl Replication {
                 self.receive_capture(&conn, &mut tx, record, body, Some(job), Some(signer))
                     .await?
             }
+            Request::RecommendV1(role) => self.recommend(conn.remote_id(), &role).await,
             Request::CrawlV1(site) => return self.help(&conn, &mut tx, site).await,
             Request::ConfirmForV1(site, id, fetcher, permission) => {
                 self.check_for(conn.remote_id(), site, id, fetcher, permission)

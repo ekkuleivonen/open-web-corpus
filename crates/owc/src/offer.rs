@@ -62,13 +62,7 @@ impl Limits {
             && self.fits_in_memory(bytes)
     }
 
-    pub fn allows_fetch(&self, required: u64) -> bool {
-        self.allows("compute:crawl")
-            && self.cpu_millicores != Some(0)
-            && self.memory_bytes.is_none_or(|cap| cap >= required)
-    }
-
-    pub fn share_of(&self, available: Option<u64>) -> u64 {
+    fn share_of(&self, available: Option<u64>) -> u64 {
         self.memory_bytes
             .unwrap_or(u64::MAX)
             .min(available.map_or(u64::MAX, |n| n / 2))
@@ -113,6 +107,15 @@ pub(crate) struct Capacity {
 }
 
 impl Capacity {
+    #[cfg(test)]
+    pub fn controlled(cpu: u64, memory: u64) -> Self {
+        Self {
+            cpu: Some(cpu),
+            memory: Some(memory),
+            disk: Some(4 << 30),
+        }
+    }
+
     pub fn measure(dir: &Path) -> Self {
         Self {
             cpu: available_parallelism().ok().map(|n| n.get() as u64 * 1000),

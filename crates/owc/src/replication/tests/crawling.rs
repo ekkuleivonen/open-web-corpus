@@ -75,7 +75,7 @@ impl Member {
             topic: network.topic,
             protection: network.protection,
             name: None,
-            bootstrap: None,
+            bootstrap: network.bootstrap.clone(),
         };
         let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
         let store = Arc::new(
@@ -87,7 +87,12 @@ impl Member {
             .with_network(discovery.clone()),
         );
         let service = &discovery.replication;
-        service.crawl_memory.set(4 << 30).unwrap();
+        assert!(
+            service
+                .capacity
+                .set(Capacity::controlled(8000, 4 << 30))
+                .is_ok()
+        );
         service.writer.set(Arc::downgrade(&store)).unwrap();
         service.enable_crawling(fetcher.clone(), Diary::default());
         Ok(Self {
@@ -293,27 +298,80 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_visit() -> Resu
 
 #[tokio::test]
 #[ignore]
-async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<()> {
+async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> Result<()> {
     let server = TestServer::start().await;
     let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
-    let mut helpers = Vec::new();
-    for _ in 0..100 {
-        let member = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
-        first.offer(&member, &["compute:crawl"]);
+    let first = Member::new(
+        &net,
+        &MemoryLookup::new(),
+        &server,
+        true,
+        None,
+        Pace::default(),
+    )
+    .await?;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut exchange = |member: &Member| {
+        let discovery = member.discovery.clone();
+        let dir = member.dir.path().to_owned();
+        tasks.spawn(async move { discovery.exchange(&dir).await.unwrap() });
+    };
+    exchange(&first);
+    let mut helpers: Vec<Member> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    for i in 0..100 {
+        let parent = if i < 4 { &first } else { &helpers[i / 4 - 1] };
+        let joined = Network::join(&parent.discovery.invite()).unwrap();
+        let lookup = MemoryLookup::from_endpoint_info([parent.service().endpoint.addr()]);
+        let member = Member::new(&joined, &lookup, &server, false, None, Pace::default()).await?;
+        exchange(&member);
+        tokio::time::timeout_at(deadline, async {
+            while member
+                .service()
+                .neighbours
+                .lock()
+                .unwrap()
+                .offers()
+                .is_empty()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("only {i} peers joined"))?;
         helpers.push(member);
     }
-    assert_eq!(first.service().helpers().len(), 100);
+    println!(
+        "100 joined; {} direct, {} offers across others",
+        first.service().neighbours.lock().unwrap().offers().len(),
+        helpers
+            .iter()
+            .map(|m| m.service().neighbours.lock().unwrap().offers().len())
+            .sum::<usize>()
+    );
     let seed = first.run(&request(&server, "big.test", 1), |_| {}).await?;
     assert_eq!(seed.captured, 1);
-    assert!(first.service().reports.lock().unwrap().is_empty());
+    let service = first.service();
+    assert!(service.reports.lock().unwrap().is_empty());
+    assert!(service.load.lock().unwrap().invitations.is_empty());
+    assert!(service.lookups.lock().unwrap().is_empty());
     let mut peak = 0;
     let mut disk = 0;
+    let mut db = None;
     let report = first
         .run(&request(&server, "big.test", 100), |v| {
-            peak = peak.max(16 - first.service().replies.available_permits());
             let path = first.dir.path().join("crawls").join(&v.crawl);
+            let db = db.get_or_insert_with(|| {
+                rusqlite::Connection::open(path.with_extension("sqlite")).unwrap()
+            });
+            peak = peak.max(
+                db.query_row(
+                    "SELECT count(*) FROM pages WHERE done=0 AND expires IS NOT NULL",
+                    [],
+                    |row| row.get::<_, usize>(0),
+                )
+                .unwrap(),
+            );
             disk = disk.max(
                 ["sqlite", "sqlite-wal", "sqlite-shm"]
                     .iter()
@@ -323,16 +381,40 @@ async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<(
         })
         .await?;
     assert_eq!(report.captured, 100);
+    let neighbours = service.neighbours.lock().unwrap().offers();
+    assert!(neighbours.len() <= 5);
+    let contacted = service.lookups.lock().unwrap().clone();
+    let contacts = contacted.len();
+    let discovery = contacted.iter().map(|(_, n)| n).sum::<usize>();
+    let invited = service.load.lock().unwrap().invitations.clone();
+    let invitations = invited.len();
+    let reserved = service.load.lock().unwrap().peak
+        * (3 * owc_crawl::work::MAX_REPORT + owc_crawl::work::MAX_LINKS);
+    println!(
+        "100 Gossip peers: seed alone, no lookups or invitations; 100 visits, {} direct neighbours, {contacts} recommendation contacts ({discovery} application bytes), {invitations} invitations, peak {peak} simultaneous remote assignments, peak starter report budget {reserved} bytes",
+        neighbours.len()
+    );
+    assert!(contacts > 0 && contacts < 100);
+    assert_eq!(
+        contacts,
+        contacted
+            .iter()
+            .map(|(id, _)| id)
+            .collect::<BTreeSet<_>>()
+            .len()
+    );
+    assert!(peak > 16);
+    assert!(reserved <= 2 << 30);
     let mut active = 0;
     let mut gap = i64::MAX;
     let mut urls = BTreeSet::new();
     let mut archived = 0;
     let mut remote = 0;
     for m in helpers.iter().chain([&first]) {
-        assert!(m.service().payloads.lock().unwrap().is_empty());
         let mut times = Vec::new();
         for stored in m.originals()? {
             if stored.record.crawl == report.crawl {
+                assert_eq!(*stored.record.peer, *m.id().as_bytes());
                 assert!(urls.insert(stored.record.url));
                 archived += stored.record.byte_length.unwrap();
                 remote += usize::from(m.id() != first.id());
@@ -345,7 +427,7 @@ async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<(
         }
     }
     assert_eq!(urls.len(), 100);
-    assert!(active >= 4 && (1..=16).contains(&peak));
+    assert!(active > 17);
     assert!((1_000_000_000..i64::MAX).contains(&gap));
     let reports = first.service().reports.lock().unwrap();
     let bytes = reports.iter().map(|r| r.1).sum::<usize>();
@@ -354,7 +436,7 @@ async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<(
     assert!((1..8 << 20).contains(&disk));
     assert!(links > 0 && bytes < archived as usize);
     println!(
-        "100 injected offers: one seed, no pulls; 100 visits, {active} fetchers, peak {peak} helper sessions, shortest gap {gap} ns, peak starter queue {disk} bytes, {} remote reports {bytes} bytes including {links} gzip candidates, {archived} document bytes, archive and SQL transfer 0 bytes",
+        "{active} fetchers, shortest gap {gap} ns, peak starter queue {disk} bytes, {} remote reports {bytes} bytes including {links} gzip candidates, {archived} document bytes (excluding separate archive and SQL traffic)",
         reports.len()
     );
     Ok(())
@@ -634,6 +716,201 @@ async fn a_missing_pre_queue_write_fails_once_instead_of_blocking_the_command() 
 }
 
 #[tokio::test]
+async fn two_crawls_share_one_budget_drain_reports_and_resume() -> Result<()> {
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
+    let mut helpers = Vec::new();
+    for _ in 0..4 {
+        let helper = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+        first.offer(&helper, &["compute:crawl"]);
+        helpers.push(helper);
+    }
+    helpers.sort_by_key(Member::id);
+    let mut held = Vec::new();
+    for h in &helpers {
+        held.push(h.service().reply_gate.lock().await);
+    }
+    let limits = first.dir.path().join("offer.json");
+    fs::write(&limits, r#"{"memory_bytes":23068672}"#)?;
+    let service = first.service();
+    let pressure = async {
+        for h in &helpers[..2] {
+            h.service().reached_gate.notified().await;
+        }
+        assert_eq!(service.load.lock().unwrap().invitations.len(), 2);
+        fs::write(&limits, r#"{"cpu_millicores":0}"#)?;
+        drop(held);
+        while !service.load.lock().unwrap().active.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(service.reports.lock().unwrap().len(), 2);
+        assert_eq!(service.load.lock().unwrap().invitations.len(), 2);
+        fs::remove_file(&limits)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let run = async |host| {
+        let mut seen = BTreeSet::new();
+        let report = first
+            .run(&request(&server, host, 10), |v| {
+                assert!(seen.insert(v.address.clone()));
+            })
+            .await?;
+        assert_eq!((report.captured, seen.len()), (10, 10));
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(20), async {
+        tokio::try_join!(run("big.test"), run("feeds.test"), pressure)
+    })
+    .await??;
+    assert!(service.reports.lock().unwrap().len() > 2);
+    assert_eq!(server.log().await.len(), 20);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_not_a_neighbour()
+-> Result<()> {
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
+    let hub = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    let bob = Member::new(
+        &net,
+        &MemoryLookup::new(),
+        &server,
+        false,
+        None,
+        Pace::default(),
+    )
+    .await?;
+    first.offer(&hub, &[]);
+    hub.offer(&bob, &["compute:crawl"]);
+    let _contact = hub
+        .service()
+        .endpoint
+        .connect(bob.service().endpoint.addr(), ALPN)
+        .await?;
+    let service = first.service();
+    for host in ["feeds.test", "big.test"] {
+        let report = first.run(&request(&server, host, 3), |_| {}).await?;
+        assert_eq!(report.captured, 3);
+        assert_eq!(service.lookups.lock().unwrap().len(), 1);
+        assert_eq!(service.lookups.lock().unwrap()[0].0, hub.id());
+        assert!(!service.neighbours.lock().unwrap().direct(&bob.id()));
+        let visits = bob.originals()?;
+        let visit = visits
+            .iter()
+            .find(|s| s.record.crawl == report.crawl)
+            .unwrap();
+        assert_eq!(*visit.record.peer, *bob.id().as_bytes());
+        let url = url::Url::parse(&visit.record.url)?;
+        assert!(server.log().await.iter().any(|r| r["target"] == url.path()));
+    }
+    assert_eq!(
+        service.load.lock().unwrap().invitations,
+        [bob.id(), bob.id()]
+    );
+    assert!(hub.originals()?.is_empty());
+    assert_eq!(server.log().await.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_direct_offer_avoids_search_until_refusal_and_a_vanished_alternative_does_not_stop_local_work()
+-> Result<()> {
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
+    let hub = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    let direct = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    let other = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    let service = first.service();
+    let run = async |host| {
+        let report = first.run(&request(&server, host, 3), |_| {}).await?;
+        assert_eq!(report.captured, 3);
+        Ok::<_, anyhow::Error>(())
+    };
+    first.offer(&direct, &["compute:crawl"]);
+    first.offer(&hub, &[]);
+    hub.offer(&other, &["compute:crawl"]);
+    run("feeds.test").await?;
+    assert_eq!(direct.originals()?.len(), 1);
+    assert!(service.lookups.lock().unwrap().is_empty());
+    fs::write(
+        direct.dir.path().join("offer.json"),
+        r#"{"offered_roles":[]}"#,
+    )?;
+    run("big.test").await?;
+    assert_eq!(other.originals()?.len(), 1);
+    assert_eq!(
+        service.load.lock().unwrap().invitations,
+        [direct.id(), direct.id(), other.id()]
+    );
+    other.discovery.shutdown().await;
+    first.offer(&direct, &[]);
+    run("feeds.test").await?;
+    assert_eq!(first.originals()?.len(), 7);
+    assert_eq!(server.log().await.len(), 9);
+    assert!(service.load.lock().unwrap().invitations[3..].contains(&other.id()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_cycles_stop_and_only_the_requester_makes_invitations() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Peer::new(&net, &lookup).await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let outsider = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    let role = "compute:sql";
+    for (host, peer) in [
+        (&first, &a),
+        (&first, &b),
+        (&a, &c),
+        (&b, &c),
+        (&c, &a),
+        (&c, &first),
+    ] {
+        let (id, offer) = peer.offer(&[role]);
+        host.service.neighbours.lock().unwrap().offer(id, offer);
+    }
+    assert!(
+        outsider
+            .service
+            .ask(a.id().into(), Request::RecommendV1(role.into()))
+            .await
+            .is_err()
+    );
+    let mut search = recommend::Search::default();
+    while let Some(query) = search.next(&first.service, role) {
+        query.await;
+    }
+    assert_eq!(first.service.lookups.lock().unwrap().len(), 3);
+    assert_eq!(
+        first
+            .service
+            .neighbours
+            .lock()
+            .unwrap()
+            .candidates(role)
+            .map(|c| c.addr.id)
+            .collect::<BTreeSet<_>>(),
+        [a.id(), b.id(), c.id()].into()
+    );
+    for peer in [&a, &b, &c] {
+        assert!(peer.service.lookups.lock().unwrap().is_empty());
+        assert!(peer.service.load.lock().unwrap().invitations.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> Result<()> {
     let server = TestServer::start().await;
     let net = Network::new(None).unwrap();
@@ -650,9 +927,12 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
     );
     let declined = async || {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let mut team = first.discovery.replication.fetchers("feeds.test", tx);
+        let (id, invite) = team.recruit(1, &mut |_| true).pop().unwrap();
+        assert_eq!(id, helper.id());
         tokio::select! {
             biased;
-            result = first.service().share(helper.id(), "feeds.test".into(), tx) => assert!(result.is_err()),
+            result = invite => assert!(result.is_err()),
             _ = rx.recv() => panic!("accepted work without spare resources"),
         }
     };
@@ -671,7 +951,9 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
         first.dir.path().join("offer.json"),
         r#"{"memory_bytes":1024}"#,
     )?;
-    declined().await;
+    let (tx, _) = tokio::sync::mpsc::channel(1);
+    let mut team = first.discovery.replication.fetchers("feeds.test", tx);
+    assert!(team.recruit(1, &mut |_| true).is_empty());
     assert!(server.log().await.is_empty());
     Ok(())
 }

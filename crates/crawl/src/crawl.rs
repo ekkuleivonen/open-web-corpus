@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::queue::Queue;
-use crate::work::{Archive, Job, MAX_HELPERS, Pull, ResultPage, SILENCE, Visit};
+use crate::work::{Archive, Job, Pull, ResultPage, SILENCE, Visit};
 use anyhow::{Context, Result, ensure};
 use iroh_base::{EndpointAddr, EndpointId};
 use minicbor::bytes::ByteArray;
@@ -761,8 +761,8 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
     ended: &mut Ended<'_>,
     mut log: impl FnMut(&Visit),
 ) -> Result<Option<Ending>> {
-    let network = worker.store.network();
-    let (pulls, mut incoming) = mpsc::channel::<Pull>(MAX_HELPERS);
+    let (pulls, mut incoming) = mpsc::channel::<Pull>(1);
+    let mut helpers = worker.store.network().map(|n| n.fetchers(site, pulls));
     let mut sessions = JoinSet::new();
     let mut connected = HashSet::new();
     let mut invitations = Invitations::default();
@@ -778,11 +778,8 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
             if let Some(ending) = q.ending()? {
                 return Ok(Some(ending));
             }
-            let cooling = !waited
-                && q.ready > 0
-                && q.saved > 0
-                && !fetcher.ready(site)
-                && network.as_ref().is_some_and(|n| !n.helpers().is_empty());
+            let cooling =
+                !waited && q.ready > 0 && q.saved > 0 && !fetcher.ready(site) && helpers.is_some();
             waited = false;
             let mine = if cooling { None } else { q.assign(own, false)? };
             (mine, cooling)
@@ -805,25 +802,16 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                     break;
                 }
                 let mut wake = q.due.values().min().copied();
-                if let Some(network) = &network
-                    && q.ready > 0
-                    && connected.len() < MAX_HELPERS
-                {
+                if let Some(helpers) = &mut helpers {
                     let starting = connected.iter().filter(|p| !q.due.contains_key(*p)).count();
-                    let slots = MAX_HELPERS
-                        .saturating_sub(q.due.len() + starting)
-                        .min(q.ready.saturating_sub(starting));
+                    let wanted = q.ready.saturating_sub(starting);
                     let now = Tick::now();
-                    for peer in network
-                        .helpers()
-                        .into_iter()
-                        .filter(|p| !q.due.contains_key(p) && invitations.ready(p, now, &mut wake))
-                        .filter(|p| connected.insert(*p))
-                        .take(slots)
-                    {
-                        let run = network
-                            .clone()
-                            .invite_fetcher(peer, site.into(), pulls.clone());
+                    for (peer, run) in helpers.recruit(wanted, &mut |p| {
+                        !q.due.contains_key(p)
+                            && !connected.contains(p)
+                            && invitations.ready(p, now, &mut wake)
+                    }) {
+                        connected.insert(peer);
                         sessions.spawn(async move { (peer, run.await) });
                     }
                 }
@@ -844,6 +832,12 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 }
                 result = &mut local => (own,Some(result?),None),
                 Some(mut pull) = incoming.recv() => (pull.peer,pull.page.take(),Some(pull)),
+                _ = async {
+                    match &mut helpers {
+                        Some(helpers) => helpers.discovery().await,
+                        None => std::future::pending().await,
+                    }
+                } => continue,
                 _ = expiry => {
                     queue.lock().unwrap().expire(Tick::now(), ended.diary)?;
                     continue;
@@ -880,13 +874,13 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 check_archive(&page.visit, &mut q, (peer != own).then_some(peer))?;
             }
             let Some(pull) = pull else { break };
-            let job = if pull.ready
+            let capacity = helpers
+                .as_ref()
+                .is_some_and(|h| h.can_assign(peer, pull.received));
+            let job = if capacity
+                && pull.ready
                 && !is_cancelled(cancel)
                 && q.ready > usize::from(!busy && !cooling)
-                && q.due.len() < MAX_HELPERS
-                && network
-                    .as_ref()
-                    .is_some_and(|n| n.helpers().contains(&peer))
             {
                 q.assign(peer, true)?
             } else {
