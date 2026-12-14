@@ -510,7 +510,10 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
         b.dir.path().into(),
         parse_program::parse_program(Default::default()),
         rows.readers().clone(),
-        1,
+        owc_store::RowsPolicy {
+            split_bytes: 1,
+            ..Default::default()
+        },
         |e| panic!("{e}"),
     );
     timeout(Duration::from_secs(15), async {

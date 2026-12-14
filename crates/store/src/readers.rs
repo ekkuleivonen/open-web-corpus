@@ -93,11 +93,11 @@ impl Readers {
         }
     }
 
-    pub(crate) fn last_entered(&self) -> u64 {
+    pub fn last_entered(&self) -> u64 {
         self.state().last
     }
 
-    pub(crate) fn clear_of(&self, cutoff: u64) -> bool {
+    pub fn clear_of(&self, cutoff: u64) -> bool {
         self.state().clear_of(cutoff)
     }
 

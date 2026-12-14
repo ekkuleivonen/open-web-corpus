@@ -10,7 +10,7 @@ use url::Url;
 
 use super::prefix;
 
-const WIDTH: usize = 16;
+pub(super) const WIDTH: usize = 16;
 
 #[derive(Clone)]
 pub(super) struct Filter {
@@ -239,7 +239,7 @@ fn point(key: &ParsedKey) -> Point {
     }
 }
 
-fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
+pub(super) fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
     (
         range.sites.clone(),
         Candidate {
@@ -255,6 +255,8 @@ fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
 
 pub(super) struct Tree {
     pub manifest: [u8; 32],
+    pub seal: Option<super::proof::Certificate>,
+    pub held: BTreeSet<String>,
     pub part: owc_store::Part,
     pub root: Root,
     pub pages: BTreeMap<(u8, u64), (Edge, Page)>,
@@ -298,6 +300,8 @@ impl Tree {
         };
         Ok(Self {
             manifest: view.manifest,
+            seal: None,
+            held: BTreeSet::new(),
             root: Root {
                 source,
                 origin: EndpointId::from_bytes(&view.origin)?,

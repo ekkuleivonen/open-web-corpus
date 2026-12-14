@@ -14,7 +14,7 @@ use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
-const TRANSFER: Duration = Duration::from_secs(3600);
+pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
@@ -29,6 +29,9 @@ pub(super) enum Request {
     Confirm(String, [u8; 32]),
     Index(Segment, Statements),
     Check(Segment),
+    CheckPart(super::parsed::PartKey),
+    RefreshPart(super::Hash, u64, super::Hash),
+    KeepPart(super::parsed::PartKey, Statements),
     Keep(Segment, u64, Statements, Servers),
 }
 
@@ -41,11 +44,17 @@ pub(super) enum Reply {
         limited: bool,
     },
     Stale,
+    Staged {
+        fresh: bool,
+    },
+    Superseded(Box<super::parsed::Head>),
+    ReadyParts(Vec<String>),
     ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,
     Index(EndpointAddr, Statements),
     State(Statement),
+    Replacement(super::parsed::PartKey, Statement),
     Candidate(EndpointAddr),
     Ready,
     Saved([u8; 32]),
@@ -124,9 +133,16 @@ impl Replication {
         })?;
         let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
-        let bytes = if let Request::Keep(segment, ..) = request {
+        let bytes = if matches!(request, Request::Keep(..) | Request::KeepPart(..)) {
+            let serving = async {
+                match &request {
+                    Request::Keep(segment, ..) => self.provide(&conn, *segment, None).await,
+                    Request::KeepPart(key, ..) => self.provide_part(&conn, *key).await,
+                    _ => unreachable!(),
+                }
+            };
             tokio::select! {
-                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => {
+                result = timeout(TRANSFER, serving) => {
                     result??;
                     timeout(TRANSFER, read).await??
                 },
@@ -200,6 +216,27 @@ impl Replication {
                 Ok(found) => Reply::Index(self.endpoint.addr(), found),
                 Err(_) => Reply::Refused,
             },
+            Request::CheckPart(key) => self.check_part(key).await,
+            Request::RefreshPart(source, generation, lower) => {
+                match self.replacement(source, generation, lower)? {
+                    Some(key) => match self.check_part(key).await {
+                        Reply::State(receipt) if receipt.stored => Reply::Replacement(key, receipt),
+                        other => other,
+                    },
+                    None => Reply::Missing,
+                }
+            }
+            Request::KeepPart(key, statements) => {
+                ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
+                self.verify(key, &statements)?;
+                match timeout(TRANSFER, self.receive_part(&conn, key, statements, None)).await? {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        eprintln!("owc: refusing parsed part: {error:#}");
+                        Reply::Refused
+                    }
+                }
+            }
             Request::Check(segment) => {
                 let stored = self.local(segment, false).await.is_ok();
                 Reply::State(self.statement(segment, stored))
@@ -227,7 +264,7 @@ impl Replication {
             }
         };
         #[cfg(test)]
-        if matches!(reply, Reply::Accepted(_))
+        if matches!(reply, Reply::Accepted(_) | Reply::State(_))
             && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");
@@ -240,6 +277,12 @@ impl Replication {
         }
         send(&mut tx, &reply).await?;
         timeout(HANDSHAKE, tx.stopped()).await??;
+        if let Reply::Replacement(key, _) = reply {
+            tokio::select! {
+                result = timeout(TRANSFER, self.provide_part(&conn, key)) => result??,
+                _ = conn.closed() => (),
+            }
+        }
         Ok(())
     }
 }
