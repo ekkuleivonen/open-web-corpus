@@ -7,7 +7,10 @@ use std::sync::atomic::AtomicBool;
 
 use owc_parse::{Format, ParseLimits, parse};
 use owc_query::{QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows, header};
+use owc_store::{
+    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsPolicy, RowsTable, Store,
+    build_missing_rows, header,
+};
 use url::Url;
 
 const WRITE_AGAIN: &str = "OWC_WRITE_ANSWERS";
@@ -579,9 +582,16 @@ async fn a_missing_piece_is_an_error_not_a_smaller_answer() {
     let (_, rows) = whole(dir.path(), sql).await.unwrap();
     assert_ne!(rows[0][0], Value::Integer(0));
     let files = owc_store::snapshot(dir.path()).unwrap();
-    fs::remove_dir_all(&files[0].ranges[0][0]).unwrap();
+    fs::remove_file(
+        &files[0].ranges[0]
+            .iter()
+            .find(|f| f.table == RowsTable::Dom)
+            .unwrap()
+            .path,
+    )
+    .unwrap();
     let error = whole(dir.path(), sql).await.unwrap_err();
-    assert!(error.contains("parquet"), "{error}");
+    assert!(error.contains("dom.arrows"), "{error}");
     fs::remove_dir_all(dir.path().join("parts")).unwrap();
     let error = whole(dir.path(), sql).await.unwrap_err();
     assert!(error.contains("missing archive"), "{error}");
@@ -611,6 +621,32 @@ async fn out_of_order_and_repeated_projections_keep_columns_in_requested_order()
     assert_eq!(reordered, expected);
 }
 
+fn separate_files(dir: &Path, table: RowsTable) -> Vec<RowsFile> {
+    let builder = RowsBuilder::start_with(
+        dir.to_owned(),
+        parse_program::parse_program(ParseLimits::default()),
+        Readers::new(),
+        RowsPolicy {
+            stream_bytes: 1,
+            ..Default::default()
+        },
+        |error| panic!("{error}"),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !builder.is_waiting() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    owc_store::snapshot(dir)
+        .unwrap()
+        .remove(0)
+        .ranges
+        .remove(0)
+        .into_iter()
+        .filter(|file| file.table == table)
+        .collect()
+}
+
 #[tokio::test]
 async fn rows_tables_stream_across_many_segments_and_honor_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -632,15 +668,12 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
             .unwrap();
         store.finish_index(&part).unwrap();
     }
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    let files = separate_files(dir.path(), RowsTable::Csv);
+    assert_eq!(files.len(), 6);
     let (_, counted) = whole(dir.path(), "SELECT count(*) FROM csv").await.unwrap();
     assert_eq!(counted, vec![vec![Value::Integer(6)]]);
-    let folders = &owc_store::snapshot(dir.path()).unwrap()[0].ranges[0];
-    for folder in &folders[4..] {
-        let path = folder.join("csv.parquet");
-        let len = fs::metadata(&path).unwrap().len();
-        fs::write(&path, vec![0; len as usize]).unwrap();
+    for file in &files[4..] {
+        fs::write(&file.path, vec![0; file.bytes as usize]).unwrap();
     }
     let (_, limited) = whole(dir.path(), "SELECT cells FROM csv LIMIT 1")
         .await
@@ -831,14 +864,8 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
             .unwrap();
         store.finish_index(&part).unwrap();
     }
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
-    let folders = &owc_store::snapshot(dir.path()).unwrap()[0].ranges[0];
-    fs::copy(
-        folders[1].join("documents.parquet"),
-        folders[0].join("documents.parquet"),
-    )
-    .unwrap();
+    let files = separate_files(dir.path(), RowsTable::Documents);
+    fs::copy(&files[1].path, &files[0].path).unwrap();
     assert!(
         whole(dir.path(), "SELECT text FROM documents")
             .await

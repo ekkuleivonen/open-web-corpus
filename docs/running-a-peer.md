@@ -41,9 +41,17 @@ WHERE c.site = 'example.com' AND c.crawl = '<crawl-id>' AND d.name = 'h2';
 
 Run `owc sql --file headings.sql` as often as you like. Each answer includes the headings ready when you asked, even before the archive seals. The same heading can appear twice on a page or in separate visits. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
 
-The local parsed index grows independently of the WARC files. At 256 MiB of compressed Parquet across the five parsed tables, the peer aims to split that part into two of about 128 MiB each. It keeps nearby addresses together, splitting a long history by observation time and then capture ID only when necessary. A single visit stays intact even if it exceeds the target.
+In builds from `main`, a visit’s parsed rows become visible together. You don’t need to wait for another page or for a file to seal. The peer writes a compressed Arrow stream for each table that has rows in that part of the index. Each stream seals independently at 32 MiB or the network’s `--max-age-seconds` (15 minutes by default), whichever comes first. The age runs from that stream’s first write, even across restarts and splits. It isn’t tied to the WARC’s clock. The peer seals idle streams too. If the clock moves back before the first write, the peer seals that stream rather than extending its lifetime.
 
-Leave room for the replacement files alongside the old ones until earlier queries finish. A failed split leaves the previous view available. If a failure holds up new visits, SQL reports an error rather than silently omitting them. This can affect even a count of `captures`. If the disk fills, free space and restart the peer to retry. Splitting doesn’t fetch or parse pages again, change the original evidence or copy the rows to another peer.
+The peer converts large streams to Parquet. Small sealed streams stay in Arrow until there’s enough to combine for that table. On a slow crawl, the peer also combines the four smallest files when eight small sealed files accumulate for one table.
+
+At 256 MiB of Arrow and Parquet across the five parsed tables, the peer aims to split that part into two of about 128 MiB each. It keeps nearby addresses together, splitting a long history by observation time and then capture ID only when necessary. A single visit stays intact even if it exceeds the target.
+
+Leave room for the replacement files alongside the old ones until earlier queries finish. A split writes Arrow before converting large tables back to Parquet. Allow several times the size of the part in free space: in one Wikipedia replay the DOM table was about 3.5 times as large in Arrow as in Parquet. This ratio depends on the pages. While the peer splits a part, new visits wait for their tables. Running queries keep their original view through appends, conversion and splitting.
+
+After an interrupted write, the peer discards only the unpublished tail and retries from the saved visit. If a failure holds up new visits, SQL reports an error rather than silently omitting them. This can affect even a count of `captures`. If the disk fills, free space and restart the peer to retry. Converting and splitting don’t fetch or parse pages again, change the original evidence or copy the rows to another peer.
+
+Before upgrading, back up the data folder. This build can read existing Parquet files, but earlier builds can’t read the new parsed index once this peer writes to it.
 
 ### Find parsed parts before running SQL
 
@@ -73,7 +81,7 @@ The directory is divided into eight groups by site. A site or URL lookup follows
 
 If the error names a missing or damaged parsed file, stop the peer, back up the whole data folder and run `owc peer verify`. If verification fails, keep the data and check your backup. Don’t try to repair the archive by moving index files.
 
-If verification succeeds and only the parsed index is damaged, move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/links.parquet`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
+If verification succeeds and only the parsed index is damaged, move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/2-links.arrows`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved visits without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
 
 ## Invite another computer
 
@@ -194,7 +202,7 @@ These counts are for files on this computer, not a network census. Status update
 
 ### What gets copied
 
-One writer appends complete visits from all sites and crawls to one open WARC. It seals at the first of its compressed size target, 15 minutes from the first write by default, or midnight UTC. A visit in progress finishes first. Later visits and restarts don’t restart the clock. If the peer was stopped, it seals overdue files when it starts. The deadline is for sealing, **not** completing a transfer.
+The [local tables](#read-headings-while-a-crawl-runs) share the archive’s maximum age, not its file boundaries. One writer appends complete visits from all sites and crawls to one open WARC. It seals at the first of its compressed size target, 15 minutes from the first write by default, or midnight UTC. A visit in progress finishes first. Later visits and restarts don’t restart the clock. If the peer was stopped, it seals overdue files when it starts. The deadline is for sealing, **not** completing a transfer.
 
 Each file starts with a target of one minute’s estimated upload, or 64 MiB without a reading. OWC takes the smaller of this estimate and one sixteenth of the free space on the data filesystem, then bounds the result to 1–256 MiB. The `disk_bytes` cap affects whether you can accept a visit, not this sealing target. OWC never splits a visit.
 

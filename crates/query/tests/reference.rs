@@ -1662,7 +1662,7 @@ async fn queries_return_the_same_answers_as_sqlite_on_the_same_corpus() {
         example
             .archives
             .iter()
-            .any(|of| of.open() && !of.folders.is_empty())
+            .any(|of| of.open() && !of.files.is_empty())
     );
     let conn = populate_reference_db(&captures, &peer);
 

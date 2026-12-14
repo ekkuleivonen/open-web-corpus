@@ -1,12 +1,19 @@
+#[path = "../../parse_program.rs"]
+mod parse_program;
+
 use libtest_mimic::{Arguments, Trial};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owc_store::{CaptureRecord, Part, Store};
+use owc_store::{
+    CaptureRecord, Part, Readers, RowsBuilder, RowsPolicy, RowsTable, Store, build_missing_rows,
+    read_rows_batches, snapshot,
+};
 
 const KILLS: usize = 30;
 
@@ -137,15 +144,120 @@ fn kill_at_random_moments(dir: &Path) {
     assert!(segments > 2, "too few seals to mean anything");
 }
 
+fn parse() -> owc_parse::ParseProgram {
+    parse_program::parse_program(owc_parse::ParseLimits::default())
+}
+
+fn interrupt_append(dir: &Path) {
+    let dom = snapshot(dir)
+        .unwrap()
+        .remove(0)
+        .ranges
+        .remove(0)
+        .into_iter()
+        .find(|f| f.table == RowsTable::Dom)
+        .unwrap();
+    let clock = move || {
+        if dom.path.metadata().unwrap().len() > dom.bytes {
+            std::process::exit(42);
+        }
+        SystemTime::now()
+    };
+    let builder = RowsBuilder::start_with(
+        dir.to_owned(),
+        parse(),
+        Readers::new(),
+        RowsPolicy {
+            now: Box::new(clock),
+            ..Default::default()
+        },
+        |e| panic!("{e}"),
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !builder.is_waiting() {
+        assert!(std::time::Instant::now() < until);
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the append was not interrupted");
+}
+
+fn restart_between_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut keep = |n, body: &[u8]| {
+        let mut record = CaptureRecord::new("https://crash.test/", n, "r1");
+        record.format = Some("html".into());
+        record.http_status = Some(200);
+        store
+            .record_response(&part(), record, Some(body), Some(body))
+            .unwrap();
+    };
+    keep(1, b"<h2>One</h2>");
+    build_missing_rows(dir, &parse(), &stop).unwrap();
+    let before = snapshot(dir).unwrap().remove(0).ranges;
+    keep(2, b"<h2>Two</h2><a href='/'>home</a>");
+    drop(store);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .arg("interrupt-append")
+        .arg(dir)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(42));
+    assert_eq!(before[0].len(), 2);
+    for file in &before[0] {
+        let size = file.path.metadata().unwrap().len();
+        assert!(size > file.bytes);
+        if file.table == RowsTable::Dom {
+            std::fs::File::options()
+                .write(true)
+                .open(&file.path)
+                .unwrap()
+                .set_len(size - 1)
+                .unwrap();
+        }
+    }
+    let store = Store::open(dir).unwrap();
+    let interrupted = snapshot(dir).unwrap().remove(0);
+    assert_eq!(interrupted.archives[0].through, 1);
+    assert_eq!(interrupted.ranges, before);
+    let count = |files: &[owc_store::RowsFile], table| {
+        files
+            .iter()
+            .filter(|f| f.table == table)
+            .flat_map(|f| read_rows_batches(f, None, 1024).unwrap())
+            .map(|b| b.unwrap().num_rows())
+            .sum::<usize>()
+    };
+    assert_eq!(count(&before[0], RowsTable::Documents), 1);
+    assert_eq!(count(&before[0], RowsTable::Dom), 6);
+    assert_eq!(build_missing_rows(dir, &parse(), &stop).unwrap(), 1);
+    assert_eq!(build_missing_rows(dir, &parse(), &stop).unwrap(), 0);
+    let after = snapshot(dir).unwrap().remove(0);
+    assert_eq!(after.archives[0].through, 2);
+    assert_eq!(count(&after.ranges[0], RowsTable::Documents), 2);
+    assert_eq!(count(&after.ranges[0], RowsTable::Dom), 14);
+    assert_eq!(count(&after.ranges[0], RowsTable::Links), 1);
+    assert_eq!(store.verify().unwrap(), 2);
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.get(1).map(String::as_str) == Some("child") {
         keep_recording(Path::new(&arguments[2]));
     }
+    if arguments.get(1).map(String::as_str) == Some("interrupt-append") {
+        interrupt_append(Path::new(&arguments[2]));
+    }
+    let append = Trial::test("restart_between_tables", || {
+        restart_between_tables();
+        Ok(())
+    });
     let test = Trial::test("kill_at_random_moments", || {
         let dir = tempfile::tempdir().unwrap();
         kill_at_random_moments(dir.path());
         Ok(())
     });
-    libtest_mimic::run(&Arguments::from_args(), vec![test]).exit();
+    libtest_mimic::run(&Arguments::from_args(), vec![test, append]).exit();
 }

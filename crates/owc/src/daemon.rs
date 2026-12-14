@@ -15,7 +15,7 @@ use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
-use owc_store::{Readers, RowsBuilder};
+use owc_store::{Readers, RowsBuilder, RowsPolicy};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -114,6 +114,7 @@ where
         eprintln!("owc: clearing completed crawl progress: {error}");
     }
     let peer_id = store.peer().to_string();
+    let max_age = saved.network.protection.max_age();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
     let diary = Diary::open(&data);
     let started = tokio::time::Instant::now();
@@ -127,10 +128,14 @@ where
         }
     };
     let readers = Readers::new();
-    let rows_builder = RowsBuilder::start(
+    let rows_builder = RowsBuilder::start_with(
         data.clone(),
         program.clone(),
         Arc::clone(&readers),
+        RowsPolicy {
+            max_age,
+            ..Default::default()
+        },
         |error| {
             eprintln!("owc: building rows: {error}");
         },

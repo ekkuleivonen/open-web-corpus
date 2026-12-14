@@ -1,17 +1,19 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::parsed::{Index, ParsedRange, Published};
 use crate::part::Part;
 use crate::rows_folder::legacy_folder;
 use crate::segment::{Archive, archives_in};
 use crate::store::{corrupt, parts_on_disk};
+use crate::streams::legacy_files;
+use crate::{RowsFile, RowsTable};
 
 #[derive(Clone, Debug)]
 pub struct DocumentsOf {
     pub archive: Archive,
-    pub folders: Vec<PathBuf>,
+    pub files: Vec<RowsFile>,
     pub through: u64,
 }
 
@@ -33,12 +35,12 @@ impl DocumentsOf {
 pub struct PartFiles {
     pub part: Part,
     pub archives: Vec<DocumentsOf>,
-    pub ranges: Vec<Vec<PathBuf>>,
+    pub ranges: Vec<Vec<RowsFile>>,
     pub parsed_bytes: u64,
 }
 
 fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsOf>> {
-    let mut ready = index.coverage();
+    let mut ready = index.through.clone();
     let mut archives = Vec::new();
     for archive in archives_in(&dir.join("parts").join(part.dir()))? {
         let first = archive.name.first;
@@ -51,7 +53,7 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
         }
         archives.push(DocumentsOf {
             archive,
-            folders: Vec::new(),
+            files: Vec::new(),
             through,
         });
     }
@@ -77,12 +79,18 @@ pub fn published_part(
     for (range, description) in index
         .ranges
         .iter()
-        .filter(|r| !r.pieces.is_empty())
+        .filter(|r| r.count() > 0)
         .zip(&view.ranges)
     {
         if check(description) {
             for piece in &range.pieces {
-                piece.folder(&index.root)?;
+                piece.files(&index.root)?;
+            }
+            if let Some(streams) = &range.streams {
+                let folder = streams.folder(&index.root);
+                for file in &streams.files {
+                    file.snapshot(&folder)?;
+                }
             }
         }
     }
@@ -94,34 +102,60 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
     for part in parts_on_disk(dir)? {
         let index = Index::load(dir, &part)?;
         let mut archives = coverage(dir, &part, &index)?;
-        let mut by_archive = BTreeMap::<u64, Vec<PathBuf>>::new();
+        let mut by_archive = BTreeMap::<u64, Vec<RowsFile>>::new();
         let mut ranges = Vec::new();
         let mut parsed_bytes = 0;
         for range in index.ranges {
-            let mut folders = Vec::new();
+            let mut files = Vec::new();
             for piece in range.pieces {
-                let folder = piece.folder(&index.root)?;
+                let sources = piece.files(&index.root)?;
                 parsed_bytes += piece.bytes;
-                by_archive
-                    .entry(piece.archive)
-                    .or_default()
-                    .push(folder.clone());
-                folders.push(folder);
+                by_archive.entry(piece.archive).or_default().extend(
+                    sources
+                        .iter()
+                        .filter(|f| f.table == RowsTable::Documents)
+                        .cloned(),
+                );
+                files.extend(sources);
             }
-            ranges.push(folders);
+            if let Some(streams) = range.streams {
+                let folder = streams.folder(&index.root);
+                for file in streams.files {
+                    let source = file.snapshot(&folder)?;
+                    parsed_bytes += source.bytes;
+                    let mut offset = 0;
+                    for (archive, count) in file.documents {
+                        let mut slice = source.clone();
+                        slice.slice = Some((offset, count));
+                        by_archive.entry(archive).or_default().push(slice);
+                        offset += count;
+                    }
+                    files.push(source);
+                }
+            }
+            ranges.push(files);
         }
         for of in &mut archives {
             let archive = &of.archive;
-            of.folders = by_archive.remove(&archive.name.first).unwrap_or_default();
-            if of.folders.is_empty()
+            of.files = by_archive.remove(&archive.name.first).unwrap_or_default();
+            if of.through < archive.name.first
                 && archive.length.is_none()
-                && let Some((folder, bytes)) = legacy_folder(&archive.path)?
+                && let Some(folder) = legacy_folder(&archive.path)?
             {
-                parsed_bytes += bytes;
+                let sources = legacy_files(&folder)?;
+                parsed_bytes += sources.iter().map(|f| f.bytes).sum::<u64>();
                 of.through = archive.name.last;
-                ranges[0].push(folder.clone());
-                of.folders.push(folder);
+                of.files.extend(
+                    sources
+                        .iter()
+                        .filter(|f| f.table == RowsTable::Documents)
+                        .cloned(),
+                );
+                ranges[0].extend(sources);
             }
+        }
+        if !by_archive.is_empty() {
+            return Err(corrupt(format!("missing archive for {part}")));
         }
         parts.push(PartFiles {
             part,

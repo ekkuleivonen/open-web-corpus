@@ -629,6 +629,47 @@ impl Computer {
 }
 
 #[tokio::test]
+async fn the_network_age_seals_idle_tables_without_an_open_archive() {
+    let peer = Computer(short_dir());
+    peer.run(&["network", "create", "--max-age-seconds", "1", "--no-start"])
+        .await;
+    let dir = peer_dir(peer.0.path());
+    let mut store = Store::open(&dir).unwrap();
+    let part = Part::whole_site("example.com");
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "crawl-1");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let body = b"<h2>Cancellation</h2>";
+    store
+        .record_response(&part, record, Some(body), Some(body))
+        .unwrap();
+    store.seal().unwrap().unwrap();
+    store.finish_index(&part).unwrap();
+    drop(store);
+    peer.run(&["peer", "start"]).await;
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        wait::until("the network's one-second deadline", || async {
+            let files = &owc_store::snapshot(&dir).unwrap()[0].ranges[0];
+            (files.len() == 2
+                && files
+                    .iter()
+                    .all(|f| f.format == owc_store::RowsFormat::Arrow))
+            .then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+    let answer = peer
+        .run(&[
+            "sql",
+            "SELECT d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'",
+        ])
+        .await;
+    assert_eq!(answer.lines().nth(1).unwrap().trim(), "Cancellation");
+}
+
+#[tokio::test]
 async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available() {
     let peer = Computer(short_dir());
     create_stopped(peer.0.path().to_str().unwrap()).await;

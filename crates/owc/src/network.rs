@@ -26,7 +26,7 @@ pub struct Protection {
     #[arg(
         long,
         default_value_t = Protection::default().max_age_seconds,
-        help = "Seal an open WARC by this age in seconds"
+        help = "Seal each open WARC or parsed table stream by this age in seconds"
     )]
     pub max_age_seconds: NonZeroU32,
     #[arg(
@@ -35,6 +35,12 @@ pub struct Protection {
         help = "Wait this many seconds before replacing an offline copy"
     )]
     pub offline_grace_seconds: u32,
+}
+
+impl Protection {
+    pub fn max_age(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.max_age_seconds.get().into())
+    }
 }
 
 impl Default for Protection {
@@ -76,9 +82,7 @@ impl Membership {
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
         let (saved, key) = Self::load(dir)?;
         let policy = ArchivePolicy {
-            max_age: std::time::Duration::from_secs(
-                saved.network.protection.max_age_seconds.get().into(),
-            ),
+            max_age: saved.network.protection.max_age(),
             ..Default::default()
         };
         let store =

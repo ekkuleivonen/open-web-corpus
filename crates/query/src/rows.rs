@@ -1,6 +1,5 @@
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -20,7 +19,7 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
 };
 use owc_store::{
-    DocumentsOf, Part, ReaderGuard, RowsTable, documents_schema, read_document_batches,
+    DocumentsOf, Part, ReaderGuard, RowsFile, RowsTable, documents_schema, read_document_batches,
     read_rows_batches,
 };
 use tokio::sync::mpsc;
@@ -32,17 +31,17 @@ const CHANNEL_BATCHES: usize = 2;
 
 pub fn rows_table(
     table: RowsTable,
-    folders: Vec<PathBuf>,
+    files: Vec<RowsFile>,
     guard: &Arc<ReaderGuard>,
 ) -> Arc<dyn TableProvider> {
     let schema = table.schema();
-    if folders.is_empty() {
+    if files.is_empty() {
         return Arc::new(EmptyTable::new(schema));
     }
     Arc::new(RowsProvider {
-        kind: TableKind::Rows(table),
+        table: table.name(),
         schema,
-        items: folders.into_iter().map(Item::Folder).collect(),
+        items: files.into_iter().map(Item::File).collect(),
         guard: Arc::clone(guard),
     })
 }
@@ -56,7 +55,7 @@ pub fn documents_table(
         return Arc::new(EmptyTable::new(schema));
     }
     Arc::new(RowsProvider {
-        kind: TableKind::Documents,
+        table: "documents",
         schema,
         items: sources
             .into_iter()
@@ -66,30 +65,15 @@ pub fn documents_table(
     })
 }
 
-#[derive(Clone, Copy, Debug)]
-enum TableKind {
-    Rows(RowsTable),
-    Documents,
-}
-
-impl TableKind {
-    fn name(self) -> &'static str {
-        match self {
-            TableKind::Rows(table) => table.name(),
-            TableKind::Documents => "documents",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 enum Item {
-    Folder(PathBuf),
+    File(RowsFile),
     Document { part: Part, of: DocumentsOf },
 }
 
 #[derive(Debug)]
 struct RowsProvider {
-    kind: TableKind,
+    table: &'static str,
     schema: SchemaRef,
     items: Vec<Item>,
     guard: Arc<ReaderGuard>,
@@ -128,7 +112,7 @@ impl TableProvider for RowsProvider {
             Boundedness::Bounded,
         ));
         Ok(Arc::new(RowsExec {
-            kind: self.kind,
+            table: self.table,
             schema,
             projection: projection.map(<[usize]>::to_vec),
             limit,
@@ -141,7 +125,7 @@ impl TableProvider for RowsProvider {
 
 #[derive(Debug)]
 struct RowsExec {
-    kind: TableKind,
+    table: &'static str,
     schema: SchemaRef,
     projection: Option<Vec<usize>>,
     limit: Option<usize>,
@@ -155,7 +139,7 @@ impl DisplayAs for RowsExec {
         write!(
             f,
             "RowsExec: table={}, partitions={}",
-            self.kind.name(),
+            self.table,
             self.partitions.len()
         )
     }
@@ -203,7 +187,6 @@ impl ExecutionPlan for RowsExec {
                 "RowsExec partition {partition} out of range"
             )));
         };
-        let kind = self.kind;
         let projection = self.projection.clone();
         let limit = self.limit;
         let (sender, receiver) = mpsc::channel(CHANNEL_BATCHES);
@@ -215,8 +198,7 @@ impl ExecutionPlan for RowsExec {
                 if remaining == Some(0) || sender.is_closed() {
                     return;
                 }
-                let mut batches = match open_batches(kind, &item, projection.as_deref(), remaining)
-                {
+                let mut batches = match open_batches(&item, projection.as_deref(), remaining) {
                     Ok(batches) => batches,
                     Err(error) => {
                         let _ =
@@ -265,25 +247,21 @@ impl ExecutionPlan for RowsExec {
 }
 
 fn open_batches(
-    kind: TableKind,
     item: &Item,
     projection: Option<&[usize]>,
     limit: Option<usize>,
 ) -> io::Result<Box<dyn Iterator<Item = io::Result<RecordBatch>>>> {
-    match (kind, item) {
-        (TableKind::Rows(table), Item::Folder(folder)) => {
+    match item {
+        Item::File(file) => {
             let batch_size = limit.map_or(BATCH_SIZE, |left| left.min(BATCH_SIZE));
-            Ok(Box::new(read_rows_batches(
-                folder, table, projection, batch_size,
-            )?))
+            Ok(Box::new(read_rows_batches(file, projection, batch_size)?))
         }
-        (TableKind::Documents, Item::Document { part, of }) => {
+        Item::Document { part, of } => {
             let batch_size =
                 limit.map_or(DOCUMENT_BATCH_SIZE, |left| left.min(DOCUMENT_BATCH_SIZE));
             Ok(Box::new(read_document_batches(
                 part, of, projection, batch_size,
             )?))
         }
-        _ => unreachable!("item kind always matches table kind"),
     }
 }

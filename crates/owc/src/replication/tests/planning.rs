@@ -43,7 +43,10 @@ async fn build(peer: &Peer, threshold: u64) -> Result<()> {
         peer.dir.path().into(),
         owc_parse::ParseProgram::new("unused", Default::default()),
         Readers::new(),
-        threshold,
+        owc_store::RowsPolicy {
+            split_bytes: threshold,
+            ..Default::default()
+        },
         |e| panic!("{e}"),
     );
     timeout(Duration::from_secs(10), async {
@@ -596,6 +599,13 @@ async fn one_bad_manifest_does_not_stop_healthy_publications_or_force_idle_resen
     build(&writer, u64::MAX).await?;
     drop(store);
     let attached = writer.attach()?;
+    let empty = writer
+        .service
+        .parsed(Selection::Site("bad.test".into()), true)
+        .await?;
+    assert!(!empty.incomplete);
+    assert_eq!(empty.views[0].parsed, 1);
+    assert_eq!(empty.views[0].parts[0].bytes, 0);
     let bad = writer.dir.path().join(format!(
         "parts/-bad.test/-/parsed-v{}",
         owc_parse::PARSER_VERSION

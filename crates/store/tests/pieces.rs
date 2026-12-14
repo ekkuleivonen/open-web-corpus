@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, RowsTable, Store, build_missing_rows,
+    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsTable, Store, build_missing_rows,
     read_rows_batches, snapshot,
 };
 
@@ -62,11 +62,12 @@ fn pieced_through(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn links_in(folders: &[PathBuf]) -> usize {
-    folders
+fn links_in(files: &[RowsFile]) -> usize {
+    files
         .iter()
-        .map(|folder| {
-            read_rows_batches(folder, RowsTable::Links, Some(&[]), 1024)
+        .filter(|file| file.table == RowsTable::Links)
+        .map(|file| {
+            read_rows_batches(file, Some(&[]), 1024)
                 .unwrap()
                 .map(|batch| batch.unwrap().num_rows())
                 .sum::<usize>()
@@ -74,7 +75,7 @@ fn links_in(folders: &[PathBuf]) -> usize {
         .sum()
 }
 
-fn piece_folders(dir: &Path) -> Vec<PathBuf> {
+fn files(dir: &Path) -> Vec<RowsFile> {
     snapshot(dir).unwrap()[0].ranges[0].clone()
 }
 
@@ -85,19 +86,26 @@ fn a_published_piece_cannot_silently_disappear_at_restart() {
     keep(&mut store, "/a", Some(&page("/a")));
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     drop(store);
-    let piece = piece_folders(dir.path()).remove(0);
-    fs::remove_file(piece.join("links.parquet")).unwrap();
+    let links = files(dir.path())
+        .into_iter()
+        .find(|f| f.table == RowsTable::Links)
+        .unwrap();
+    fs::remove_file(&links.path).unwrap();
     let store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
     assert!(
         snapshot(dir.path())
             .unwrap_err()
             .to_string()
-            .contains("links.parquet")
+            .contains("links.arrows")
     );
     drop(store);
     let backup = tempfile::tempdir().unwrap();
-    fs::rename(piece.parent().unwrap(), backup.path().join("tables")).unwrap();
+    fs::rename(
+        links.path.parent().unwrap().parent().unwrap(),
+        backup.path().join("tables"),
+    )
+    .unwrap();
     fs::rename(
         part_dir(dir.path()).join(format!("parsed-v{PARSER_VERSION}")),
         backup.path().join("manifest"),
@@ -105,7 +113,7 @@ fn a_published_piece_cannot_silently_disappear_at_restart() {
     .unwrap();
     let store = Store::open(dir.path()).unwrap();
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
-    assert_eq!(links_in(&piece_folders(dir.path())), 1);
+    assert_eq!(links_in(&files(dir.path())), 1);
     assert_eq!(store.verify().unwrap(), 1);
 }
 
@@ -163,7 +171,7 @@ fn a_growing_open_file_with_a_documentless_tail_leaves_the_builder_waiting() {
 }
 
 #[test]
-fn a_piece_whose_write_fails_partway_leaves_nothing_and_is_written_once_later() {
+fn a_parse_failure_keeps_completed_visits_and_retries_only_the_missing_one() {
     let dir = tempfile::tempdir().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
@@ -193,14 +201,17 @@ fn a_piece_whose_write_fails_partway_leaves_nothing_and_is_written_once_later() 
     wait_until("the failure is reported", || {
         reports.load(Ordering::SeqCst) == 1 && builder.is_waiting()
     });
-    assert!(piece_folders(dir.path()).is_empty());
+    assert_eq!(pieced_through(dir.path()), 2);
     fs::hard_link(parse_program::parse_program_path(), &late).unwrap();
     builder.waker().send(()).unwrap();
     wait_until("the piece is written", || pieced_through(dir.path()) == 3);
     drop(builder);
-    let piece = piece_folders(dir.path());
-    assert_eq!(piece.len(), 1);
-    let documents: usize = read_rows_batches(&piece[0], RowsTable::Documents, Some(&[]), 1024)
+    let piece = files(dir.path());
+    let file = piece
+        .iter()
+        .find(|file| file.table == RowsTable::Documents)
+        .unwrap();
+    let documents: usize = read_rows_batches(file, Some(&[]), 1024)
         .unwrap()
         .map(|batch| batch.unwrap().num_rows())
         .sum();
@@ -223,5 +234,169 @@ fn restarting_only_the_builder_does_not_duplicate_an_open_visits_rows() {
     drop(builder);
     assert_eq!(reports.load(Ordering::SeqCst), 0);
     assert_eq!(pieced_through(dir.path()), 2);
-    assert_eq!(links_in(&piece_folders(dir.path())), 2);
+    assert_eq!(links_in(&files(dir.path())), 2);
+}
+
+#[test]
+fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
+    use owc_store::{RowsFormat, RowsPolicy};
+    use std::time::UNIX_EPOCH;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let minute = Arc::new(AtomicUsize::new(0));
+    let start = |split_bytes| {
+        let time = minute.clone();
+        RowsBuilder::start_with(
+            dir.to_owned(),
+            program(),
+            Readers::new(),
+            RowsPolicy {
+                split_bytes,
+                now: Box::new(move || {
+                    UNIX_EPOCH + Duration::from_secs(60 * time.load(Ordering::SeqCst) as u64)
+                }),
+                ..Default::default()
+            },
+            |e| panic!("{e}"),
+        )
+    };
+    keep(&mut store, "/a", Some("<h2>A</h2>"));
+    let first = start(u64::MAX);
+    wait_until("the first two tables", || first.is_waiting());
+    let before = files(dir);
+    assert_eq!(before.len(), 2);
+    drop(first);
+    minute.store(14, Ordering::SeqCst);
+    keep(&mut store, "/b", Some(&page("/b")));
+    let next = start(u64::MAX);
+    wait_until("the second visit", || next.is_waiting());
+    let after = files(dir);
+    assert_eq!(after.len(), 3);
+    for file in &before {
+        assert!(after.iter().any(|f| f.path == file.path
+            && f.bytes > file.bytes
+            && f.format == RowsFormat::Open(Duration::ZERO)));
+    }
+    minute.store(15, Ordering::SeqCst);
+    next.waker().send(()).unwrap();
+    wait_until("only the older streams seal", || {
+        files(dir)
+            .iter()
+            .filter(|f| f.format == RowsFormat::Arrow)
+            .count()
+            == 2
+    });
+    let links = files(dir)
+        .into_iter()
+        .find(|f| f.table == RowsTable::Links)
+        .unwrap();
+    assert_eq!(links.format, RowsFormat::Open(Duration::from_secs(14 * 60)));
+    drop(next);
+    let split = start(1);
+    wait_until("the two addresses split", || split.is_waiting());
+    let ranges = snapshot(dir).unwrap().remove(0).ranges;
+    assert_eq!(ranges.len(), 2);
+    for file in ranges.iter().flatten() {
+        if file.table == RowsTable::Links {
+            assert_eq!(file.format, links.format);
+        } else {
+            assert_eq!(file.format, RowsFormat::Arrow);
+        }
+    }
+    assert_eq!(links_in(&ranges[1]), 1);
+    assert_eq!(pieced_through(dir), 2);
+    drop(split);
+    minute.store(13, Ordering::SeqCst);
+    let earlier = start(1);
+    wait_until("restart after a backwards clock change", || {
+        earlier.is_waiting()
+    });
+    assert!(
+        snapshot(dir).unwrap()[0]
+            .ranges
+            .iter()
+            .flatten()
+            .all(|f| f.format == RowsFormat::Arrow)
+    );
+}
+
+#[test]
+fn catching_up_one_sealed_archive_preserves_idle_parts_and_groups_small_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let stop = AtomicBool::new(false);
+    let program = program();
+    for n in 0..40 {
+        let host = format!("idle{n}.test");
+        let part = Part::whole_site(&host);
+        let record = CaptureRecord::new(&format!("https://{host}/"), 1, "r1");
+        store.record_response(&part, record, None, None).unwrap();
+        store.finish_index(&part).unwrap();
+    }
+    assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 40);
+    for n in 0..256 {
+        let mut record = CaptureRecord::new("https://example.com/plain", n, "r1");
+        record.http_status = Some(200);
+        record.format = Some("unparsed".into());
+        store
+            .record_response(&part(), record, Some(b"x"), Some(b"x"))
+            .unwrap();
+    }
+    store.finish_index(&part()).unwrap();
+    let started = Instant::now();
+    assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 256);
+    println!("256 visits, 40 idle parts: {:?}", started.elapsed());
+    let parts = snapshot(dir).unwrap();
+    assert_eq!(parts.len(), 41);
+    assert!(parts.iter().flat_map(|p| &p.archives).all(|a| a.ready()));
+    let target = parts.iter().find(|p| p.part == part()).unwrap();
+    let documents = &target.ranges[0][0];
+    let sizes: Vec<_> = read_rows_batches(documents, Some(&[0]), 100)
+        .unwrap()
+        .map(|b| b.unwrap().num_rows())
+        .collect();
+    assert_eq!(sizes, [100, 100, 56]);
+}
+
+#[test]
+fn hourly_visits_do_not_leave_a_file_per_table_per_hour() {
+    use owc_store::{RowsFormat, RowsPolicy};
+    use std::time::UNIX_EPOCH;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let readers = Readers::new();
+    for hour in 0..=32 {
+        if hour < 32 {
+            keep(&mut store, &format!("/{hour}"), Some(&page("/home")));
+        }
+        let builder = RowsBuilder::start_with(
+            dir.to_owned(),
+            program(),
+            readers.clone(),
+            RowsPolicy {
+                now: Box::new(move || UNIX_EPOCH + Duration::from_secs(hour * 3600)),
+                ..Default::default()
+            },
+            |e| panic!("{e}"),
+        );
+        wait_until("the hour's rows are ready", || builder.is_waiting());
+        let tables = files(dir);
+        for table in [RowsTable::Documents, RowsTable::Dom, RowsTable::Links] {
+            assert!(tables.iter().filter(|file| file.table == table).count() <= 8);
+        }
+        assert_eq!(links_in(&tables), (hour as usize + 1).min(32));
+    }
+    let tables = files(dir);
+    assert!(tables.iter().any(|f| f.format == RowsFormat::Parquet));
+    assert!(
+        tables
+            .iter()
+            .all(|f| !matches!(f.format, RowsFormat::Open(_)))
+    );
+    let view = snapshot(dir).unwrap().remove(0);
+    let documents = owc_store::read_document_batches(&part(), &view.archives[0], None, 64).unwrap();
+    assert_eq!(documents.map(|b| b.unwrap().num_rows()).sum::<usize>(), 32);
 }

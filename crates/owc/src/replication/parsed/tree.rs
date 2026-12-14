@@ -330,7 +330,7 @@ pub(super) fn select(
         Page::Parts(entries) => {
             for (sites, part) in entries {
                 let (first, last) = (key(&part.first)?, key(&part.last)?);
-                ensure!(first <= last && part.visits > 0 && part.bytes > 0);
+                ensure!(first <= last && part.visits > 0);
                 if filter.matches(&sites, &first, &last) {
                     if let Some(prior) = parts.last() {
                         ensure!(key(&prior.last)? < first);
