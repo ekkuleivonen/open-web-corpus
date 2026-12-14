@@ -1,5 +1,6 @@
 mod delivery;
 mod planning;
+mod sealed;
 
 use super::*;
 use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
