@@ -8,21 +8,21 @@ const ts = require("typescript");
 global.window = {};
 const queries = require("@tanstack/react-query");
 
-test("switching peers drops the previous diary, its poll and a late reply", async () => {
+test("switching peers drops the previous logs, its poll and a late reply", async () => {
   const calls = [];
   const control = {
-    diary: (generation) => new Promise((resolve) => calls.push({ generation, resolve })),
+    logs: (generation) => new Promise((resolve) => calls.push({ generation, resolve })),
   };
-  const source = fs.readFileSync(path.join(__dirname, "../src/features/diary/queries.ts"), "utf8");
+  const source = fs.readFileSync(path.join(__dirname, "../src/features/logs/queries.ts"), "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const context = { exports: {}, require: (name) => name === "@/lib/control" ? { control } : queries };
   vm.runInNewContext(compiled.outputText, context);
-  const { diaryQuery } = context.exports;
+  const { logsQuery } = context.exports;
   const client = new queries.QueryClient();
-  const first = diaryQuery(1, false);
-  const second = diaryQuery(2, false);
+  const first = logsQuery(1, false);
+  const second = logsQuery(2, false);
   const observer = new queries.QueryObserver(client, first);
   const stop = observer.subscribe(() => {});
   try {
@@ -39,7 +39,7 @@ test("switching peers drops the previous diary, its poll and a late reply", asyn
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(observer.getCurrentResult().data, ["current"]);
     assert.equal(client.getQueryData(first.queryKey), undefined);
-    observer.setOptions(diaryQuery(2, true));
+    observer.setOptions(logsQuery(2, true));
     await client.invalidateQueries();
     assert.equal(calls.length, 3);
     const refresh = observer.refetch();

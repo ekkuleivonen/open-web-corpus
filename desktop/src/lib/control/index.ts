@@ -8,7 +8,7 @@ import type {
   Connection,
   Choices,
   Target,
-  DiaryEntry,
+  LogEntry,
   PeerEntry,
   NetworkStatus,
   NewCrawl,
@@ -94,7 +94,7 @@ async function tables(): Promise<TableInfo[]> {
 }
 
 export const control = {
-  diary: (generation: number) => invoke<DiaryEntry[]>("diary", { generation }),
+  logs: (generation: number) => invoke<LogEntry[]>("logs", { generation }),
   status,
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target | null) => choices("select_connection", { target, generation }),

@@ -1,8 +1,7 @@
 use crate::connection::{Connection, Target};
-use crate::{Connections, Session, bundled_owc, ssh::remote_command};
+use crate::{bundled_owc, ssh::remote_command};
 use owc_control::resolve_data_dir;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
@@ -50,20 +49,6 @@ pub async fn find(target: &Target) -> Result<Option<Peer>, String> {
     discover(target.ssh.clone(), target.data.clone()).await
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Diary {
-    version: u32,
-    peer_id: String,
-    entries: Vec<Entry>,
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct Entry {
-    id: String,
-    fields: Value,
-}
-
 fn check_version(version: u32) -> Result<(), String> {
     if version != 1 {
         return Err(format!(
@@ -92,24 +77,6 @@ pub(crate) fn status(bytes: &[u8]) -> Result<Status, String> {
         return Err(INVALID.into());
     }
     Ok(result)
-}
-
-pub(crate) fn entries(session: &Session, bytes: &[u8]) -> Result<Vec<Entry>, String> {
-    let result: Diary = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    check_version(result.version)?;
-    if !session.matches_peer(&result.peer_id) {
-        return Err(
-            "The diary belongs to a different peer. Reconnect to check the connection.".into(),
-        );
-    }
-    if result.entries.len() > 250
-        || result.entries.iter().any(|e| {
-            e.id.is_empty() || !e.fields["time"].is_string() || !e.fields["what"].is_string()
-        })
-    {
-        return Err(INVALID.into());
-    }
-    Ok(result.entries)
 }
 
 pub(crate) fn remote_owc(data: Option<&str>, args: &[&str]) -> Result<String, String> {
@@ -194,35 +161,6 @@ async fn output(mut command: Command) -> Result<Vec<u8>, String> {
 #[tauri::command]
 pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Option<Peer>, String> {
     compatible_peer(&read(ssh.as_deref(), data.as_deref(), &["status", "--json"]).await?)
-}
-
-pub async fn verified_diary(session: &Session) -> Result<Vec<Entry>, String> {
-    session
-        .until_closed(
-            async {
-                if session.status().await?.peer.is_none() {
-                    return Err("Connect to a verified running peer first.".into());
-                }
-                let target = session.target();
-                let bytes = read(
-                    target.ssh.as_deref(),
-                    target.data.as_deref(),
-                    &["peer", "diary", "--json", "--limit", "250"],
-                )
-                .await?;
-                entries(session, &bytes)
-            },
-            "The connection changed.",
-        )
-        .await
-}
-
-#[tauri::command]
-pub async fn diary(
-    state: tauri::State<'_, Connections>,
-    generation: u64,
-) -> Result<Vec<Entry>, String> {
-    verified_diary(&state.session(generation)?).await
 }
 
 #[cfg(test)]

@@ -198,28 +198,34 @@ async fn disconnect_after_sending_a_change_reports_unknown_and_leaves_the_peer_a
 }
 
 #[tokio::test]
-async fn diary_must_match_the_saved_peer_even_after_a_successful_status_check() {
+async fn logs_are_read_over_the_checked_control_connection() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    for (peer, version, valid) in [("peer", 1, true), ("other", 1, false), ("peer", 2, false)] {
-        let reply = serde_json::json!({"version":version,"peerId":peer,"entries":[]}).to_string();
-        assert_eq!(
-            crate::reads::entries(&session, reply.as_bytes()).is_ok(),
-            valid
-        );
-    }
-    let task = tokio::spawn(async move { crate::reads::verified_diary(&session).await });
+    let task = tokio::spawn(async move { crate::recent_logs(&session).await });
     let mut stream = fixture.listener.accept().await.unwrap();
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
         Some(Request::check_target())
     );
-    fixture
-        .state
-        .select(fixture.state.snapshot().generation, None)
+    write_frame(&mut stream, &status("peer")).await.unwrap();
+    assert_eq!(
+        read_frame::<_, Request>(&mut stream).await.unwrap(),
+        Some(Request::logs(250))
+    );
+    let line = r#"{"time":"2026-12-14T10:00:00.000000Z","what":"fetch","status":200}"#;
+    let logs = owc_control::RecentLogs {
+        peer_id: "peer".into(),
+        entries: vec![owc_control::LogEntry {
+            id: "7:0".into(),
+            line: line.into(),
+        }],
+    };
+    write_frame(&mut stream, &Response::logs(logs))
+        .await
         .unwrap();
-    let _ = write_frame(&mut stream, &status("peer")).await;
-    assert_eq!(task.await.unwrap().err().unwrap(), CHANGED);
+    let entries = task.await.unwrap().unwrap();
+    assert_eq!(entries[0].id, "7:0");
+    assert_eq!(entries[0].fields["status"], 200);
 }
 
 #[tokio::test]

@@ -1,8 +1,8 @@
-import { type LucideIcon, Workflow, BookOpen, Server, SquareTerminal } from "lucide-react";
+import { type LucideIcon, Workflow, ScrollText, Server, SquareTerminal } from "lucide-react";
 
 type Destination = {
   command: string;
-  to: "/" | "/crawls" | "/diary" | "/peer";
+  to: "/" | "/crawls" | "/logs" | "/peer";
   label: string;
   icon: LucideIcon;
   key: string;
@@ -12,7 +12,7 @@ export const destinations = [
   { command: "go-query", to: "/", label: "Query", icon: SquareTerminal, key: "1" },
   { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "2" },
   { command: "go-peer", to: "/peer", label: "Peer", icon: Server, key: "3" },
-  { command: "go-diary", to: "/diary", label: "Diary", icon: BookOpen, key: "4" },
+  { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "4" },
 ] as const satisfies readonly Destination[];
 
 export type DestinationCommand = (typeof destinations)[number]["command"];
