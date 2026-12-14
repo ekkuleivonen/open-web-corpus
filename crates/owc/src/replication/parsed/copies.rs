@@ -258,9 +258,11 @@ impl Replication {
                     super::super::protocol::TRANSFER,
                     self.receive_part(&conn, key, [(id, receipt)].into(), Some(lower)),
                 )
-                .await??;
-                if matches!(reply, Reply::State(_) | Reply::Staged { .. }) {
-                    return Ok(());
+                .await;
+                match reply {
+                    Ok(Ok(Reply::State(_) | Reply::Staged { .. })) => return Ok(()),
+                    Ok(Err(error)) => eprintln!("owc: refreshing parsed copy: {error:#}"),
+                    _ => (),
                 }
             }
         }

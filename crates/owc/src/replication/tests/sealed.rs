@@ -646,6 +646,22 @@ async fn a_returning_holder_reports_the_gap_then_catches_up_from_the_new_holder(
     c.service
         .publish_parsed(&mut parsed::Publications::default())
         .await?;
+    let dir = folder(&c)?;
+    let source = dir.file_name().unwrap().to_str().unwrap().parse()?;
+    let entry = Catalog::read(&dir)?.active.remove(0);
+    let lower = Hash::new(minicbor::to_vec(&entry.view.lower)?);
+    let file = entry.view.blobs[0].path(&dir);
+    let missing = file.with_extension("missing");
+    fs::rename(&file, &missing)?;
+    let reply = b
+        .service
+        .ask(
+            c.id().into(),
+            Request::RefreshPart(source, entry.generation, lower),
+        )
+        .await?;
+    assert!(matches!(reply, Reply::State(s) if !s.stored));
+    fs::rename(missing, file)?;
     b.service.maintain_parts(&offers, 3).await?;
     assert_eq!(rows(query(&b, &reader, SQL).await).await, expected);
     let status = b.service.maintain_parts(&offers, 4).await?;

@@ -218,16 +218,13 @@ impl Replication {
             },
             Request::CheckPart(key) => self.check_part(key).await,
             Request::RefreshPart(source, generation, lower) => {
-                let Some(key) = self.replacement(source, generation, lower)? else {
-                    return send(&mut tx, &Reply::Missing).await;
-                };
-                let reply = Reply::Replacement(key, self.statement(key, true));
-                send(&mut tx, &reply).await?;
-                tokio::select! {
-                    result = timeout(TRANSFER, self.provide_part(&conn, key)) => result??,
-                    _ = conn.closed() => (),
+                match self.replacement(source, generation, lower)? {
+                    Some(key) => match self.check_part(key).await {
+                        Reply::State(receipt) if receipt.stored => Reply::Replacement(key, receipt),
+                        other => other,
+                    },
+                    None => Reply::Missing,
                 }
-                return Ok(());
             }
             Request::KeepPart(key, statements) => {
                 ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
@@ -280,6 +277,12 @@ impl Replication {
         }
         send(&mut tx, &reply).await?;
         timeout(HANDSHAKE, tx.stopped()).await??;
+        if let Reply::Replacement(key, _) = reply {
+            tokio::select! {
+                result = timeout(TRANSFER, self.provide_part(&conn, key)) => result??,
+                _ = conn.closed() => (),
+            }
+        }
         Ok(())
     }
 }

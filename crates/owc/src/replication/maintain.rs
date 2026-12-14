@@ -523,7 +523,8 @@ impl Replication {
                     self.retire(head)?;
                     anyhow::bail!("retired parsed part");
                 }
-                if matches!(reply, Reply::Staged { fresh: true }) {
+                if matches!(work, Work::Parsed(_)) && matches!(reply, Reply::Staged { fresh: true })
+                {
                     break;
                 }
                 if let Reply::State(receipt) = reply
