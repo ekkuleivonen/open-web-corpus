@@ -13,7 +13,7 @@ use owc::daemon::serve;
 use owc::format::{
     answer_table, crawl_file, crawl_summary, log_line, parse_crawl_request, start_command_hint,
 };
-use owc::network::{Membership, Network};
+use owc::network::{Membership, Network, Protection};
 use owc_control::{
     Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, peer_dir, prepare_run_dir,
     resolve_data_dir,
@@ -116,6 +116,8 @@ enum PeerCommand {
 enum NetworkCommand {
     /// Create a network of one and start this peer.
     Create {
+        #[command(flatten)]
+        protection: Protection,
         /// Optional display label, not an invitation or folder name.
         #[arg(long)]
         name: Option<String>,
@@ -126,7 +128,11 @@ enum NetworkCommand {
     /// Print a private invitation for another computer. Share it only with trusted people.
     Invite,
     /// Join the invited network and start a new peer, without waiting for neighbours.
-    Join { ticket: String },
+    Join {
+        ticket: String,
+        #[arg(long, help = "Leave the peer stopped to set limits before connecting")]
+        no_start: bool,
+    },
 }
 
 enum ProbeError {
@@ -401,7 +407,14 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     .verify()
                     .map_err(|error| format!("verifying {id}: {error}"))?;
                 let noun = if count == 1 { "capture" } else { "captures" };
-                Ok(Some(format!("verified {count} {noun} for peer {id}")))
+                let replicas = owc::verify_archives(&peer_dir)
+                    .map_err(|error| format!("verifying archives: {error:#}"))?;
+                let mut message = format!("verified {count} {noun} for peer {id}");
+                if replicas != 0 {
+                    let noun = if replicas == 1 { "replica" } else { "replicas" };
+                    message.push_str(&format!("; {replicas} {noun}"));
+                }
+                Ok(Some(message))
             }
             PeerCommand::Start => run_peer_start(&data).await,
             PeerCommand::Run => {
@@ -423,11 +436,13 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
         },
         Command::Network { command } => match command {
-            NetworkCommand::Create { name, no_start } => {
-                initialise(&data, Network::new(name)?, no_start).await
-            }
-            NetworkCommand::Join { ticket } => {
-                initialise(&data, Network::join(&ticket)?, false).await
+            NetworkCommand::Create {
+                name,
+                no_start,
+                protection,
+            } => initialise(&data, Network::create(name, protection)?, no_start).await,
+            NetworkCommand::Join { ticket, no_start } => {
+                initialise(&data, Network::join(&ticket)?, no_start).await
             }
             NetworkCommand::Invite => timeout(PROBE_TIMEOUT, async {
                 Client::connect(&peer_dir).await?.invite().await

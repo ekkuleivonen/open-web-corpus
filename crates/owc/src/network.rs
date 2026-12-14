@@ -1,11 +1,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::num::{NonZeroU8, NonZeroU32};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
 use iroh_tickets::{ParseError, Ticket, endpoint::EndpointTicket};
-use owc_store::Store;
+use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
@@ -18,8 +19,37 @@ pub struct Membership {
     pub network: Network,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
+pub struct Protection {
+    #[arg(long, default_value_t = Protection::default().copies, help = "WARC copies including the original")]
+    pub copies: NonZeroU8,
+    #[arg(
+        long,
+        default_value_t = Protection::default().max_age_seconds,
+        help = "Seal an open WARC by this age in seconds"
+    )]
+    pub max_age_seconds: NonZeroU32,
+    #[arg(
+        long,
+        default_value_t = Protection::default().offline_grace_seconds,
+        help = "Wait this many seconds before replacing an offline copy"
+    )]
+    pub offline_grace_seconds: u32,
+}
+
+impl Default for Protection {
+    fn default() -> Self {
+        Self {
+            copies: 2.try_into().unwrap(),
+            max_age_seconds: 900.try_into().unwrap(),
+            offline_grace_seconds: 86400,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Network {
+    pub protection: Protection,
     pub(crate) topic: [u8; 32],
     pub name: Option<String>,
     pub(crate) bootstrap: Option<EndpointTicket>,
@@ -30,8 +60,12 @@ impl Membership {
         let file = dir.join(FILE);
         let bytes = fs::read(&file)
             .map_err(|e| format!("{}: {e}; create or join a network first", file.display()))?;
-        let saved: Self =
-            serde_json::from_slice(&bytes).map_err(|_| format!("{} is damaged", file.display()))?;
+        let saved: Self = serde_json::from_slice(&bytes).map_err(|_| {
+            format!(
+                "{} is damaged or from an older build; keep the original folder and use `owc --data <fresh-folder> network create` to start a separate collection",
+                file.display()
+            )
+        })?;
         let key = owc_keys::load(dir).map_err(|e| format!("cannot load peer.key: {e}"))?;
         if key.public() != saved.peer {
             return Err("peer.key does not match the saved peer identity".into());
@@ -41,7 +75,14 @@ impl Membership {
 
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
         let (saved, key) = Self::load(dir)?;
-        let store = Store::open(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let policy = ArchivePolicy {
+            max_age: std::time::Duration::from_secs(
+                saved.network.protection.max_age_seconds.get().into(),
+            ),
+            ..Default::default()
+        };
+        let store =
+            Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());
         }
@@ -51,12 +92,17 @@ impl Membership {
 
 impl Network {
     pub fn new(name: Option<String>) -> Result<Self, String> {
+        Self::create(name, Protection::default())
+    }
+
+    pub fn create(name: Option<String>, protection: Protection) -> Result<Self, String> {
         if !valid_name(name.as_deref()) {
             return Err(
                 "use a non-blank name of at most 128 bytes without control characters".into(),
             );
         }
         Ok(Self {
+            protection,
             topic: rand::random(),
             name,
             bootstrap: None,
@@ -95,6 +141,7 @@ impl Network {
 
     pub(crate) fn invite(&self, endpoint: &Endpoint) -> String {
         let network = Network {
+            protection: self.protection,
             topic: self.topic,
             name: self.name.clone(),
             bootstrap: Some(EndpointTicket::new(endpoint.addr())),

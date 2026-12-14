@@ -22,7 +22,7 @@ hosts ──< pages ──1 captures ──1 documents
                          └──< csv
 ```
 
-- **`captures` is every fetch**, failed ones included. Each has a `capture_id`.
+- **`captures` is every local fetch**, failed ones included. Each has a `capture_id`. You can query a visit before its archive seals. [Archive copies](running-a-peer.md#check-for-another-copy) keep the same ID and signature; they don’t add visits, documents or parsed rows on the receiving peer.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.

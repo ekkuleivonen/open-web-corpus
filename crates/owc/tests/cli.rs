@@ -110,7 +110,7 @@ fn store_with_failed_fetches(peer_dir: &Path) {
         record.flag = flag.map(str::to_owned);
         store.record_response(&part, record, None, None).unwrap();
     }
-    store.seal(&part).unwrap();
+    store.finish_index(&part).unwrap();
 }
 
 #[tokio::test]
@@ -129,7 +129,8 @@ async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
     store
         .record_response(&part, record, Some(b"saved"), Some(b"saved"))
         .unwrap();
-    store.seal(&part).unwrap();
+    let archive = store.seal().unwrap().unwrap();
+    store.finish_index(&part).unwrap();
     assert!(!run_cli(&args).await.status.success());
     drop(store);
     let verified = run_cli(&args).await;
@@ -138,7 +139,6 @@ async fn a_damaged_sealed_body_is_reported_even_when_the_peer_is_offline() {
         String::from_utf8_lossy(&verified.stdout).trim(),
         format!("verified 1 capture for peer {id}")
     );
-    let (_, archive) = owc_store::sealed_segments(&peer).unwrap().pop().unwrap();
     let mut bytes = fs::read(&archive).unwrap();
     let crc = bytes.len() - 8;
     bytes[crc] ^= 1;
@@ -664,7 +664,17 @@ async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available
 async fn invitation_links_distinct_identities_and_exchanges_only_current_offers() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
-    a.run(&["network", "create"]).await;
+    a.run(&[
+        "network",
+        "create",
+        "--copies",
+        "3",
+        "--max-age-seconds",
+        "60",
+        "--offline-grace-seconds",
+        "1800",
+    ])
+    .await;
     let first = a.status().await;
     let alice = first["peerId"].as_str().unwrap();
     assert_ne!(first["networkId"], alice);
@@ -685,9 +695,16 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
         assert!(!String::from_utf8_lossy(&result.stderr).contains(invalid));
         assert!(b.status().await.is_null());
     }
-    b.run(&["network", "join", ticket]).await;
+    b.run(&["network", "join", ticket, "--no-start"]).await;
+    assert_eq!(b.status().await["state"], "stopped");
+    b.run(&["peer", "start"]).await;
     let second = b.status().await;
     let bob = second["peerId"].as_str().unwrap();
+    assert_eq!(
+        first["protection"],
+        serde_json::json!({"copies":3,"max_age_seconds":60,"offline_grace_seconds":1800})
+    );
+    assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);
     assert_eq!(first["networkId"], second["networkId"]);
     assert!(
@@ -724,4 +741,20 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
             .unwrap()
             .contains(ticket)
     );
+}
+
+#[tokio::test]
+async fn a_network_without_protection_settings_needs_a_separate_collection() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    create_stopped(data).await;
+    let path = peer_dir(dir.path()).join("network.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["network"].as_object_mut().unwrap().remove("protection");
+    let bytes = serde_json::to_vec(&old).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let result = run_cli(&["--data", data, "peer", "start"]).await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("start a separate collection"));
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }

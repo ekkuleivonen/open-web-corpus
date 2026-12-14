@@ -108,6 +108,24 @@ pub struct StatusInfo {
     pub offer: Offer,
     #[n(7)]
     pub neighbours: std::collections::BTreeMap<String, Option<Offer>>,
+    #[n(8)]
+    pub archives: Option<ArchiveStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct ArchiveStatus {
+    #[n(0)]
+    pub open: u64,
+    #[n(1)]
+    pub protected: u64,
+    #[n(2)]
+    pub under_replicated: u64,
+    #[n(3)]
+    pub unknown: u64,
+    #[n(4)]
+    pub offline_copies: u64,
+    #[n(5)]
+    pub oldest_check_seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]

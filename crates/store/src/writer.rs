@@ -1,0 +1,325 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::DateTime;
+
+use crate::archive::Metadata;
+use crate::disk::{make_dirs, sync_dir};
+use crate::segment::Checkpoint;
+use crate::store::corrupt;
+use crate::{CaptureRecord, Part};
+use minicbor::{Decode, Encode};
+
+pub struct ArchivePolicy {
+    pub max_age: Duration,
+    pub resources: Box<dyn Fn() -> (Option<u64>, Option<u64>) + Send>,
+    pub now: Box<dyn Fn() -> SystemTime + Send>,
+}
+
+impl Default for ArchivePolicy {
+    fn default() -> Self {
+        Self {
+            max_age: Duration::from_secs(900),
+            resources: Box::new(|| (None, None)),
+            now: Box::new(SystemTime::now),
+        }
+    }
+}
+
+fn target((upload, disk): (Option<u64>, Option<u64>)) -> u64 {
+    upload
+        .map_or(64 << 20, |speed| speed.saturating_mul(60))
+        .min(disk.map_or(u64::MAX, |bytes| bytes / 16))
+        .clamp(1 << 20, 256 << 20)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub id: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+impl Location {
+    pub const SIZE: u64 = 24;
+
+    pub fn write(&self, out: &mut File) -> io::Result<()> {
+        for n in [self.id, self.start, self.end] {
+            out.write_all(&n.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub fn read(input: &mut impl Read) -> io::Result<Self> {
+        let mut next = || {
+            let mut bytes = [0; 8];
+            input.read_exact(&mut bytes)?;
+            Ok::<_, io::Error>(u64::from_le_bytes(bytes))
+        };
+        let position = Self {
+            id: next()?,
+            start: next()?,
+            end: next()?,
+        };
+        if position.start >= position.end || position.id > i64::MAX as u64 {
+            return Err(corrupt("invalid WARC offset".into()));
+        }
+        Ok(position)
+    }
+}
+
+fn opened(root: &Path, id: u64) -> PathBuf {
+    root.join("archive").join(format!("open-{id}.warc.gz"))
+}
+
+fn manifest(root: &Path, id: u64) -> PathBuf {
+    root.join("locations").join(id.to_string())
+}
+
+fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
+    let day = DateTime::from_timestamp_nanos(id as i64).date_naive();
+    root.join("archive")
+        .join(day.to_string())
+        .join(format!("{hash}.warc.gz"))
+}
+
+pub(crate) fn resolve(root: &Path, id: u64) -> io::Result<(PathBuf, File)> {
+    let open = opened(root, id);
+    match File::open(&open) {
+        Ok(file) => Ok((open, file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let bytes: [u8; 32] = fs::read(manifest(root, id))?
+                .try_into()
+                .map_err(|_| corrupt("invalid WARC location".into()))?;
+            let path = sealed(root, id, bytes.into());
+            let file = File::open(&path)?;
+            Ok((path, file))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct Commit {
+    #[n(0)]
+    pub id: u64,
+    #[n(1)]
+    pub end: u64,
+    #[cbor(n(2), with = "minicbor::bytes")]
+    hash: [u8; 32],
+}
+
+#[derive(Encode, Decode)]
+struct Active {
+    #[n(0)]
+    id: u64,
+    #[n(1)]
+    target: u64,
+    #[n(2)]
+    site: String,
+    #[n(3)]
+    prefix: String,
+    #[n(4)]
+    start: u64,
+}
+
+impl Active {
+    fn save(&self, root: &Path) -> io::Result<()> {
+        let bytes = minicbor::to_vec(self).map_err(io::Error::other)?;
+        let dir = root.join("archive");
+        let tmp = dir.join("writer.tmp");
+        let mut file = File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.write_all(blake3::hash(&bytes).as_bytes())?;
+        file.sync_all()?;
+        fs::rename(tmp, dir.join("writer"))?;
+        sync_dir(&dir)
+    }
+
+    fn load(root: &Path, id: u64) -> io::Result<Self> {
+        let bytes = fs::read(root.join("archive/writer"))?;
+        let (bytes, digest) = bytes.split_at(bytes.len().saturating_sub(32));
+        if blake3::hash(bytes).as_bytes() == digest
+            && let Ok(active) = minicbor::decode::<Self>(bytes)
+            && active.id == id
+        {
+            let part = Part {
+                site: active.site.clone(),
+                prefix: active.prefix.clone(),
+            };
+            if Checkpoint::read(&root.join("parts").join(part.dir()))?.is_some() {
+                return Ok(active);
+            }
+        }
+        Err(corrupt(
+            "open WARC does not match its writer or site checkpoint".into(),
+        ))
+    }
+}
+
+pub(crate) struct Writer {
+    pub file: File,
+    pub id: u64,
+    pub length: u64,
+    active: Active,
+    pub deadline: SystemTime,
+    hash: blake3::Hasher,
+}
+
+impl Writer {
+    fn new(file: File, active: Active, policy: &ArchivePolicy) -> Self {
+        let id = active.id;
+        let start = Duration::from_nanos(id);
+        let midnight = Duration::from_secs((start.as_secs() / 86400 + 1) * 86400);
+        Self {
+            file,
+            id,
+            active,
+            length: 0,
+            deadline: UNIX_EPOCH + start.saturating_add(policy.max_age).min(midnight),
+            hash: blake3::Hasher::new(),
+        }
+    }
+
+    pub fn start(root: &Path, policy: &ArchivePolicy, part: &Part) -> io::Result<Self> {
+        let dir = root.join("archive");
+        make_dirs(&dir)?;
+        make_dirs(&root.join("locations"))?;
+        let mut id = (policy.now)()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos() as u64;
+        while manifest(root, id).try_exists()? {
+            id += 1;
+        }
+        let active = Active {
+            id,
+            target: target((policy.resources)()),
+            site: part.site.clone(),
+            prefix: part.prefix.clone(),
+            start: 0,
+        };
+        active.save(root)?;
+        let file = File::create_new(opened(root, id))?;
+        sync_dir(&dir)?;
+        Ok(Self::new(file, active, policy))
+    }
+
+    pub fn select(&mut self, root: &Path, part: &Part) -> io::Result<()> {
+        if self.active.site != part.site || self.active.prefix != part.prefix {
+            self.active.site.clone_from(&part.site);
+            self.active.prefix.clone_from(&part.prefix);
+            self.active.start = self.length;
+            self.active.save(root)?;
+        }
+        Ok(())
+    }
+
+    pub fn commit(&self) -> Commit {
+        Commit {
+            id: self.id,
+            end: self.length,
+            hash: *self.hash.finalize().as_bytes(),
+        }
+    }
+
+    pub fn recover(root: &Path, policy: &ArchivePolicy) -> io::Result<Option<Self>> {
+        let dir = root.join("archive");
+        let mut writer = None;
+        if dir.try_exists()? {
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if !name.starts_with("open-") {
+                    continue;
+                }
+                let id = name
+                    .strip_prefix("open-")
+                    .and_then(|s| s.strip_suffix(".warc.gz"))
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|n| *n <= i64::MAX as u64 && opened(root, *n) == entry.path())
+                    .ok_or_else(|| corrupt("invalid open WARC name".into()))?;
+                if !entry.file_type()?.is_file() || writer.is_some() {
+                    return Err(corrupt("multiple open WARC files".into()));
+                }
+                let file = OpenOptions::new()
+                    .append(true)
+                    .read(true)
+                    .open(entry.path())?;
+                writer = Some(Self::new(file, Active::load(root, id)?, policy));
+            }
+        }
+        Ok(writer)
+    }
+
+    pub fn resume(&mut self, latest: Option<Commit>) -> io::Result<()> {
+        self.length = latest.map_or(0, |c| c.end);
+        if self.length < self.active.start || self.file.metadata()?.len() < self.length {
+            return Err(corrupt("truncated WARC".into()));
+        }
+        self.hash.update_reader((&self.file).take(self.length))?;
+        if latest.is_some_and(|last| last != self.commit()) {
+            return Err(corrupt("open WARC does not match its checkpoint".into()));
+        }
+        if self.file.metadata()?.len() > self.length {
+            self.file.set_len(self.length)?;
+            self.file.sync_all()?;
+        }
+        Ok(())
+    }
+
+    pub fn append(
+        &mut self,
+        meta: &mut Metadata,
+        record: &CaptureRecord,
+        body: Option<&[u8]>,
+    ) -> io::Result<Location> {
+        let start = self.length;
+        meta.write(&mut self.file, &mut self.hash, record, body)?;
+        self.file.sync_data()?;
+        self.length = self.file.stream_position()?;
+        Ok(Location {
+            id: self.id,
+            start,
+            end: self.length,
+        })
+    }
+
+    pub fn due(&self, now: SystemTime) -> bool {
+        self.length != 0 && (self.length >= self.active.target || now >= self.deadline)
+    }
+
+    pub fn seal(&self, root: &Path) -> io::Result<PathBuf> {
+        let hash = self.hash.finalize();
+        let path = sealed(root, self.id, hash);
+        let day = path.parent().unwrap();
+        make_dirs(day)?;
+        if path.try_exists()? {
+            return Err(corrupt(format!("refusing to overwrite {}", path.display())));
+        }
+        make_dirs(&root.join("locations"))?;
+        let location = manifest(root, self.id);
+        let mut map = File::create(&location)?;
+        map.write_all(hash.as_bytes())?;
+        map.sync_all()?;
+        sync_dir(location.parent().unwrap())?;
+        fs::rename(opened(root, self.id), &path)?;
+        sync_dir(day)?;
+        sync_dir(&root.join("archive"))?;
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn target_uses_one_minute_of_upload_with_disk_and_rate_bounds() {
+    assert_eq!(target((None, None)), 64 << 20);
+    assert_eq!(target((Some(2 << 20), None)), 120 << 20);
+    assert_eq!(target((Some(1), None)), 1 << 20);
+    assert_eq!(target((Some(u64::MAX), None)), 256 << 20);
+    assert_eq!(target((None, Some(64 << 20))), 4 << 20);
+    assert_eq!(target((Some(u64::MAX), Some(0))), 1 << 20);
+}

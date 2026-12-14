@@ -8,8 +8,10 @@ mod rows_folder;
 mod segment;
 mod snapshot;
 mod store;
+mod writer;
+pub use writer::ArchivePolicy;
 
-pub use archive::Records;
+pub use archive::{Records, read_warc};
 pub use documents::{DocumentBatches, DocumentsOf, read_document_batches};
 pub use part::Part;
 pub use readers::{Pause, ReaderGuard, Readers};
@@ -20,6 +22,4 @@ pub use rows_folder::{
 };
 pub use segment::Archive;
 pub use snapshot::{Open, PartFiles, Piece, Sealed, SealedRows, snapshot};
-pub use store::{
-    Kept, PartSnapshot, SEGMENT_DOCUMENT_BYTES, Store, Stored, sealed_records, sealed_segments,
-};
+pub use store::{Kept, PartSnapshot, Store, Stored, sealed_records, sealed_segments};

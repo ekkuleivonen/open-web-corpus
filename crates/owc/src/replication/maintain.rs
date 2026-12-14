@@ -1,0 +1,318 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use futures::{StreamExt, stream};
+use owc_control::{ArchiveStatus, Offer};
+use tokio::time::{Instant, MissedTickBehavior, interval};
+
+use super::*;
+
+type Offers = BTreeMap<EndpointId, Offer>;
+
+fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
+    offer.offered_roles.iter().any(|s| s == role)
+        && offer.disk_bytes.is_some_and(|space| space >= bytes)
+}
+
+struct Check {
+    at: Instant,
+    protected: Option<bool>,
+    offline: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Progress {
+    pub(super) count: Option<u64>,
+    checks: BTreeMap<Segment, Check>,
+}
+
+impl Replication {
+    pub fn status(&self, now: Instant) -> Option<ArchiveStatus> {
+        let progress = self.progress.lock().unwrap();
+        let mut status = ArchiveStatus {
+            open: u64::from(self.open.load(Ordering::Relaxed)),
+            unknown: progress.count?,
+            ..Default::default()
+        };
+        for check in progress.checks.values() {
+            let age = now.saturating_duration_since(check.at).as_secs();
+            if age >= 180 {
+                continue;
+            }
+            status.offline_copies += check.offline;
+            if let Some(protected) = check.protected {
+                status.unknown -= 1;
+                status.protected += u64::from(protected);
+                status.under_replicated += u64::from(!protected);
+                status.oldest_check_seconds = status.oldest_check_seconds.max(Some(age));
+            }
+        }
+        Some(status)
+    }
+
+    pub async fn run(&self, offers: impl Fn() -> Offers) {
+        let mut periodic = interval(Duration::from_secs(60));
+        periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = periodic.tick() => {}
+                _ = self.changed.notified() => {}
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            if let Err(error) = self.maintain(&offers(), now).await {
+                eprintln!("owc: archive protection: {error:#}");
+                *self.progress.lock().unwrap() = Progress::default();
+            }
+        }
+    }
+
+    pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
+        let generation = self.generation.load(Ordering::Relaxed);
+        let segments = disk::inventory(&self.dir)?;
+        {
+            let mut progress = self.progress.lock().unwrap();
+            let arrivals = self.generation.load(Ordering::Relaxed) - generation;
+            progress.count = Some(segments.len() as u64 + arrivals);
+            progress.checks.retain(|id, _| segments.contains_key(id));
+        }
+        self.unreachable.lock().unwrap().clear();
+        self.reliable
+            .lock()
+            .unwrap()
+            .retain(|id| offers.contains_key(id));
+        for &peer in offers
+            .keys()
+            .filter(|id| **id != self.endpoint.id())
+            .take(2)
+        {
+            if let Ok(Reply::Routes(routes)) = self.ask(peer.into(), Request::Routes).await {
+                self.routes(routes)?;
+            }
+        }
+        let mut order: Vec<_> = segments.into_iter().rev().collect();
+        order.sort_by_key(|(_, has_history)| *has_history);
+        for (segment, _) in order {
+            let result = self.repair(offers, segment, now).await;
+            let mut progress = self.progress.lock().unwrap();
+            match result {
+                Ok(check) => {
+                    progress.checks.insert(segment, check);
+                }
+                Err(error) => {
+                    eprintln!("owc: {} {}: {error:#}", segment.day, segment.hash);
+                    progress.checks.remove(&segment);
+                }
+            }
+        }
+        Ok(self.status(Instant::now()).unwrap())
+    }
+
+    async fn sync(
+        &self,
+        segment: Segment,
+        offers: &Offers,
+        history: &mut History,
+        now: u64,
+    ) -> Result<Servers> {
+        let statements = &mut history.statements;
+        let indexes = &mut history.indexes;
+        let wait_for_index = !indexes.is_empty()
+            && now.saturating_sub(history.index_offline_since.unwrap_or(now))
+                < u64::from(self.policy.offline_grace_seconds);
+        let mut candidates = self
+            .book
+            .lock()
+            .unwrap()
+            .get(&segment.day)
+            .cloned()
+            .unwrap_or_default();
+        for (id, offer) in offers {
+            if willing(offer, INDEX, 1) {
+                candidates.entry(*id).or_insert_with(|| (*id).into());
+            }
+        }
+        let mut candidates: Vec<_> = candidates.into_values().collect();
+        candidates.sort_by_key(|addr| {
+            (
+                !indexes.contains(&addr.id),
+                !offers.get(&addr.id).is_some_and(|o| willing(o, INDEX, 1)),
+                Hash::new(format!("{}:{}", segment.day, addr.id)),
+            )
+        });
+        let mut servers = Servers::new();
+        for addr in candidates.into_iter().take(4) {
+            let peer = addr.id;
+            if wait_for_index && servers.is_empty() && !indexes.contains(&peer) {
+                break;
+            }
+            let (server, found) = if peer == self.endpoint.id() {
+                let Ok(found) = self.index(segment, statements.clone()) else {
+                    continue;
+                };
+                (self.endpoint.addr(), found)
+            } else {
+                let Ok(Reply::Index(server, found)) = self
+                    .ask(addr, Request::Index(segment, statements.clone()))
+                    .await
+                else {
+                    continue;
+                };
+                if server.id != peer
+                    || self.verify(segment, &found).is_err()
+                    || !found.contains_key(&self.endpoint.id())
+                {
+                    continue;
+                }
+                (server, found)
+            };
+            servers.insert(peer, server);
+            merge(statements, found);
+            if servers.len() == INDEX_COPIES {
+                break;
+            }
+        }
+        if servers.is_empty() {
+            history.index_offline_since.get_or_insert(now);
+        } else {
+            history.index_offline_since = None;
+            self.routes([(segment.day, servers.clone())].into())?;
+            *indexes = servers.keys().copied().collect();
+        }
+        Ok(servers)
+    }
+
+    async fn repair(&self, offers: &Offers, segment: Segment, now: u64) -> Result<Check> {
+        let own = self.endpoint.id();
+        let (_, size) = self.local(segment).await?;
+        let path = self.history(segment);
+        let mut history: History = disk::read(&path)?;
+        self.verify(segment, &history.statements)?;
+        if history
+            .statements
+            .get(&own)
+            .is_none_or(|s| !s.stored || s.addr != self.endpoint.addr())
+        {
+            history
+                .statements
+                .insert(own, self.statement(segment, true));
+        }
+        let mut servers = self.sync(segment, offers, &mut history, now).await?;
+        let statements = &mut history.statements;
+        history
+            .offline
+            .retain(|id, _| statements.get(id).is_some_and(|s| s.stored));
+        let mut live = BTreeSet::from([own]);
+        let mut waiting = 0;
+        let mut refresh = !statements[&own].stored;
+        if refresh {
+            statements.insert(own, self.statement(segment, true));
+        }
+        let goal = usize::from(self.policy.copies.get());
+        let grace = u64::from(self.policy.offline_grace_seconds);
+        let mut check = statements.clone();
+        check.retain(|id, statement| *id != own && statement.stored);
+        if check.len().saturating_sub(history.offline.len()) + 1 >= goal {
+            check.retain(|id, _| {
+                offers.contains_key(id)
+                    || history
+                        .offline
+                        .get(id)
+                        .is_none_or(|since| now.saturating_sub(*since) < grace)
+            });
+        }
+        let probes = stream::iter(check)
+            .map(|(id, receipt)| async move {
+                (id, self.ask(receipt.addr, Request::Check(segment)).await)
+            })
+            .buffer_unordered(4);
+        tokio::pin!(probes);
+        while let Some((id, reply)) = probes.next().await {
+            self.reliable.lock().unwrap().remove(&id);
+            match reply {
+                Ok(Reply::State(reply)) if self.valid(segment, id, &reply) => {
+                    history.offline.remove(&id);
+                    if reply.stored {
+                        live.insert(id);
+                        self.reliable.lock().unwrap().insert(id);
+                    }
+                    if !reply.stored || statements[&id].addr != reply.addr {
+                        statements.insert(id, reply);
+                        refresh = true;
+                    }
+                }
+                _ => {
+                    let since = *history.offline.entry(id).or_insert(now);
+                    if now.saturating_sub(since) < grace {
+                        waiting += 1;
+                    }
+                }
+            }
+        }
+        if live.len() + waiting < goal && self.allows(ARCHIVE, 0) {
+            self.progress.lock().unwrap().checks.remove(&segment);
+            let mut available: Vec<_> = offers
+                .iter()
+                .filter(|(id, offer)| {
+                    !live.contains(*id)
+                        && !history.offline.contains_key(*id)
+                        && willing(offer, ARCHIVE, size)
+                })
+                .collect();
+            {
+                let reliable = self.reliable.lock().unwrap();
+                available.sort_by_key(|(id, offer)| {
+                    (
+                        !reliable.contains(*id),
+                        statements.contains_key(*id),
+                        Reverse(offer.disk_bytes),
+                        **id,
+                    )
+                });
+            }
+            for (&id, _) in available {
+                self.reliable.lock().unwrap().remove(&id);
+                let result = self
+                    .ask(
+                        id.into(),
+                        Request::Keep(segment, size, statements.clone(), servers.clone()),
+                    )
+                    .await;
+                let reply = match result {
+                    Ok(reply) => reply,
+                    Err(_) => match self.ask(id.into(), Request::Check(segment)).await {
+                        Ok(reply) => reply,
+                        Err(_) => continue,
+                    },
+                };
+                if let Reply::State(receipt) = reply
+                    && receipt.stored
+                    && self.valid(segment, id, &receipt)
+                {
+                    live.insert(id);
+                    self.reliable.lock().unwrap().insert(id);
+                    statements.insert(id, receipt);
+                    refresh = true;
+                    if live.len() + waiting >= goal {
+                        break;
+                    }
+                }
+            }
+        }
+        disk::save(&path, &history)?;
+        if refresh && !servers.is_empty() {
+            servers = self.sync(segment, offers, &mut history, now).await?;
+            disk::save(&path, &history)?;
+        }
+        Ok(Check {
+            at: Instant::now(),
+            protected: (!servers.is_empty() && history.statements[&own].stored)
+                .then_some(live.len() >= goal),
+            offline: waiting as u64,
+        })
+    }
+}

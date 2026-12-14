@@ -24,7 +24,7 @@ impl SegmentName {
     }
 
     pub fn file_name(&self) -> String {
-        format!("segment-{}.warc.gz", self.stem())
+        format!("segment-{}.offsets", self.stem())
     }
 
     fn parse(stem: &str) -> Option<SegmentName> {
@@ -49,7 +49,7 @@ pub(crate) fn segment_name(path: &Path) -> io::Result<SegmentName> {
     path.file_name()
         .and_then(|s| s.to_str())
         .and_then(|s| s.strip_prefix("segment-"))
-        .and_then(|s| s.strip_suffix(".warc.gz"))
+        .and_then(|s| s.strip_suffix(".offsets"))
         .and_then(SegmentName::parse)
         .ok_or_else(|| corrupt(format!("{} is not a segment", path.display())))
 }
@@ -60,7 +60,7 @@ pub(crate) fn segments_in(dir: &Path) -> io::Result<Vec<(SegmentName, PathBuf)>>
         let entry = entry?;
         let file = entry.file_name();
         let file = file.to_string_lossy();
-        if file.ends_with(".arrows") || file.ends_with(".parquet") {
+        if file.ends_with(".warc.gz") || file.ends_with(".arrows") || file.ends_with(".parquet") {
             return Err(corrupt(format!(
                 "unsupported archive {}; use `owc --data <fresh-folder> network create` to start a separate collection",
                 entry.path().display()
@@ -87,6 +87,8 @@ pub(crate) struct Checkpoint {
     pub name: SegmentName,
     #[n(1)]
     pub length: u64,
+    #[n(2)]
+    pub latest: Option<crate::writer::Commit>,
 }
 
 impl Checkpoint {
@@ -125,7 +127,7 @@ impl Checkpoint {
 }
 
 pub(crate) fn open_path(dir: &Path, first: u64) -> PathBuf {
-    dir.join(format!("open-{first:020}.warc.gz"))
+    dir.join(format!("open-{first:020}.offsets"))
 }
 
 #[derive(Clone, Debug)]

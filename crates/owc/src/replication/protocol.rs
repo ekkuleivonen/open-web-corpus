@@ -1,0 +1,159 @@
+use std::time::Duration;
+
+use anyhow::{Result, ensure};
+use iroh::{
+    EndpointAddr,
+    endpoint::{Connection, RecvStream, SendStream},
+    protocol::{AcceptError, ProtocolHandler},
+};
+use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
+
+use super::{Book, Replication, Segment, Servers, Statement, Statements};
+
+pub(crate) const ALPN: &[u8] = b"owc/archive/1";
+const MAX_METADATA: usize = 512 << 10;
+const HANDSHAKE: Duration = Duration::from_secs(5);
+const TRANSFER: Duration = Duration::from_secs(3600);
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Request {
+    Routes,
+    Index(Segment, Statements),
+    Check(Segment),
+    Keep(Segment, u64, Statements, Servers),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Reply {
+    Routes(Book),
+    Index(EndpointAddr, Statements),
+    State(Statement),
+    Refused,
+}
+
+async fn send(stream: &mut SendStream, value: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    ensure!(bytes.len() <= MAX_METADATA);
+    stream.write_all(&bytes).await?;
+    stream.finish()?;
+    Ok(())
+}
+
+impl Replication {
+    async fn authenticate(
+        &self,
+        conn: &Connection,
+        out: &mut SendStream,
+        input: &mut RecvStream,
+        dialling: bool,
+    ) -> Result<()> {
+        let mut binding = [0; 32];
+        conn.export_keying_material(&mut binding, ALPN, b"network membership")
+            .map_err(|_| anyhow::anyhow!("missing session binding"))?;
+        let proof = |client: bool| {
+            let mut mac = blake3::Hasher::new_keyed(&self.secret);
+            mac.update(&binding).update(&[u8::from(client)]).finalize()
+        };
+        out.write_all(proof(dialling).as_bytes()).await?;
+        let mut bytes = [0; 32];
+        input.read_exact(&mut bytes).await?;
+        ensure!(
+            proof(!dialling) == blake3::Hash::from(bytes),
+            "not a member of this network"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn ask(&self, peer: EndpointAddr, request: Request) -> Result<Reply> {
+        let id = peer.id;
+        ensure!(
+            !self.unreachable.lock().unwrap().contains(&id),
+            "peer unreachable this round"
+        );
+        let (conn, mut rx) = timeout(HANDSHAKE, async {
+            let conn = self.endpoint.connect(peer, ALPN).await?;
+            let (mut tx, mut rx) = conn.open_bi().await?;
+            self.authenticate(&conn, &mut tx, &mut rx, true).await?;
+            send(&mut tx, &request).await?;
+            Ok::<_, anyhow::Error>((conn, rx))
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result)
+        .inspect_err(|_| {
+            self.unreachable.lock().unwrap().insert(id);
+        })?;
+        let read = rx.read_to_end(MAX_METADATA);
+        tokio::pin!(read);
+        let wait = if let Request::Keep(segment, ..) = request {
+            tokio::select! {
+                result = timeout(TRANSFER, self.provide(&conn, segment)) => result??,
+                bytes = &mut read => return Ok(serde_json::from_slice(&bytes?)?),
+            }
+            TRANSFER
+        } else {
+            HANDSHAKE
+        };
+        Ok(serde_json::from_slice(&timeout(wait, read).await??)?)
+    }
+
+    async fn respond(&self, conn: Connection) -> Result<()> {
+        let (mut tx, request) = timeout(HANDSHAKE, async {
+            let (mut tx, mut rx) = conn.accept_bi().await?;
+            self.authenticate(&conn, &mut tx, &mut rx, false).await?;
+            let request = serde_json::from_slice(&rx.read_to_end(MAX_METADATA).await?)?;
+            Ok::<_, anyhow::Error>((tx, request))
+        })
+        .await??;
+        let reply = match request {
+            Request::Routes => Reply::Routes(self.book.lock().unwrap().clone()),
+            Request::Index(segment, statements) => match self.index(segment, statements) {
+                Ok(found) => Reply::Index(self.endpoint.addr(), found),
+                Err(_) => Reply::Refused,
+            },
+            Request::Check(segment) => {
+                let stored = self.local(segment).await.is_ok();
+                Reply::State(self.statement(segment, stored))
+            }
+            Request::Keep(segment, size, statements, servers) => {
+                ensure!(
+                    servers.len() <= super::INDEX_COPIES
+                        && servers.iter().all(|(id, addr)| *id == addr.id)
+                );
+                ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
+                self.verify(segment, &statements)?;
+                if self.local(segment).await.is_ok() {
+                    Reply::State(self.statement(segment, true))
+                } else {
+                    match timeout(
+                        TRANSFER,
+                        self.receive(conn.clone(), segment, size, statements, servers),
+                    )
+                    .await?
+                    {
+                        Ok(()) => Reply::State(self.statement(segment, true)),
+                        Err(_) => Reply::Refused,
+                    }
+                }
+            }
+        };
+        send(&mut tx, &reply).await?;
+        timeout(HANDSHAKE, tx.stopped()).await??;
+        Ok(())
+    }
+}
+
+impl ProtocolHandler for Replication {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.respond(connection)
+            .await
+            .map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))
+    }
+
+    async fn shutdown(&self) {
+        if let Some(cache) = self.cache.get() {
+            let _ = cache.shutdown().await;
+        }
+    }
+}

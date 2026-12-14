@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -18,6 +18,7 @@ use tokio::time::{Instant, interval, sleep_until};
 
 use crate::network::Network;
 use crate::offer::{self, Capacity, Limits};
+use crate::replication::{self, Replication};
 
 const LIFETIME: Duration = Duration::from_secs(180);
 
@@ -55,6 +56,7 @@ impl Neighbours {
 
 pub(crate) struct Discovery {
     network: Network,
+    pub replication: Arc<Replication>,
     router: Router,
     gossip: Gossip,
     initial_limits: Result<Limits, String>,
@@ -140,27 +142,36 @@ impl Discovery {
                 .address_lookup(lookup.clone())
         })
         .await?;
-        Ok(Self::with_endpoint(dir, network, endpoint))
+        Self::with_endpoint(dir, network, endpoint)
     }
 
-    fn with_endpoint(dir: &Path, network: Network, endpoint: Endpoint) -> Self {
+    fn with_endpoint(dir: &Path, network: Network, endpoint: Endpoint) -> Result<Self, String> {
+        let replication = Arc::new(
+            Replication::open(dir, &network, endpoint.clone()).map_err(|e| e.to_string())?,
+        );
         let limits = Limits::read(dir);
         if let Err(error) = &limits {
             eprintln!("owc: {error}; offering no roles");
         }
-        let own = local_offer(dir, &limits, None);
+        let own = local_offer(
+            dir,
+            &limits.clone().map(|l| l.after_storing(replication.used())),
+            None,
+        );
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let router = Router::builder(endpoint)
             .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(replication::ALPN, replication.clone())
             .spawn();
-        Self {
+        Ok(Self {
             network,
+            replication,
             router,
             gossip,
             initial_limits: limits,
             own: Mutex::new(own),
             neighbours: Mutex::default(),
-        }
+        })
     }
 
     pub fn invite(&self) -> String {
@@ -176,12 +187,33 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
+            archives: self.replication.status(Instant::now()),
             neighbours: self.neighbours.lock().unwrap().current(Instant::now()),
         }
     }
 
     pub async fn shutdown(&self) {
         let _ = self.router.shutdown().await;
+    }
+
+    pub async fn replicate(&self) {
+        self.replication
+            .run(|| {
+                let mut neighbours = self.neighbours.lock().unwrap();
+                neighbours.current(Instant::now());
+                let mut offers: BTreeMap<_, _> = neighbours
+                    .0
+                    .iter()
+                    .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
+                    .collect();
+                drop(neighbours);
+                offers.insert(
+                    self.router.endpoint().id(),
+                    self.own.lock().unwrap().clone(),
+                );
+                offers
+            })
+            .await;
     }
 
     pub async fn exchange(&self, dir: &Path) -> Result<(), iroh_gossip::Error> {
@@ -222,10 +254,12 @@ impl Discovery {
                             }
                             Event::NeighborDown(id) => {
                                 self.neighbours.lock().unwrap().0.remove(&id);
+                                self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Received(msg) => {
                                 self.neighbours.lock().unwrap().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
+                                self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Lagged => {
@@ -252,7 +286,17 @@ impl Discovery {
                         }
                     }
                 }
-                let own = local_offer(dir, &limits, country.clone());
+                let mut own = local_offer(
+                    dir,
+                    &limits
+                        .clone()
+                        .map(|l| l.after_storing(self.replication.used())),
+                    country.clone(),
+                );
+                if limits.is_ok() {
+                    own.outbound_bytes_per_second = self.replication.resources().0;
+                }
+                self.replication.changed.notify_one();
                 *self.own.lock().unwrap() = own.clone();
                 if events.is_joined() {
                     sender

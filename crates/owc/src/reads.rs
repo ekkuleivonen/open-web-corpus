@@ -15,7 +15,7 @@ fn identity(folder: &Path) -> Result<String, String> {
     Ok(Membership::load(folder)?.0.peer.to_string())
 }
 
-fn describe(info: &StatusInfo) -> String {
+fn describe(info: &StatusInfo, copies: u8) -> String {
     let mut lines = vec![format!("network {}", info.network_id)];
     if let Some(name) = &info.name {
         lines.push(format!("name {name}"));
@@ -27,6 +27,17 @@ fn describe(info: &StatusInfo) -> String {
         format!("neighbours {}", info.neighbours.len()),
         format!("own offer {}", json!(info.offer)),
     ]);
+    lines.push(format!("archive target {copies} including the original"));
+    match &info.archives {
+        Some(a) => lines.push(format!(
+            "archives: {} open (pending), {} protected, {} under-replicated, {} unknown; {} offline copies",
+            a.open, a.protected, a.under_replicated, a.unknown, a.offline_copies
+        )),
+        None => lines.push("archives: protection unknown".into()),
+    }
+    if let Some(age) = info.archives.as_ref().and_then(|a| a.oldest_check_seconds) {
+        lines.push(format!("oldest protection check: {age}s ago"));
+    }
     for (id, offer) in &info.neighbours {
         let current = offer
             .as_ref()
@@ -57,7 +68,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     };
     if !json {
         if let Some(info) = status {
-            return Ok(describe(&info));
+            return Ok(describe(&info, saved.network.protection.copies.get()));
         }
         let hint = if state == "stopped" {
             format!("; start it with `{}`", start_command_hint(data))
@@ -77,6 +88,8 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
+        "protection": saved.network.protection,
+        "archives": status.as_ref().and_then(|s| s.archives.as_ref()),
         "offer": status.as_ref().map(|s| &s.offer),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "neighbours": status.as_ref().map(|s| &s.neighbours),

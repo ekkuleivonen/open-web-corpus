@@ -1,6 +1,6 @@
 # Your first query
 
-This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. Inviting someone lets you compare offers, not share work or data.
+This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. If you invite someone or join a network, the default settings **share sealed archives automatically**, not crawls or SQL work. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
@@ -36,7 +36,7 @@ Choose a site you have permission to crawl. The crawler does not check `robots.t
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 ```
 
-The command prints requests and a final summary. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
+The command prints requests and a final summary. These confirm local work, not another copy. On your own, `owc --data "$owc_data" status` will show an open archive, then a shortfall when it seals. You can query it straight away. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
 
 OWC lets you query text, not browser screenshots. Builds from `main` also [archive complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 

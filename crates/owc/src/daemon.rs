@@ -2,7 +2,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use owc_control::{
     COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent,
@@ -133,6 +133,16 @@ where
         },
     );
     store.tell_when_changed(rows_builder.waker());
+    let (deadline, due) = watch::channel(None);
+    let replication = Arc::clone(&discovery.replication);
+    store.measure_resources(move || replication.resources());
+    let replication = Arc::clone(&discovery.replication);
+    store.on_deadline(move |when| {
+        if deadline.send_replace(when).is_some() && when.is_none() {
+            replication.new_segment();
+        }
+        replication.open.store(when.is_some(), Ordering::Relaxed);
+    });
     let crawl_store = Arc::new(CrawlStore::new(store, program, Arc::clone(&readers)));
     let fetcher = Arc::new(fetcher);
     let data = Arc::new(data);
@@ -160,10 +170,17 @@ where
     };
 
     let exchange = discovery.exchange(&data);
-    tokio::pin!(exchange, shutdown);
+    let replicate = discovery.replicate();
+    let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due));
+    tokio::pin!(exchange, shutdown, replicate);
 
     loop {
         tokio::select! {
+            result = &mut sealing => {
+                fatal_error = Some(format!("sealing archive: {result}"));
+                break;
+            }
+            _ = &mut replicate => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {
                     Err(error) => format!("offer exchange stopped: {error}"),
@@ -223,6 +240,7 @@ where
         }
     }
 
+    drop(sealing);
     crawl_req_rx.close();
     while let Some(submission) = crawl_req_rx.recv().await {
         let _ = submission.done.send(Err(ControlError::new(
@@ -267,6 +285,30 @@ where
         return Err(error);
     }
     remove_result.map_err(|error| format!("removing control socket failed: {error}"))
+}
+
+async fn seal_when_due(
+    store: Arc<CrawlStore>,
+    mut due: watch::Receiver<Option<SystemTime>>,
+) -> std::io::Error {
+    loop {
+        let next = *due.borrow_and_update();
+        if let Some(when) = next {
+            let wait = when.duration_since(SystemTime::now()).unwrap_or_default();
+            tokio::select! {
+                _ = due.changed() => continue,
+                _ = tokio::time::sleep(wait.min(Duration::from_secs(30))) => {}
+            }
+            let store = Arc::clone(&store);
+            match tokio::task::spawn_blocking(move || store.seal_due()).await {
+                Ok(Ok(())) => (),
+                Ok(Err(error)) => return error,
+                Err(error) => return std::io::Error::other(error),
+            }
+        } else if let Err(error) = due.changed().await {
+            return std::io::Error::other(error);
+        }
+    }
 }
 
 async fn close_diary(

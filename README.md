@@ -2,7 +2,7 @@
 
 Open Web Corpus is open-source software for collecting public web pages, keeping their history and asking questions with SQL.
 
-**Crawls and queries run on your own computer.** In builds from `main`, you can also [invite another computer](docs/running-a-peer.md#invite-another-computer) and see what each peer offers. Peers don’t yet share work or pages.
+**Crawls and queries run on your own computer.** In builds from `main`, you can also [invite another computer](docs/running-a-peer.md#invite-another-computer) to keep a second copy of your archives automatically. Only join people you trust with the complete responses, including headers. Copies don’t add visits to SQL.
 
 ## Try it
 

@@ -2,13 +2,12 @@ use libtest_mimic::{Arguments, Trial};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owc_store::{CaptureRecord, Part, Store};
 
-const SEGMENT_BYTES: u64 = 64 * 1024;
 const KILLS: usize = 30;
 
 fn part() -> Part {
@@ -20,7 +19,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn keep_recording(dir: &Path) -> ! {
-    let mut store = Store::open_with(dir, SEGMENT_BYTES).expect("the store opens");
+    let mut store = Store::open(dir).expect("the store opens");
     let mut stdout = std::io::stdout().lock();
     let mut capture = 0u64;
     loop {
@@ -44,8 +43,11 @@ fn keep_recording(dir: &Path) -> ! {
             .expect("recording works");
         writeln!(stdout, "kept {} {}", kept.sequence, hex(&kept.capture_id)).unwrap();
         stdout.flush().unwrap();
-        if capture % 40 == 39 {
-            store.seal(&part()).expect("sealing works");
+        if kept.sequence.is_multiple_of(23) {
+            store.finish_index(&part()).expect("sealing works");
+        }
+        if kept.sequence.is_multiple_of(17) {
+            store.seal().expect("WARC sealing works");
         }
         capture += 1;
     }
@@ -78,21 +80,27 @@ fn kill_at_random_moments(dir: &Path) {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let lines = Arc::new(Mutex::new(Vec::new()));
+        let (send, lines) = mpsc::channel();
         let reader = {
-            let lines = lines.clone();
             let stdout = child.stdout.take().unwrap();
             thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    lines.lock().unwrap().push(line);
+                    send.send(line).unwrap();
                 }
             })
         };
-        thread::sleep(Duration::from_millis(30 + random.below(300)));
+        let mut seen = Vec::new();
+        for _ in 0..8 + random.below(12) {
+            seen.push(
+                lines
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the writer should keep confirming visits"),
+            );
+        }
         child.kill().unwrap();
         child.wait().unwrap();
         reader.join().unwrap();
-        for line in lines.lock().unwrap().iter() {
+        for line in seen.into_iter().chain(lines.try_iter()) {
             let fields: Vec<&str> = line.split(' ').collect();
             if let ["kept", sequence, id] = fields[..]
                 && id.len() == 64
@@ -100,8 +108,7 @@ fn kill_at_random_moments(dir: &Path) {
                 acknowledged.push((sequence.parse().unwrap(), id.to_owned()));
             }
         }
-        let store = Store::open_with(dir, SEGMENT_BYTES)
-            .unwrap_or_else(|error| panic!("kill {kill}: {error}"));
+        let store = Store::open(dir).unwrap_or_else(|error| panic!("kill {kill}: {error}"));
         let stored = if store.parts().contains(&part()) {
             store
                 .captures(&part())
@@ -118,17 +125,7 @@ fn kill_at_random_moments(dir: &Path) {
             );
         }
     }
-    let segments = std::fs::read_dir(dir.join("parts/-crash.test/-"))
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("segment-")
-        })
-        .count();
+    let segments = std::fs::read_dir(dir.join("locations")).unwrap().count();
     println!(
         "crash test: {} captures recorded across {KILLS} kills, {segments} segments, none lost",
         acknowledged.len()

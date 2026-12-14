@@ -117,7 +117,7 @@ async fn sealed_and_parsed(pages: &[(&str, &str, Option<&str>)]) -> String {
     for (at, page) in pages.iter().enumerate() {
         keep(&mut store, at, *page);
     }
-    store.seal(&part()).unwrap();
+    store.finish_index(&part()).unwrap();
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     answers(dir.path(), &Readers::new()).await
 }
@@ -152,7 +152,7 @@ async fn rows_come_from_pieces_while_open_and_from_their_merge_once_sealed_witho
     drop(running);
     let expected = sealed_and_parsed(PAGES).await;
     assert_eq!(answers(dir.path(), &readers).await, expected);
-    store.seal(&part()).unwrap();
+    store.finish_index(&part()).unwrap();
     assert_eq!(
         build_missing_rows(
             dir.path(),
@@ -186,7 +186,7 @@ async fn a_seal_while_the_builder_is_behind_keeps_the_pieced_rows_and_parses_onl
     for (at, page) in rest.iter().enumerate() {
         keep(&mut store, pieced.len() + at, *page);
     }
-    store.seal(&part()).unwrap();
+    store.finish_index(&part()).unwrap();
     let expected = sealed_and_parsed(PAGES).await;
     let question = "SELECT capture_id, text, parse_error FROM documents ORDER BY capture_id";
     let before = rows_of(ask(dir.path(), question, limits(), &readers).await.unwrap()).await;
@@ -242,7 +242,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
             (&format!("/later{at}"), "html", None),
         );
     }
-    store.seal(&part()).unwrap();
+    store.finish_index(&part()).unwrap();
     drop(paused);
     let counted = PAGES.len() as i64;
     assert_eq!(
@@ -260,12 +260,13 @@ async fn a_sealed_archive_and_its_open_successor_are_each_read_once() {
     for (at, page) in sealed.iter().enumerate() {
         keep(&mut store, at, *page);
     }
-    store.seal(&part()).unwrap();
+    store.seal().unwrap();
+    store.finish_index(&part()).unwrap();
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     for (at, page) in newer.iter().enumerate() {
         keep(&mut store, sealed.len() + at, *page);
     }
-    assert_eq!(files_named(dir.path(), ".warc.gz").len(), 2);
+    assert_eq!(files_named(dir.path(), ".offsets").len(), 2);
     let count = |question: &'static str| {
         let readers = Arc::clone(&readers);
         let dir = dir.path().to_owned();
@@ -306,7 +307,7 @@ async fn pieced_and_sealed(
     before_seal().await;
     let segment = dir
         .join("parts/-example.com/-")
-        .join(store.seal(&part()).unwrap().unwrap());
+        .join(store.finish_index(&part()).unwrap().unwrap());
     wait_until("the segment's rows", || {
         owc_store::rows_folder(&segment).is_some()
     })
@@ -437,7 +438,7 @@ async fn the_terms_heading_has_one_signed_visit_while_open_after_sealing_and_off
     };
     check().await;
     drop(running);
-    store.seal(&part()).unwrap();
+    store.finish_index(&part()).unwrap();
     check().await;
     drop(store);
     let store = Store::open(dir.path()).unwrap();

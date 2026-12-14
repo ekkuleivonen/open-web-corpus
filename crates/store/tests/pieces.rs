@@ -124,9 +124,9 @@ fn a_damaged_segment_does_not_hold_up_a_healthy_one_when_nothing_new_arrives() {
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/damaged", Some(&page("/damaged")));
-    let damaged = part_dir(dir.path()).join(store.seal(&part()).unwrap().unwrap());
+    let damaged = part_dir(dir.path()).join(store.finish_index(&part()).unwrap().unwrap());
     keep(&mut store, "/healthy", Some(&page("/healthy")));
-    let healthy = part_dir(dir.path()).join(store.seal(&part()).unwrap().unwrap());
+    let healthy = part_dir(dir.path()).join(store.finish_index(&part()).unwrap().unwrap());
     fs::write(&damaged, b"not a segment").unwrap();
     let readers = Readers::new();
     let reported = Arc::clone(&reports);
@@ -183,7 +183,7 @@ fn a_corrupt_piece_is_parsed_past_when_its_segment_is_built() {
     }
     let first = piece_folders(dir.path()).remove(0);
     fs::write(first.join("documents.parquet"), b"damaged").unwrap();
-    let segment = part_dir(dir.path()).join(store.seal(&part()).unwrap().unwrap());
+    let segment = part_dir(dir.path()).join(store.finish_index(&part()).unwrap().unwrap());
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     assert_eq!(links_in(&[rows_folder(&segment).unwrap()]), 2);
 }

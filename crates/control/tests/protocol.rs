@@ -124,6 +124,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             network_id: "network".into(),
             name: None,
             offer: Default::default(),
+            archives: None,
             neighbours: Default::default(),
         })
     );
