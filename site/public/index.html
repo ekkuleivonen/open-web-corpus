@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Open Web Corpus — The public web as a shared database</title>
-  <meta name="description" content="Collect public web pages, keep their history and query them with SQL on your computer. Help us build a shared collection that others can investigate too.">
+  <meta name="description" content="Collect public web pages, compare versions over time and query them with SQL. Open Web Corpus is open-source software for sharing that work.">
   <link rel="canonical" href="https://openwebcorpus.org/">
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -12,7 +12,7 @@
   <meta property="og:site_name" content="Open Web Corpus">
   <meta property="og:url" content="https://openwebcorpus.org/">
   <meta property="og:title" content="Open Web Corpus — The public web as a shared database">
-  <meta property="og:description" content="Collect public web pages, keep their history and query them with SQL on your computer. Help us build a shared collection that others can investigate too.">
+  <meta property="og:description" content="Collect public web pages, compare versions over time and query them with SQL. Open Web Corpus is open-source software for sharing that work.">
   <meta property="og:image" content="https://openwebcorpus.org/social.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
@@ -901,7 +901,7 @@
         </div>
 
         <h1>The public web as a shared database</h1>
-        <p class="sub">Collect public web pages and query their history with SQL on your computer. We’re building a way to share that work.</p>
+        <p class="sub">Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer.</p>
 
         <div class="cta-stack">
           <div class="cta-download" id="downloadWrap">
@@ -1049,35 +1049,34 @@
     <section id="example">
       <h2>Why share web data?</h2>
       <div>
-        <p>Imagine collecting the terms of 5,000 companies to find out what they say about AI training. A year later, someone else wants to know which companies made it harder to cancel a subscription.</p>
-        <p>You may already have the pages they need. Some companies may have replaced them by now. We want that person to be able to start with a question instead of a year of collecting evidence.</p>
-        <h3>Collect together</h3>
-        <p>One other computer could keep collecting while yours sleeps. A few could cover more sites in the same week. With help from people in many countries, you could compare the terms a company shows in different places.</p>
-        <h3>Keep what disappears</h3>
-        <p>With copies on different people’s computers, a collection could outlive the website, the computer that collected it and the project that first needed it.</p>
-        <h3>Ask bigger questions</h3>
-        <p>Which companies started mentioning a “cancellation fee” in their terms? The computers holding the terms could compare versions in parallel and send back the matches. You wouldn’t need room for the whole collection on your laptop.</p>
+        <h3>Sharing the workload</h3>
+        <p>Collecting and querying millions of pages takes more storage and computing power than most of us have to spare. By pooling those resources, we can work with much larger collections.</p>
+        <h3>Keeping the collection independent</h3>
+        <p>With copies spread across members’ computers, we don’t have to rely on any one organisation to keep the collection available.</p>
+        <h3>Studying how the web changes</h3>
+        <p>Pages change or disappear. Keeping earlier versions lets others compare what a page says today with what it said years ago, even if nobody thought to ask the question at the time.</p>
       </div>
     </section>
 
     <section id="how-it-works">
       <h2>How it works</h2>
       <div>
-        <h3>On your computer today</h3>
-        <p>Run Open Web Corpus and ask it to collect a public page or follow links on a site. It keeps the text the site returned and when. Collect the page again later to compare the two versions.</p>
-        <p>Use SQL to read the text, follow links between sites or find out which pages changed. You can ask as many different questions as you like without visiting the sites again.</p>
-        <h3>The network we’re building</h3>
-        <p>Each running copy of Open Web Corpus is a peer. You’ll be able to set how much disk space, bandwidth and computing power yours contributes. Even a small computer could count matches in the pages it keeps and send back just a number.</p>
-        <p>The aim is for members to be able to query the entire collection, regardless of who asked for the pages. The more evidence we preserve today, the more questions we can answer years from now.</p>
+        <h3>Collecting pages</h3>
+        <p>Ask for a website, part of a site or a single page. Open Web Corpus keeps what the site sent back and when, and turns it into tables. Ask again later and you can compare the two versions.</p>
+        <h3>Querying the collection</h3>
+        <p>Use SQL, or have your AI agent write a query for you. The aim is for every member to be able to query everything the network holds, regardless of who asked for it.</p>
+        <h3>Running a peer</h3>
+        <p>A peer is a computer running Open Web Corpus. You choose how much storage, bandwidth and computing power to offer.</p>
+        <p>The network is designed to make even small contributions useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
       </div>
     </section>
 
     <section id="get-involved">
       <h2>Getting involved</h2>
       <div>
-        <p id="status">Open Web Corpus is open source. You can try it on your own computer. There’s no network to join yet, and the software needs more testing before production use.</p>
+        <p id="status">You can already collect web pages and query them on your own computer. We’re still building the shared network. The software needs more testing before it’s ready for production use.</p>
         <p>What would you like to find out from the web? If you’ve built a collection of your own, we’d love to hear what it took. If you’re interested in running a peer, tell us where you’d like to try it.</p>
-        <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas">Suggest an investigation on GitHub ↗</a></p>
+        <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion on GitHub ↗</a></p>
       </div>
     </section>
   </div>
@@ -1086,7 +1085,7 @@
   <footer>
     <span>Open Web Corpus</span>
     <nav aria-label="Project resources">
-      <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/overview.md">What we want to do</a>
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/overview.md">Overview</a>
       <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/getting-started.md">Getting started</a>
       <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">Database schema</a>
       <a href="https://github.com/ekkuleivonen/open-web-corpus">GitHub ↗</a>
