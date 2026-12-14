@@ -582,6 +582,9 @@ async fn a_missing_piece_is_an_error_not_a_smaller_answer() {
     fs::remove_dir_all(&files[0].ranges[0][0]).unwrap();
     let error = whole(dir.path(), sql).await.unwrap_err();
     assert!(error.contains("parquet"), "{error}");
+    fs::remove_dir_all(dir.path().join("parts")).unwrap();
+    let error = whole(dir.path(), sql).await.unwrap_err();
+    assert!(error.contains("missing archive"), "{error}");
 }
 
 #[tokio::test]

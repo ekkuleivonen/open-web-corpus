@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::disk::{make_dirs, sync_dir};
 use crate::record::sha256;
-use crate::rows_folder::{ALL_TABLES, Tables, stopped};
+use crate::rows_folder::{ALL_TABLES, Tables, check_ids, stopped};
 use crate::store::corrupt;
 use crate::{Part, Stored, hex};
 
@@ -54,6 +54,18 @@ struct Visit {
     key: Key,
     #[n(1)]
     bytes: u64,
+    #[n(2)]
+    document: bool,
+}
+
+impl Visit {
+    fn id(&self) -> io::Result<String> {
+        self.key
+            .visit
+            .as_ref()
+            .map(|(_, id)| hex(id.as_slice()))
+            .ok_or_else(|| corrupt("missing capture id".into()))
+    }
 }
 
 fn boundary(visits: &mut [&Visit]) -> io::Result<Key> {
@@ -91,16 +103,32 @@ pub(crate) struct Piece {
     #[n(1)]
     pub archive: u64,
     #[n(2)]
-    pub through: u64,
+    through: u64,
     #[n(3)]
     count: usize,
     #[n(4)]
-    pub bytes: u64,
+    bytes: u64,
 }
 
 impl Piece {
-    pub fn folder(&self, root: &Path) -> PathBuf {
-        root.join(self.id.to_string())
+    pub fn folder(&self, root: &Path) -> io::Result<PathBuf> {
+        let folder = root.join(self.id.to_string());
+        if size(&folder)? != self.bytes {
+            return Err(corrupt(format!("{} has changed size", folder.display())));
+        }
+        Ok(folder)
+    }
+
+    fn visits(&self, root: &Path) -> io::Result<Vec<Visit>> {
+        let folder = self.folder(root)?;
+        let visits: Vec<Visit> = read(&folder.join("visits"))?;
+        if visits.len() != self.count {
+            return Err(corrupt(format!(
+                "wrong visit count in {}",
+                folder.display()
+            )));
+        }
+        Ok(visits)
     }
 }
 
@@ -278,13 +306,10 @@ impl Index {
         self.piece(archive, through, visits, |tables, visits| {
             let mut wanted = HashMap::new();
             for visit in visits {
-                let (_, id) = visit
-                    .key
-                    .visit
-                    .as_ref()
-                    .ok_or_else(|| corrupt("missing capture id".into()))?;
                 visit.bytes = 0;
-                wanted.insert(hex(id.as_slice()), &mut visit.bytes);
+                if visit.document {
+                    wanted.insert(visit.id()?, &mut visit.bytes);
+                }
             }
             tables.copy(from, &mut wanted, stop)
         })
@@ -302,6 +327,14 @@ impl Index {
             self.publish()?;
             make_dirs(&self.root)?;
         }
+        if let Some(source) = source {
+            let ids = rows
+                .iter()
+                .filter(|row| row.record.fingerprint.is_some())
+                .map(|row| hex(&row.capture_id))
+                .collect();
+            check_ids(source, ids, stop)?;
+        }
         let through = rows.last().unwrap().sequence;
         let mut groups = BTreeMap::<usize, Vec<_>>::new();
         for row in rows {
@@ -316,7 +349,16 @@ impl Index {
             group.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             let (visits, rows): (Vec<_>, Vec<_>) = group
                 .into_iter()
-                .map(|(key, row)| (Visit { key, bytes: 0 }, row))
+                .map(|(key, row)| {
+                    (
+                        Visit {
+                            key,
+                            bytes: 0,
+                            document: row.record.fingerprint.is_some(),
+                        },
+                        row,
+                    )
+                })
                 .unzip();
             let piece = match source {
                 Some(source) => self.copy(source, archive, through, visits, stop)?,
@@ -343,7 +385,7 @@ impl Index {
             let visits = range
                 .pieces
                 .iter()
-                .map(|piece| read::<Vec<Visit>>(&piece.folder(&self.root).join("visits")))
+                .map(|piece| piece.visits(&self.root))
                 .collect::<io::Result<Vec<_>>>()?;
             let cut = boundary(&mut visits.iter().flatten().collect::<Vec<_>>())?;
             let mut left = Range {
@@ -358,7 +400,14 @@ impl Index {
                 } else if a.is_empty() {
                     right.pieces.push(piece);
                 } else {
-                    let from = piece.folder(&self.root);
+                    let from = piece.folder(&self.root)?;
+                    let ids = a
+                        .iter()
+                        .chain(&b)
+                        .filter(|v| v.document)
+                        .map(Visit::id)
+                        .collect::<io::Result<_>>()?;
+                    check_ids(&from, ids, stop)?;
                     left.pieces
                         .push(self.copy(&from, piece.archive, piece.through, a, stop)?);
                     right

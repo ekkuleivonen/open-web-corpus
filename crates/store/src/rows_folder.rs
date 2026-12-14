@@ -470,6 +470,7 @@ impl Tables {
 
 const STOP_CHECK: Duration = Duration::from_millis(20);
 const PIECE_CAPTURES: usize = 64;
+const PIECE_INPUT_BYTES: usize = 16 << 20;
 const BUILD_BATCH: usize = 1024;
 const ROW_GROUP_ROWS: usize = 64 * 1024;
 
@@ -544,6 +545,39 @@ fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
         .ok_or_else(|| damage("a piece's capture ids are malformed".to_owned()))
 }
 
+pub(crate) fn check_ids(
+    folder: &Path,
+    documents: HashSet<String>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    let mut seen = HashSet::new();
+    for table in ALL_TABLES {
+        for batch in read_rows_batches(folder, table, Some(&[0]), BUILD_BATCH)? {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            let batch = batch?;
+            let ids = ids_of(&batch)?;
+            for at in 0..ids.len() {
+                let id = ids.value(at);
+                if !documents.contains(id)
+                    || (table == RowsTable::Documents && !seen.insert(id.to_owned()))
+                {
+                    return Err(damage(format!(
+                        "unexpected {} capture in {}",
+                        table.name(),
+                        folder.display()
+                    )));
+                }
+            }
+        }
+    }
+    if seen != documents {
+        return Err(damage(format!("missing documents in {}", folder.display())));
+    }
+    Ok(())
+}
+
 pub fn build_missing_rows(
     dir: &Path,
     program: &ParseProgram,
@@ -562,7 +596,7 @@ struct Builder {
     program: ParseProgram,
     readers: Arc<Readers>,
     threshold: u64,
-    cursors: HashMap<PathBuf, Cursor>,
+    cursors: HashMap<Part, (u64, Cursor)>,
     failed: HashSet<PathBuf>,
     superseded: HashMap<PathBuf, u64>,
     checked: HashSet<PathBuf>,
@@ -608,6 +642,14 @@ impl Builder {
                 }
             }
         }
+        self.collect(report);
+        Ok(worked
+            | self
+                .readers
+                .wait_for(self.superseded.values().min().copied()))
+    }
+
+    fn collect(&mut self, report: &mut dyn FnMut(io::Error)) {
         self.superseded.retain(|path, cutoff| {
             if !self.readers.clear_of(*cutoff) {
                 return true;
@@ -619,10 +661,6 @@ impl Builder {
             }
             false
         });
-        Ok(worked
-            | self
-                .readers
-                .wait_for(self.superseded.values().min().copied()))
     }
 
     fn advance(
@@ -635,6 +673,7 @@ impl Builder {
         let mut index = Index::load(&self.dir, part)?;
         if self.checked.insert(root.to_owned()) {
             self.retire(index.unused()?);
+            self.collect(report);
         }
         self.retire(index.split(self.threshold, stop)?);
         let ready = index.coverage();
@@ -653,6 +692,7 @@ impl Builder {
                 }
                 self.checked.remove(root);
                 self.failed.insert(archive.path);
+                self.readers.set_build_error(Some(error.to_string()));
                 report(error);
             }
             return Ok(true);
@@ -683,22 +723,36 @@ impl Builder {
                 Bodies::None
             },
         )?;
-        if let Some(cursor) = self.cursors.remove(&archive.path)
+        if let Some((start, cursor)) = self.cursors.remove(part)
+            && start == first
             && cursor.next == through + 1
         {
             records.resume(&cursor)?;
         }
         while records.cursor.next <= through {
-            records.read()?;
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            if records.read()?.is_none() {
+                return Err(damage(format!(
+                    "missing visits in {}",
+                    archive.path.display()
+                )));
+            }
         }
         let mut rows = Vec::new();
-        while legacy.is_some() || rows.len() < PIECE_CAPTURES {
+        let mut bytes = 0;
+        while legacy.is_some() || (rows.len() < PIECE_CAPTURES && bytes < PIECE_INPUT_BYTES) {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
             let Some(row) = records.read()? else { break };
+            bytes += row.document.as_ref().map_or(0, Vec::len);
             rows.push(row);
         }
         index.append(first, rows, legacy.as_deref(), &self.program, stop)?;
         if records.cursor.next <= archive.name.last || archive.length.is_some() {
-            self.cursors.insert(archive.path.clone(), records.cursor);
+            self.cursors.insert(part.clone(), (first, records.cursor));
         }
         self.retire(legacy);
         self.built += 1;
@@ -744,7 +798,11 @@ impl RowsBuilder {
                 }
                 match builder.pass(&stopping, &mut report) {
                     Ok(true) => continue,
-                    Ok(false) => {}
+                    Ok(false) => {
+                        if builder.failed.is_empty() {
+                            builder.readers.set_build_error(None);
+                        }
+                    }
                     Err(error) => {
                         if stopping.load(Ordering::Relaxed) {
                             return;

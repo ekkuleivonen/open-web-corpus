@@ -25,4 +25,4 @@ pub use rows_folder::{
 };
 pub use segment::{Archive, hex};
 pub use snapshot::{DocumentsOf, PartFiles, snapshot};
-pub use store::{Kept, PartSnapshot, Store, Stored, sealed_records, sealed_segments};
+pub use store::{Kept, PartSnapshot, Store, Stored};

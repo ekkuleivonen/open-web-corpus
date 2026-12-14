@@ -3,23 +3,35 @@ mod parse_program;
 #[allow(dead_code)]
 #[path = "../../saved_responses.rs"]
 mod saved_responses;
-use owc_parse::ParseLimits;
-use owc_query::Value;
-use owc_query::{QueryLimits, ask};
-use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows};
-use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
 
-const HISTORY: &str = "WITH visits AS (SELECT capture_id AS newer, lag(capture_id) OVER (PARTITION BY url ORDER BY observed_at, capture_id) AS older FROM captures)
-SELECT count(*) AS compared, count(*) FILTER (WHERE (prev.name IS DISTINCT FROM curr.name) OR (prev.text_direct IS DISTINCT FROM curr.text_direct)) AS changed
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use owc_parse::ParseLimits;
+use owc_query::{QueryLimits, Value, ask};
+use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows};
+
+const HISTORY: &str = "WITH visits AS (
+    SELECT capture_id AS newer,
+           lag(capture_id) OVER (PARTITION BY url ORDER BY observed_at, capture_id) AS older
+    FROM captures
+)
+SELECT count(*) AS compared,
+       count(*) FILTER (WHERE prev.name IS DISTINCT FROM curr.name
+                            OR prev.text_direct IS DISTINCT FROM curr.text_direct) AS changed
 FROM visits v JOIN dom prev ON v.older = prev.capture_id
-JOIN dom curr ON v.newer = curr.capture_id AND prev.node_index=curr.node_index";
+JOIN dom curr ON v.newer = curr.capture_id AND prev.node_index = curr.node_index";
+
 const TRIPLES: &str = "WITH sequences AS (
-SELECT a.name AS first_tag, b.name AS second_tag, c.name AS third_tag, count(*) AS n
-FROM dom a JOIN dom b ON a.capture_id=b.capture_id AND b.node_index=a.node_index+1
-JOIN dom c ON b.capture_id=c.capture_id AND c.node_index=b.node_index+1
-WHERE a.name IS NOT NULL AND b.name IS NOT NULL AND c.name IS NOT NULL
-GROUP BY a.name, b.name, c.name)
+    SELECT a.name AS first_tag, b.name AS second_tag, c.name AS third_tag, count(*) AS n
+    FROM dom a JOIN dom b ON a.capture_id = b.capture_id AND b.node_index = a.node_index + 1
+    JOIN dom c ON b.capture_id = c.capture_id AND c.node_index = b.node_index + 1
+    WHERE a.name IS NOT NULL AND b.name IS NOT NULL AND c.name IS NOT NULL
+    GROUP BY a.name, b.name, c.name
+)
 SELECT count(*) AS different_sequences, sum(n) AS matched, max(n) AS most_frequent FROM sequences";
+
 async fn answer(dir: &Path, sql: &str, limits: QueryLimits) -> Vec<Vec<Value>> {
     let started = Instant::now();
     let mut answer = ask(dir, sql, limits, &Readers::new()).await.unwrap();
@@ -48,7 +60,9 @@ async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after
                 && page.actual.as_deref() == Some("html")
                 && page.status == Some(200)
         })
+        .take(12)
         .collect();
+    assert_eq!(pages.len(), 12);
     for visit in 0..148 {
         for page in &pages {
             let mut record =
@@ -75,9 +89,14 @@ async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after
         memory: limits.memory.min(256 << 20),
         ..limits
     };
-    for sql in [HISTORY, TRIPLES] {
-        let expected = answer(dir.path(), sql, limits).await;
-        assert!(matches!(expected[0][0], Value::Integer(n) if n > 0));
+    for (sql, counts) in [
+        (HISTORY, vec![16_337_139, 0]),
+        (TRIPLES, vec![180, 1_899_432, 392_496]),
+    ] {
+        let expected = [counts.into_iter().map(Value::Integer).collect::<Vec<_>>()];
+        if limits.memory > constrained.memory {
+            assert_eq!(answer(dir.path(), sql, limits).await, expected);
+        }
         assert_eq!(answer(dir.path(), sql, constrained).await, expected);
     }
 }

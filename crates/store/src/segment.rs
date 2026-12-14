@@ -138,14 +138,6 @@ pub struct Archive {
 }
 
 impl Archive {
-    pub fn sealed(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            path: path.to_owned(),
-            name: segment_name(path)?,
-            length: None,
-        })
-    }
-
     pub(crate) fn file(&self) -> io::Result<File> {
         match File::open(&self.path) {
             Err(error) if self.length.is_some() && error.kind() == io::ErrorKind::NotFound => {

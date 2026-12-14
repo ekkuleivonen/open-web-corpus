@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::parsed::{self, Index};
+use crate::parsed::Index;
 use crate::part::Part;
 use crate::rows_folder::legacy_folder;
 use crate::segment::{Archive, archives_in};
@@ -46,10 +46,7 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
         for range in index.ranges {
             let mut folders = Vec::new();
             for piece in range.pieces {
-                let folder = piece.folder(&index.root);
-                if parsed::size(&folder)? != piece.bytes {
-                    return Err(corrupt(format!("{} has changed size", folder.display())));
-                }
+                let folder = piece.folder(&index.root)?;
                 by_archive
                     .entry(piece.archive)
                     .or_default()

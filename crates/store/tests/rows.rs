@@ -83,11 +83,11 @@ fn table(folder: &Path, name: &str, sequences: &HashMap<String, u64>) -> Vec<Str
         for at in 0..batch.num_rows() {
             let mut cells = vec![format!("#{}", sequences[ids.value(at)])];
             cells.extend(formatters.iter().map(|cell| cell.value(at).to_string()));
-            rows.push(cells.join(" | "));
+            rows.push((sequences[ids.value(at)], cells.join(" | ")));
         }
     }
-    rows.sort_by_key(|line| line.as_bytes()[1]);
-    rows
+    rows.sort_by_key(|(sequence, _)| *sequence);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 fn link_count(folder: &Path) -> usize {

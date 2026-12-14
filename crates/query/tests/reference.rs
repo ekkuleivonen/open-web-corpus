@@ -15,7 +15,7 @@ use owc_parse::{Format, ParseLimits, ParseProgram, characters, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Part, Readers, RowsBuilder, Store, build_missing_rows, first_header, header,
-    sealed_records, snapshot,
+    snapshot,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, params};
@@ -1018,23 +1018,7 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
         captures.push(record_fetch(&mut store, fetch, false));
     }
 
-    let first_sealed = snapshot(dir)
-        .unwrap()
-        .into_iter()
-        .find_map(|files| {
-            files
-                .archives
-                .into_iter()
-                .find(|of| !of.open())
-                .map(|of| (files.part, of.archive.path))
-        })
-        .unwrap();
-    let peer = hex(
-        &sealed_records(&first_sealed.0, &first_sealed.1).unwrap()[0]
-            .record
-            .peer[..],
-    );
-    (captures, peer)
+    (captures, hex(store.peer().as_bytes()))
 }
 
 struct RefCapture {

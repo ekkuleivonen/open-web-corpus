@@ -33,7 +33,6 @@ use owc_store::{
     Archive, Bodies, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, Stored,
     documents_schema, snapshot,
 };
-
 use tokio::time::{Instant, timeout_at};
 
 use crate::captures::{CAPTURES, Capture};
@@ -86,7 +85,10 @@ impl QueryLimits {
     }
 
     fn said(&self, error: &DataFusionError) -> String {
-        if error.to_string().contains("max_temp_directory_size") {
+        if error
+            .to_string()
+            .contains("datafusion.runtime.max_temp_directory_size")
+        {
             return format!(
                 "the query needed more than {} MiB of temporary disk space; narrow the query",
                 self.scratch >> 20
@@ -308,6 +310,7 @@ async fn corpus(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
 ) -> Result<SessionContext, String> {
+    guard.readers().check_rows()?;
     let parts = snapshot(data).map_err(|error| format!("reading the store: {error}"))?;
     let mut captures = Vec::new();
     let mut folders: Vec<PathBuf> = Vec::new();

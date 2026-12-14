@@ -653,3 +653,58 @@ async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the
     );
     assert_eq!(headings(dir, &readers).await, expected);
 }
+
+#[tokio::test]
+async fn a_failed_build_is_not_a_successful_empty_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let readers = Readers::new();
+    let mut store = open_store(dir);
+    keep(&mut store, 1, ("/one", "html", Some("<h2>One</h2>")));
+    let failed = RowsBuilder::start(
+        dir.to_owned(),
+        missing_program(dir),
+        readers.clone(),
+        |_| {},
+    );
+    wait_until("the parser failed to start", || failed.is_waiting()).await;
+    let error = ask(dir, HEADINGS, limits(), &readers).await.err().unwrap();
+    assert!(error.contains("could not build parsed rows"), "{error}");
+    drop(failed);
+    let running = builder(dir, &readers);
+    wait_until("the rows are ready", || running.is_waiting()).await;
+    assert_eq!(headings(dir, &readers).await.len(), 1);
+}
+
+#[tokio::test]
+async fn routes_by_reversed_host_then_path_and_query_without_combining_distinct_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open_store(dir.path());
+    let mut expected = Vec::new();
+    for url in [
+        "https://z.a.example.com/wiki/A",
+        "http://z.a.example.com/wiki/A?a",
+        "https://z.a.example.com/wiki/A?a",
+        "http://z.a.example.com/wiki/A?b",
+        "https://z.a.example.com/wiki/B",
+        "https://a.z.example.com/wiki/A",
+    ] {
+        let mut record = CaptureRecord::new(url, 1, "crawl-1");
+        record.http_status = Some(200);
+        record.format = Some("unparsed".into());
+        let visit = store
+            .record_response(&part(), record, Some(b"x"), Some(b"x"))
+            .unwrap();
+        expected.push(vec![owc_store::hex(&visit.capture_id)]);
+    }
+    let builder =
+        RowsBuilder::start_with(dir.path().to_owned(), program(), Readers::new(), 1, |e| {
+            panic!("{e}")
+        });
+    wait_until("the ranges are ready", || builder.is_waiting()).await;
+    let ranges = snapshot(dir.path()).unwrap().remove(0).ranges;
+    assert_eq!(
+        ranges.iter().map(|range| ids(range)).collect::<Vec<_>>(),
+        expected
+    );
+}
