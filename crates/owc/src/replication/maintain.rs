@@ -5,7 +5,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use futures::{StreamExt, stream};
 use owc_control::{ArchiveStatus, Offer};
-use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::*;
@@ -27,17 +26,9 @@ pub(super) struct Check {
 }
 
 #[derive(Default)]
-struct Round {
-    now: u64,
-    ready: Vec<(Segment, Servers)>,
-}
-
-#[derive(Default)]
 pub(super) struct Progress {
     pub(super) count: Option<u64>,
-    pub(super) covered: Option<u64>,
     checks: BTreeMap<Segment, Check>,
-    published: BTreeMap<Segment, (Hash, u64)>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -91,23 +82,15 @@ impl Replication {
     }
 
     pub async fn run(&self, offers: impl Fn() -> Offers) {
-        let (next, mut rounds) = watch::channel(Arc::new(Round::default()));
-        let publish = async {
-            while rounds.changed().await.is_ok() {
-                let round = Arc::clone(&rounds.borrow_and_update());
-                self.publish_pending(&round).await;
-            }
-        };
         tokio::join!(
-            self.protect(&offers, next),
-            publish,
+            self.protect(&offers),
             self.share_parsed(),
             self.protect_records(&offers),
             self.protect_parts(&offers)
         );
     }
 
-    async fn protect(&self, offers: impl Fn() -> Offers, next: watch::Sender<Arc<Round>>) {
+    async fn protect(&self, offers: impl Fn() -> Offers) {
         let mut periodic = interval(Duration::from_secs(60));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -119,47 +102,27 @@ impl Replication {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            match self.check_archives(&offers(), now).await {
-                Ok(round) => {
-                    next.send_replace(Arc::new(round));
-                }
-                Err(error) => {
-                    eprintln!("owc: archive protection: {error:#}");
-                    *self.progress.lock().unwrap() = Progress::default();
-                }
+            if let Err(error) = self.check_archives(&offers(), now).await {
+                eprintln!("owc: archive protection: {error:#}");
+                *self.progress.lock().unwrap() = Progress::default();
             }
         }
-    }
-
-    pub(super) fn check_index(&self) -> Result<()> {
-        if !self.dir.join(index::DATABASE).try_exists()? {
-            let mut progress = self.progress.lock().unwrap();
-            for file in self.checked.lock().unwrap().values_mut() {
-                file.indexed = false;
-            }
-            progress.covered = None;
-            progress.published.clear();
-        }
-        Ok(())
     }
 
     #[cfg(test)]
     pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
-        let round = self.check_archives(offers, now).await?;
-        self.publish_pending(&round).await;
+        self.check_archives(offers, now).await?;
         Ok(self.status(Instant::now()).unwrap())
     }
 
-    async fn check_archives(&self, offers: &Offers, now: u64) -> Result<Round> {
+    async fn check_archives(&self, offers: &Offers, now: u64) -> Result<()> {
         let generation = self.generation.load(Ordering::Relaxed);
         let segments = disk::inventory(&self.dir)?;
-        self.check_index()?;
         {
             let mut progress = self.progress.lock().unwrap();
             let arrivals = self.generation.load(Ordering::Relaxed) - generation;
             progress.count = Some(segments.len() as u64 + arrivals);
             progress.checks.retain(|id, _| segments.contains_key(id));
-            progress.published.retain(|id, _| segments.contains_key(id));
         }
         self.reliable
             .lock()
@@ -168,26 +131,14 @@ impl Replication {
         self.refresh(offers).await?;
         self.copies.dirty.notify_one();
         self.records_changed.notify_one();
-        let mut ready = Vec::new();
         let mut directory = routes::Directory::default();
-        let mut covered = true;
         let mut order: Vec<_> = segments.into_iter().rev().collect();
         order.sort_by_key(|(_, has_history)| *has_history);
         for (segment, _) in order {
             let result = self.repair(offers, segment, now, &mut directory).await;
-            let indexed = self
-                .checked
-                .lock()
-                .unwrap()
-                .get(&segment)
-                .is_some_and(|f| f.indexed);
-            covered &= indexed && result.is_ok();
             let mut progress = self.progress.lock().unwrap();
             match result {
-                Ok((check, servers)) => {
-                    if indexed {
-                        ready.push((segment, servers));
-                    }
+                Ok(check) => {
                     progress.checks.insert(segment, check);
                 }
                 Err(error) => {
@@ -196,65 +147,7 @@ impl Replication {
                 }
             }
         }
-        {
-            let mut progress = self.progress.lock().unwrap();
-            covered &= progress.count
-                == Some(
-                    self.checked
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .filter(|f| f.indexed)
-                        .count() as u64,
-                );
-            progress.covered = covered.then_some(generation);
-        }
-        Ok(Round { now, ready })
-    }
-
-    async fn publish_pending(&self, round: &Round) {
-        let roots = self.book.lock().unwrap().clone();
-        if roots.is_empty() || !self.allows(ARCHIVE, 0) {
-            return;
-        }
-        let mut routing = blake3::Hasher::new();
-        for id in roots.keys() {
-            routing.update(id.as_bytes());
-        }
-        let mut directory = routes::Directory::default();
-        for (segment, servers) in &round.ready {
-            let revision = Hash::from(
-                routing
-                    .clone()
-                    .update(&serde_json::to_vec(servers).unwrap())
-                    .finalize(),
-            );
-            let due = self
-                .progress
-                .lock()
-                .unwrap()
-                .published
-                .get(segment)
-                .is_none_or(|(version, at)| {
-                    *version != revision || round.now.saturating_sub(*at) >= 3600
-                });
-            if !due {
-                continue;
-            }
-            match self
-                .publish(*segment, &roots, servers, &mut directory)
-                .await
-            {
-                Ok(_) => {
-                    self.progress
-                        .lock()
-                        .unwrap()
-                        .published
-                        .insert(*segment, (revision, round.now));
-                }
-                Err(error) => eprintln!("owc: {} visit index: {error:#}", segment.hash),
-            }
-        }
+        Ok(())
     }
 
     async fn sync(
@@ -270,9 +163,7 @@ impl Replication {
             && now.saturating_sub(history.index_offline_since.unwrap_or(now))
                 < u64::from(self.policy.offline_grace_seconds);
         let book = self.book.lock().unwrap().clone();
-        let mut candidates = directory
-            .targets(self, Key::HoldersV1(segment).prefix(), &book)
-            .await;
+        let mut candidates = directory.targets(self, routes::day(segment), &book).await;
         for id in indexes.iter() {
             if !candidates.iter().any(|addr| addr.id == *id) {
                 candidates.push(book.get(id).cloned().unwrap_or_else(|| (*id).into()));
@@ -331,9 +222,9 @@ impl Replication {
         segment: Segment,
         now: u64,
         directory: &mut routes::Directory,
-    ) -> Result<(Check, Servers)> {
+    ) -> Result<Check> {
         let own = self.endpoint.id();
-        let (_, size) = self.local(segment, true).await?;
+        let (_, size) = self.local(segment).await?;
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
         self.verify(segment, &history.statements)?;
@@ -365,7 +256,7 @@ impl Replication {
         if servers.is_empty() || !history.statements[&own].stored {
             check.protected = None;
         }
-        Ok((check, servers))
+        Ok(check)
     }
 
     pub(super) async fn top_up(

@@ -156,13 +156,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         backup.service.used()
     );
     for p in [&reader, &index, &backup] {
-        for area in [
-            "parts",
-            "index/parsed",
-            "archive",
-            "replicas",
-            index::DATABASE,
-        ] {
+        for area in ["parts", "index/parsed", "archive", "replicas"] {
             assert!(!p.dir.path().join(area).exists());
         }
     }
@@ -485,11 +479,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert!(broken.views[0].parts.is_empty());
     assert_eq!(broken.views[0].available.len(), 1);
     let warc = store.seal()?.unwrap();
-    let segment = Segment::parse(&warc).unwrap();
-    writer.service.local(segment, true).await?;
     let archive = fs::read(&warc)?;
-    let pointers = writer.dir.path().join(index::DATABASE);
-    let database = fs::read(&pointers)?;
     fs::remove_file(path)?;
     writer
         .service
@@ -503,11 +493,6 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
             .await?
     );
     assert_eq!(fs::read(&warc)?, archive);
-    assert_eq!(fs::read(pointers)?, database);
-    assert_eq!(
-        writer.service.lookup(ids[0]).await?.unwrap().0.segment,
-        segment
-    );
     Ok(())
 }
 

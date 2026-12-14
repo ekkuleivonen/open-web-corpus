@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use iroh::{EndpointAddr, EndpointId};
-use serde::{Deserialize, Serialize};
 
 use super::{INDEX, Replication, Reply, Request, Segment, Servers, disk, maintain::Offers};
 
@@ -12,38 +11,15 @@ pub(super) const MAX_ROOTS: usize = 128;
 pub(super) const MAX_ADDRESS: usize = 2048;
 pub(super) const ROOTS: &str = "archive-roots.json";
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub(super) enum Key {
-    CaptureV1([u8; 32]),
-    HoldersV1(Segment),
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) enum Hit {
-    Visit(super::Pointer, Servers),
-    Holders(super::Statements),
-}
-
 pub(super) fn prefix(bytes: &[u8; 32]) -> u64 {
     u64::from_be_bytes(*bytes.first_chunk().unwrap())
 }
 
-impl Key {
-    pub(super) fn prefix(self) -> u64 {
-        match self {
-            Self::CaptureV1(id) => prefix(&id),
-            Self::HoldersV1(segment) => {
-                prefix(blake3::hash(format!("owc:day:v1:{}", segment.day).as_bytes()).as_bytes())
-            }
-        }
-    }
-
-    pub(super) fn closest(self, servers: &Servers) -> Vec<EndpointId> {
-        nearest(self.prefix(), servers, FANOUT)
-    }
+pub(super) fn day(segment: Segment) -> u64 {
+    prefix(blake3::hash(format!("owc:day:v1:{}", segment.day).as_bytes()).as_bytes())
 }
 
-fn nearest(target: u64, servers: &Servers, limit: usize) -> Vec<EndpointId> {
+pub(super) fn nearest(target: u64, servers: &Servers, limit: usize) -> Vec<EndpointId> {
     let mut ids: Vec<_> = servers.keys().copied().collect();
     let distance = |id: &EndpointId| prefix(id.as_bytes()) ^ target;
     if ids.len() > limit {
@@ -246,86 +222,5 @@ impl Replication {
         }
         remove.extend(self.unreachable.lock().unwrap().iter().copied());
         self.update_routes(servers, &remove)
-    }
-
-    pub(super) async fn search(&self, key: Key, mut hints: Servers) -> Vec<Hit> {
-        let mut servers = self.roots();
-        let mut asked = BTreeSet::from([self.endpoint.id()]);
-        servers.remove(&self.endpoint.id());
-        let mut found = Vec::new();
-        hints.remove(&self.endpoint.id());
-        let directed = !hints.is_empty();
-        servers.extend(hints.clone());
-        for _ in 0..CONTACTS {
-            let Some(peer) = hints.keys().next().copied().or_else(|| {
-                key.closest(&servers)
-                    .into_iter()
-                    .find(|id| !asked.contains(id))
-            }) else {
-                break;
-            };
-            hints.remove(&peer);
-            let addr = servers[&peer].clone();
-            asked.insert(peer);
-            let Ok(Reply::Found(mut routes, answer)) = self.ask(addr, Request::Find(key)).await
-            else {
-                servers.remove(&peer);
-                self.forget(peer);
-                continue;
-            };
-            if routes.len() <= FANOUT {
-                routes.retain(|id, addr| addr.id == *id && !asked.contains(id));
-                servers.extend(routes);
-            }
-            if let Some(reply) = answer {
-                if let Hit::Visit(_, days) = &reply
-                    && (days.len() > super::INDEX_COPIES
-                        || days.iter().any(|(id, addr)| addr.id != *id))
-                {
-                    continue;
-                }
-                if matches!(&reply, Hit::Holders(s) if s.is_empty()) {
-                    continue;
-                }
-                found.push(reply);
-                if found.len() == super::INDEX_COPIES || (directed && hints.is_empty()) {
-                    break;
-                }
-            }
-        }
-        found
-    }
-
-    pub(super) async fn find(&self, key: Key) -> Reply {
-        let servers = self.roots();
-        let routes = key
-            .closest(&servers)
-            .into_iter()
-            .map(|id| (id, servers[&id].clone()))
-            .collect();
-        let answer = if self.allows(INDEX, 0) {
-            match key {
-                Key::CaptureV1(id) => self.lookup(id).await.ok().flatten().map(|(p, mut days)| {
-                    if let Ok(history) = disk::read::<super::History>(&self.history(p.segment))
-                        && !history.indexes.is_empty()
-                    {
-                        days = history
-                            .indexes
-                            .into_iter()
-                            .take(super::INDEX_COPIES)
-                            .map(|id| (id, servers.get(&id).cloned().unwrap_or_else(|| id.into())))
-                            .collect();
-                    }
-                    Hit::Visit(p, days)
-                }),
-                Key::HoldersV1(segment) => self
-                    .index(segment, Default::default())
-                    .ok()
-                    .map(Hit::Holders),
-            }
-        } else {
-            None
-        };
-        Reply::Found(routes, answer)
     }
 }

@@ -13,7 +13,6 @@ pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_SQL: u32 = 4;
 pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
-pub const COMMAND_VISIT: u32 = 7;
 pub const COMMAND_PARSED: u32 = 8;
 
 pub const RESPONSE_STATUS: u32 = 1;
@@ -24,7 +23,6 @@ pub const RESPONSE_ERROR: u32 = 5;
 pub const RESPONSE_ANSWER: u32 = 6;
 pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
-pub const RESPONSE_VISIT: u32 = 9;
 pub const RESPONSE_PARSED: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,9 +33,6 @@ pub enum ErrorCode {
     StorageFailed,
     Cancelled,
     Internal,
-    VisitPending,
-    VisitUnavailable,
-    VisitMissing,
     Unknown(u32),
 }
 
@@ -50,9 +45,6 @@ impl ErrorCode {
             ErrorCode::StorageFailed => 4,
             ErrorCode::Cancelled => 5,
             ErrorCode::Internal => 6,
-            ErrorCode::VisitPending => 7,
-            ErrorCode::VisitUnavailable => 8,
-            ErrorCode::VisitMissing => 9,
             ErrorCode::Unknown(code) => code,
         }
     }
@@ -65,9 +57,6 @@ impl ErrorCode {
             4 => ErrorCode::StorageFailed,
             5 => ErrorCode::Cancelled,
             6 => ErrorCode::Internal,
-            7 => ErrorCode::VisitPending,
-            8 => ErrorCode::VisitUnavailable,
-            9 => ErrorCode::VisitMissing,
             other => ErrorCode::Unknown(other),
         }
     }
@@ -320,8 +309,6 @@ pub struct Request {
     pub crawls: Option<Vec<CrawlArgs>>,
     #[n(3)]
     pub sql: Option<String>,
-    #[n(4)]
-    pub visit: Option<([u8; 32], bool)>,
     #[n(5)]
     pub parsed: Option<(crate::parsed::Selection, bool)>,
 }
@@ -333,15 +320,8 @@ impl Request {
             command,
             crawls: None,
             sql: None,
-            visit: None,
             parsed: None,
         }
-    }
-
-    pub fn visit(id: [u8; 32], local: bool) -> Request {
-        let mut req = Request::base(COMMAND_VISIT);
-        req.visit = Some((id, local));
-        req
     }
 
     pub fn parsed(selection: crate::parsed::Selection, local: bool) -> Self {
@@ -384,16 +364,6 @@ impl Request {
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
-pub struct Visit {
-    #[cbor(n(0), with = "minicbor::bytes")]
-    pub warc: Vec<u8>,
-    #[n(1)]
-    pub chunk_bytes: u64,
-    #[n(2)]
-    pub proof_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct Response {
     #[n(0)]
@@ -412,8 +382,6 @@ pub struct Response {
     pub answer: Option<QueryAnswer>,
     #[n(7)]
     pub invitation: Option<String>,
-    #[n(8)]
-    pub visit: Option<Visit>,
     #[n(9)]
     pub parsed: Option<crate::parsed::Plan>,
     #[n(10)]
@@ -431,7 +399,6 @@ impl Response {
             error: None,
             answer: None,
             invitation: None,
-            visit: None,
             parsed: None,
             local_index_pending: None,
         }
@@ -452,12 +419,6 @@ impl Response {
     pub fn crawl_done(report: CrawlReport) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWL_DONE);
         resp.crawl_done = Some(report);
-        resp
-    }
-
-    pub fn visit(visit: Visit) -> Response {
-        let mut resp = Response::base(RESPONSE_VISIT);
-        resp.visit = Some(visit);
         resp
     }
 

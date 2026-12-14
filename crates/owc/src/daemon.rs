@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_VISIT,
-    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES,
+    COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureEvent,
+    ControlError, ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES,
     MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, Value,
     read_frame_with_limit, write_frame,
 };
@@ -533,20 +533,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                             }
                         }
                     }
-                };
-                write_bounded(&mut writer, &response, write_timeout).await
-            };
-            let _ = unless_hung_up(&mut reader, lookup).await;
-        }
-        COMMAND_VISIT => {
-            let (mut reader, mut writer) = stream.split();
-            let lookup = async {
-                let response = match request.visit {
-                    None => Response::error(ErrorCode::InvalidRequest, "missing capture ID"),
-                    Some((id, local)) => match discovery.replication.visit(id, local).await {
-                        Ok(visit) => Response::visit(visit),
-                        Err(error) => Response::error(error.error_code(), error.message),
-                    },
                 };
                 write_bounded(&mut writer, &response, write_timeout).await
             };

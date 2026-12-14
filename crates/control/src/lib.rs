@@ -15,10 +15,9 @@ pub use frame::{
 };
 pub use protocol::{
     ArchiveStatus, COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP,
-    COMMAND_VISIT, CaptureEvent, ControlError, CrawlArgs, CrawlReport, ErrorCode, Offer,
-    PROTOCOL_VERSION, QueryAnswer, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response,
-    StatusInfo, Value, Visit,
+    CaptureEvent, ControlError, CrawlArgs, CrawlReport, ErrorCode, Offer, PROTOCOL_VERSION,
+    QueryAnswer, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
+    RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response, StatusInfo, Value,
 };
 
 #[cfg(unix)]
