@@ -108,7 +108,11 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
             .deliver(
                 b.id().into(),
                 &fresh,
-                Some((job, &owc_diary::Diary::default()))
+                Some(live::Delivery {
+                    job,
+                    indexes: &[index.service.endpoint.addr()],
+                    source: live::Source::Fetcher(&owc_diary::Diary::default())
+                })
             )
             .await,
         owc_crawl::archival::WriteResult::Failed(_)
@@ -190,6 +194,17 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         .find(|v| v.holders.len() == 2)
         .unwrap();
     assert_eq!(shared.available, [b.id().to_string()]);
+    let keys =
+        [id, another, [0; 32]].map(|id| owc_store::ParsedKey::new(TERMS, Some((7, id))).unwrap());
+    let answers = reader
+        .service
+        .writer_heads("example.com", reader.service.roots())
+        .await?
+        .coverage(&reader.service, "example.com", &keys, &mut BTreeSet::new())
+        .await?;
+    assert!(answers[0].ready && answers[1].ready);
+    assert!(!answers[2].ready && !answers[2].unresolved);
+    assert_eq!(answers[2].writers.len(), 2);
     reader
         .service
         .unreachable
@@ -385,6 +400,17 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     );
     assert_eq!(parent.views[0].parts.len(), 1);
     assert_ne!(parent.views[0].version, history.views[0].version);
+    let keys = ids
+        .iter()
+        .map(|id| owc_store::ParsedKey::new(TERMS, Some((7, *id))).unwrap())
+        .collect::<Vec<_>>();
+    let answers = small
+        .service
+        .writer_heads("example.com", small.service.roots())
+        .await?
+        .coverage(&small.service, "example.com", &keys, &mut BTreeSet::new())
+        .await?;
+    assert!(answers.iter().all(|a| a.ready));
     let point = |i: usize| Point {
         url: TERMS.into(),
         visit: Some((7, ids[i])),

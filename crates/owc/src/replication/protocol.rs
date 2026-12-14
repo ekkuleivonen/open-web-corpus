@@ -26,6 +26,7 @@ pub(super) enum Request {
     FindArchive(u64),
     Capture(usize, usize),
     LiveV1(usize, usize, super::capture::Live),
+    ForwardV1(usize, usize, super::capture::Live, iroh::EndpointId),
     Confirm(String, [u8; 32]),
     Index(Segment, Statements),
     Check(Segment),
@@ -41,6 +42,8 @@ pub(super) enum Reply {
         limited: bool,
     },
     Stale,
+    Outcomes(Vec<super::parsed::Outcome>),
+    Writers(Vec<Option<iroh::EndpointId>>),
     ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,
@@ -172,11 +175,15 @@ impl Replication {
                 }
             }
             Request::Capture(record, body) => {
-                self.receive_capture(&conn, &mut tx, record, body, None)
+                self.receive_capture(&conn, &mut tx, record, body, None, None)
                     .await?
             }
             Request::LiveV1(record, body, live) => {
-                self.receive_capture(&conn, &mut tx, record, body, Some(live))
+                self.receive_capture(&conn, &mut tx, record, body, Some(live), None)
+                    .await?
+            }
+            Request::ForwardV1(record, body, job, signer) => {
+                self.receive_capture(&conn, &mut tx, record, body, Some(job), Some(signer))
                     .await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
@@ -225,6 +232,16 @@ impl Replication {
                     }
                 }
             }
+        };
+        #[cfg(test)]
+        let reply = match reply {
+            Reply::Outcomes(mut statuses)
+                if self.short_reply.swap(false, super::Ordering::Relaxed) =>
+            {
+                statuses.pop();
+                Reply::Outcomes(statuses)
+            }
+            reply => reply,
         };
         #[cfg(test)]
         if matches!(reply, Reply::Accepted(_))

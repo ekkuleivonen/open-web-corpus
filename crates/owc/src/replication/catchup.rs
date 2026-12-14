@@ -1,0 +1,379 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use iroh::EndpointId;
+use iroh_blobs::Hash;
+use owc_crawl::archival::WriteResult;
+use owc_diary::{Diary, Line};
+use owc_parse::PARSER_VERSION;
+use owc_store::{Bodies, ParsedKey};
+use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use url::Url;
+
+use super::{
+    Limits, Pointer, Replication, Reply, Segment, Servers,
+    capture::Live,
+    disk,
+    live::{Choices, Placement, Source},
+    parsed::{BATCH, Operation},
+    protocol::{HANDSHAKE, MAX_METADATA},
+    routes::{Directory, prefix},
+};
+
+pub(super) type Claims = BTreeMap<(u32, Hash), (EndpointId, Instant)>;
+
+impl Replication {
+    pub(super) fn claim_build(&self, peer: EndpointId, parser: u32, hash: Hash) -> Result<Reply> {
+        let mut builds = self.builds.lock().unwrap();
+        let now = Instant::now();
+        builds.retain(|_, (_, until)| *until > now);
+        let key = (parser, hash);
+        ensure!(
+            builds
+                .get(&key)
+                .map_or(builds.len() < 1024, |(owner, _)| *owner == peer)
+        );
+        builds.insert(key, (peer, now + Duration::from_secs(30)));
+        Ok(Reply::Ready)
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Checkpoint {
+    next: u64,
+    checked: BTreeMap<u64, u64>,
+    roots: Servers,
+    sources: BTreeMap<u64, BTreeMap<String, BTreeSet<Hash>>>,
+}
+
+impl Checkpoint {
+    fn advance(&mut self, mut end: u64, size: u64, ready: bool) {
+        if ready {
+            let mut start = self.next;
+            if let Some((&previous, &through)) = self.checked.range(..start).next_back()
+                && through == start
+            {
+                self.checked.remove(&previous);
+                start = previous;
+            }
+            if let Some(through) = self.checked.remove(&end) {
+                end = through;
+            }
+            self.checked.insert(start, end);
+        }
+        self.next = self.checked.get(&end).copied().unwrap_or(end);
+        if self.next == size && !self.complete(size) {
+            self.next = self.checked.get(&0).copied().unwrap_or(0);
+        }
+    }
+
+    fn complete(&self, size: u64) -> bool {
+        self.checked.get(&0) == Some(&size)
+    }
+}
+
+impl Segment {
+    pub(super) fn checkpoint(self, dir: &Path, parser: u32) -> PathBuf {
+        dir.join("index/checks")
+            .join(format!("parsed-v{parser}"))
+            .join(self.hash.to_hex())
+    }
+}
+
+pub(super) fn pending(dir: &Path) -> Result<bool> {
+    for segment in disk::inventory(dir)?.into_keys() {
+        let progress: Checkpoint = disk::read(&segment.checkpoint(dir, PARSER_VERSION))?;
+        let original = segment.path(dir, "archive");
+        let path = if original.try_exists()? {
+            original
+        } else {
+            segment.path(dir, "replicas")
+        };
+        if !progress.complete(disk::Stamp::read(&path)?.size()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Default, Debug)]
+pub(super) struct Batch {
+    pub visits: usize,
+    pub confirmed: usize,
+    pub accepted: usize,
+    pub complete: bool,
+}
+
+struct Site {
+    keys: Vec<ParsedKey>,
+    pointers: Vec<(Pointer, u64)>,
+}
+
+fn scan(
+    path: &Path,
+    segment: Segment,
+    checkpoint: &Checkpoint,
+) -> Result<(u64, BTreeMap<String, Site>)> {
+    let mut sites = BTreeMap::<String, Site>::new();
+    let mut end = checkpoint.next;
+    let mut count = 0;
+    let mut bytes = 0;
+    owc_store::scan_warc(path, end, Bodies::None, |stored, span| {
+        let record = stored.record;
+        let site = Url::parse(&record.url)
+            .ok()
+            .and_then(|url| owc_fetcher::site(&url))
+            .context("missing site for archived visit")
+            .map_err(std::io::Error::other)?;
+        let group = sites.entry(site).or_insert_with(|| Site {
+            keys: Vec::new(),
+            pointers: Vec::new(),
+        });
+        group.keys.push(ParsedKey::new(
+            &record.url,
+            Some((record.observed_at, stored.capture_id)),
+        )?);
+        group.pointers.push((
+            Pointer {
+                segment,
+                start: span.start,
+                length: span.end - span.start,
+            },
+            record.fingerprint.and(record.byte_length).unwrap_or(0),
+        ));
+        bytes += record.url.len();
+        count += 1;
+        end = span.end;
+        Ok(count < BATCH && bytes < MAX_METADATA && !checkpoint.checked.contains_key(&end))
+    })?;
+    ensure!(end > checkpoint.next, "invalid sealed check position");
+    Ok((end, sites))
+}
+
+impl Replication {
+    fn building(&self, bytes: u64) -> bool {
+        Limits::read(&self.dir).is_ok_and(|l| {
+            l.can_build(bytes)
+                && l.after_storing(self.used())
+                    .space(&self.dir)
+                    .is_some_and(|n| n >= 4096)
+        })
+    }
+
+    async fn check_site(
+        &self,
+        roots: &Servers,
+        site: &str,
+        group: Site,
+        known: &mut BTreeSet<Hash>,
+        batch: &mut Batch,
+        diary: &Diary,
+    ) -> Result<()> {
+        ensure!(
+            self.building(MAX_METADATA as u64),
+            "not offering sealed checks"
+        );
+        let heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone())).await??;
+        let coverage = heads.coverage(self, site, &group.keys, known).await?;
+        let choices = Choices::default();
+        for ((key, (pointer, document)), result) in
+            group.keys.into_iter().zip(group.pointers).zip(coverage)
+        {
+            if result.ready {
+                batch.confirmed += 1;
+                continue;
+            }
+            if result.unresolved {
+                continue;
+            }
+            let id = *key.visit.unwrap().1;
+            ensure!(
+                self.building(pointer.length + owc_store::MAX_VISIT + document),
+                "not offering archive reads"
+            );
+            let capture = self
+                .local_bytes(pointer, move |warc| Ok(owc_store::signed_visit(&warc, id)?))
+                .await?;
+            let job = Live::new(&capture);
+            let bytes = job.space(capture.encoded().len(), capture.body().len())?;
+            ensure!(
+                self.building(bytes),
+                "not offering enough memory to forward visit"
+            );
+            let placement = Placement {
+                site,
+                writers: result.writers,
+                indexes: &heads.indexes,
+                owner: result.owner,
+                source: Source::Sealed,
+            };
+            let (writer, outcome) = self
+                .place_visit(&choices, &capture, job, bytes, placement)
+                .await;
+            let mut line = Line::new("index_repair")
+                .text("capture_id", owc_store::hex(&id))
+                .text("crawl", &capture.record().crawl)
+                .text("segment", pointer.segment.hash)
+                .number("parser", PARSER_VERSION.into());
+            if let Some(peer) = writer {
+                line = line.text("peer", peer);
+            }
+            diary.write(match outcome {
+                WriteResult::Confirmed => {
+                    batch.accepted += 1;
+                    line.text("outcome", "accepted")
+                }
+                WriteResult::Unconfirmed => line.text("outcome", "unconfirmed"),
+                WriteResult::Failed(error) => {
+                    line.text("outcome", "pending").text("problem", error)
+                }
+            });
+        }
+        Ok(())
+    }
+
+    async fn save_check(&self, file: PathBuf, checkpoint: Checkpoint) -> Result<()> {
+        let old = file.metadata().map_or(0, |m| m.len());
+        let size = serde_json::to_vec(&checkpoint)?.len() as u64;
+        let growth = size.saturating_sub(old);
+        let space = self.reserve(growth)?;
+        tokio::task::spawn_blocking(move || disk::save(&file, &checkpoint)).await??;
+        space.commit(growth);
+        if old > size {
+            self.used.fetch_sub(old - size, super::Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_segment(&self, segment: Segment, diary: &Diary) -> Result<Batch> {
+        ensure!(
+            self.building(MAX_METADATA as u64),
+            "not offering sealed checks"
+        );
+        let (path, size) = self.local(segment, false).await?;
+        let file = segment.checkpoint(&self.dir, PARSER_VERSION);
+        let mut checkpoint: Checkpoint = disk::read(&file)?;
+        if checkpoint.complete(size) {
+            return Ok(Batch {
+                complete: true,
+                ..Default::default()
+            });
+        }
+        let offers = self.neighbours.lock().unwrap().offers();
+        let mut roots = std::mem::take(&mut checkpoint.roots);
+        roots.extend(self.writer_roots(&offers));
+        let roots = super::routes::bounded(self.endpoint.id(), roots);
+        let mut directory = Directory::default();
+        let targets = directory
+            .targets(self, prefix(segment.hash.as_bytes()), &roots)
+            .await;
+        if directory.partial {
+            checkpoint.roots = roots;
+            self.save_check(file, checkpoint).await?;
+            anyhow::bail!("incomplete directory for sealed checks");
+        }
+        let addr = targets
+            .into_iter()
+            .next()
+            .context("no directory for sealed checks")?;
+        let mut budget = MAX_METADATA;
+        let op = Operation::Build(PARSER_VERSION, segment.hash);
+        ensure!(
+            matches!(
+                self.exchange_parsed(addr, op, &mut budget).await?,
+                Reply::Ready
+            ),
+            "another builder is checking this segment"
+        );
+        let stamp = self
+            .checked
+            .lock()
+            .unwrap()
+            .get(&segment)
+            .context("not verified")?
+            .stamp
+            .clone();
+        let (mut checkpoint, end, sites) = tokio::task::spawn_blocking(move || {
+            let (end, sites) = scan(&path, segment, &checkpoint)?;
+            ensure!(
+                disk::Stamp::read(&path)? == stamp,
+                "archive changed during sealed check"
+            );
+            Ok::<_, anyhow::Error>((checkpoint, end, sites))
+        })
+        .await??;
+        let mut batch = Batch::default();
+        let start = checkpoint.next;
+        let sources = checkpoint.sources.entry(start).or_default();
+        for (site, group) in sites {
+            batch.visits += group.keys.len();
+            let known = sources.entry(site.clone()).or_default();
+            if let Err(error) = self
+                .check_site(&roots, &site, group, known, &mut batch, diary)
+                .await
+            {
+                eprintln!("owc: sealed check for {site}: {error:#}");
+            }
+            if known.is_empty() {
+                sources.remove(&site);
+            }
+        }
+        let ready = batch.visits == batch.confirmed;
+        if ready || sources.is_empty() {
+            checkpoint.sources.remove(&start);
+        }
+        checkpoint.advance(end, size, ready);
+        batch.complete = checkpoint.complete(size);
+        if !batch.complete {
+            checkpoint.roots = roots;
+        }
+        self.save_check(file, checkpoint).await?;
+        diary.write(
+            Line::new("index_check")
+                .text("segment", segment.hash)
+                .number("parser", PARSER_VERSION.into())
+                .number("checked", batch.visits as u64)
+                .number("confirmed", batch.confirmed as u64)
+                .number("accepted", batch.accepted as u64)
+                .text(
+                    "outcome",
+                    if batch.complete {
+                        "complete"
+                    } else {
+                        "pending"
+                    },
+                ),
+        );
+        Ok(batch)
+    }
+
+    pub(crate) async fn catch_up(&self, diary: Diary) {
+        let mut periodic = interval(Duration::from_secs(5));
+        periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! { _ = periodic.tick() => (), _ = self.sealed.notified() => () }
+            if !self.building(MAX_METADATA as u64) {
+                continue;
+            }
+            let dir = self.dir.clone();
+            let Ok(Ok(segments)) = tokio::task::spawn_blocking(move || disk::inventory(&dir)).await
+            else {
+                continue;
+            };
+            for segment in segments.into_keys() {
+                if let Err(error) = self.check_segment(segment, &diary).await {
+                    diary.write(
+                        Line::new("index_check")
+                            .text("segment", segment.hash)
+                            .number("parser", PARSER_VERSION.into())
+                            .text("outcome", "pending")
+                            .text("problem", error),
+                    );
+                }
+            }
+        }
+    }
+}

@@ -1,4 +1,6 @@
 use super::*;
+
+mod repair;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
 use capture::Live;
@@ -83,9 +85,13 @@ async fn headings(peer: &Replication, writer: &CrawlStore, crawl: &str) -> Vec<V
     let sql = format!(
         "SELECT c.capture_id, c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.crawl = '{crawl}' AND d.name = 'h2' ORDER BY c.observed_at"
     );
+    query(peer, writer, &sql).await
+}
+
+async fn query(peer: &Replication, writer: &CrawlStore, sql: &str) -> Vec<Vec<Value>> {
     let mut answer = ask(
         &peer.dir,
-        &sql,
+        sql,
         QueryLimits::of_this_machine().unwrap(),
         writer.readers(),
     )
@@ -397,20 +403,44 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
             .await?,
         Reply::Refused
     ));
-    for change in ["id", "length", "body", "space"] {
+    let forwarder = Peer::new(&network, &lookup).await;
+    let forward =
+        |signer| Request::ForwardV1(capture.encoded().len(), capture.body().len(), job, signer);
+    assert!(
+        other
+            .service
+            .ask(b.id().into(), forward(a.id()))
+            .await
+            .is_err()
+    );
+    for change in [
+        "id",
+        "length",
+        "body",
+        "wrong fetcher",
+        "wrong signer",
+        "forwarded body",
+        "space",
+    ] {
         let mut declared = job;
         if change == "id" {
             declared.id[0] ^= 1;
         } else if change == "length" {
             declared.document -= 1;
         }
-        let (conn, mut ready) = a.service.begin(b.id().into(), &request(declared)).await?;
+        let (sender, header) = match change {
+            "wrong fetcher" => (&forwarder, request(declared)),
+            "wrong signer" => (&forwarder, forward(b.id())),
+            "forwarded body" => (&forwarder, forward(a.id())),
+            _ => (&a, request(declared)),
+        };
+        let (conn, mut ready) = sender.service.begin(b.id().into(), &header).await?;
         assert!(matches!(
             serde_json::from_slice(&ready.read_to_end(256).await?)?,
             Reply::Ready
         ));
         let mut body = capture.body().to_vec();
-        if change == "body" {
+        if change.ends_with("body") {
             body[0] ^= 1;
         }
         if change == "space" {
@@ -429,9 +459,26 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
         assert_eq!(b.service.used(), 0);
     }
     settings(&b.service, "{}");
+    let (_stalled, mut ready) = forwarder
+        .service
+        .begin(b.id().into(), &forward(a.id()))
+        .await?;
+    assert!(matches!(
+        serde_json::from_slice(&ready.read_to_end(256).await?)?,
+        Reply::Ready
+    ));
+    assert!(b.service.live_write.try_lock().is_ok());
     assert_eq!(
         a.service
-            .deliver(b.id().into(), &capture, Some((job, &Diary::default())))
+            .deliver(
+                b.id().into(),
+                &capture,
+                Some(live::Delivery {
+                    job,
+                    indexes: &[b.service.endpoint.addr()],
+                    source: live::Source::Fetcher(&Diary::default())
+                })
+            )
             .await,
         WriteResult::Confirmed
     );
@@ -479,7 +526,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
             .all(|r| *r == (Some(b.id()), WriteResult::Confirmed)),
         "{results:?}"
     );
-    assert_eq!(a.service.traffic.lock().unwrap().len(), 2);
+    assert_eq!(a.service.traffic.lock().unwrap().len(), 2 + arrivals.len());
     offer(&a.service, c.id(), INDEX, 10 << 20);
     let overlap = format!("{TERMS}/01");
     assert_eq!(

@@ -151,15 +151,19 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
-    let plan = Client::connect(dir.path())
-        .await
-        .unwrap()
-        .parsed(
-            owc_control::parsed::Selection::Site("small.co.uk".into()),
-            true,
-        )
-        .await
-        .unwrap();
+    let plan = wait::until("five visits to reach the live index", || async {
+        let plan = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .parsed(
+                owc_control::parsed::Selection::Site("small.co.uk".into()),
+                true,
+            )
+            .await
+            .unwrap();
+        plan.views.iter().any(|v| v.committed >= 5).then_some(plan)
+    })
+    .await;
     assert!(plan.indexes.is_empty());
     assert_eq!(plan.views.len(), 1);
     assert_eq!(plan.views[0].committed, 5);
@@ -836,16 +840,20 @@ async fn a_peer_writes_its_diary_and_no_query_reaches_it() {
         )
         .await
         .unwrap();
-    let mut rows = 0;
-    Client::connect(dir.path())
-        .await
-        .unwrap()
-        .sql(
-            "SELECT 'asked-in-secret' AS x, url FROM captures".to_owned(),
-            |answer| rows += answer.rows.len(),
-        )
-        .await
-        .unwrap();
+    let rows = wait::until("both visits to reach the live index", || async {
+        let mut rows = 0;
+        Client::connect(dir.path())
+            .await
+            .unwrap()
+            .sql(
+                "SELECT 'asked-in-secret' AS x, url FROM captures".to_owned(),
+                |answer| rows += answer.rows.len(),
+            )
+            .await
+            .unwrap();
+        (rows >= 2).then_some(rows)
+    })
+    .await;
     assert_eq!(rows, 2);
     let refused = Client::connect(dir.path())
         .await

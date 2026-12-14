@@ -186,6 +186,7 @@ where
 
     let exchange = discovery.exchange(&data);
     let replicate = discovery.replicate();
+    let mut catch_up = Box::pin(discovery.replication.catch_up(diary.clone()));
     let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due));
     tokio::pin!(exchange, shutdown, replicate);
 
@@ -196,6 +197,7 @@ where
                 break;
             }
             _ = &mut replicate => unreachable!(),
+            _ = &mut catch_up => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {
                     Err(error) => format!("offer exchange stopped: {error}"),
@@ -256,6 +258,7 @@ where
     }
 
     drop(sealing);
+    drop(catch_up);
     crawl_req_rx.close();
     while let Some(submission) = crawl_req_rx.recv().await {
         let _ = submission.done.send(Err(ControlError::new(

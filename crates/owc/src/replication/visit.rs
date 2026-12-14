@@ -20,7 +20,11 @@ impl Replication {
                 .is_ok_and(|limits| limits.fits_in_memory(pointer.length + 2048))
     }
 
-    async fn read_local(&self, id: [u8; 32], pointer: Pointer) -> Result<Visit> {
+    pub(super) async fn local_bytes<T: Send + 'static>(
+        &self,
+        pointer: Pointer,
+        read: impl FnOnce(Vec<u8>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         ensure!(self.fits(pointer));
         let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
@@ -35,6 +39,13 @@ impl Replication {
             file.seek(SeekFrom::Start(pointer.start))?;
             let mut warc = vec![0; pointer.length as usize];
             file.read_exact(&mut warc)?;
+            read(warc)
+        })
+        .await?
+    }
+
+    async fn read_local(&self, id: [u8; 32], pointer: Pointer) -> Result<Visit> {
+        self.local_bytes(pointer, move |warc| {
             owc_store::verify_visit(&warc, id)?;
             Ok(Visit {
                 warc,
@@ -42,7 +53,7 @@ impl Replication {
                 proof_bytes: 0,
             })
         })
-        .await?
+        .await
     }
 
     async fn read_remote(&self, id: [u8; 32], pointer: Pointer, days: Servers) -> Option<Visit> {

@@ -232,7 +232,10 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration) -> String {
     );
     let count = answer.rows.len();
     let noun = if count == 1 { "row" } else { "rows" };
-    lines.push(format!("({count} {noun}, {:.1} s)", took.as_secs_f64()));
+    lines.push(format!(
+        "({count} {noun}, {:.1} s, local rows only; coverage not checked)",
+        took.as_secs_f64()
+    ));
     lines.join("\n")
 }
 

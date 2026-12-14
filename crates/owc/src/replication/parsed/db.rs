@@ -14,7 +14,7 @@ use super::{Filter, LEASE, Operation, Update, now, tree::span};
 
 pub(in crate::replication) const DATABASE: &str = "index/parsed-v1.sqlite";
 
-fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> {
+fn initialise(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS entries (
         holder BLOB NOT NULL, source BLOB NOT NULL, level INTEGER NOT NULL, position INTEGER NOT NULL,
         issued INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID;
@@ -27,6 +27,11 @@ fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> 
         END;
         CREATE INDEX IF NOT EXISTS by_source ON sites(holder, source);
         CREATE INDEX IF NOT EXISTS heads ON entries(level) WHERE level = -1;")?;
+    Ok(())
+}
+
+fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> {
+    initialise(tx)?;
     let (source, level, position) = match update {
         Update::Head(claim) => (claim.root.source, -1, 0),
         Update::Page(slot, _, page) => {
@@ -138,10 +143,27 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
 fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
     let path = dir.join(DATABASE);
     if !path.try_exists()? {
+        if let Operation::Writers(_, ids) = op {
+            return Ok(Reply::Writers(vec![None; ids.len()]));
+        }
         return Ok(Reply::Missing);
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     match op {
+        Operation::Writers(parser, ids) => {
+            if !db.table_exists(None, "writers")? {
+                return Ok(Reply::Writers(vec![None; ids.len()]));
+            }
+            let mut read = db.prepare("SELECT writer FROM writers WHERE parser=? AND id=?")?;
+            let mut writers = Vec::with_capacity(ids.len());
+            for id in ids {
+                let writer = read
+                    .query_row(params![parser, id], |r| r.get::<_, [u8; 32]>(0))
+                    .optional()?;
+                writers.push(writer.as_ref().map(EndpointId::from_bytes).transpose()?);
+            }
+            Ok(Reply::Writers(writers))
+        }
         Operation::Heads(selection) => heads(&db, &Filter::new(&selection)?, limits),
         Operation::Read(holder, slot) => {
             let data: Vec<u8> = db.query_row(
@@ -192,6 +214,11 @@ impl Replication {
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
         let size = serde_json::to_vec(&op)?.len();
         ensure!(size <= MAX_METADATA && limits.fits_in_memory(size as u64));
+        if let Operation::Outcomes(parser, site, view, ids) = op {
+            ensure!(limits.allows(super::SQL) || peer == self.endpoint.id());
+            ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
+            return self.outcomes(site, view, ids).await;
+        }
         if let Operation::Check(source, version, selection) = op {
             ensure!(limits.allows(super::SQL));
             let filter = Filter::new(&selection)?;
@@ -223,26 +250,62 @@ impl Replication {
         }
         ensure!(limits.allows(INDEX));
         let dir = self.dir.clone();
-        let Operation::Put(update) = op else {
-            return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
-        };
-        ensure!(now().abs_diff(update.issued()) < LEASE);
-        if let Update::Head(claim) = &update {
-            ensure!(claim.addr.id == peer && self.valid_head(claim));
+        match &op {
+            Operation::Put(update) => {
+                ensure!(now().abs_diff(update.issued()) < LEASE);
+                if let Update::Head(claim) = update {
+                    ensure!(claim.addr.id == peer && self.valid_head(claim));
+                }
+            }
+            Operation::Build(parser, hash) => return self.claim_build(peer, *parser, *hash),
+            Operation::Assign(..) => (),
+            _ => {
+                if let Operation::Writers(_, ids) = &op {
+                    ensure!((1..=super::BATCH).contains(&ids.len()));
+                }
+                return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
+            }
         }
         let permit = timeout(HANDSHAKE, Arc::clone(&self.database).lock_owned()).await?;
         let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
         ensure!(limits.allows(INDEX) && limits.fits_in_memory(size as u64));
         let space = limits
+            .clone()
             .after_storing(self.used())
             .space(&dir)
             .context("cannot check index space")?;
         let used = Arc::clone(&self.used);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            index::transaction(&dir, &used, DATABASE, space, |tx| put(tx, peer, &update))
+            if space == 0
+                && let Operation::Assign(parser, id, _) = op
+            {
+                return get(&dir, Operation::Writers(parser, vec![id]), &limits);
+            }
+            index::transaction(&dir, &used, DATABASE, space, |tx| match op {
+                Operation::Put(update) => put(tx, peer, &update),
+                Operation::Assign(parser, id, writer) => {
+                    initialise(tx)?;
+                    tx.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS writers (
+                        parser INTEGER NOT NULL, id BLOB NOT NULL, writer BLOB NOT NULL,
+                        PRIMARY KEY(parser,id)) WITHOUT ROWID;",
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO writers VALUES (?,?,?)",
+                        params![parser, id, writer.as_bytes()],
+                    )?;
+                    ensure!(
+                        tx.prepare("SELECT 1 FROM writers WHERE parser=? AND id=? AND writer=?")?
+                            .exists(params![parser, id, writer.as_bytes()])?,
+                        "already assigned to a different writer"
+                    );
+                    Ok(())
+                }
+                _ => unreachable!(),
+            })?;
+            Ok(Reply::Published)
         })
-        .await??;
-        Ok(Reply::Published)
+        .await?
     }
 }

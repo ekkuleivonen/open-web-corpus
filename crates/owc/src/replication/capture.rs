@@ -21,6 +21,7 @@ use url::Url;
 
 use super::{
     ARCHIVE, INDEX, Replication, Reply, Request, Reservation,
+    live::{Delivery, Source},
     maintain::willing,
     protocol::{HANDSHAKE, send},
 };
@@ -169,7 +170,18 @@ impl Replication {
         role: &str,
         bytes: u64,
     ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
-        let lock = if role == INDEX {
+        self.admit_transfer(role, bytes, false).await
+    }
+
+    pub(super) async fn admit_transfer(
+        &self,
+        role: &str,
+        bytes: u64,
+        repair: bool,
+    ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
+        let lock = if repair {
+            &self.repair_write
+        } else if role == INDEX {
             &self.live_write
         } else {
             &self.write
@@ -194,11 +206,21 @@ impl Replication {
         &self,
         peer: EndpointAddr,
         capture: &SignedCapture,
-        live: Option<(Live, &owc_diary::Diary)>,
+        live: Option<Delivery<'_>>,
     ) -> WriteResult {
         let (record, body) = (capture.encoded().len(), capture.body().len());
         let request = match live {
-            Some((job, _)) => Request::LiveV1(record, body, job),
+            Some(Delivery {
+                job,
+                source: Source::Sealed,
+                ..
+            }) => {
+                let Ok(signer) = EndpointId::from_bytes(&capture.record().peer) else {
+                    return WriteResult::Failed("invalid fetching peer");
+                };
+                Request::ForwardV1(record, body, job, signer)
+            }
+            Some(delivery) => Request::LiveV1(record, body, delivery.job),
             None => Request::Capture(record, body),
         };
         let id = peer.id;
@@ -216,6 +238,11 @@ impl Replication {
                 "archive peer unavailable or refused this visit"
             });
         };
+        if let Some(delivery) = live
+            && self.assign(delivery, id).await.is_err()
+        {
+            return WriteResult::Failed("index placement unresolved");
+        }
         let Ok(Ok((mut tx, mut rx))) = timeout(HANDSHAKE, conn.open_bi()).await else {
             return WriteResult::Failed("peer unavailable before transfer");
         };
@@ -232,7 +259,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
         let result = super::live::awaiting_receipt(
-            live.map(|(_, diary)| diary),
+            live.and_then(|delivery| delivery.source.diary()),
             capture,
             id,
             timeout(CAPTURE, transfer),
@@ -280,6 +307,7 @@ impl Replication {
         record: usize,
         body: usize,
         live: Option<Live>,
+        original: Option<EndpointId>,
     ) -> Result<Reply> {
         let (role, bytes) = match live {
             Some(job) => (INDEX, job.space(record, body)),
@@ -288,18 +316,25 @@ impl Replication {
         let Ok(bytes) = bytes else {
             return Ok(Reply::Refused);
         };
-        let Some((_permit, writer, reservation)) = self.admit(role, bytes).await else {
+        let Some((_permit, writer, reservation)) =
+            self.admit_transfer(role, bytes, original.is_some()).await
+        else {
             return Ok(Reply::Refused);
         };
 
         send(tx, &Reply::Ready).await?;
         let (reply, mut rx) = timeout(HANDSHAKE, conn.accept_bi()).await??;
         *tx = reply;
-        let peer = conn.remote_id();
+        let peer = original.unwrap_or_else(|| conn.remote_id());
         let bytes = timeout(CAPTURE, rx.read_to_end(64 + record + body)).await??;
         if bytes.len() != 64 + record + body {
             return Ok(Reply::Refused);
         }
+        let _commit = if original.is_some() {
+            Some(timeout(HANDSHAKE, self.live_write.lock()).await?)
+        } else {
+            None
+        };
         let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
             let bytes = bytes::Bytes::from(bytes);

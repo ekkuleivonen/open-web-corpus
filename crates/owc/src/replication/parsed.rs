@@ -1,3 +1,4 @@
+mod coverage;
 mod db;
 mod publish;
 mod tree;
@@ -16,6 +17,7 @@ use super::{
     INDEX_COPIES, Limits, Replication, Reply, Request, Servers,
     routes::{CONTACTS, Directory, prefix},
 };
+pub(super) use coverage::{BATCH, Outcome};
 pub(super) use db::DATABASE;
 pub(super) use publish::LocalSource;
 #[cfg(test)]
@@ -71,6 +73,10 @@ pub(super) enum Operation {
     Heads(Selection),
     Read(EndpointId, Slot),
     Check(Hash, Hash, Selection),
+    Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
+    Assign(u32, [u8; 32], EndpointId),
+    Writers(u32, Vec<[u8; 32]>),
+    Build(u32, Hash),
 }
 
 impl Replication {
@@ -139,7 +145,7 @@ impl Replication {
         .await?
     }
 
-    async fn exchange_parsed(
+    pub(super) async fn exchange_parsed(
         &self,
         addr: EndpointAddr,
         op: Operation,
@@ -337,7 +343,8 @@ impl Lookup<'_> {
         claims: &mut Claims,
         plan: &mut Plan,
         placing: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<EndpointAddr>> {
+        let mut indexes = Vec::new();
         let mut answered = BTreeMap::new();
         for key in heads(self.filter.site.as_deref().unwrap_or_default()) {
             let targets = self
@@ -355,7 +362,10 @@ impl Lookup<'_> {
                 if self.budget == 0 {
                     plan.limited = true;
                     plan.incomplete = true;
-                    return Ok(());
+                    return Ok(indexes);
+                }
+                if placing && indexes.len() < INDEX_COPIES {
+                    indexes.push(addr.clone());
                 }
                 let reply = self
                     .peer
@@ -386,6 +396,9 @@ impl Lookup<'_> {
                             if self.peer.valid_head(&claim)
                                 && claim.root.matches(&self.filter).unwrap_or(false)
                             {
+                                if claim.root.revision.parser != owc_parse::PARSER_VERSION {
+                                    continue;
+                                }
                                 if claim.addr.id != self.peer.endpoint.id()
                                     || !claims.contains_key(&(claim.root.source, claim.addr.id))
                                 {
@@ -402,11 +415,12 @@ impl Lookup<'_> {
             }
             plan.incomplete |= responses < expected || self.directory.partial;
         }
-        Ok(())
+        Ok(indexes)
     }
 }
 
 pub(super) struct WriterHeads {
+    pub indexes: Vec<EndpointAddr>,
     roots: Servers,
     all: BTreeMap<Hash, Contribution>,
     budget: usize,
@@ -423,7 +437,7 @@ impl WriterHeads {
         let mut writers = Vec::new();
         for contribution in self.all.values() {
             let root = &contribution.root;
-            if root.revision.parser != owc_parse::PARSER_VERSION || !root.matches(&lookup.filter)? {
+            if !root.matches(&lookup.filter)? {
                 continue;
             }
             let Some(owner) = contribution.holders.get(&root.origin) else {
@@ -470,13 +484,14 @@ impl Replication {
         let mut lookup = self.parsed_lookup(Selection::Site(site.into()), roots)?;
         let mut plan = Plan::default();
         let mut claims = Claims::new();
-        lookup.directory(&mut claims, &mut plan, true).await?;
+        let indexes = lookup.directory(&mut claims, &mut plan, true).await?;
         let all = contributions(claims, &BTreeMap::new(), &mut plan.incomplete);
         ensure!(
             !plan.incomplete && lookup.budget > 0,
             "parsed lookup unavailable"
         );
         Ok(WriterHeads {
+            indexes,
             roots: lookup.roots,
             all,
             budget: lookup.budget,
@@ -494,8 +509,14 @@ impl Replication {
         }
         let mut trees = BTreeMap::new();
         let dir = self.dir.clone();
-        let parts = tokio::task::spawn_blocking(move || owc_store::discovery_parts(&dir)).await?;
-        plan.incomplete |= parts.is_err();
+        let (parts, pending) = tokio::task::spawn_blocking(move || {
+            (
+                owc_store::discovery_parts(&dir),
+                super::catchup::pending(&dir),
+            )
+        })
+        .await?;
+        plan.incomplete |= parts.is_err() || pending.unwrap_or(true);
         for part in parts.unwrap_or_default() {
             match self.tree(part, Some(lookup.filter.clone())).await {
                 Ok(Some(tree)) if tree.root.matches(&lookup.filter)? => {

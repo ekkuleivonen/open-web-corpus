@@ -1,4 +1,5 @@
 mod capture;
+mod catchup;
 mod disk;
 mod index;
 mod live;
@@ -91,6 +92,8 @@ pub(crate) struct Replication {
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     book: Mutex<Servers>,
+    builds: Mutex<catchup::Claims>,
+    sealed: Notify,
     sources: Mutex<BTreeMap<Hash, parsed::LocalSource>>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
@@ -98,6 +101,7 @@ pub(crate) struct Replication {
     retry_bytes: Arc<Semaphore>,
     write: tokio::sync::Mutex<()>,
     live_write: tokio::sync::Mutex<()>,
+    repair_write: tokio::sync::Mutex<()>,
     pub(crate) live_bytes: Arc<Semaphore>,
     database: Arc<tokio::sync::Mutex<()>>,
     receipts: Mutex<()>,
@@ -109,6 +113,8 @@ pub(crate) struct Replication {
     progress: Mutex<maintain::Progress>,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
+    #[cfg(test)]
+    short_reply: AtomicBool,
     #[cfg(test)]
     reply_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
@@ -146,6 +152,8 @@ impl Replication {
                 .as_ref()
                 .map(|ticket| ticket.endpoint_addr().clone()),
             book: Mutex::new(book),
+            builds: Mutex::default(),
+            sealed: Notify::new(),
             sources: Mutex::default(),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
@@ -153,6 +161,7 @@ impl Replication {
             retry_bytes: Arc::new(Semaphore::new(16 << 20)),
             write: tokio::sync::Mutex::new(()),
             live_write: tokio::sync::Mutex::new(()),
+            repair_write: tokio::sync::Mutex::new(()),
             live_bytes: Arc::new(Semaphore::new(128 << 20)),
             database: Arc::default(),
             receipts: Mutex::default(),
@@ -164,6 +173,8 @@ impl Replication {
             progress: Mutex::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
+            #[cfg(test)]
+            short_reply: AtomicBool::default(),
             #[cfg(test)]
             reply_gate: tokio::sync::Mutex::default(),
             #[cfg(test)]
@@ -188,6 +199,7 @@ impl Replication {
             *count += 1;
         }
         self.changed.notify_one();
+        self.sealed.notify_one();
     }
 
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
