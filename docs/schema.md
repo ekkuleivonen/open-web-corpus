@@ -31,7 +31,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
-- **Each query reads a snapshot of what its peer has written.** While a crawl runs, “latest” means the latest capture saved so far. `documents`, `dom`, `links`, `json` and `csv` show a capture once its rows are built, so for a moment a capture can be in `captures` and not yet in `links`. [Splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) doesn’t change a running query’s view. The next query uses the published parts, not both the old and new copies.
+- **Each query reads a snapshot of what its peer has written.** While a crawl runs, “latest” means the latest capture saved so far. `documents`, `dom`, `links`, `json` and `csv` show a capture together once its rows are built, so for a moment a capture can be in `captures` and not yet in `links`. Appending rows, sealing streams and [splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) don’t change a running query’s view. The next query uses the published parts, not both the old and new copies.
 
 A question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 
