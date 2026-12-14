@@ -491,6 +491,24 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         checked = true;
     };
     match request.command {
+        owc_control::protocol::COMMAND_PARSED => {
+            let (mut reader, mut writer) = stream.split();
+            let lookup = async {
+                let response = match request.parsed {
+                    None => Response::error(ErrorCode::InvalidRequest, "missing parsed selection"),
+                    Some((selection, local)) => {
+                        match discovery.replication.parsed(selection, local).await {
+                            Ok(plan) => Response::parsed(plan),
+                            Err(error) => {
+                                Response::error(ErrorCode::InvalidRequest, error.to_string())
+                            }
+                        }
+                    }
+                };
+                write_bounded(&mut writer, &response, write_timeout).await
+            };
+            let _ = unless_hung_up(&mut reader, lookup).await;
+        }
         COMMAND_VISIT => {
             let (mut reader, mut writer) = stream.split();
             let lookup = async {

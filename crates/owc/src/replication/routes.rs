@@ -24,12 +24,12 @@ pub(super) enum Hit {
     Holders(super::Statements),
 }
 
-fn prefix(bytes: &[u8; 32]) -> u64 {
+pub(super) fn prefix(bytes: &[u8; 32]) -> u64 {
     u64::from_be_bytes(*bytes.first_chunk().unwrap())
 }
 
 impl Key {
-    fn prefix(self) -> u64 {
+    pub(super) fn prefix(self) -> u64 {
         match self {
             Self::CaptureV1(id) => prefix(&id),
             Self::HoldersV1(segment) => {
@@ -39,20 +39,19 @@ impl Key {
     }
 
     pub(super) fn closest(self, servers: &Servers) -> Vec<EndpointId> {
-        self.nearest(servers, FANOUT)
+        nearest(self.prefix(), servers, FANOUT)
     }
+}
 
-    fn nearest(self, servers: &Servers, limit: usize) -> Vec<EndpointId> {
-        let target = self.prefix();
-        let mut ids: Vec<_> = servers.keys().copied().collect();
-        let distance = |id: &EndpointId| prefix(id.as_bytes()) ^ target;
-        if ids.len() > limit {
-            ids.select_nth_unstable_by_key(limit, distance);
-            ids.truncate(limit);
-        }
-        ids.sort_unstable_by_key(distance);
-        ids
+fn nearest(target: u64, servers: &Servers, limit: usize) -> Vec<EndpointId> {
+    let mut ids: Vec<_> = servers.keys().copied().collect();
+    let distance = |id: &EndpointId| prefix(id.as_bytes()) ^ target;
+    if ids.len() > limit {
+        ids.select_nth_unstable_by_key(limit, distance);
+        ids.truncate(limit);
     }
+    ids.sort_unstable_by_key(distance);
+    ids
 }
 
 pub(super) fn bounded(own: EndpointId, servers: Servers) -> Servers {
@@ -81,18 +80,16 @@ impl Directory {
     pub(super) async fn targets(
         &mut self,
         service: &Replication,
-        key: Key,
+        target: u64,
         roots: &Servers,
     ) -> Vec<EndpointAddr> {
-        let mut candidates = key
-            .nearest(roots, CONTACTS)
+        let mut candidates = nearest(target, roots, CONTACTS)
             .into_iter()
             .map(|id| (id, roots[&id].clone()))
             .collect::<Servers>();
         let mut asked = BTreeSet::new();
         for _ in 0..CONTACTS {
-            let Some(peer) = key
-                .closest(&candidates)
+            let Some(peer) = nearest(target, &candidates, FANOUT)
                 .into_iter()
                 .find(|id| !asked.contains(id))
             else {
@@ -125,13 +122,13 @@ impl Directory {
             if !routes.contains_key(&peer) {
                 candidates.remove(&peer);
             }
-            for id in key.closest(routes) {
+            for id in nearest(target, routes, FANOUT) {
                 if !asked.contains(&id) && id != service.endpoint.id() {
                     candidates.entry(id).or_insert_with(|| routes[&id].clone());
                 }
             }
         }
-        key.closest(&candidates)
+        nearest(target, &candidates, FANOUT)
             .into_iter()
             .filter(|id| asked.contains(id))
             .map(|id| candidates[&id].clone())

@@ -12,13 +12,14 @@ use tokio::time::timeout;
 use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, routes::Hit};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
-const MAX_METADATA: usize = 512 << 10;
+pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Routes,
+    ParsedV1(Box<super::parsed::Operation>),
     Find(Key),
     ReadV1(Pointer),
     PublishV1(super::index::Batch),
@@ -33,6 +34,8 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Routes(Servers),
+    ParsedHeads(Vec<super::parsed::Claim>),
+    ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,
     Index(EndpointAddr, Statements),
@@ -115,7 +118,13 @@ impl Replication {
         } else {
             HANDSHAKE
         };
-        Ok(serde_json::from_slice(&timeout(wait, read).await??)?)
+        let bytes = timeout(wait, read).await??;
+        #[cfg(test)]
+        self.traffic
+            .lock()
+            .unwrap()
+            .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
@@ -140,6 +149,10 @@ impl Replication {
                 self.receive_capture(&conn, &mut tx, record, body).await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
+            Request::ParsedV1(op) => self
+                .parsed_request(conn.remote_id(), *op)
+                .await
+                .unwrap_or(Reply::Refused),
             Request::Routes => Reply::Routes(self.roots()),
             Request::Find(key) => self.find(key).await,
             Request::ReadV1(pointer) => {
