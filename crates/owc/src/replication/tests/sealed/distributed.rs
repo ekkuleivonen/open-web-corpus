@@ -243,6 +243,16 @@ async fn distributed_wikipedia() -> Result<()> {
     let fresh = start(&charlie, &count).await?;
     assert!(fresh.workers().contains(&alice.id()) && !fresh.workers().contains(&replica.id()));
     assert_eq!(collect(fresh).await?.0, [vec![Value::Integer(2293)]]);
+    let db = rusqlite::Connection::open(index.dir.path().join(parsed::DATABASE))?;
+    assert_eq!(
+        db.execute(
+            "UPDATE entries SET issued=0 WHERE level=-1 AND holder=?",
+            [alice.id().as_bytes()]
+        )?,
+        1
+    );
+    fails(&charlie, &count, "incomplete").await;
+    publish(&alice).await?;
     settings(&bob, r#"{"offered_roles":[]}"#)?;
     assert!(
         start(&charlie, &count)
@@ -457,5 +467,24 @@ async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()
     let mixed = start(&left, SQL).await?;
     assert_eq!(mixed.workers(), [right.id()]);
     assert_eq!(collect(mixed).await?.0, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cached_non_index_offer_does_not_prove_another_peer_is_online() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let neighbour = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    visit(&store, 1)?;
+    build(&writer, &store, RowsPolicy::default()).await?;
+    publish(&writer).await?;
+    settings(&neighbour, r#"{"offered_roles":[]}"#)?;
+    let (id, offer) = neighbour.offer(&[]);
+    writer.service.neighbours.lock().unwrap().offer(id, offer);
+    assert_eq!(collect(start(&writer, SQL).await?).await?.0.len(), 1);
+    neighbour.router.shutdown().await?;
+    fails(&writer, SQL, "incomplete").await;
     Ok(())
 }

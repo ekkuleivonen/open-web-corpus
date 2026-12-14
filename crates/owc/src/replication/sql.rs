@@ -169,17 +169,20 @@ impl Replication {
         let own = self.endpoint.id();
         let mut roots = self.roots();
         let offers = self.neighbours.lock().unwrap().offers();
-        let connected = offers.keys().any(|id| *id != own);
         if roots.keys().all(|id| *id == own) {
             for (id, offer) in &offers {
                 if offer.offered_roles.iter().any(|s| s == INDEX) {
                     roots.insert(*id, (*id).into());
                 }
             }
+            if roots.keys().all(|id| *id == own)
+                && let Some(&contact) = offers.keys().find(|id| **id != own)
+            {
+                roots.insert(contact, contact.into());
+            }
         }
-        let remote_index = roots.keys().any(|id| *id != own);
-        let shared = remote_index
-            || connected
+        let remote_contact = roots.keys().any(|id| *id != own);
+        let shared = remote_contact
             || self.inviter.is_some()
             || self.dir.join(SHARED).try_exists()?
             || !self.copies_on_disk()?.is_empty();
@@ -202,7 +205,7 @@ impl Replication {
         let selection = question.site().map_or(Selection::All, Selection::Site);
         let coverage = self.coverage(selection, roots, false, true).await?;
         let mut work = coverage.assign(own)?;
-        if !remote_index && !connected {
+        if !remote_contact {
             let own = own.to_string();
             ensure!(
                 coverage.plan.views.iter().any(|v| v

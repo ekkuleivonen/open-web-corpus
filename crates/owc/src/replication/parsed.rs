@@ -762,9 +762,20 @@ impl Replication {
         self.include_replicas(&mut lookup, &mut claims, &mut trees, plan)
             .await?;
         if !local {
+            lookup.expired = sql.then(BTreeMap::new);
             lookup.directory(&mut claims, plan, false).await?;
         }
-        for (source, contribution) in contributions(claims, &trees, &mut plan.incomplete) {
+        let current = contributions(claims, &trees, &mut plan.incomplete);
+        if let Some(expired) = lookup.expired.take() {
+            for (source, prior) in expired {
+                if lookup.filter.site.as_ref().is_none_or(|s| *s == prior.site) {
+                    plan.incomplete |= current
+                        .get(&source)
+                        .is_none_or(|c| c.root.revision.committed < prior.revision.committed);
+                }
+            }
+        }
+        for (source, contribution) in current {
             let tree = trees
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
