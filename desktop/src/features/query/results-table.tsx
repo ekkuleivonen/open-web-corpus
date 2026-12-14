@@ -11,6 +11,11 @@ type ResultRow = { index: number; values: Value[] };
 
 const COPIED_MS = 1500;
 
+function coverage(pending: QueryResult["localIndexPending"]) {
+  if (pending == null) return "Index coverage unknown.";
+  return pending ? "Indexing is pending. Results may be incomplete." : "Network coverage not checked.";
+}
+
 export function ResultsTable({ result }: { result: QueryResult }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
@@ -79,6 +84,9 @@ export function ResultsTable({ result }: { result: QueryResult }) {
           </span>
         )}
       </div>
+      <p className="shrink-0 border-b px-4 py-1 text-xs text-muted-foreground">
+        Local rows only. {coverage(result.localIndexPending)}
+      </p>
       {result.rows.length === 0 ? (
         <NoRows />
       ) : (
@@ -103,7 +111,7 @@ function NoRows() {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
       <p className="text-[13px]">No rows</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        Zero rows describes the corpus, not the web. If a site is missing or stale, crawl it with <code>owc crawl</code>.
+        No matches in the rows available on this peer when the query ran.
       </p>
     </div>
   );

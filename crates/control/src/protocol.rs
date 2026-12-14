@@ -360,6 +360,8 @@ pub struct Response {
     pub visit: Option<Visit>,
     #[n(9)]
     pub parsed: Option<crate::parsed::Plan>,
+    #[n(10)]
+    pub local_index_pending: Option<bool>,
 }
 
 impl Response {
@@ -375,6 +377,7 @@ impl Response {
             invitation: None,
             visit: None,
             parsed: None,
+            local_index_pending: None,
         }
     }
 
@@ -424,8 +427,10 @@ impl Response {
         resp
     }
 
-    pub fn answer_done() -> Response {
-        Response::base(RESPONSE_ANSWER_DONE)
+    pub fn answer_done(local_index_pending: Option<bool>) -> Response {
+        let mut response = Response::base(RESPONSE_ANSWER_DONE);
+        response.local_index_pending = local_index_pending;
+        response
     }
 
     pub fn error(code: ErrorCode, message: impl Into<String>) -> Response {

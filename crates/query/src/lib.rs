@@ -115,6 +115,7 @@ fn size(bytes: u64) -> String {
 }
 
 pub struct Answer {
+    pub rows_pending: bool,
     pub columns: Vec<String>,
     batches: SendableRecordBatchStream,
     limits: QueryLimits,
@@ -315,9 +316,10 @@ async fn corpus(
     data: &Path,
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
-) -> Result<SessionContext, String> {
+) -> Result<(SessionContext, bool), String> {
     let parts = snapshot(data).map_err(|error| format!("reading the store: {error}"))?;
-    if parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready()) {
+    let pending = parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready());
+    if pending {
         guard.readers().check_rows()?;
     }
     let parsed_bytes: u64 = parts.iter().map(|p| p.parsed_bytes).sum();
@@ -373,7 +375,8 @@ async fn corpus(
     config.options_mut().optimizer.prefer_hash_join =
         parsed_bytes > 0 && parsed_bytes <= limits.memory as u64 / 10;
     config.options_mut().execution.spill_compression = SpillCompression::Lz4Frame;
-    context_over(SessionContext::new_with_config_rt(config, runtime), base).await
+    let context = context_over(SessionContext::new_with_config_rt(config, runtime), base).await?;
+    Ok((context, pending))
 }
 
 async fn context_over(
@@ -432,7 +435,7 @@ async fn planned(
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let context = corpus(data, limits, &guard).await?;
+    let (context, rows_pending) = corpus(data, limits, &guard).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -448,6 +451,7 @@ async fn planned(
         .await
         .map_err(|error| limits.said(&error))?;
     Ok(Answer {
+        rows_pending,
         columns,
         batches,
         limits,

@@ -30,6 +30,7 @@ use crate::{
     network::{Network, Protection},
     offer::Limits,
 };
+pub(crate) use catchup::pending as sealed_pending;
 use disk::Reservation;
 use index::{Pointer, Span};
 pub(crate) use protocol::ALPN;

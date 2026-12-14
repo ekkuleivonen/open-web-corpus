@@ -676,7 +676,7 @@ async fn send_answer(
     readers: &Arc<Readers>,
 ) {
     let last = match send_rows(writer, data, sql, readers).await {
-        Ok(()) => Response::answer_done(),
+        Ok(pending) => Response::answer_done(pending),
         Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
         Err(None) => return,
     };
@@ -688,9 +688,15 @@ async fn send_rows(
     data: &std::path::Path,
     sql: Option<String>,
     readers: &Arc<Readers>,
-) -> Result<(), Option<String>> {
+) -> Result<Option<bool>, Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
     let limits = QueryLimits::of_this_machine()?;
+    let dir = data.to_path_buf();
+    let sealed_pending =
+        tokio::task::spawn_blocking(move || crate::replication::sealed_pending(&dir).ok())
+            .await
+            .ok()
+            .flatten();
     let mut answer = owc_query::ask(data, &sql, limits, readers).await?;
     let mut framer = Framer::new(answer.columns.clone(), limits)?;
     while let Some(rows) = answer.next_rows().await {
@@ -703,7 +709,7 @@ async fn send_rows(
     if let Some(frame) = framer.finish() {
         write_frame(writer, &frame).await.map_err(|_| None)?;
     }
-    Ok(())
+    Ok(answer.rows_pending.then_some(true).or(sealed_pending))
 }
 
 fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {

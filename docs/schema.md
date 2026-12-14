@@ -8,7 +8,7 @@ Each query has a time limit of two minutes and an answer limit of 80 MiB. In bui
 
 Large sorts and joins can write intermediate data to the system temporary folder. The engine budgets one sixteenth of the space available there and removes its temporary files when it finishes. If it can’t measure the space, it works in memory only. Protect that folder as well as the collection: temporary data can contain page content.
 
-If a query runs out of memory, temporary space or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe the local rows available to that query, not necessarily a complete crawl. In builds from `main`, [check for indexing gaps](running-a-peer.md#fill-gaps-from-sealed-archives).
+If a query runs out of memory, temporary space or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe the local rows available to that query, not necessarily a complete crawl. In builds from `main`, **indexing pending** warns of unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. None of these proves network coverage.
 
 ## Reading the tables
 

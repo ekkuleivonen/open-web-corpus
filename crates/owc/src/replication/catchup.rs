@@ -85,7 +85,7 @@ impl Segment {
     }
 }
 
-pub(super) fn pending(dir: &Path) -> Result<bool> {
+pub(crate) fn pending(dir: &Path) -> Result<bool> {
     for segment in disk::inventory(dir)?.into_keys() {
         let progress: Checkpoint = disk::read(&segment.checkpoint(dir, PARSER_VERSION))?;
         let original = segment.path(dir, "archive");

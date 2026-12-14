@@ -183,7 +183,7 @@ impl Client {
         mut self,
         sql: String,
         mut on_rows: impl FnMut(QueryAnswer),
-    ) -> Result<(), ClientError> {
+    ) -> Result<Option<bool>, ClientError> {
         write_frame(&mut self.stream, &Request::sql(sql)).await?;
         loop {
             let response = self.read_response().await?;
@@ -194,7 +194,7 @@ impl Client {
                     })?;
                     on_rows(answer);
                 }
-                RESPONSE_ANSWER_DONE => return Ok(()),
+                RESPONSE_ANSWER_DONE => return Ok(response.local_index_pending),
                 RESPONSE_ERROR => return Err(remote_error(response)),
                 other => {
                     return Err(ClientError::Protocol(format!(

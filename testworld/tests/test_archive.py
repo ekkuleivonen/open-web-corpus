@@ -121,7 +121,7 @@ class OriginalResponse(WorldTest):
         self.world.owc(archive, "peer", "start")
         ticket = self.world.owc(archive, "network", "invite").strip()
         self.world.owc(fetcher, "network", "join", ticket, "--no-start")
-        run("docker", "exec", "-i", self.world.container(fetcher), "tee", f"{root}/offer.json", input='{"offered_roles":[]}')
+        run("docker", "exec", "-i", self.world.container(fetcher), "tee", f"{root}/offer.json", input='{"offered_roles":["storage:index"],"cpu_millicores":0}')
         self.world.owc(fetcher, "peer", "start")
         deadline = time.monotonic() + 40
         while True:
@@ -136,7 +136,14 @@ class OriginalResponse(WorldTest):
         requests = self.world.requests()
         self.assertEqual(len(requests), 1)
         query = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
-        self.assertEqual(self.world.owc(archive, "sql", query).splitlines()[1:-1], [])
+        deadline = time.monotonic() + 40
+        while True:
+            before = self.world.owc(archive, "sql", query).splitlines()
+            self.assertEqual(before[1:-1], [])
+            if "indexing pending" in before[-1]:
+                break
+            self.assertLess(time.monotonic(), deadline, before)
+            time.sleep(0.5)
         self.world.owc(archive, "peer", "stop")
         run("docker", "exec", self.world.container(archive), "rm", f"{root}/offer.json")
         self.world.owc(archive, "peer", "start")
@@ -148,8 +155,9 @@ class OriginalResponse(WorldTest):
                 break
             self.assertLess(time.monotonic(), deadline, events)
             time.sleep(0.5)
-        rows = self.world.owc(archive, "sql", query).splitlines()[1:-1]
-        self.assertEqual([r.split() for r in rows], [[peer["peerId"], "Cancellation"]])
+        after = self.world.owc(archive, "sql", query).splitlines()
+        self.assertIn("network coverage not checked", after[-1])
+        self.assertEqual([r.split() for r in after[1:-1]], [[peer["peerId"], "Cancellation"]])
         self.assertEqual(self.world.requests(), requests)
 
     def check_response(self, url, metadata, request, response):
