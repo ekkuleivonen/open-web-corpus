@@ -3827,6 +3827,7 @@ dependencies = [
 name = "owc-crawl"
 version = "0.1.0"
 dependencies = [
+ "iroh-base",
  "libtest-mimic",
  "minicbor",
  "owc-diary",

@@ -1,3 +1,4 @@
+pub mod archival;
 pub mod crawl;
 pub mod file;
 pub mod pattern;
