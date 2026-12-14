@@ -563,7 +563,7 @@ impl Records {
         let limit = source.get_ref().metadata()?.len();
         let archive;
         let expected = if let Some(sequence) = original {
-            if !self.part.prefix.is_empty() {
+            if self.part.parser().is_none() {
                 return Err(corrupt("unexpected archive reference".into()));
             }
             archive = crate::store::received(&self.part.site);

@@ -242,8 +242,12 @@ fn recovery_id(part: &Part) -> Option<&str> {
     }
 }
 
-fn parsed(part: &Part) -> bool {
+fn sql_input(part: &Part) -> bool {
     part.prefix != RECEIVED && recovery_id(part).is_none()
+}
+
+fn parsed(part: &Part) -> bool {
+    sql_input(part) && part.parser().is_none_or(|v| v == owc_parse::PARSER_VERSION)
 }
 
 fn offsets(dir: &Path) -> io::Result<u64> {
@@ -260,7 +264,7 @@ fn offsets(dir: &Path) -> io::Result<u64> {
 pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
     let root = dir.join("parts");
     let mut size = 0;
-    for part in parts_in(&root)?.into_iter().filter(parsed) {
+    for part in parts_in(&root)?.into_iter().filter(sql_input) {
         size += offsets(&root.join(part.dir()))?;
     }
     Ok(size)
@@ -278,7 +282,10 @@ pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
     let mut parts = parts_in(&dir.join("parts"))?;
     parts.retain(parsed);
     let present: HashSet<_> = parts.iter().collect();
-    if let Some(missing) = indexed.iter().find(|part| !present.contains(part)) {
+    if let Some(missing) = indexed
+        .iter()
+        .find(|part| parsed(part) && !present.contains(part))
+    {
         return Err(corrupt(format!("missing archive for {missing}")));
     }
     Ok(parts)
