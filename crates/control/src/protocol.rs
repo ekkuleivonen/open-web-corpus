@@ -13,6 +13,7 @@ pub const COMMAND_SQL: u32 = 4;
 pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
 pub const COMMAND_VISIT: u32 = 7;
+pub const COMMAND_PARSED: u32 = 8;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -23,6 +24,7 @@ pub const RESPONSE_ANSWER: u32 = 6;
 pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
 pub const RESPONSE_VISIT: u32 = 9;
+pub const RESPONSE_PARSED: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -264,6 +266,8 @@ pub struct Request {
     pub sql: Option<String>,
     #[n(4)]
     pub visit: Option<([u8; 32], bool)>,
+    #[n(5)]
+    pub parsed: Option<(crate::parsed::Selection, bool)>,
 }
 
 impl Request {
@@ -274,6 +278,7 @@ impl Request {
             crawls: None,
             sql: None,
             visit: None,
+            parsed: None,
         }
     }
 
@@ -281,6 +286,12 @@ impl Request {
         let mut req = Request::base(COMMAND_VISIT);
         req.visit = Some((id, local));
         req
+    }
+
+    pub fn parsed(selection: crate::parsed::Selection, local: bool) -> Self {
+        let mut request = Self::base(COMMAND_PARSED);
+        request.parsed = Some((selection, local));
+        request
     }
 
     pub fn check_target() -> Request {
@@ -347,6 +358,8 @@ pub struct Response {
     pub invitation: Option<String>,
     #[n(8)]
     pub visit: Option<Visit>,
+    #[n(9)]
+    pub parsed: Option<crate::parsed::Plan>,
 }
 
 impl Response {
@@ -361,6 +374,7 @@ impl Response {
             answer: None,
             invitation: None,
             visit: None,
+            parsed: None,
         }
     }
 
@@ -386,6 +400,12 @@ impl Response {
         let mut resp = Response::base(RESPONSE_VISIT);
         resp.visit = Some(visit);
         resp
+    }
+
+    pub fn parsed(plan: crate::parsed::Plan) -> Self {
+        let mut response = Self::base(RESPONSE_PARSED);
+        response.parsed = Some(plan);
+        response
     }
 
     pub fn invitation(ticket: String) -> Response {

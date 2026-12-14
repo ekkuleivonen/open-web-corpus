@@ -268,6 +268,11 @@ fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
         .unwrap()
         .map(|f| f.unwrap().metadata().unwrap().len())
         .sum::<u64>();
+    let id = store.records(&part()).unwrap()[0].capture_id;
+    let key = owc_store::ParsedKey::new("https://example.com/a", Some((1, id))).unwrap();
+    let mut visits = minicbor::to_vec([(key, bytes, true)]).unwrap();
+    visits.extend(sha256(&visits));
+    fs::write(old.join("visits"), visits).unwrap();
     let mut head = minicbor::to_vec((2, vec![(None::<u8>, vec![(1, 1, 1, 1, bytes)])])).unwrap();
     head.extend(sha256(&head));
     fs::write(
@@ -281,6 +286,16 @@ fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
         link_count(&file_for(dir, &segment, RowsTable::Links).unwrap()),
         1
     );
+    let before = owc_store::published_part(dir, &part(), |_| true)
+        .unwrap()
+        .unwrap();
+    fs::remove_file(old.join("visits")).unwrap();
+    let after = owc_store::published_part(dir, &part(), |_| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.source, before.source);
+    assert_eq!(after.ranges[0].version, before.ranges[0].version);
+    assert_eq!(after.ranges[0].first.visit, Some((1, id.into())));
     keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
     assert_eq!(build(dir, &program()).unwrap(), 1);
     assert_eq!(build(dir, &missing).unwrap(), 0);

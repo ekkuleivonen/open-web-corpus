@@ -153,6 +153,8 @@ pub(crate) struct Streams {
     pub files: Vec<TableFile>,
     #[n(4)]
     next: u64,
+    #[n(5)]
+    pub summary: Option<crate::parsed::Summary>,
 }
 
 pub(crate) fn resume(path: &Path, end: u64) -> io::Result<File> {

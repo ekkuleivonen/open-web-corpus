@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use crate::streams::{Streams, legacy_files, resume};
 use crate::{Part, RowsFile, RowsPolicy, RowsTable, Stored, hex, read_rows_batches};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
-struct Key {
+pub struct Key {
     #[n(0)]
     host: Vec<String>,
     #[n(1)]
@@ -27,14 +27,14 @@ struct Key {
     #[n(2)]
     query: Option<String>,
     #[n(3)]
-    url: String,
+    pub url: String,
     #[n(4)]
-    visit: Option<(i64, ByteArray<32>)>,
+    pub visit: Option<(i64, ByteArray<32>)>,
 }
 
 impl Key {
-    fn of(stored: &Stored) -> io::Result<Self> {
-        let url = Url::parse(&stored.record.url).map_err(io::Error::other)?;
+    pub fn new(address: &str, visit: Option<(i64, [u8; 32])>) -> io::Result<Self> {
+        let url = Url::parse(address).map_err(io::Error::other)?;
         Ok(Self {
             host: url
                 .host_str()
@@ -44,8 +44,8 @@ impl Key {
                 .collect(),
             path: url.path().into(),
             query: url.query().map(String::from),
-            url: stored.record.url.clone(),
-            visit: Some((stored.record.observed_at, stored.capture_id.into())),
+            url: address.into(),
+            visit: visit.map(|(at, id)| (at, id.into())),
         })
     }
 }
@@ -63,7 +63,10 @@ struct Visit {
 impl Visit {
     fn new(row: &Stored) -> io::Result<Self> {
         Ok(Self {
-            key: Key::of(row)?,
+            key: Key::new(
+                &row.record.url,
+                Some((row.record.observed_at, row.capture_id)),
+            )?,
             bytes: 0,
             document: row.record.fingerprint.is_some(),
         })
@@ -107,6 +110,58 @@ fn boundary(visits: &mut [&Visit]) -> io::Result<Key> {
 }
 
 #[derive(Encode, Decode)]
+pub(crate) struct Summary {
+    #[n(0)]
+    first: Key,
+    #[n(1)]
+    last: Key,
+    #[n(2)]
+    sites: BTreeSet<String>,
+    #[n(3)]
+    digest: ByteArray<32>,
+}
+
+impl Summary {
+    fn extend<'a>(
+        prior: Option<Self>,
+        visits: impl Iterator<Item = &'a Visit>,
+    ) -> io::Result<Self> {
+        let mut digest = blake3::Hasher::new();
+        let mut summary = prior;
+        if let Some(previous) = &summary {
+            digest.update(previous.digest.as_slice());
+        }
+        for visit in visits {
+            let key = &visit.key;
+            let (_, id) = key
+                .visit
+                .ok_or_else(|| corrupt("missing capture id".into()))?;
+            digest.update(id.as_slice());
+            let current = summary.get_or_insert_with(|| Self {
+                first: key.clone(),
+                last: key.clone(),
+                sites: BTreeSet::new(),
+                digest: [0; 32].into(),
+            });
+            if key < &current.first {
+                current.first = key.clone();
+            }
+            if key > &current.last {
+                current.last = key.clone();
+            }
+            if let Some(host) = Url::parse(&key.url).map_err(io::Error::other)?.host_str()
+                && let Some(site) = owc_address::site(host)
+            {
+                current.sites.insert(site);
+            }
+        }
+        let mut summary = summary.ok_or_else(|| corrupt("empty parsed part".into()))?;
+        summary.digest = (*digest.finalize().as_bytes()).into();
+        Ok(summary)
+    }
+}
+
+#[derive(Encode, Decode)]
 pub(crate) struct Piece {
     #[n(0)]
     id: u64,
@@ -118,6 +173,8 @@ pub(crate) struct Piece {
     count: usize,
     #[n(4)]
     pub bytes: u64,
+    #[n(5)]
+    summary: Option<Summary>,
 }
 
 impl Piece {
@@ -137,7 +194,8 @@ impl Piece {
     fn visits(&self, root: &Path) -> io::Result<Vec<Visit>> {
         let folder = self.folder(root);
         let path = folder.join("visits");
-        let visits: Vec<Visit> = minicbor::decode(&checked(&path)?).map_err(|_| damaged(&path))?;
+        let visits: Vec<Visit> =
+            minicbor::decode(&checked(&path)?.0).map_err(|_| damaged(&path))?;
         if visits.len() != self.count {
             return Err(corrupt(format!(
                 "wrong visit count in {}",
@@ -159,13 +217,25 @@ pub(crate) struct Range {
 }
 
 impl Range {
-    fn full(&self, threshold: u64) -> bool {
-        let bytes = self.pieces.iter().map(|p| p.bytes).sum::<u64>()
-            + self.streams.as_ref().map_or(0, Streams::bytes);
-        let count = self.pieces.iter().map(|p| p.count).sum::<usize>()
-            + self.streams.as_ref().map_or(0, |s| s.count);
-        bytes >= threshold && count > 1
+    pub fn count(&self) -> usize {
+        self.pieces.iter().map(|p| p.count).sum::<usize>()
+            + self.streams.as_ref().map_or(0, |s| s.count)
     }
+
+    fn bytes(&self) -> u64 {
+        self.pieces.iter().map(|p| p.bytes).sum::<u64>()
+            + self.streams.as_ref().map_or(0, Streams::bytes)
+    }
+}
+
+#[derive(Decode)]
+struct ParquetIndex {
+    #[n(0)]
+    next: u64,
+    #[n(1)]
+    ranges: Vec<Range>,
+    #[n(2)]
+    origin: Option<ByteArray<32>>,
 }
 
 #[derive(Encode, Decode)]
@@ -176,25 +246,30 @@ pub(crate) struct Index {
     #[n(1)]
     pub ranges: Vec<Range>,
     #[n(2)]
+    origin: Option<ByteArray<32>>,
+    #[n(3)]
     pub through: BTreeMap<u64, u64>,
     #[cbor(skip)]
     pub root: PathBuf,
     #[cbor(skip)]
     head: PathBuf,
+    #[cbor(skip)]
+    digest: [u8; 32],
 }
 
 fn damaged(path: &Path) -> io::Error {
     corrupt(format!("{} is a damaged parsed index", path.display()))
 }
 
-fn checked(path: &Path) -> io::Result<Vec<u8>> {
+fn checked(path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
     let mut data = fs::read(path).map_err(|e| corrupt(format!("{}: {e}", path.display())))?;
     let end = data.len().saturating_sub(32);
-    if sha256(&data[..end]) != data[end..] {
+    let digest = sha256(&data[..end]);
+    if digest != data[end..] {
         return Err(damaged(path));
     }
     data.truncate(end);
-    Ok(data)
+    Ok((data, digest))
 }
 
 fn write(path: &Path, value: impl Encode<()>) -> io::Result<()> {
@@ -218,18 +293,23 @@ impl Index {
         if !head.try_exists()? && !root.try_exists()? {
             return Ok(Self {
                 next: 0,
+                origin: None,
+                digest: [0; 32],
                 through: BTreeMap::new(),
                 ranges: vec![Range::default()],
                 root,
                 head,
             });
         }
-        let data = checked(&head)?;
+        let (data, digest) = checked(&head)?;
         let mut index = match minicbor::decode::<Self>(&data) {
             Ok(index) => index,
             Err(_) => {
-                let (next, ranges): (u64, Vec<Range>) =
-                    minicbor::decode(&data).map_err(|_| damaged(&head))?;
+                let ParquetIndex {
+                    next,
+                    ranges,
+                    origin,
+                } = minicbor::decode(&data).map_err(|_| damaged(&head))?;
                 let mut through = BTreeMap::new();
                 for piece in ranges.iter().flat_map(|range| &range.pieces) {
                     let last = through.entry(piece.archive).or_insert(0);
@@ -237,6 +317,8 @@ impl Index {
                 }
                 return Ok(Self {
                     next,
+                    origin,
+                    digest,
                     ranges,
                     through,
                     root,
@@ -244,9 +326,24 @@ impl Index {
                 });
             }
         };
+        index.digest = digest;
         index.root = root;
         index.head = head;
         Ok(index)
+    }
+
+    pub fn describe(&mut self, dir: &Path) -> io::Result<bool> {
+        if self.origin.is_some() {
+            return Ok(false);
+        }
+        self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
+        if self.next != 0 {
+            for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
+                piece.summary = Some(Summary::extend(None, piece.visits(&self.root)?.iter())?);
+            }
+            self.publish()?;
+        }
+        Ok(self.next != 0)
     }
 
     fn publish(&self) -> io::Result<()> {
@@ -485,7 +582,11 @@ impl Index {
             .min()
     }
 
-    pub fn maintain(&mut self, policy: &RowsPolicy, stop: &AtomicBool) -> io::Result<Vec<PathBuf>> {
+    pub fn maintain(
+        &mut self,
+        policy: &RowsPolicy,
+        stop: &AtomicBool,
+    ) -> io::Result<(bool, Vec<PathBuf>)> {
         let mut retired = Vec::new();
         let mut changed = false;
         for range in &mut self.ranges {
@@ -496,7 +597,7 @@ impl Index {
         while let Some(at) = self
             .ranges
             .iter()
-            .position(|range| range.full(policy.split_bytes))
+            .position(|range| range.bytes() >= policy.split_bytes && range.count() > 1)
         {
             if stop.load(Ordering::Relaxed) {
                 return Err(stopped());
@@ -547,12 +648,16 @@ impl Index {
         if changed {
             self.publish()?;
         }
-        Ok(retired)
+        Ok((changed, retired))
     }
 }
 
 impl Streams {
     fn commit(&mut self, folder: &Path, visits: &[(u64, Visit)]) -> io::Result<()> {
+        self.summary = Some(Summary::extend(
+            self.summary.take(),
+            visits.iter().map(|(_, visit)| visit),
+        )?);
         let bytes = minicbor::to_vec(visits).map_err(io::Error::other)?;
         let mut file = resume(&folder.join("visits"), self.visit_bytes)?;
         file.write_all(&bytes)?;
@@ -586,5 +691,112 @@ impl Streams {
             return Err(error());
         }
         Ok(visits)
+    }
+}
+
+pub fn parsed_source(origin: &[u8; 32], scope: &[u8; 32]) -> [u8; 32] {
+    *blake3::keyed_hash(origin, scope).as_bytes()
+}
+
+pub struct ParsedRange {
+    pub id: [u8; 32],
+    pub version: [u8; 32],
+    pub first: Key,
+    pub last: Key,
+    pub sites: BTreeSet<String>,
+    pub bytes: u64,
+    pub visits: u64,
+}
+
+pub struct Published {
+    pub source: [u8; 32],
+    pub origin: [u8; 32],
+    pub manifest: [u8; 32],
+    pub scope: [u8; 32],
+    pub pending_sites: Option<BTreeSet<String>>,
+    pub part: Part,
+    pub committed: u64,
+    pub ready: u64,
+    pub ranges: Vec<ParsedRange>,
+}
+
+impl Index {
+    pub fn published(
+        &self,
+        dir: &Path,
+        part: &Part,
+        committed: u64,
+        ready: u64,
+    ) -> io::Result<Published> {
+        let origin = match self.origin {
+            Some(id) => *id,
+            None => *owc_keys::load(dir)?.public().as_bytes(),
+        };
+        let scope = sha256(
+            &minicbor::to_vec(("owc:parsed:origin:v1", &part.site, &part.prefix))
+                .map_err(io::Error::other)?,
+        );
+        let source = parsed_source(&origin, &scope);
+        let pending_sites = if ready < committed {
+            crate::segment::Checkpoint::read(self.head.parent().unwrap())?
+                .and_then(|head| head.sites)
+        } else {
+            Some(BTreeSet::new())
+        };
+        let mut ranges = Vec::new();
+        for (i, range) in self.ranges.iter().enumerate() {
+            if range.count() == 0 {
+                continue;
+            }
+            let mut sites = BTreeSet::from([part.site.clone()]);
+            let mut version = blake3::Hasher::new();
+            version.update(&PARSER_VERSION.to_be_bytes());
+            let mut bounds = None;
+            let summaries = range
+                .pieces
+                .iter()
+                .map(|p| &p.summary)
+                .chain(range.streams.iter().map(|s| &s.summary));
+            for summary in summaries {
+                let summary = summary
+                    .as_ref()
+                    .ok_or_else(|| corrupt("parsed descriptions not built".into()))?;
+                let (first, last) = bounds.get_or_insert((&summary.first, &summary.last));
+                *first = (*first).min(&summary.first);
+                *last = (*last).max(&summary.last);
+                sites.extend(summary.sites.iter().cloned());
+                version.update(summary.digest.as_slice());
+            }
+            if let Some(streams) = &range.streams {
+                version.update(&minicbor::to_vec(&streams.files).map_err(io::Error::other)?);
+            }
+            let (first, last) = bounds.unwrap();
+            let upper = self.ranges.get(i + 1).and_then(|r| r.lower.as_ref());
+            let id =
+                sha256(&minicbor::to_vec((source, &range.lower, upper)).map_err(io::Error::other)?);
+            ranges.push(ParsedRange {
+                id,
+                version: *version.finalize().as_bytes(),
+                first: first.clone(),
+                last: last.clone(),
+                sites,
+                bytes: range.bytes(),
+                visits: range.count() as u64,
+            });
+        }
+        if ranges.iter().map(|r| r.visits).sum::<u64>() != ready {
+            return Err(corrupt(format!("wrong parsed coverage for {part}")));
+        }
+        Ok(Published {
+            source,
+            origin,
+            manifest: self.digest,
+            scope,
+            pending_sites,
+            part: part.clone(),
+            committed,
+            ready,
+            ranges,
+        })
     }
 }

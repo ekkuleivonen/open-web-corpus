@@ -69,7 +69,7 @@ impl Replication {
                 self.publish_pending(&round).await;
             }
         };
-        tokio::join!(self.protect(offers, next), publish);
+        tokio::join!(self.protect(offers, next), publish, self.share_parsed());
     }
 
     async fn protect(&self, offers: impl Fn() -> Offers, next: watch::Sender<Arc<Round>>) {
@@ -234,7 +234,7 @@ impl Replication {
                 < u64::from(self.policy.offline_grace_seconds);
         let book = self.book.lock().unwrap().clone();
         let mut candidates = directory
-            .targets(self, Key::HoldersV1(segment), &book)
+            .targets(self, Key::HoldersV1(segment).prefix(), &book)
             .await;
         for id in indexes.iter() {
             if !candidates.iter().any(|addr| addr.id == *id) {

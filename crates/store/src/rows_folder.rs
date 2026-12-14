@@ -544,7 +544,12 @@ impl Builder {
             self.retire(index.recover()?);
             self.collect(report);
         }
-        self.retire(index.maintain(&self.policy, stop)?);
+        let upgraded = index.describe(&self.dir)?;
+        let (changed, retired) = index.maintain(&self.policy, stop)?;
+        self.retire(retired);
+        if upgraded || changed {
+            self.readers.changed(part);
+        }
         if let Some(deadline) = index.deadline(&self.policy) {
             self.deadline = Some(
                 self.deadline
@@ -571,6 +576,7 @@ impl Builder {
                 self.readers.set_build_error(Some(error.to_string()));
                 report(error);
             }
+            self.readers.changed(part);
             return Ok(true);
         }
         if !self.upgraded.contains(root)

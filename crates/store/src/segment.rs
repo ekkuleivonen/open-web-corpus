@@ -89,6 +89,8 @@ pub(crate) struct Checkpoint {
     pub length: u64,
     #[n(2)]
     pub latest: Option<crate::writer::Commit>,
+    #[n(3)]
+    pub sites: Option<std::collections::BTreeSet<String>>,
 }
 
 impl Checkpoint {
