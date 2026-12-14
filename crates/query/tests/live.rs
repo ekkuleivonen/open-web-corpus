@@ -655,6 +655,49 @@ async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the
 }
 
 #[tokio::test]
+async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let readers = Readers::new();
+    let mut store = open_store(dir);
+    for path in ["/wiki/A", "/wiki/B"] {
+        keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
+    }
+    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    let visits = snapshot(dir).unwrap()[0].ranges[0][0].join("visits");
+    let saved = fs::read(&visits).unwrap();
+    fs::write(&visits, b"damaged").unwrap();
+    let (errors, reported) = std::sync::mpsc::channel();
+    let running = RowsBuilder::start_with(
+        dir.to_owned(),
+        program(),
+        readers.clone(),
+        1,
+        move |error| {
+            errors.send(error).unwrap();
+        },
+    );
+    store.tell_when_changed(running.waker());
+    reported.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(headings(dir, &readers).await.len(), 2);
+    keep(&mut store, 2, ("/wiki/C", "html", Some("<h2>New</h2>")));
+    reported.recv_timeout(Duration::from_secs(10)).unwrap();
+    let error = ask(dir, HEADINGS, limits(), &readers)
+        .await
+        .err()
+        .expect("the third visit is missing");
+    assert!(error.contains("visits"), "{error}");
+    fs::write(visits, saved).unwrap();
+    running.waker().send(()).unwrap();
+    wait_until("the new visit is published", || {
+        pieced_through(dir) == 3 && running.is_waiting()
+    })
+    .await;
+    assert_eq!(headings(dir, &readers).await.len(), 3);
+    readers.check_rows().unwrap();
+}
+
+#[tokio::test]
 async fn a_failed_build_is_not_a_successful_empty_answer() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

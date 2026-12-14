@@ -638,6 +638,7 @@ impl Builder {
                 Err(error) => {
                     self.checked.remove(&root);
                     self.failed.insert(root);
+                    self.readers.set_build_error(Some(error.to_string()));
                     report(error);
                 }
             }
@@ -807,6 +808,7 @@ impl RowsBuilder {
                         if stopping.load(Ordering::Relaxed) {
                             return;
                         }
+                        builder.readers.set_build_error(Some(error.to_string()));
                         report(error);
                     }
                 }

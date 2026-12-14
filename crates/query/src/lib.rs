@@ -310,8 +310,10 @@ async fn corpus(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
 ) -> Result<SessionContext, String> {
-    guard.readers().check_rows()?;
     let parts = snapshot(data).map_err(|error| format!("reading the store: {error}"))?;
+    if parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready()) {
+        guard.readers().check_rows()?;
+    }
     let mut captures = Vec::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
