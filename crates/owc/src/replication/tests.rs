@@ -185,9 +185,9 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
         2
     );
     let b = b.restart(&net, &lookup).await;
-    assert!(b.service.local(segment).await.is_ok());
+    assert!(b.service.local(segment, true).await.is_ok());
     fs::write(replica, vec![0; bytes.len()])?;
-    assert!(b.service.local(segment).await.is_err());
+    assert!(b.service.local(segment, true).await.is_err());
     Ok(())
 }
 
@@ -393,7 +393,7 @@ async fn exhausting_the_receiving_allowance_does_not_shrink_local_archives() -> 
             peer.dir.path().join("offer.json"),
             format!(r#"{{"disk_bytes":{cap}}}"#),
         )?;
-        peer.service.charge(cap);
+        peer.service.reserve(cap)?.commit(cap);
         assert!(!peer.service.allows(ARCHIVE, 1));
         assert!(peer.service.resources().1.is_some_and(|bytes| bytes > cap));
     }
@@ -823,7 +823,7 @@ async fn one_middle_visit_survives_a_lost_publication_and_a_change_of_holder() -
         .service
         .add_spans(
             segment,
-            vec![Span {
+            &[Span {
                 id: first.capture_id,
                 start: 0,
                 length: first.warc_bytes,
@@ -879,7 +879,7 @@ async fn a_prefix_can_refer_to_a_separate_day_index_but_cannot_choose_the_visit(
     let other = save(2)?;
     let segment = Segment::parse(&store.seal()?.unwrap()).unwrap();
     let id = first.capture_id;
-    holder.service.local(segment).await?;
+    holder.service.local(segment, true).await?;
     let server = |peer: &Peer| Servers::from([(peer.id(), peer.service.endpoint.addr())]);
     day.service.index(
         segment,
@@ -992,10 +992,7 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
             length: 1000,
         })
         .collect();
-    holder
-        .service
-        .add_spans(segment, spans.clone(), None)
-        .await?;
+    holder.service.add_spans(segment, &spans, None).await?;
     holder
         .service
         .publish(segment, &roots, &Servers::new())
@@ -1137,5 +1134,111 @@ async fn publication_follows_prefix_referrals_and_forgets_a_departed_root() -> R
         Some(b"terms".as_slice())
     );
     assert!(reader.service.unreachable.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_seal_or_new_unindexed_file_cannot_confirm_a_miss() -> Result<()> {
+    use owc_store::{CaptureRecord, Part};
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    let writer = peer.attach()?;
+    let offers = maintain::Offers::new();
+    service.maintain(&offers, 0).await?;
+    let save = |time| {
+        writer.with_store(|store| {
+            store.record_response(
+                &Part::whole_site("example.com"),
+                CaptureRecord::new("https://example.com/terms", time, "one"),
+                None,
+                None,
+            )
+        })
+    };
+    let first = save(1)?.capture_id;
+    writer.with_store(|s| s.seal())?;
+    service.new_segment();
+    assert_eq!(
+        service.visit(first, true).await.unwrap_err().error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    service.maintain(&offers, 1).await?;
+    assert!(service.visit(first, true).await.is_ok());
+    let second = save(2)?.capture_id;
+    fs::rename(
+        peer.dir.path().join("archive"),
+        peer.dir.path().join("moved"),
+    )?;
+    assert!(writer.with_store(|s| s.seal()).is_err());
+    assert!(writer.is_broken());
+    assert_eq!(
+        service.visit(second, true).await.unwrap_err().error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    drop(writer);
+    assert_eq!(
+        service.visit(second, true).await.unwrap_err().error_code(),
+        ErrorCode::VisitUnavailable
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn checking_and_publishing_are_independent_of_a_replica_transfer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let busy = Peer::new(&net, &lookup).await;
+    let local = busy.original(b"already present");
+    let other = holder.original(b"new visit");
+    holder.service.local(other, true).await?;
+    let _transfer = busy.service.write.lock().await;
+    let checked = timeout(
+        Duration::from_secs(3),
+        holder.service.ask(busy.id().into(), Request::Check(local)),
+    )
+    .await??;
+    assert!(matches!(checked, Reply::State(s) if s.stored));
+    let roots = [(busy.id(), busy.service.endpoint.addr())].into();
+    holder
+        .service
+        .publish(other, &roots, &Servers::new())
+        .await?;
+    assert_eq!(
+        busy.service.used(),
+        disk::stored(busy.dir.path())? - local.path(busy.dir.path(), "archive").metadata()?.len()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_index_keeps_the_verified_stamp_and_retries_when_space_returns() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let segment = peer.original(b"already verified");
+    let service = &peer.service;
+    let settings = peer.dir.path().join("offer.json");
+    fs::write(&settings, r#"{"disk_bytes":0}"#)?;
+    service.maintain(&maintain::Offers::new(), 0).await?;
+    assert!(service.checked.lock().unwrap().contains_key(&segment));
+    assert!(!peer.dir.path().join(index::DATABASE).exists());
+    let cached = || {
+        Arc::clone(
+            &service.checked.lock().unwrap()[&segment]
+                .pending
+                .as_ref()
+                .unwrap()
+                .0,
+        )
+    };
+    let spans = cached();
+    service.maintain(&maintain::Offers::new(), 60).await?;
+    assert!(Arc::ptr_eq(&spans, &cached()));
+    fs::write(&settings, r#"{"disk_bytes":65536}"#)?;
+    let reserved = service.reserve(65536)?;
+    service.maintain(&maintain::Offers::new(), 120).await?;
+    assert!(!peer.dir.path().join(index::DATABASE).exists());
+    drop(reserved);
+    service.maintain(&maintain::Offers::new(), 180).await?;
+    assert!(peer.dir.path().join(index::DATABASE).is_file());
     Ok(())
 }

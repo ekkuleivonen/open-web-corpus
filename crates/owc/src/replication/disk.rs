@@ -7,7 +7,51 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{BTreeMap, Hash, Segment};
+use super::{Arc, AtomicU64, BTreeMap, Hash, Limits, Ordering, Segment};
+
+pub(crate) struct Reservation {
+    used: Arc<AtomicU64>,
+    bytes: u64,
+}
+
+impl Reservation {
+    pub(super) fn new(used: &Arc<AtomicU64>, dir: &Path, bytes: u64) -> Result<Self> {
+        let limits = Limits::read(dir).map_err(anyhow::Error::msg)?;
+        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            let space = limits.clone().after_storing(current).space(dir)?;
+            (bytes <= space).then(|| current.checked_add(bytes))?
+        })
+        .map_err(|_| anyhow::anyhow!("not enough archive space"))?;
+        Ok(Self {
+            used: Arc::clone(used),
+            bytes,
+        })
+    }
+
+    pub(super) fn fits(&self, dir: &Path) -> bool {
+        let others = self.used.load(Ordering::Relaxed) - self.bytes;
+        Limits::read(dir).is_ok_and(|limits| {
+            limits.allows(super::ARCHIVE)
+                && limits
+                    .after_storing(others)
+                    .space(dir)
+                    .is_some_and(|n| n >= self.bytes)
+        })
+    }
+
+    pub(super) fn commit(mut self, written: u64) {
+        if written > self.bytes {
+            self.used.fetch_add(written - self.bytes, Ordering::Relaxed);
+        }
+        self.bytes = self.bytes.saturating_sub(written);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
 
 pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match fs::read(path) {

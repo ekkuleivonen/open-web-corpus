@@ -61,7 +61,7 @@ impl Replication {
             None => GetRequest::blob(segment.hash),
         };
         ensure!(request == expected);
-        let (path, size) = self.local(segment).await?;
+        let (path, size) = self.local(segment, false).await?;
         if let Some(range) = &range {
             ensure!(range.end <= size);
         }
@@ -147,6 +147,7 @@ impl Replication {
             size > 0 && self.allows(ARCHIVE, size),
             "not offering enough archive space"
         );
+        let reservation = self.reserve(size)?;
         let path = segment.path(&self.dir, "replicas");
         let dir = path.parent().unwrap();
         disk::make_dir(dir)?;
@@ -169,14 +170,14 @@ impl Replication {
                 None => bail!("incomplete WARC transfer"),
             }
         }
-        ensure!(written == size && self.allows(ARCHIVE, size));
+        ensure!(written == size && reservation.fits(&self.dir));
         file.flush().await?;
         file.sync_all().await?;
         let staged = temp.path().to_owned();
         tokio::task::spawn_blocking(move || segment.check(&staged, |_| {})).await??;
         self.remember(segment, statements, servers)?;
         temp.persist_noclobber(&path)?;
-        self.charge(size);
+        reservation.commit(size);
         File::open(dir)?.sync_all()?;
         self.new_segment();
         Ok(())

@@ -221,7 +221,7 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         let bytes = fs::read(&path).unwrap();
         drop(store);
         let mut store = open(dir.path());
-        assert!(store.pending(visit.capture_id));
+        assert_eq!(store.pending(visit.capture_id), Some(true));
         now.store(deadline, Ordering::Relaxed);
         if start == 36000 {
             store.seal_due().unwrap();
@@ -230,7 +230,7 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             store = open(dir.path());
         }
         assert!(open_warc(dir.path()).is_none());
-        assert!(!store.pending(visit.capture_id));
+        assert_eq!(store.pending(visit.capture_id), Some(false));
         assert_eq!(store.verify().unwrap(), 2);
         let sealed = dir
             .path()

@@ -268,12 +268,12 @@ impl Store {
         self.parts.keys().cloned().collect()
     }
 
-    pub fn pending(&self, id: [u8; 32]) -> bool {
-        !self.broken
-            && self
-                .writer
+    pub fn pending(&self, id: [u8; 32]) -> Option<bool> {
+        (!self.broken).then(|| {
+            self.writer
                 .as_ref()
                 .is_some_and(|w| w.pending.contains(&id))
+        })
     }
 
     pub fn unconfirmed(&self) -> bool {

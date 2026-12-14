@@ -158,7 +158,7 @@ impl Replication {
                     && claim.stored
                     && self.valid(segment, conn.remote_id(), &claim)
                     && servers.iter().all(|(id, addr)| *id == addr.id)
-                    && self.add_spans(segment, spans, Some(servers)).await.is_ok()
+                    && self.add_spans(segment, &spans, Some(servers)).await.is_ok()
                 {
                     Reply::Published
                 } else {
@@ -170,7 +170,7 @@ impl Replication {
                 Err(_) => Reply::Refused,
             },
             Request::Check(segment) => {
-                let stored = self.local(segment).await.is_ok();
+                let stored = self.local(segment, false).await.is_ok();
                 Reply::State(self.statement(segment, stored))
             }
             Request::Keep(segment, size, statements, servers) => {
@@ -180,7 +180,7 @@ impl Replication {
                 );
                 ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
                 self.verify(segment, &statements)?;
-                if self.local(segment).await.is_ok() {
+                if self.local(segment, false).await.is_ok() {
                     Reply::State(self.statement(segment, true))
                 } else {
                     match timeout(

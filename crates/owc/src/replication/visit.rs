@@ -89,17 +89,18 @@ impl Replication {
         {
             return Ok(visit);
         }
-        if self
+        let pending = self
             .writer
             .get()
             .and_then(Weak::upgrade)
-            .is_some_and(|writer| writer.with_store(|s| s.pending(id)))
-        {
+            .and_then(|writer| writer.with_store(|s| s.pending(id)));
+        if pending == Some(true) {
             return Err(ControlError::new(ErrorCode::VisitPending, PENDING));
         }
         if local {
             let progress = self.progress.lock().unwrap();
-            if matches!(pointer, Ok(None))
+            if pending == Some(false)
+                && matches!(pointer, Ok(None))
                 && covered
                 && progress.covered == Some(generation)
                 && self.generation.load(super::Ordering::Relaxed) == generation

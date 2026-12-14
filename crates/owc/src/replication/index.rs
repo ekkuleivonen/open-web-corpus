@@ -8,7 +8,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    INDEX, INDEX_COPIES, Key, Limits, Replication, Reply, Request, Segment, Servers, disk,
+    Arc, AtomicU64, INDEX, INDEX_COPIES, Key, Limits, Replication, Reply, Request, Reservation,
+    Segment, Servers, disk,
 };
 
 pub(super) const DATABASE: &str = "index/visits-v1.sqlite";
@@ -41,12 +42,14 @@ impl Pointer {
 }
 
 fn insert(
-    path: &Path,
+    dir: &Path,
+    used: &Arc<AtomicU64>,
     segment: Segment,
     spans: &[Span],
     hints: Option<&Servers>,
     space: u64,
-) -> Result<u64> {
+) -> Result<()> {
+    let path = dir.join(DATABASE);
     let local = hints.is_none();
     let old = path.metadata().map_or(0, |m| m.len());
     let limit = old.saturating_add(space);
@@ -100,25 +103,28 @@ fn insert(
     }
     let pages: u64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
     ensure!(pages * page <= limit, "visit index exceeds offered space");
+    let growth = (pages * page).saturating_sub(old);
+    let reservation = Reservation::new(used, dir, growth)?;
     tx.commit()?;
-    Ok((pages * page).saturating_sub(old))
+    reservation.commit(growth);
+    Ok(())
 }
 
 impl Replication {
     pub(super) async fn add_spans(
         &self,
         segment: Segment,
-        spans: Vec<Span>,
+        spans: &[Span],
         hints: Option<Servers>,
     ) -> Result<()> {
         let local = hints.is_none();
         ensure!(local || (1..=BATCH).contains(&spans.len()));
         for batch in spans.chunks(BATCH) {
-            let _permit = if local {
-                self.write.lock().await
-            } else {
-                self.write.try_lock()?
-            };
+            let permit = tokio::time::timeout(
+                super::protocol::HANDSHAKE,
+                Arc::clone(&self.database).lock_owned(),
+            )
+            .await?;
             let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
             ensure!(
                 local
@@ -129,15 +135,19 @@ impl Replication {
                 .after_storing(self.used())
                 .space(&self.dir)
                 .context("cannot check index space")?;
-            self.check_index()?;
-            let path = self.dir.join(DATABASE);
+            if !self.dir.join(DATABASE).try_exists()? {
+                ensure!(space >= 4096, "no space for the visit index");
+                self.check_index()?;
+            }
+            let dir = self.dir.clone();
+            let used = Arc::clone(&self.used);
             let batch = batch.to_vec();
             let hints = hints.clone();
-            let extra = tokio::task::spawn_blocking(move || {
-                insert(&path, segment, &batch, hints.as_ref(), space)
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                insert(&dir, &used, segment, &batch, hints.as_ref(), space)
             })
             .await??;
-            self.charge(extra);
         }
         Ok(())
     }

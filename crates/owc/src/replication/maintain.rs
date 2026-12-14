@@ -76,7 +76,9 @@ impl Replication {
     pub(super) fn check_index(&self) -> Result<()> {
         if !self.dir.join(index::DATABASE).try_exists()? {
             let mut progress = self.progress.lock().unwrap();
-            self.checked.lock().unwrap().clear();
+            for file in self.checked.lock().unwrap().values_mut() {
+                file.indexed = false;
+            }
             progress.covered = None;
             progress.published.clear();
         }
@@ -116,7 +118,12 @@ impl Replication {
                 .is_none_or(|(version, at)| {
                     *version != revision || now.saturating_sub(*at) >= 3600
                 });
-            let indexed = self.checked.lock().unwrap().contains_key(&segment);
+            let indexed = self
+                .checked
+                .lock()
+                .unwrap()
+                .get(&segment)
+                .is_some_and(|f| f.indexed);
             covered &= indexed && result.is_ok();
             if let Ok((_, servers)) = &result
                 && indexed
@@ -140,7 +147,6 @@ impl Replication {
                     progress.checks.insert(segment, check);
                 }
                 Err(error) => {
-                    self.checked.lock().unwrap().remove(&segment);
                     eprintln!("owc: {} {}: {error:#}", segment.day, segment.hash);
                     progress.checks.remove(&segment);
                 }
@@ -148,7 +154,15 @@ impl Replication {
         }
         {
             let mut progress = self.progress.lock().unwrap();
-            covered &= progress.count == Some(self.checked.lock().unwrap().len() as u64);
+            covered &= progress.count
+                == Some(
+                    self.checked
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|f| f.indexed)
+                        .count() as u64,
+                );
             progress.covered = covered.then_some(generation);
         }
         Ok(self.status(Instant::now()).unwrap())
@@ -230,7 +244,7 @@ impl Replication {
         directory: &mut routes::Directory,
     ) -> Result<(Check, Servers)> {
         let own = self.endpoint.id();
-        let (_, size) = self.local(segment).await?;
+        let (_, size) = self.local(segment, true).await?;
         let path = self.history(segment);
         let mut history: History = disk::read(&path)?;
         self.verify(segment, &history.statements)?;
