@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use owc_parse::{ParseLimits, ParseProgram};
 use owc_query::{Answer, QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, Store, build_missing_rows, snapshot};
+use owc_store::{
+    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsFormat, RowsPolicy, RowsTable, Store,
+    build_missing_rows, snapshot,
+};
 
 const EIGHT_TABLES: &[&str] = &[
     "SELECT capture_id, url, http_status FROM captures ORDER BY capture_id",
@@ -300,13 +303,16 @@ async fn split_while_reading(
         keep(&mut store, at, *page);
     }
     build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
-    let old = snapshot(dir).unwrap()[0].ranges[0][0].clone();
+    let old = snapshot(dir).unwrap()[0].ranges[0][0].path.clone();
     before_split().await;
     let running = RowsBuilder::start_with(
         dir.to_owned(),
         missing_program(dir),
         Arc::clone(readers),
-        1,
+        RowsPolicy {
+            split_bytes: 1,
+            ..Default::default()
+        },
         |error| panic!("{error}"),
     );
     wait_until("the split is published", || {
@@ -451,12 +457,12 @@ async fn headings(dir: &Path, readers: &Arc<Readers>) -> Vec<Vec<Value>> {
     rows_of(ask(dir, HEADINGS, limits(), readers).await.unwrap()).await
 }
 
-fn ids(folders: &[PathBuf]) -> Vec<String> {
+fn ids(files: &[RowsFile]) -> Vec<String> {
     use datafusion::arrow::array::AsArray;
-    use owc_store::{RowsTable, read_rows_batches};
+    use owc_store::read_rows_batches;
     let mut ids = Vec::new();
-    for folder in folders {
-        for batch in read_rows_batches(folder, RowsTable::Documents, Some(&[0]), 128).unwrap() {
+    for file in files.iter().filter(|f| f.table == RowsTable::Documents) {
+        for batch in read_rows_batches(file, Some(&[0]), 128).unwrap() {
             let batch = batch.unwrap();
             ids.extend(
                 batch
@@ -471,13 +477,12 @@ fn ids(folders: &[PathBuf]) -> Vec<String> {
     ids
 }
 
-fn bytes(folder: &Path) -> u64 {
-    fs::read_dir(folder)
+fn dom(files: &[RowsFile]) -> &Path {
+    &files
+        .iter()
+        .find(|f| f.table == RowsTable::Dom)
         .unwrap()
-        .map(Result::unwrap)
-        .filter(|file| file.path().extension().is_some_and(|ext| ext == "parquet"))
-        .map(|file| file.metadata().unwrap().len())
-        .sum()
+        .path
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -500,8 +505,8 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
     let before = snapshot(dir).unwrap().remove(0);
     assert_eq!(before.ranges.len(), 1);
-    let folder = &before.ranges[0][0];
-    let threshold = bytes(folder);
+    let folder = dom(&before.ranges[0]);
+    let threshold = before.parsed_bytes;
     let expected = headings(dir, &readers).await;
     assert!(expected.len() > 6);
     let pause = readers.pause();
@@ -512,7 +517,10 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
         dir.to_owned(),
         program(),
         Arc::clone(&readers),
-        threshold,
+        RowsPolicy {
+            split_bytes: threshold,
+            ..Default::default()
+        },
         |error| panic!("{error}"),
     );
     store.tell_when_changed(builder.waker());
@@ -524,15 +532,12 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     let first_id = owc_store::hex(&store.records(&part()).unwrap()[6].capture_id);
     assert_eq!(ids(&split[0]), [first_id]);
     assert_eq!(ids(&split[1]).len(), 6);
-    let untouched = fs::read(split[0][0].join("dom.parquet")).unwrap();
+    let untouched = fs::read(dom(&split[0])).unwrap();
     keep(&mut store, 2, ("/wiki/C", "html", Some("<h2>Earlier</h2>")));
     wait_until("the earlier visit", || pieced_through(dir) == 8).await;
     let later = snapshot(dir).unwrap().remove(0).ranges;
     assert_eq!(later[0], split[0]);
-    assert_eq!(
-        fs::read(later[0][0].join("dom.parquet")).unwrap(),
-        untouched
-    );
+    assert_eq!(fs::read(dom(&later[0])).unwrap(), untouched);
     assert_eq!(ids(&later[1]).len(), 7);
     assert_eq!(fs::read(warc).unwrap(), original);
     assert!(folder.exists());
@@ -577,7 +582,10 @@ async fn one_history_splits_by_time_then_id_and_never_splits_a_single_visit() {
         dir.to_owned(),
         missing_program(dir),
         Arc::clone(&readers),
-        1,
+        RowsPolicy {
+            split_bytes: 1,
+            ..Default::default()
+        },
         |error| panic!("{error}"),
     );
     wait_until("even oversized visits are left intact", || {
@@ -618,7 +626,10 @@ async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the
             dir.to_owned(),
             missing_program(dir),
             Arc::clone(&readers),
-            1,
+            RowsPolicy {
+                split_bytes: 1,
+                ..Default::default()
+            },
             {
                 let errors = errors.clone();
                 move |error| errors.send(error).unwrap()
@@ -644,9 +655,9 @@ async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the
     assert!(reported.try_recv().is_err());
     let ranges = snapshot(dir).unwrap().remove(0).ranges;
     assert_eq!(ranges.len(), 2);
-    assert!(!before[0][0].exists());
+    assert!(!before[0][0].path.exists());
     assert_eq!(
-        fs::read_dir(before[0][0].parent().unwrap())
+        fs::read_dir(before[0][0].path.parent().unwrap().parent().unwrap())
             .unwrap()
             .count(),
         2
@@ -664,7 +675,9 @@ async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
         keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
     }
     build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
-    let visits = snapshot(dir).unwrap()[0].ranges[0][0].join("visits");
+    let visits = snapshot(dir).unwrap()[0].ranges[0][0]
+        .path
+        .with_file_name("visits");
     let saved = fs::read(&visits).unwrap();
     fs::write(&visits, b"damaged").unwrap();
     let (errors, reported) = std::sync::mpsc::channel();
@@ -672,7 +685,10 @@ async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
         dir.to_owned(),
         program(),
         readers.clone(),
-        1,
+        RowsPolicy {
+            split_bytes: 1,
+            ..Default::default()
+        },
         move |error| {
             errors.send(error).unwrap();
         },
@@ -740,14 +756,252 @@ async fn routes_by_reversed_host_then_path_and_query_without_combining_distinct_
             .unwrap();
         expected.push(vec![owc_store::hex(&visit.capture_id)]);
     }
-    let builder =
-        RowsBuilder::start_with(dir.path().to_owned(), program(), Readers::new(), 1, |e| {
-            panic!("{e}")
-        });
+    let builder = RowsBuilder::start_with(
+        dir.path().to_owned(),
+        program(),
+        Readers::new(),
+        RowsPolicy {
+            split_bytes: 1,
+            ..Default::default()
+        },
+        |e| panic!("{e}"),
+    );
     wait_until("the ranges are ready", || builder.is_waiting()).await;
     let ranges = snapshot(dir.path()).unwrap().remove(0).ranges;
     assert_eq!(
         ranges.iter().map(|range| ids(range)).collect::<Vec<_>>(),
         expected
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let readers = Readers::new();
+    let mut store = open_store(dir);
+    let running = builder(dir, &readers);
+    store.tell_when_changed(running.waker());
+    let page = saved_responses::saved_responses()
+        .iter()
+        .find(|page| page.id == "batch-001/r049")
+        .unwrap();
+    let mut expected = Vec::new();
+    let started = Instant::now();
+    for visit in 1..=100 {
+        let mut record = CaptureRecord::new("https://example.com/wiki", visit, "crawl-1");
+        record.http_status = page.status;
+        record.format = Some("html".into());
+        let kept = store
+            .record_response(&part(), record, Some(&page.body), Some(&page.body))
+            .unwrap();
+        let id = Value::Text(owc_store::hex(&kept.capture_id));
+        for heading in [
+            "Contents",
+            "Standard codes",
+            "Nonstandard codes",
+            "See also",
+            "References",
+            "External links",
+        ] {
+            expected.push((id.clone(), Value::Text(heading.into())));
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while pieced_through(dir) != visit as u64 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let rows = headings(dir, &readers).await;
+        assert_eq!(
+            rows.into_iter()
+                .map(|r| (r[0].clone(), r[3].clone()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        if [1, 10, 20, 50, 100].contains(&visit) {
+            let elapsed = started.elapsed();
+            let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
+            let sizes: Vec<_> = files.iter().map(|f| (f.table, f.bytes)).collect();
+            println!(
+                "{visit} visits, {} headings, {elapsed:?}, stream bytes: {sizes:?}",
+                expected.len()
+            );
+            assert_eq!(files.len(), 4);
+            assert!(
+                files
+                    .iter()
+                    .all(|f| matches!(f.format, RowsFormat::Open(_)))
+            );
+            let folder = files[0].path.parent().unwrap();
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 5);
+            assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1);
+        }
+    }
+    for visit in 101..=120 {
+        keep(
+            &mut store,
+            visit,
+            (
+                "/wiki",
+                "html",
+                Some(std::str::from_utf8(&page.body).unwrap()),
+            ),
+        );
+    }
+    wait_until("the DOM passes 32 MiB", || {
+        pieced_through(dir) == 120 && running.is_waiting()
+    })
+    .await;
+    let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
+    for file in &files {
+        println!(
+            "120 visits: {:?} {:?} {} bytes",
+            file.table, file.format, file.bytes
+        );
+        if file.table == RowsTable::Dom {
+            assert_eq!(file.format, RowsFormat::Parquet);
+        } else {
+            assert!(matches!(file.format, RowsFormat::Open(_)));
+        }
+    }
+    assert_eq!(files.len(), 4);
+    assert_eq!(headings(dir, &readers).await.len(), 720);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
+    use std::time::UNIX_EPOCH;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = open_store(dir);
+    let readers = Readers::new();
+    let pages = [
+        ("/a", "html", Some("<h2>A</h2><a href='/'>home</a>")),
+        ("/b", "html", Some("<h2>B</h2>")),
+        ("/c", "html", Some("<h2>C</h2>")),
+    ];
+    let expected = sealed_and_parsed(&pages).await;
+    let start = |second, stream_bytes, split_bytes, parser| {
+        RowsBuilder::start_with(
+            dir.to_owned(),
+            parser,
+            readers.clone(),
+            RowsPolicy {
+                now: Box::new(move || UNIX_EPOCH + Duration::from_secs(second)),
+                max_age: Duration::from_secs(60),
+                stream_bytes,
+                split_bytes,
+            },
+            |error| panic!("{error}"),
+        )
+    };
+    let running = start(0, u64::MAX, u64::MAX, program());
+    store.tell_when_changed(running.waker());
+    keep(&mut store, 0, pages[0]);
+    wait_until("first visit", || pieced_through(dir) == 1).await;
+    let original = snapshot(dir).unwrap().remove(0);
+    let first = dom(&original.ranges[0]);
+    let question = "SELECT c.capture_id, d.text, docs.text FROM captures c JOIN dom d USING (capture_id) JOIN documents docs USING (capture_id) WHERE d.name = 'h2'";
+    let before = rows_of(ask(dir, question, limits(), &readers).await.unwrap()).await;
+    assert_eq!(before.len(), 1);
+    let pause = readers.pause();
+    let old = ask(dir, question, limits(), &readers).await.unwrap();
+    store.finish_index(&part()).unwrap();
+    keep(&mut store, 1, pages[1]);
+    wait_until("second visit", || pieced_through(dir) == 2).await;
+    drop(running);
+    let second = snapshot(dir).unwrap().remove(0);
+    assert_eq!(dom(&second.ranges[0]), first);
+    let threshold = fs::metadata(first).unwrap().len() + 1;
+    let running = start(60, threshold, u64::MAX, program());
+    wait_until("small files sealed", || running.is_waiting()).await;
+    assert!(
+        snapshot(dir).unwrap()[0].ranges[0]
+            .iter()
+            .all(|f| f.format == RowsFormat::Arrow)
+    );
+    store.tell_when_changed(running.waker());
+    keep(&mut store, 2, pages[2]);
+    wait_until("third visit", || pieced_through(dir) == 3).await;
+    drop(running);
+    let compact = start(120, threshold, u64::MAX, missing_program(dir));
+    wait_until("two small streams combined", || compact.is_waiting()).await;
+    drop(compact);
+    let mixed = snapshot(dir).unwrap().remove(0);
+    let files = &mixed.ranges[0];
+    assert_eq!(
+        files.iter().filter(|f| f.table == RowsTable::Dom).count(),
+        1
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.table == RowsTable::Dom && f.format == RowsFormat::Parquet)
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.table == RowsTable::Links && f.format == RowsFormat::Arrow)
+    );
+    assert_eq!(
+        mixed.parsed_bytes,
+        files.iter().map(|f| f.bytes).sum::<u64>()
+    );
+    let split = start(120, threshold, mixed.parsed_bytes, missing_program(dir));
+    wait_until("the mixed part splits", || split.is_waiting()).await;
+    assert!(snapshot(dir).unwrap()[0].ranges.len() > 1);
+    assert!(first.exists());
+    drop(pause);
+    assert_eq!(rows_of(old).await, before);
+    wait_until("the old stream is released", || !first.exists()).await;
+    assert_eq!(answers(dir, &readers).await, expected);
+}
+
+#[tokio::test]
+async fn failed_append_publication_withholds_all_tables_and_retries_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = open_store(dir);
+    let readers = Readers::new();
+    keep(&mut store, 0, ("/one", "html", Some("<h2>One</h2>")));
+    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    let before = headings(dir, &readers).await;
+    let files = snapshot(dir).unwrap().remove(0).ranges;
+    let blocked = dir.join(format!(
+        "parts/-example.com/-/parsed-v{}.tmp",
+        owc_parse::PARSER_VERSION
+    ));
+    fs::create_dir(&blocked).unwrap();
+    keep(
+        &mut store,
+        1,
+        ("/two", "html", Some("<h2>Two</h2><a href='/'>home</a>")),
+    );
+    assert!(build_missing_rows(dir, &program(), &AtomicBool::new(false)).is_err());
+    assert_eq!(pieced_through(dir), 1);
+    assert_eq!(headings(dir, &readers).await, before);
+    assert_eq!(snapshot(dir).unwrap()[0].ranges, files);
+    fs::remove_dir(blocked).unwrap();
+    assert_eq!(
+        build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap(),
+        1
+    );
+    assert_eq!(
+        build_missing_rows(dir, &missing_program(dir), &AtomicBool::new(false)).unwrap(),
+        0
+    );
+    let after = headings(dir, &readers).await;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1][3], Value::Text("Two".into()));
+    assert_eq!(
+        rows_of(
+            ask(dir, "SELECT count(*) FROM links", limits(), &readers)
+                .await
+                .unwrap()
+        )
+        .await,
+        [vec![Value::Integer(1)]]
     );
 }

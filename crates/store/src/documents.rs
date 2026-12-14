@@ -3,10 +3,11 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::RowsFile;
 use crate::archive::{Bodies, Records};
 use crate::part::Part;
 use crate::rows_folder::{
-    FORMATS, RowsBatches, RowsTable, damage, documents_schema, first_header, read_rows_batches,
+    FORMATS, RowsBatches, damage, documents_schema, first_header, read_rows_batches,
 };
 use crate::segment::hex;
 use crate::snapshot::DocumentsOf;
@@ -17,14 +18,14 @@ use owc_parse::{Format, characters};
 
 const MAX_DOCUMENT_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
-struct Folders {
-    left: VecDeque<PathBuf>,
+struct Files {
+    left: VecDeque<RowsFile>,
     projection: Option<Vec<usize>>,
     batch_size: usize,
     current: Option<RowsBatches>,
 }
 
-impl Iterator for Folders {
+impl Iterator for Files {
     type Item = io::Result<RecordBatch>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -35,13 +36,8 @@ impl Iterator for Folders {
                     None => self.current = None,
                 }
             }
-            let folder = self.left.pop_front()?;
-            match read_rows_batches(
-                &folder,
-                RowsTable::Documents,
-                self.projection.as_deref(),
-                self.batch_size,
-            ) {
+            let file = self.left.pop_front()?;
+            match read_rows_batches(&file, self.projection.as_deref(), self.batch_size) {
                 Ok(batches) => self.current = Some(batches),
                 Err(error) => {
                     self.left.clear();
@@ -52,7 +48,7 @@ impl Iterator for Folders {
     }
 }
 
-fn document_errors(batches: Folders) -> io::Result<HashMap<String, Option<String>>> {
+fn document_errors(batches: Files) -> io::Result<HashMap<String, Option<String>>> {
     let mut rows = HashMap::new();
     for batch in batches {
         let batch = batch?;
@@ -61,7 +57,7 @@ fn document_errors(batches: Folders) -> io::Result<HashMap<String, Option<String
                 .column(index)
                 .as_any()
                 .downcast_ref::<StringArray>()
-                .ok_or_else(|| damage("documents.parquet is malformed".to_owned()))
+                .ok_or_else(|| damage("the documents table is malformed".to_owned()))
         };
         let ids = column(0)?;
         let errors = column(1)?;
@@ -69,7 +65,7 @@ fn document_errors(batches: Folders) -> io::Result<HashMap<String, Option<String
             let error = errors.is_valid(at).then(|| errors.value(at).to_owned());
             if ids.is_null(at) || rows.insert(ids.value(at).to_owned(), error).is_some() {
                 return Err(damage(
-                    "documents.parquet has missing or repeated ids".to_owned(),
+                    "the documents table has missing or repeated ids".to_owned(),
                 ));
             }
         }
@@ -109,7 +105,7 @@ impl TextBatches {
         }
         if !self.doc_rows.is_empty() {
             return Err(damage(format!(
-                "documents.parquet has more rows than {}",
+                "the documents table has more rows than {}",
                 self.label.display()
             )));
         }
@@ -161,7 +157,7 @@ impl TextBatches {
             let doc_id = hex(&capture.capture_id);
             let Some(parse_error) = self.doc_rows.remove(&doc_id) else {
                 return Err(damage(format!(
-                    "documents.parquet does not match {} at capture {}",
+                    "the documents table does not match {} at capture {}",
                     self.label.display(),
                     capture.sequence
                 )));
@@ -200,7 +196,7 @@ impl TextBatches {
 
 enum Kind {
     Empty,
-    MetadataOnly(Box<Folders>),
+    MetadataOnly(Box<Files>),
     WithText(Box<TextBatches>),
 }
 
@@ -243,11 +239,11 @@ pub fn read_document_batches(
             .project(&indices)
             .map_err(io::Error::other)?,
     );
-    if of.folders.is_empty() {
+    if of.files.is_empty() {
         return Ok(DocumentBatches { kind: Kind::Empty });
     }
-    let folders = |projection: Option<Vec<usize>>| Folders {
-        left: of.folders.iter().cloned().collect(),
+    let files = |projection: Option<Vec<usize>>| Files {
+        left: of.files.iter().cloned().collect(),
         projection,
         batch_size,
         current: None,
@@ -262,7 +258,7 @@ pub fn read_document_batches(
             })
             .collect();
         return Ok(DocumentBatches {
-            kind: Kind::MetadataOnly(Box::new(folders(Some(mapped)))),
+            kind: Kind::MetadataOnly(Box::new(files(Some(mapped)))),
         });
     }
     let archive = &of.archive;
@@ -274,7 +270,7 @@ pub fn read_document_batches(
             projection: indices,
             batch_size,
             source,
-            doc_rows: document_errors(folders(None))?,
+            doc_rows: document_errors(files(None))?,
             next_sequence: archive.name.first,
             stop_at: of.through,
             whole: of.ready(),

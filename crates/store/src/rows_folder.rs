@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,25 +10,25 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder};
-use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchReader, StringArray};
+use arrow_ipc::reader::StreamReader;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use minicbor::{Decode, Encode};
 use owc_parse::{
     CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
 };
 use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
-use parquet::arrow::arrow_writer::ArrowWriter;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::properties::WriterProperties;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use url::Url;
 
 use crate::archive::{Bodies, Cursor, Records};
-use crate::parsed::{self, Index, SPLIT_BYTES};
+use crate::parsed::Index;
 use crate::part::Part;
 use crate::readers::Readers;
 use crate::record::CaptureRecord;
 use crate::segment::{Archive, archives_in, hex, segment_name};
 use crate::store::{Stored, parts_on_disk};
+use crate::{RowsFile, RowsFormat, RowsPolicy};
 
 pub(crate) const FORMATS: [Format; 5] = [
     Format::Html,
@@ -65,12 +65,18 @@ pub fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Optio
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
 pub enum RowsTable {
+    #[n(0)]
     Documents,
+    #[n(1)]
     Dom,
+    #[n(2)]
     Links,
+    #[n(3)]
     Json,
+    #[n(4)]
     Csv,
 }
 
@@ -316,164 +322,45 @@ fn csv_batch(capture_id: &str, csv: &[CsvRow]) -> io::Result<RecordBatch> {
     )
 }
 
-pub(crate) struct Tables {
-    documents: ArrowWriter<File>,
-    dom: ArrowWriter<File>,
-    links: ArrowWriter<File>,
-    json: ArrowWriter<File>,
-    csv: ArrowWriter<File>,
-}
-
-fn writer(folder: &Path, table: &str, schema: &SchemaRef) -> io::Result<ArrowWriter<File>> {
-    let properties = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(
-            ZstdLevel::try_new(3).expect("3 is a valid zstd level"),
-        ))
-        .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
-        .build();
-    let file = File::create(folder.join(format!("{table}.parquet")))?;
-    ArrowWriter::try_new(file, schema.clone(), Some(properties)).map_err(io::Error::other)
-}
-
-fn write(writer: &mut ArrowWriter<File>, batch: io::Result<RecordBatch>) -> io::Result<()> {
-    let batch = batch?;
-    if batch.num_rows() == 0 {
+pub(crate) fn parse_visit(
+    row: Stored,
+    program: &ParseProgram,
+    stop: &AtomicBool,
+    mut write: impl FnMut(RowsTable, RecordBatch) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(document) = row.document else {
         return Ok(());
+    };
+    let (rows, parse_error) = match parsed(program, &row.record, &document, stop)? {
+        Ok(rows) => (rows, None),
+        Err(error) => (Rows::default(), Some(error.as_str())),
+    };
+    let id = hex(&row.capture_id);
+    write(
+        RowsTable::Documents,
+        batch(
+            &DOCUMENTS,
+            vec![ids(&id, 1), texts(std::iter::once(parse_error))],
+        )?,
+    )?;
+    if let Some(dom) = &rows.dom
+        && !dom.nodes.is_empty()
+    {
+        write(RowsTable::Dom, dom_batch(&id, dom)?)?;
     }
-    writer.write(&batch).map_err(io::Error::other)
-}
-
-impl Tables {
-    pub fn start(folder: &Path) -> io::Result<Tables> {
-        Ok(Tables {
-            documents: writer(folder, "documents", &DOCUMENTS)?,
-            dom: writer(folder, "dom", &DOM)?,
-            links: writer(folder, "links", &LINKS)?,
-            json: writer(folder, "json", &JSON)?,
-            csv: writer(folder, "csv", &CSV)?,
-        })
+    if !rows.links.is_empty() {
+        write(RowsTable::Links, links_batch(&id, &rows.links)?)?;
     }
-
-    fn add(&mut self, capture_id: [u8; 32], parsed: Result<Rows, ParseError>) -> io::Result<()> {
-        let id = hex(&capture_id);
-        let (rows, parse_error) = match parsed {
-            Ok(rows) => (rows, None),
-            Err(error) => (Rows::default(), Some(error.as_str())),
-        };
-        write(
-            &mut self.documents,
-            batch(
-                &DOCUMENTS,
-                vec![ids(&id, 1), texts(std::iter::once(parse_error))],
-            ),
-        )?;
-        if let Some(dom) = &rows.dom {
-            write(&mut self.dom, dom_batch(&id, dom))?;
-        }
-        write(&mut self.links, links_batch(&id, &rows.links))?;
-        write(&mut self.json, json_batch(&id, &rows.json))?;
-        write(&mut self.csv, csv_batch(&id, &rows.csv))
+    if !rows.json.is_empty() {
+        write(RowsTable::Json, json_batch(&id, &rows.json)?)?;
     }
-
-    fn writer(&mut self, table: RowsTable) -> &mut ArrowWriter<File> {
-        match table {
-            RowsTable::Documents => &mut self.documents,
-            RowsTable::Dom => &mut self.dom,
-            RowsTable::Links => &mut self.links,
-            RowsTable::Json => &mut self.json,
-            RowsTable::Csv => &mut self.csv,
-        }
+    if !rows.csv.is_empty() {
+        write(RowsTable::Csv, csv_batch(&id, &rows.csv)?)?;
     }
-
-    pub fn parse(
-        &mut self,
-        row: Stored,
-        program: &ParseProgram,
-        stop: &AtomicBool,
-    ) -> io::Result<u64> {
-        if stop.load(Ordering::Relaxed) {
-            return Err(stopped());
-        }
-        let Some(document) = row.document else {
-            return Ok(0);
-        };
-        let parsed = parsed(program, &row.record, &document, stop)?;
-        let before = self.bytes();
-        self.add(row.capture_id, parsed)?;
-        for table in ALL_TABLES {
-            self.writer(table).flush().map_err(io::Error::other)?;
-        }
-        Ok(self.bytes() - before)
-    }
-
-    fn bytes(&mut self) -> u64 {
-        ALL_TABLES
-            .iter()
-            .map(|&table| self.writer(table).bytes_written() as u64)
-            .sum()
-    }
-
-    pub fn copy(
-        &mut self,
-        from: &Path,
-        wanted: &mut HashMap<String, &mut u64>,
-        stop: &AtomicBool,
-    ) -> io::Result<()> {
-        for table in ALL_TABLES {
-            let writer = self.writer(table);
-            let mut current = String::new();
-            let mut before = writer.bytes_written();
-            for batch in read_rows_batches(from, table, None, BUILD_BATCH)? {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(stopped());
-                }
-                let batch = batch?;
-                let ids = ids_of(&batch)?;
-                let mut first = 0;
-                while first < ids.len() {
-                    let id = ids.value(first);
-                    let mut end = first + 1;
-                    while end < ids.len() && ids.value(end) == id {
-                        end += 1;
-                    }
-                    if wanted.contains_key(id) {
-                        if current != id {
-                            if let Some(bytes) = wanted.get_mut(&current) {
-                                writer.flush().map_err(io::Error::other)?;
-                                **bytes += (writer.bytes_written() - before) as u64;
-                            }
-                            before = writer.bytes_written();
-                            current = id.to_owned();
-                        }
-                        writer
-                            .write(&batch.slice(first, end - first))
-                            .map_err(io::Error::other)?;
-                    }
-                    first = end;
-                }
-            }
-            if let Some(bytes) = wanted.get_mut(&current) {
-                writer.flush().map_err(io::Error::other)?;
-                **bytes += (writer.bytes_written() - before) as u64;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn finish(self) -> io::Result<()> {
-        for writer in [self.documents, self.dom, self.links, self.json, self.csv] {
-            writer.into_inner().map_err(io::Error::other)?.sync_all()?;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 const STOP_CHECK: Duration = Duration::from_millis(20);
-const PIECE_CAPTURES: usize = 64;
-const PIECE_INPUT_BYTES: usize = 16 << 20;
-const BUILD_BATCH: usize = 1024;
-const ROW_GROUP_ROWS: usize = 64 * 1024;
-
 pub(crate) fn damage(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
@@ -482,7 +369,7 @@ pub(crate) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
 }
 
-pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<(PathBuf, u64)>> {
+pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<PathBuf>> {
     let folder = segment.with_file_name(format!(
         "rows-v{PARSER_VERSION}-{}",
         segment_name(segment)?.stem()
@@ -490,8 +377,7 @@ pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<(PathBuf, u64)>
     if !folder.try_exists()? {
         return Ok(None);
     }
-    let bytes = parsed::size(&folder)?;
-    Ok(Some((folder, bytes)))
+    Ok(Some(folder))
 }
 
 fn parsed(
@@ -537,45 +423,12 @@ pub(crate) const ALL_TABLES: [RowsTable; 5] = [
     RowsTable::Csv,
 ];
 
-fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
+pub(crate) fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
     batch
         .column(0)
         .as_any()
         .downcast_ref::<StringArray>()
-        .ok_or_else(|| damage("a piece's capture ids are malformed".to_owned()))
-}
-
-pub(crate) fn check_ids(
-    folder: &Path,
-    documents: HashSet<String>,
-    stop: &AtomicBool,
-) -> io::Result<()> {
-    let mut seen = HashSet::new();
-    for table in ALL_TABLES {
-        for batch in read_rows_batches(folder, table, Some(&[0]), BUILD_BATCH)? {
-            if stop.load(Ordering::Relaxed) {
-                return Err(stopped());
-            }
-            let batch = batch?;
-            let ids = ids_of(&batch)?;
-            for at in 0..ids.len() {
-                let id = ids.value(at);
-                if !documents.contains(id)
-                    || (table == RowsTable::Documents && !seen.insert(id.to_owned()))
-                {
-                    return Err(damage(format!(
-                        "unexpected {} capture in {}",
-                        table.name(),
-                        folder.display()
-                    )));
-                }
-            }
-        }
-    }
-    if seen != documents {
-        return Err(damage(format!("missing documents in {}", folder.display())));
-    }
-    Ok(())
+        .ok_or_else(|| damage("the parsed capture IDs are malformed".to_owned()))
 }
 
 pub fn build_missing_rows(
@@ -583,7 +436,12 @@ pub fn build_missing_rows(
     program: &ParseProgram,
     stop: &AtomicBool,
 ) -> io::Result<u64> {
-    let mut builder = Builder::new(dir.to_owned(), program.clone(), Readers::new(), SPLIT_BYTES);
+    let mut builder = Builder::new(
+        dir.to_owned(),
+        program.clone(),
+        Readers::new(),
+        RowsPolicy::default(),
+    );
     let mut failed = None;
     while builder.pass(stop, &mut |error| {
         failed.get_or_insert(error);
@@ -595,7 +453,8 @@ struct Builder {
     dir: PathBuf,
     program: ParseProgram,
     readers: Arc<Readers>,
-    threshold: u64,
+    policy: RowsPolicy,
+    deadline: Option<Duration>,
     cursors: HashMap<Part, (u64, Cursor)>,
     failed: HashSet<PathBuf>,
     superseded: HashMap<PathBuf, u64>,
@@ -605,12 +464,13 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(dir: PathBuf, program: ParseProgram, readers: Arc<Readers>, threshold: u64) -> Self {
+    fn new(dir: PathBuf, program: ParseProgram, readers: Arc<Readers>, policy: RowsPolicy) -> Self {
         Self {
             dir,
             program,
             readers,
-            threshold,
+            policy,
+            deadline: None,
             cursors: HashMap::new(),
             failed: HashSet::new(),
             superseded: HashMap::new(),
@@ -628,6 +488,7 @@ impl Builder {
     }
 
     fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
+        self.deadline = None;
         let mut worked = false;
         for part in parts_on_disk(&self.dir)? {
             let root = self.dir.join("parts").join(part.dir());
@@ -680,11 +541,17 @@ impl Builder {
     ) -> io::Result<bool> {
         let mut index = Index::load(&self.dir, part)?;
         if self.checked.insert(root.to_owned()) {
-            self.retire(index.unused()?);
+            self.retire(index.recover()?);
             self.collect(report);
         }
-        self.retire(index.split(self.threshold, stop)?);
-        let ready = index.coverage();
+        self.retire(index.maintain(&self.policy, stop)?);
+        if let Some(deadline) = index.deadline(&self.policy) {
+            self.deadline = Some(
+                self.deadline
+                    .map_or(deadline, |earlier| earlier.min(deadline)),
+            );
+        }
+        let ready = &index.through;
         let archives = archives_in(root)?;
         for archive in &archives {
             let first = archive.name.first;
@@ -695,7 +562,7 @@ impl Builder {
             if stop.load(Ordering::Relaxed) {
                 return Err(stopped());
             }
-            if let Err(error) = self.piece(part, &mut index, archive, through, stop) {
+            if let Err(error) = self.build(part, &mut index, archive, through, stop) {
                 if stop.load(Ordering::Relaxed) {
                     return Err(error);
                 }
@@ -718,7 +585,7 @@ impl Builder {
         Ok(false)
     }
 
-    fn piece(
+    fn build(
         &mut self,
         part: &Part,
         index: &mut Index,
@@ -728,7 +595,7 @@ impl Builder {
     ) -> io::Result<()> {
         let first = archive.name.first;
         let legacy = if through < first && archive.length.is_none() {
-            legacy_folder(&archive.path)?.map(|(folder, _)| folder)
+            legacy_folder(&archive.path)?
         } else {
             None
         };
@@ -758,17 +625,21 @@ impl Builder {
                 )));
             }
         }
-        let mut rows = Vec::new();
-        let mut bytes = 0;
-        while legacy.is_some() || (rows.len() < PIECE_CAPTURES && bytes < PIECE_INPUT_BYTES) {
-            if stop.load(Ordering::Relaxed) {
-                return Err(stopped());
+        if let Some(folder) = &legacy {
+            let mut rows = Vec::new();
+            while let Some(row) = records.read()? {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(stopped());
+                }
+                rows.push(row);
             }
-            let Some(row) = records.read()? else { break };
-            bytes += row.document.as_ref().map_or(0, Vec::len);
-            rows.push(row);
+            index.import(first, &rows, folder, &self.policy, stop)?;
+        } else {
+            let row = records
+                .read()?
+                .ok_or_else(|| damage(format!("missing visit in {}", archive.path.display())))?;
+            index.append(first, row, &self.program, &self.policy, stop)?;
         }
-        index.append(first, rows, legacy.as_deref(), &self.program, stop)?;
         if records.cursor.next <= archive.name.last || archive.length.is_some() {
             self.cursors.insert(part.clone(), (first, records.cursor));
         }
@@ -792,14 +663,14 @@ impl RowsBuilder {
         readers: Arc<Readers>,
         report: impl Fn(io::Error) + Send + 'static,
     ) -> RowsBuilder {
-        Self::start_with(dir, program, readers, SPLIT_BYTES, report)
+        Self::start_with(dir, program, readers, RowsPolicy::default(), report)
     }
 
     pub fn start_with(
         dir: PathBuf,
         program: ParseProgram,
         readers: Arc<Readers>,
-        threshold: u64,
+        policy: RowsPolicy,
         mut report: impl FnMut(io::Error) + Send + 'static,
     ) -> RowsBuilder {
         let stop = Arc::new(AtomicBool::new(false));
@@ -809,7 +680,7 @@ impl RowsBuilder {
         let waiting = Arc::new(AtomicBool::new(false));
         let idle = Arc::clone(&waiting);
         let thread = thread::spawn(move || {
-            let mut builder = Builder::new(dir, program, readers, threshold);
+            let mut builder = Builder::new(dir, program, readers, policy);
             loop {
                 if stopping.load(Ordering::Relaxed) {
                     return;
@@ -830,9 +701,15 @@ impl RowsBuilder {
                     }
                 }
                 idle.store(true, Ordering::SeqCst);
-                let woke = woken.recv();
+                let woke = match builder.deadline {
+                    Some(deadline) => {
+                        woken.recv_timeout(deadline.saturating_sub(builder.policy.time()))
+                            != Err(RecvTimeoutError::Disconnected)
+                    }
+                    None => woken.recv().is_ok(),
+                };
                 idle.store(false, Ordering::SeqCst);
-                if woke.is_err() {
+                if !woke {
                     return;
                 }
                 while woken.try_recv().is_ok() {}
@@ -868,172 +745,160 @@ impl Drop for RowsBuilder {
 
 pub struct RowsBatches {
     path: PathBuf,
-    kind: BatchesKind,
+    reader: Box<dyn RecordBatchReader + Send>,
+    order: Option<Vec<usize>>,
+    batch_size: usize,
+    pending: Option<RecordBatch>,
+    skip: usize,
+    remaining: Option<usize>,
+    sliced: bool,
 }
 
-enum BatchesKind {
-    EmptyColumns {
-        schema: SchemaRef,
-        remaining: usize,
-        batch_size: usize,
-    },
-    Parquet {
-        reader: ParquetRecordBatchReader,
-        schema: SchemaRef,
-        order: Option<Vec<usize>>,
-    },
+impl RowsBatches {
+    fn next_batch(&mut self) -> io::Result<Option<RecordBatch>> {
+        if self.sliced && self.remaining == Some(0) {
+            return Ok(None);
+        }
+        loop {
+            let mut batch = match self.pending.take() {
+                Some(batch) => batch,
+                None => {
+                    let Some(batch) = self.reader.next() else {
+                        if self.remaining.is_some_and(|n| n != 0) {
+                            return Err(damage(format!("missing rows in {}", self.path.display())));
+                        }
+                        return Ok(None);
+                    };
+                    let batch = batch.map_err(io::Error::other)?;
+                    match &self.order {
+                        None => batch,
+                        Some(order) => batch.project(order).map_err(io::Error::other)?,
+                    }
+                }
+            };
+            if self.skip >= batch.num_rows() {
+                self.skip -= batch.num_rows();
+                continue;
+            }
+            if self.skip != 0 {
+                batch = batch.slice(self.skip, batch.num_rows() - self.skip);
+                self.skip = 0;
+            }
+            let mut n = batch.num_rows().min(self.batch_size);
+            if let Some(left) = &mut self.remaining {
+                if !self.sliced && *left < n {
+                    return Err(damage(format!("extra rows in {}", self.path.display())));
+                }
+                n = n.min(*left);
+                *left -= n;
+            }
+            if n < batch.num_rows() {
+                self.pending = Some(batch.slice(n, batch.num_rows() - n));
+                batch = batch.slice(0, n);
+            }
+            return Ok(Some(batch));
+        }
+    }
 }
 
 impl Iterator for RowsBatches {
     type Item = io::Result<RecordBatch>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.kind {
-            BatchesKind::EmptyColumns {
-                schema,
-                remaining,
-                batch_size,
-            } => {
-                if *remaining == 0 {
-                    return None;
-                }
-                let take = (*remaining).min(*batch_size);
-                *remaining -= take;
-                let options = RecordBatchOptions::new().with_row_count(Some(take));
-                Some(
-                    RecordBatch::try_new_with_options(Arc::clone(schema), Vec::new(), &options)
-                        .map_err(io::Error::other),
-                )
-            }
-            BatchesKind::Parquet {
-                reader,
-                schema,
-                order,
-            } => {
-                let next = match catch_unwind(AssertUnwindSafe(|| reader.next())) {
-                    Ok(Some(Ok(batch))) => batch,
-                    Ok(Some(Err(error))) => return Some(Err(io::Error::other(error))),
-                    Ok(None) => return None,
-                    Err(_) => {
-                        return Some(Err(damage(format!(
-                            "{} is too damaged to read",
-                            self.path.display()
-                        ))));
-                    }
-                };
-                match order {
-                    None => Some(Ok(next)),
-                    Some(order) => {
-                        let columns = order
-                            .iter()
-                            .map(|&at| Arc::clone(next.column(at)))
-                            .collect();
-                        Some(
-                            RecordBatch::try_new(Arc::clone(schema), columns)
-                                .map_err(io::Error::other),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn schema_matches(actual: &Schema, expected: &Schema) -> bool {
-    actual.fields().len() == expected.fields().len()
-        && actual
-            .fields()
-            .iter()
-            .zip(expected.fields().iter())
-            .all(|(a, b)| {
-                a.name() == b.name()
-                    && a.data_type() == b.data_type()
-                    && a.is_nullable() == b.is_nullable()
+        catch_unwind(AssertUnwindSafe(|| self.next_batch()))
+            .unwrap_or_else(|_| {
+                Err(damage(format!(
+                    "{} is too damaged to read",
+                    self.path.display()
+                )))
             })
+            .transpose()
+    }
 }
 
 pub fn read_rows_batches(
-    folder: &Path,
-    table: RowsTable,
+    source: &RowsFile,
     projection: Option<&[usize]>,
     batch_size: usize,
 ) -> io::Result<RowsBatches> {
-    let path = folder.join(format!("{}.parquet", table.name()));
     catch_unwind(AssertUnwindSafe(|| {
-        open_rows_batches(&path, table, projection, batch_size)
+        open_rows_batches(source, projection, batch_size.max(1))
     }))
-    .unwrap_or_else(|_| Err(damage(format!("{} is too damaged to read", path.display()))))
+    .unwrap_or_else(|_| {
+        Err(damage(format!(
+            "{} is too damaged to read",
+            source.path.display()
+        )))
+    })
 }
 
 fn open_rows_batches(
-    path: &Path,
-    table: RowsTable,
+    source: &RowsFile,
     projection: Option<&[usize]>,
     batch_size: usize,
 ) -> io::Result<RowsBatches> {
-    let batch_size = batch_size.max(1);
-    let expected = table.schema();
-    let builder =
-        ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(io::Error::other)?;
-    if !schema_matches(builder.schema(), &expected) {
-        return Err(damage(format!("{} is malformed", path.display())));
-    }
-    let Some(indices) = projection else {
-        let reader = builder
-            .with_batch_size(batch_size)
-            .build()
-            .map_err(io::Error::other)?;
-        return Ok(RowsBatches {
-            path: path.to_path_buf(),
-            kind: BatchesKind::Parquet {
-                reader,
-                schema: expected,
-                order: None,
-            },
-        });
+    let file = File::open(&source.path)?;
+    let expected = source.table.schema();
+    let mut order: Option<Vec<usize>> = None;
+    let mut skip = source.slice.map_or(0, |(offset, _)| offset);
+    let remaining = source.slice.map(|(_, n)| n).or(source.rows);
+    let reader: Box<dyn RecordBatchReader + Send> = match source.format {
+        RowsFormat::Parquet => {
+            let mut builder =
+                ParquetRecordBatchReaderBuilder::try_new(file).map_err(io::Error::other)?;
+            if let Some(indices) = projection {
+                let mut sorted = indices.to_vec();
+                sorted.sort_unstable();
+                sorted.dedup();
+                if sorted != indices {
+                    order = Some(
+                        indices
+                            .iter()
+                            .map(|index| sorted.binary_search(index).unwrap())
+                            .collect(),
+                    );
+                }
+                let mask = ProjectionMask::roots(builder.parquet_schema(), sorted);
+                builder = builder.with_projection(mask);
+            }
+            if let Some((offset, count)) = source.slice {
+                builder = builder.with_offset(offset).with_limit(count);
+                skip = 0;
+            }
+            Box::new(
+                builder
+                    .with_batch_size(batch_size)
+                    .build()
+                    .map_err(io::Error::other)?,
+            )
+        }
+        RowsFormat::Open(_) | RowsFormat::Arrow => Box::new(
+            StreamReader::try_new_buffered(
+                file.take(source.bytes),
+                projection.map(<[usize]>::to_vec),
+            )
+            .map_err(io::Error::other)?,
+        ),
     };
-    let projected = Arc::new(expected.project(indices).map_err(io::Error::other)?);
-    if indices.is_empty() {
-        let rows = usize::try_from(builder.metadata().file_metadata().num_rows())
-            .map_err(|_| damage(format!("{} is malformed", path.display())))?;
-        return Ok(RowsBatches {
-            path: path.to_path_buf(),
-            kind: BatchesKind::EmptyColumns {
-                schema: projected,
-                remaining: rows,
-                batch_size,
-            },
-        });
-    }
-    let mut sorted = indices.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let order = if sorted == indices {
-        None
-    } else {
-        Some(
-            indices
-                .iter()
-                .map(|index| {
-                    sorted
-                        .binary_search(index)
-                        .expect("every projected index is in the deduplicated list")
-                })
-                .collect(),
-        )
+    let schema = match projection {
+        Some(indices) => Arc::new(expected.project(indices).map_err(io::Error::other)?),
+        None => expected,
     };
-    let mask = ProjectionMask::roots(builder.parquet_schema(), sorted);
-    let reader = builder
-        .with_projection(mask)
-        .with_batch_size(batch_size)
-        .build()
-        .map_err(io::Error::other)?;
+    let actual = match &order {
+        Some(order) => Arc::new(reader.schema().project(order).map_err(io::Error::other)?),
+        None => reader.schema(),
+    };
+    if actual.fields() != schema.fields() {
+        return Err(damage(format!("{} is malformed", source.path.display())));
+    }
     Ok(RowsBatches {
-        path: path.to_path_buf(),
-        kind: BatchesKind::Parquet {
-            reader,
-            schema: projected,
-            order,
-        },
+        path: source.path.clone(),
+        reader,
+        order,
+        batch_size,
+        pending: None,
+        skip,
+        remaining,
+        sliced: source.slice.is_some(),
     })
 }

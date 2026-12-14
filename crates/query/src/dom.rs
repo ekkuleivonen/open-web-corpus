@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -24,7 +23,7 @@ use datafusion::physical_plan::{
 };
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use owc_store::{ReaderGuard, RowsTable, read_rows_batches};
+use owc_store::{ReaderGuard, RowsFile, RowsTable, read_rows_batches};
 use tokio::sync::mpsc::Sender;
 
 const MAX_OPEN_SEGMENTS: usize = 4;
@@ -40,15 +39,15 @@ pub fn schema() -> SchemaRef {
 #[derive(Debug)]
 pub struct DomTable {
     schema: SchemaRef,
-    folders: Vec<PathBuf>,
+    files: Vec<RowsFile>,
     guard: Arc<ReaderGuard>,
 }
 
 impl DomTable {
-    pub fn new(folders: Vec<PathBuf>, guard: &Arc<ReaderGuard>) -> DomTable {
+    pub fn new(files: Vec<RowsFile>, guard: &Arc<ReaderGuard>) -> DomTable {
         DomTable {
             schema: schema(),
-            folders,
+            files,
             guard: Arc::clone(guard),
         }
     }
@@ -145,7 +144,7 @@ impl TableProvider for DomTable {
             .collect::<Result<Vec<_>>>()?;
         let output = Arc::new(self.schema.project(&output)?);
         let scan = Scan {
-            folders: self.folders.clone(),
+            files: self.files.clone(),
             guard: Arc::clone(&self.guard),
             text_at: read_schema.index_of("text").ok(),
             stored: read,
@@ -170,7 +169,7 @@ impl TableProvider for DomTable {
 
 #[derive(Debug)]
 struct Scan {
-    folders: Vec<PathBuf>,
+    files: Vec<RowsFile>,
     guard: Arc<ReaderGuard>,
     stored: Vec<usize>,
     read: SchemaRef,
@@ -189,7 +188,7 @@ struct DomExec {
 
 impl DisplayAs for DomExec {
     fn fmt_as(&self, _format: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "DomExec: segments={}", self.scan.folders.len())
+        write!(f, "DomExec: segments={}", self.scan.files.len())
     }
 }
 
@@ -235,8 +234,8 @@ impl ExecutionPlan for DomExec {
     ) -> Result<SendableRecordBatchStream> {
         let batch_size = context.session_config().batch_size().max(1);
         let scan = Arc::clone(&self.scan);
-        let batches = futures::stream::iter(scan.folders.clone())
-            .map(move |folder| segment(Arc::clone(&scan), folder, batch_size))
+        let batches = futures::stream::iter(scan.files.clone())
+            .map(move |file| segment(Arc::clone(&scan), file, batch_size))
             .flatten_unordered(MAX_OPEN_SEGMENTS);
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.scan.output),
@@ -247,7 +246,7 @@ impl ExecutionPlan for DomExec {
 
 fn segment(
     scan: Arc<Scan>,
-    folder: PathBuf,
+    file: RowsFile,
     batch_size: usize,
 ) -> BoxStream<'static, Result<RecordBatch>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(BATCHES_WAITING);
@@ -255,7 +254,7 @@ fn segment(
         scan.guard.readers().wait_while_paused();
         let mut reading = Reading {
             scan: &scan,
-            folder: &folder,
+            file: &file,
             sender: &sender,
             batch_size,
             page: None,
@@ -315,7 +314,7 @@ impl Page {
 
 struct Reading<'a> {
     scan: &'a Scan,
-    folder: &'a Path,
+    file: &'a RowsFile,
     sender: &'a Sender<Result<RecordBatch>>,
     batch_size: usize,
     page: Option<Page>,
@@ -327,20 +326,12 @@ fn rows(count: usize) -> RecordBatchOptions {
 
 impl Reading<'_> {
     fn malformed(&self) -> DataFusionError {
-        DataFusionError::Execution(format!(
-            "{} is malformed",
-            self.folder.join("dom.parquet").display()
-        ))
+        DataFusionError::Execution(format!("{} is malformed", self.file.path.display()))
     }
 
     fn all(&mut self) -> Result<()> {
-        let mut batches = read_rows_batches(
-            self.folder,
-            RowsTable::Dom,
-            Some(&self.scan.stored),
-            self.batch_size,
-        )
-        .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let mut batches = read_rows_batches(self.file, Some(&self.scan.stored), self.batch_size)
+            .map_err(|error| DataFusionError::External(Box::new(error)))?;
         loop {
             if self.sender.is_closed() {
                 break;

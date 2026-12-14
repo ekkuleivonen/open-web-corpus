@@ -5,7 +5,7 @@ mod hosts;
 pub mod resources;
 mod rows;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -322,24 +322,33 @@ async fn corpus(
     }
     let parsed_bytes: u64 = parts.iter().map(|p| p.parsed_bytes).sum();
     let mut captures = Vec::new();
-    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut rows = Vec::new();
     let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
     for files in parts {
-        folders.extend(files.ranges.into_iter().flatten());
+        rows.extend(files.ranges.into_iter().flatten());
         for of in files.archives {
             captures.push(CapturesOf(files.part.clone(), of.archive.clone()));
-            if !of.folders.is_empty() {
+            if !of.files.is_empty() {
                 documents.push((files.part.clone(), of));
             }
         }
     }
+    let files_for = |table| {
+        rows.iter()
+            .filter(|file| file.table == table)
+            .cloned()
+            .collect()
+    };
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
         ("captures", captures_table(captures, guard)?),
         ("documents", documents_table(documents, guard)),
-        ("dom", Arc::new(DomTable::new(folders.clone(), guard))),
+        (
+            "dom",
+            Arc::new(DomTable::new(files_for(RowsTable::Dom), guard)),
+        ),
     ];
     for table in ROWS_TABLES {
-        base.push((table.name(), rows_table(table, folders.clone(), guard)));
+        base.push((table.name(), rows_table(table, files_for(table), guard)));
     }
     let mut disk = DiskManagerBuilder::default()
         .with_max_temp_directory_size(limits.scratch)

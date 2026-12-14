@@ -11,6 +11,8 @@ mod rows_folder;
 mod segment;
 mod snapshot;
 mod store;
+mod streams;
+pub use streams::{RowsFile, RowsFormat, RowsPolicy};
 mod writer;
 pub use writer::ArchivePolicy;
 

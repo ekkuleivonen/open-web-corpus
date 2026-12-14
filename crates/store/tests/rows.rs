@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, RowsTable, Store, build_missing_rows,
+    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsTable, Store, build_missing_rows,
     read_document_batches, read_rows_batches, snapshot,
 };
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ArrowWriter;
 
 fn program() -> ParseProgram {
     parse_program::parse_program(ParseLimits::default())
@@ -43,26 +43,25 @@ fn build(dir: &Path, program: &ParseProgram) -> std::io::Result<u64> {
     build_missing_rows(dir, program, &AtomicBool::new(false))
 }
 
-fn folder_for(dir: &Path, segment: &Path) -> Option<PathBuf> {
-    snapshot(dir).unwrap()[0]
+fn file_for(dir: &Path, segment: &Path, table: RowsTable) -> Option<RowsFile> {
+    let snapshot = snapshot(dir).unwrap().remove(0);
+    snapshot
         .archives
         .iter()
-        .find(|of| of.archive.path == segment)?
-        .folders
-        .first()
-        .cloned()
+        .find(|of| of.archive.path == segment && of.ready())?;
+    snapshot
+        .ranges
+        .into_iter()
+        .flatten()
+        .find(|file| file.table == table)
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn table(folder: &Path, name: &str, sequences: &HashMap<String, u64>) -> Vec<String> {
-    let file = File::open(folder.join(format!("{name}.parquet"))).unwrap();
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file)
-        .unwrap()
-        .build()
-        .unwrap();
+fn table(file: &RowsFile, sequences: &HashMap<String, u64>) -> Vec<String> {
+    let reader = read_rows_batches(file, None, 1024).unwrap();
     let options = FormatOptions::default().with_null("NULL");
     let mut rows = Vec::new();
     for batch in reader {
@@ -90,8 +89,8 @@ fn table(folder: &Path, name: &str, sequences: &HashMap<String, u64>) -> Vec<Str
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-fn link_count(folder: &Path) -> usize {
-    read_rows_batches(folder, RowsTable::Links, Some(&[]), 1024)
+fn link_count(file: &RowsFile) -> usize {
+    read_rows_batches(file, Some(&[]), 1024)
         .unwrap()
         .map(|batch| batch.unwrap().num_rows())
         .sum()
@@ -119,12 +118,22 @@ fn each_table_keeps_the_rows_of_a_visit_in_index_order() {
         .into_iter()
         .map(|stored| (hex(&stored.capture_id), stored.sequence))
         .collect();
-    assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    let folder = folder_for(dir.path(), &segment).unwrap();
-    let tables: Vec<(&str, Vec<String>)> = ["documents", "dom", "links", "json", "csv"]
-        .into_iter()
-        .map(|name| (name, table(&folder, name, &sequences)))
-        .collect();
+    assert_eq!(build(dir.path(), &program()).unwrap(), 6);
+    let tables: Vec<_> = [
+        RowsTable::Documents,
+        RowsTable::Dom,
+        RowsTable::Links,
+        RowsTable::Json,
+        RowsTable::Csv,
+    ]
+    .into_iter()
+    .map(|kind| {
+        (
+            kind.name(),
+            table(&file_for(dir.path(), &segment, kind).unwrap(), &sequences),
+        )
+    })
+    .collect();
     let printed: String = tables
         .iter()
         .map(|(name, rows)| format!("{name}\n{}\n", rows.join("\n")))
@@ -191,24 +200,100 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
         .path
         .clone();
     let started = Instant::now();
-    while folder_for(dir.path(), &segment).is_none() {
+    while !builder.is_waiting()
+        || snapshot(dir.path()).unwrap()[0]
+            .archives
+            .iter()
+            .any(|of| !of.ready())
+    {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 5);
+    assert_eq!(
+        link_count(&file_for(dir.path(), &segment, RowsTable::Links).unwrap()),
+        10
+    );
 }
 
 #[test]
-fn a_parse_program_that_cannot_start_leaves_no_folder_and_a_later_pass_builds_it() {
+fn a_parse_program_that_cannot_start_publishes_nothing_and_a_later_pass_retries() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let segment = seal(dir.path(), &mut store);
     let missing = ParseProgram::new(dir.path().join("missing"), ParseLimits::default());
     assert!(build(dir.path(), &missing).is_err());
-    assert_eq!(folder_for(dir.path(), &segment), None);
+    assert_eq!(file_for(dir.path(), &segment, RowsTable::Links), None);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 1);
+    assert_eq!(
+        link_count(&file_for(dir.path(), &segment, RowsTable::Links).unwrap()),
+        1
+    );
+}
+
+fn write_old_tables(dir: &Path, segment: &Path, old: &Path) {
+    fs::create_dir(old).unwrap();
+    for table in [
+        RowsTable::Documents,
+        RowsTable::Dom,
+        RowsTable::Links,
+        RowsTable::Json,
+        RowsTable::Csv,
+    ] {
+        let out = File::create(old.join(format!("{}.parquet", table.name()))).unwrap();
+        let mut writer = ArrowWriter::try_new(out, table.schema(), None).unwrap();
+        if let Some(file) = file_for(dir, segment, table) {
+            for batch in read_rows_batches(&file, None, 1024).unwrap() {
+                writer.write(&batch.unwrap()).unwrap();
+            }
+        }
+        writer.close().unwrap();
+    }
+}
+
+#[test]
+fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
+    use owc_store::record::sha256;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
+    let segment = seal(dir, &mut store);
+    build(dir, &program()).unwrap();
+    let current = file_for(dir, &segment, RowsTable::Links).unwrap();
+    let folder = current.path.parent().unwrap();
+    let old = folder.with_file_name("1");
+    write_old_tables(dir, &segment, &old);
+    let bytes = fs::read_dir(&old)
+        .unwrap()
+        .map(|f| f.unwrap().metadata().unwrap().len())
+        .sum::<u64>();
+    let mut head = minicbor::to_vec((2, vec![(None::<u8>, vec![(1, 1, 1, 1, bytes)])])).unwrap();
+    head.extend(sha256(&head));
+    fs::write(
+        part_dir(dir).join(format!("parsed-v{PARSER_VERSION}")),
+        head,
+    )
+    .unwrap();
+    let missing = ParseProgram::new(dir.join("missing"), ParseLimits::default());
+    assert_eq!(build(dir, &missing).unwrap(), 0);
+    assert_eq!(
+        link_count(&file_for(dir, &segment, RowsTable::Links).unwrap()),
+        1
+    );
+    keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
+    assert_eq!(build(dir, &program()).unwrap(), 1);
+    assert_eq!(build(dir, &missing).unwrap(), 0);
+    let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
+    assert_eq!(
+        files
+            .iter()
+            .filter(|f| f.table == RowsTable::Links)
+            .map(link_count)
+            .sum::<usize>(),
+        2
+    );
+    assert_eq!(store.verify().unwrap(), 2);
 }
 
 #[test]
@@ -226,14 +311,20 @@ fn a_previous_versions_sealed_rows_are_moved_without_parsing_again() {
         .strip_prefix("segment-")
         .unwrap();
     let old = segment.with_file_name(format!("rows-v{PARSER_VERSION}-{name}"));
-    fs::rename(folder_for(dir.path(), &segment).unwrap(), &old).unwrap();
+    write_old_tables(dir.path(), &segment, &old);
     fs::remove_dir_all(dir.path().join("index/parsed")).unwrap();
     fs::remove_file(part_dir(dir.path()).join(format!("parsed-v{PARSER_VERSION}"))).unwrap();
-    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 1);
+    assert_eq!(
+        link_count(&file_for(dir.path(), &segment, RowsTable::Links).unwrap()),
+        1
+    );
     let missing = ParseProgram::new(dir.path().join("missing"), ParseLimits::default());
     assert_eq!(build(dir.path(), &missing).unwrap(), 1);
     assert!(!old.exists());
-    assert_eq!(link_count(&folder_for(dir.path(), &segment).unwrap()), 1);
+    assert_eq!(
+        link_count(&file_for(dir.path(), &segment, RowsTable::Links).unwrap()),
+        1
+    );
 }
 
 #[test]
@@ -244,8 +335,15 @@ fn restart_reclaims_superseded_versions_and_an_already_imported_folder_only() {
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let segment = seal(dir, &mut store);
     build(dir, &program()).unwrap();
-    let current = folder_for(dir, &segment).unwrap();
-    let versions = current.parent().unwrap().parent().unwrap();
+    let current = file_for(dir, &segment, RowsTable::Links).unwrap();
+    let versions = current
+        .path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
     let name = segment
         .file_stem()
         .unwrap()
@@ -287,8 +385,11 @@ fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
     let healthy = seal(dir.path(), &mut store);
     fs::write(&damaged, b"not a segment").unwrap();
     assert!(build(dir.path(), &program()).is_err());
-    assert_eq!(folder_for(dir.path(), &damaged), None);
-    assert_eq!(link_count(&folder_for(dir.path(), &healthy).unwrap()), 1);
+    assert_eq!(file_for(dir.path(), &damaged, RowsTable::Links), None);
+    assert_eq!(
+        link_count(&file_for(dir.path(), &healthy, RowsTable::Links).unwrap()),
+        1
+    );
 }
 
 #[test]
@@ -298,7 +399,7 @@ fn a_stop_is_heard_between_captures_that_need_no_parse() {
     keep(&mut store, "/plain", "unparsed", Some("plain"));
     let segment = seal(dir.path(), &mut store);
     assert!(build_missing_rows(dir.path(), &program(), &AtomicBool::new(true)).is_err());
-    assert_eq!(folder_for(dir.path(), &segment), None);
+    assert_eq!(file_for(dir.path(), &segment, RowsTable::Links), None);
 }
 
 #[test]
@@ -313,8 +414,8 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
     );
     let segment = seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    let folder = folder_for(dir.path(), &segment).unwrap();
-    let batches: Vec<_> = read_rows_batches(&folder, RowsTable::Links, Some(&[5, 1, 5]), 16)
+    let file = file_for(dir.path(), &segment, RowsTable::Links).unwrap();
+    let batches: Vec<_> = read_rows_batches(&file, Some(&[5, 1, 5]), 16)
         .unwrap()
         .map(|batch| batch.unwrap())
         .collect();
@@ -356,7 +457,7 @@ fn read_document_batches_splits_large_documents_by_byte_budget() {
         keep(&mut store, &format!("/{n}.txt"), "unparsed", Some(&body));
     }
     seal(dir.path(), &mut store);
-    assert_eq!(build(dir.path(), &program()).unwrap(), 1);
+    assert_eq!(build(dir.path(), &program()).unwrap(), 3);
     let batches: Vec<_> = read_document_batches(
         &part(),
         &snapshot(dir.path()).unwrap()[0].archives[0],
