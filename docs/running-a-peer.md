@@ -37,15 +37,21 @@ In builds from `main`, run the same command on **one** computer, alone or after 
 owc crawl 'example.com/*' --limit 100
 ```
 
-The peer you ask starts the crawl, keeps the queue and fetches the first page. If that page leads to several matching addresses, willing neighbours can fetch different pages at the same time. Check `owc status` for current offers of `compute:crawl`. One seed doesn’t need 100 helpers. The starter uses at most 16 helper connections across its crawls, and fewer when short of work or memory. A helper takes one address at a time. It needs a positive CPU offer and at least 1,152 MiB of offered memory for fetching and parsing. A busy peer or one backing off from the site can decline.
+The peer you ask starts the crawl, keeps the queue and fetches the first page. If that page leads to several matching addresses, willing neighbours can fetch different pages at the same time. Check `owc status` for current offers of `compute:crawl`. Only direct neighbours offer help. Even in a network of 100 peers, the default Gossip settings give you at most five at a time. The starter allows at most 16 helper connections across its crawls and uses fewer when short of work or memory.
+
+A helper takes one address at a time. It needs a positive CPU offer, at least 1,152 MiB of offered memory for fetching and parsing, and somewhere to put the original. It checks for local space or a neighbour’s archive offer before asking for work. This doesn’t reserve space. If a peer is busy or backing off from the site, the starter waits longer between invitations, up to two minutes.
 
 **Each fetcher uses its own connection.** It checks public addresses, waits at least a second between requests to the same site and slows down after errors, including when it also has crawls of its own. This is **not** a shared rate limit. Check that the site permits the combined load. To keep other members from using your connection to fetch pages, [remove `compute:crawl` from your offer](#limit-what-you-offer) before joining.
 
 The fetching peer signs the visit with the shared crawl ID. It sends the starter the outcome and compressed matching links, not the page for a second round of parsing. [Archiving](#where-the-first-copy-goes) and [indexing for SQL](#where-to-query-a-visit) can each transfer the full visit separately. The starter checks the links against the pattern, the queue and the limit. An address already assigned reserves a place. Only confirmed saves count towards the result. SQL can still be catching up.
 
-If a helper disappears, the starter waits until **120 seconds from assignment** before making that address available again. A late reply can’t count or add links twice. Both attempts can leave genuine signed visits, so SQL can show more visits than the crawl counted. Look for `crawl_interrupted` and `crawl_retry` in the starter’s diary. A missing or incomplete report isn’t an empty list of links. Reports are limited to 1 MiB with at most 100,000 candidates, 64 KiB per candidate and 8 MiB of expanded links. An invalid report can interrupt a crawl.
+If a helper disappears or sends a broken or oversized result, the starter waits until **120 seconds from assignment** before making that address available again. A late reply can’t count or add links twice. Both attempts can leave genuine signed visits, so SQL can show more visits than the crawl counted. Look for `crawl_interrupted` and `crawl_retry` in the starter’s diary.
+
+A large page is different from a broken reply. Reports are limited to 1 MiB with at most 100,000 candidates, 64 KiB per candidate and 8 MiB of expanded links. If the links don’t fit, the fetcher still saves the visit and reports that it left some links out. The starter follows the links that fit, writes `crawl_links_capped` in its diary and reports **capped** even if it collected fewer pages than you asked for. These limits also apply when working alone.
 
 If the starter stops, nobody takes over. Restart it and **repeat the same command on that peer**, including the same `--from` and limit. Keep its `peer/crawls` folder intact. It can resume from its saved queue without collecting the other peers’ pages or waiting for all of them to return. A reported [unconfirmed archive write](#where-the-first-copy-goes) needs a check with that receiver instead of a timed retry. Repeating a finished crawl starts a new one.
+
+If you see `missing queue for …`, stop the peer and back up its whole data folder. Restore the missing queue from a consistent backup of that peer, including any matching SQLite journal files. Don’t create an empty queue: the starter’s own pages can’t tell you what the helpers saved. Without a backup you can’t resume that crawl. To abandon it, move the named crawl file and any matching `.sqlite`, `.sqlite-wal` and `.sqlite-shm` files outside `peer/crawls` while the peer is stopped. Restarting the command will make new visits.
 
 ## Read headings while a crawl runs
 
@@ -177,12 +183,12 @@ owc crawl https://example.com/terms --limit 1
 owc peer diary --json --limit 20
 ```
 
-Leave space for the starter’s queue and temporary files outside `disk_bytes`. The queue records progress and any archive checks still due, not a second copy of the pages. OWC removes it on completion or a confirmed archive failure. Check `owc status` **on the archive peer** for later copies.
+Leave space for the starter’s queue and temporary files outside `disk_bytes`. The queue records progress and any archive checks still due, not a second copy of the pages. OWC removes it on completion or if the starter cannot place its own visit with an archive receiver. Check `owc status` **on the archive peer** for later copies.
 
 Archiving doesn’t wait for indexing. A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the starter’s diary. `fetcher` tells you whose diary to check for the request and indexing:
 
 - **Confirmed**: the crawl counts the visit. The diary gives its `capture_id` and the ID of the peer that kept it.
-- **Failed**: the crawl stops without counting the visit, for example if nobody offers space. Correct the problem before starting a new visit.
+- **Failed**: the crawl stops without counting the visit. After a local write error or a helper’s failed save, fix the problem and repeat the command to carry on from the saved queue. If the starter itself needs a receiver and nobody offers space or the receiver refuses, repeating the command starts a new crawl.
 - **Unconfirmed**: a write may have succeeded but the reply was lost. Bring the same receiver back online, then repeat the identical crawl command. The starter checks the same `capture_id` with that receiver, even after a restart. A helper that reported the lost receipt needn’t be online unless it is also the receiver. It doesn’t fetch the page again to resolve the write. If the receiver never returns, that command remains blocked. A different pattern, starting address or limit starts a separate crawl, not a retry of this visit. Repeating a *finished* crawl makes a new visit instead.
 
 ### Where to query a visit
