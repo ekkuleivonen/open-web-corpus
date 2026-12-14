@@ -75,6 +75,16 @@ impl Peer {
         Segment::parse(&store.seal().unwrap().unwrap()).unwrap()
     }
 
+    fn attach(&self) -> Result<Arc<CrawlStore>> {
+        let store = Arc::new(CrawlStore::new(
+            owc_store::Store::open(self.dir.path())?,
+            owc_parse::ParseProgram::new("unused", Default::default()),
+            owc_store::Readers::new(),
+        ));
+        self.service.writer.set(Arc::downgrade(&store)).unwrap();
+        Ok(store)
+    }
+
     async fn enable_gc(&self) -> Result<()> {
         let cache = transfer::cache(self.dir.path(), Duration::from_millis(100)).await?;
         self.service.cache.set(cache).unwrap();
@@ -452,24 +462,36 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
 }
 
 #[tokio::test]
+async fn a_busy_writer_times_out_without_reporting_the_visit_missing() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let _writer = peer.attach()?;
+    let service = &peer.service;
+    let _busy = service.admit(8192).await.unwrap();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let (admission, check) = timeout(Duration::from_secs(6), async {
+        tokio::join!(
+            service.admit(8192),
+            service.confirm(peer.id(), "example.com".into(), [0; 32])
+        )
+    })
+    .await?;
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert!(admission.is_none());
+    assert!(check.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_restart()
 -> Result<()> {
     use owc_crawl::archival::WriteResult;
-    use owc_store::{CaptureRecord, Readers, Store};
+    use owc_store::{CaptureRecord, Store};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
-    let attach = |b: &Peer| -> Result<_> {
-        let store = Arc::new(CrawlStore::new(
-            Store::open(b.dir.path())?,
-            owc_parse::ParseProgram::new("unused", Default::default()),
-            Readers::new(),
-        ));
-        b.service.writer.set(Arc::downgrade(&store)).unwrap();
-        Ok(store)
-    };
-    let writer = attach(&b)?;
+    let writer = b.attach()?;
     fs::write(
         a.dir.path().join("peer.key"),
         a.service.endpoint.secret_key().to_bytes(),
@@ -556,7 +578,7 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     assert!(charged > 0);
     drop(writer);
     let b = b.restart(&net, &lookup).await;
-    let writer = attach(&b)?;
+    let writer = b.attach()?;
     assert_eq!(charged, b.service.used());
     let check = Request::Confirm("example.com".into(), visit.id());
     assert!(

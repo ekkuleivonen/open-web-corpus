@@ -93,7 +93,7 @@ Remote control doesn’t copy pages home. Queries run on the selected computer. 
 
 In builds from `main`, your peer fetches first. It keeps the original if it would accept the same visit from a neighbour: it offers `storage:archive`, has enough disk space and memory, and its writer becomes available within five seconds. A low memory estimate can rule out a local save even if the disk has room.
 
-Otherwise it checks current offers for `storage:archive` and enough space, preferring peers that have confirmed earlier writes. If none qualify, it can ask one neighbour for a suggestion. It sends the signed visit to **one** receiver. That peer also waits up to five seconds for its writer. It checks permission, space, the fetching peer’s signature and the original body before confirming a durable write. This isn’t a backup yet.
+Otherwise it checks current offers for `storage:archive` and enough space, preferring peers that have confirmed earlier writes. If none qualify, it can ask one neighbour for a suggestion. It sends the signed visit to **one** receiver. That peer also waits up to five seconds for its writer. An incoming transfer keeps the writer busy until the transfer ends, so a second visit can time out even if there’s enough space. The receiver checks permission, space, the fetching peer’s signature and the original body before confirming a durable write. This isn’t a backup yet.
 
 For example, on a computer with room for SQL but not an archive, set `peer/offer.json` to `{"disk_bytes":0}`. [Invite or join](#invite-another-computer) a trusted computer with archive space. Wait for its offer in `owc status`, then try a page you may share:
 
