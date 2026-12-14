@@ -110,6 +110,25 @@ impl Peer {
         Ok(())
     }
 
+    fn sealed(&self) -> Result<Vec<owc_control::SealedFile>> {
+        let mut problems = Vec::new();
+        let files = self.service.sealed_archives(&mut problems)?;
+        ensure!(problems.is_empty(), "{problems:?}");
+        Ok(files)
+    }
+
+    fn replicas(&self) -> Result<usize> {
+        Ok(self
+            .sealed()?
+            .iter()
+            .filter(|f| f.kind == "replica")
+            .count())
+    }
+
+    fn copies(&self) -> Result<Option<owc_control::Copies>> {
+        Ok(self.sealed()?.pop().and_then(|f| f.copies))
+    }
+
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
         let key = self.service.endpoint.secret_key().clone();
         self.router.shutdown().await.unwrap();
@@ -210,7 +229,10 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     let segment = a.original(b"original bytes");
     let spare = segment.path(c.dir.path(), "replicas");
     let offered = |a: &Peer| [a.offer(&[INDEX, ARCHIVE]), b.offer(&[INDEX, ARCHIVE])].into();
+    assert_eq!(a.copies()?, None);
     assert_eq!(a.service.maintain(&offered(&a), 0).await?.protected, 1);
+    let confirmed = |confirmed, unknown| Some(owc_control::Copies { confirmed, unknown });
+    assert_eq!(a.copies()?, confirmed(2, 0));
     for peer in [&a, &b] {
         assert_eq!(
             disk::read::<Statements>(&segment.index(peer.dir.path()))?.len(),
@@ -236,6 +258,7 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     let status = b.service.maintain(&remaining, 1).await?;
     assert_eq!(status.offline_copies, 1);
     assert_eq!(status.under_replicated, 1);
+    assert_eq!(b.copies()?, confirmed(1, 1));
     assert!(!spare.exists());
     let a = a.restart(&net, &lookup).await;
     let status = b.service.maintain(&offered(&a), 86400).await?;
@@ -257,7 +280,7 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     assert_eq!(status.protected, 1);
     assert_eq!(status.offline_copies, 0);
     b.wait_for_collection(segment).await?;
-    assert_eq!(verify_archives(b.dir.path())?, 1);
+    assert_eq!(b.replicas()?, 1);
     assert_eq!(
         fs::read(spare)?,
         fs::read(segment.path(a.dir.path(), "archive"))?
@@ -344,7 +367,7 @@ async fn only_the_shortfall_goes_to_willing_peers_even_with_three_to_choose_from
     let saved = fs::read(&copy)?;
     fs::remove_file(&copy)?;
     assert_eq!(b.service.maintain(&offers, 2).await?.unknown, 1);
-    assert!(verify_archives(b.dir.path()).is_err());
+    assert!(b.replicas().is_err());
     assert_eq!(a.service.maintain(&offers, 3).await?.protected, 2);
     assert_ne!(c.service.used() == 0, d.service.used() == 0);
     a.service.index(next, stale)?;
@@ -388,8 +411,8 @@ async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> R
         disk::read::<Statements>(&segment.index(a.dir.path()))?.len(),
         3
     );
-    assert_eq!(verify_archives(b.dir.path())?, 1);
-    assert_eq!(verify_archives(c.dir.path())?, 1);
+    assert_eq!(b.replicas()?, 1);
+    assert_eq!(c.replicas()?, 1);
     Ok(())
 }
 
@@ -425,7 +448,7 @@ async fn losing_both_indexes_does_not_delay_a_first_copy_or_prevent_rebuilding()
     let d = Peer::new(&net, &lookup).await;
     let after = [a.offer(&[ARCHIVE]), d.offer(&[ARCHIVE, INDEX])].into();
     assert_eq!(a.service.maintain(&after, 1).await?.unknown, 1);
-    assert_eq!(verify_archives(d.dir.path())?, 1);
+    assert_eq!(d.replicas()?, 1);
     assert!(!segment.index(d.dir.path()).exists());
     assert_eq!(a.service.maintain(&after, 86401).await?.protected, 1);
     let known: Statements = disk::read(&segment.index(d.dir.path()))?;

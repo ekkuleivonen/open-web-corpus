@@ -2,6 +2,7 @@ mod capture;
 mod catchup;
 mod crawl;
 mod disk;
+pub(crate) mod health;
 mod index;
 mod live;
 mod maintain;
@@ -427,21 +428,6 @@ impl Replication {
         self.routes(servers)?;
         disk::save(&path, &history)
     }
-}
-
-pub fn verify_archives(dir: &Path) -> Result<u64> {
-    let mut replicas = 0;
-    for segment in disk::inventory(dir)?.into_keys() {
-        let original = segment.path(dir, "archive");
-        let replica = segment.path(dir, "replicas");
-        if original.try_exists()? {
-            segment.check(&original, |_| {})?;
-        } else {
-            segment.check(&replica, |_| {})?;
-            replicas += 1;
-        }
-    }
-    Ok(replicas)
 }
 
 #[cfg(test)]
