@@ -563,7 +563,10 @@ pub fn export(
         }
         if let Some(streams) = &range.streams {
             let folder = streams.folder(&index.root);
-            visits.extend(streams.visits(&folder)?);
+            streams.each_visit(&folder, |archive, visit| {
+                visits.push((archive, visit));
+                Ok(())
+            })?;
             for file in &streams.files {
                 files.push(file.snapshot(&folder)?);
             }

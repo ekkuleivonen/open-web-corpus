@@ -217,6 +217,19 @@ pub(crate) struct Range {
 }
 
 impl Range {
+    pub fn check_files(&self, root: &Path) -> io::Result<()> {
+        for piece in &self.pieces {
+            piece.files(root)?;
+        }
+        if let Some(streams) = &self.streams {
+            let folder = streams.folder(root);
+            for file in &streams.files {
+                file.snapshot(&folder)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn count(&self) -> usize {
         self.pieces.iter().map(|p| p.count).sum::<usize>()
             + self.streams.as_ref().map_or(0, |s| s.count)
@@ -348,6 +361,44 @@ impl Index {
             self.publish()?;
         }
         Ok(self.next != 0)
+    }
+
+    pub(crate) fn outcomes(
+        &self,
+        wanted: &HashSet<[u8; 32]>,
+        found: &mut HashMap<[u8; 32], bool>,
+    ) -> io::Result<()> {
+        let mut record = |visit: Visit| {
+            let (_, id) = visit
+                .key
+                .visit
+                .ok_or_else(|| corrupt("missing capture id".into()))?;
+            if wanted.contains(&*id) {
+                found.insert(*id, true);
+            }
+            Ok(())
+        };
+        for range in &self.ranges {
+            range.check_files(&self.root)?;
+            for piece in &range.pieces {
+                let visits = piece.visits(&self.root)?;
+                let summary = Summary::extend(None, visits.iter())?;
+                if piece
+                    .summary
+                    .as_ref()
+                    .is_none_or(|s| s.digest != summary.digest)
+                {
+                    return Err(damaged(&piece.folder(&self.root).join("visits")));
+                }
+                for visit in visits {
+                    record(visit)?;
+                }
+            }
+            if let Some(streams) = &range.streams {
+                streams.each_visit(&streams.folder(&self.root), |_, visit| record(visit))?;
+            }
+        }
+        Ok(())
     }
 
     fn publish(&self) -> io::Result<()> {
@@ -634,7 +685,10 @@ impl Index {
             }
             if let Some(streams) = range.streams {
                 let folder = streams.folder(&self.root);
-                visits.extend(streams.visits(&folder)?);
+                streams.each_visit(&folder, |archive, visit| {
+                    visits.push((archive, visit));
+                    Ok(())
+                })?;
                 for file in &streams.files {
                     files.push(file.snapshot(&folder)?);
                 }
@@ -684,7 +738,11 @@ impl Streams {
         self.sync(folder)
     }
 
-    fn visits(&self, folder: &Path) -> io::Result<Vec<(u64, Visit)>> {
+    fn each_visit(
+        &self,
+        folder: &Path,
+        mut take: impl FnMut(u64, Visit) -> io::Result<()>,
+    ) -> io::Result<()> {
         let path = folder.join("visits");
         let mut data = Vec::new();
         File::open(&path)?
@@ -692,7 +750,8 @@ impl Streams {
             .read_to_end(&mut data)?;
         let error = || damaged(&path);
         let mut decoder = minicbor::Decoder::new(&data);
-        let mut visits = Vec::new();
+        let mut count = 0;
+        let mut digest: Option<[u8; 32]> = None;
         while decoder.position() < data.len() {
             let start = decoder.position();
             let batch: Vec<(u64, Visit)> = decoder.decode().map_err(|_| error())?;
@@ -701,12 +760,25 @@ impl Streams {
                 return Err(error());
             }
             decoder.set_position(end + 32);
-            visits.extend(batch);
+            count += batch.len();
+            let mut hash = blake3::Hasher::new();
+            if let Some(previous) = digest {
+                hash.update(&previous);
+            }
+            for (archive, visit) in batch {
+                let (_, id) = visit.key.visit.ok_or_else(error)?;
+                hash.update(id.as_slice());
+                take(archive, visit)?;
+            }
+            digest = Some(*hash.finalize().as_bytes());
         }
-        if visits.len() != self.count || data.len() as u64 != self.visit_bytes {
+        if count != self.count
+            || data.len() as u64 != self.visit_bytes
+            || digest != self.summary.as_ref().map(|s| *s.digest)
+        {
             return Err(error());
         }
-        Ok(visits)
+        Ok(())
     }
 }
 

@@ -14,7 +14,6 @@ import type {
   NewCrawl,
   QueryResult,
   TableInfo,
-  Value,
 } from "./types";
 
 export type * from "./types";
@@ -47,7 +46,7 @@ async function workspace<T>(command: string, args: Record<string, unknown> = {})
   return result;
 }
 
-type Answer = { columns: string[]; rows: Value[][] };
+type Answer = Omit<QueryResult, "elapsedMs">;
 
 async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
   const [id] = crypto.getRandomValues(new Uint32Array(1));

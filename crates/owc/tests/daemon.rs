@@ -697,9 +697,9 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
     daemon.await.unwrap().unwrap();
 }
 
-async fn links_counted(data: &Path) -> i64 {
+async fn links_counted(data: &Path) -> (i64, Option<bool>) {
     let mut rows = Vec::new();
-    Client::connect(data)
+    let pending = Client::connect(data)
         .await
         .unwrap()
         .sql("SELECT count(*) FROM links".to_owned(), |answer| {
@@ -708,7 +708,7 @@ async fn links_counted(data: &Path) -> i64 {
         .await
         .unwrap();
     match rows[0][0] {
-        Value::Integer(count) => count,
+        Value::Integer(count) => (count, pending),
         ref other => panic!("{other:?}"),
     }
 }
@@ -787,7 +787,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
             links_counted(dir.path())
         )
         .await,
-        0
+        (0, Some(true))
     );
     assert!(
         !rows_built(dir.path()),
@@ -807,7 +807,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     });
     wait::peer_answers(dir.path(), &daemon).await;
     wait::until("the links to be counted", || async {
-        (links_counted(dir.path()).await == 1).then_some(())
+        (links_counted(dir.path()).await == (1, Some(false))).then_some(())
     })
     .await;
     stop(dir.path(), daemon).await;
