@@ -75,7 +75,6 @@ pub(crate) struct Discovery {
     gossip: Gossip,
     initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
-    neighbours: Arc<Mutex<Neighbours>>,
 }
 
 fn local_offer(dir: &Path, limits: &Result<Limits, String>, country: Option<String>) -> Offer {
@@ -179,7 +178,6 @@ impl Discovery {
             .spawn();
         Ok(Self {
             network,
-            neighbours: replication.neighbours.clone(),
             replication,
             router,
             gossip,
@@ -202,7 +200,7 @@ impl Discovery {
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
             archives: self.replication.status(Instant::now()),
-            neighbours: self.neighbours.lock().unwrap().current(Instant::now()),
+            neighbours: self.neighbours().current(Instant::now()),
         }
     }
 
@@ -210,8 +208,12 @@ impl Discovery {
         let _ = self.router.shutdown().await;
     }
 
+    fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
+        self.replication.neighbours.lock().unwrap()
+    }
+
     pub(crate) fn neighbour(&self) -> Option<EndpointId> {
-        self.neighbours.lock().unwrap().0.keys().next().copied()
+        self.neighbours().0.keys().next().copied()
     }
 
     pub(crate) fn country(&self) -> Option<String> {
@@ -221,7 +223,7 @@ impl Discovery {
     pub async fn replicate(&self) {
         self.replication
             .run(|| {
-                let mut offers = self.neighbours.lock().unwrap().offers();
+                let mut offers = self.neighbours().offers();
                 offers.insert(
                     self.router.endpoint().id(),
                     self.own.lock().unwrap().clone(),
@@ -265,20 +267,20 @@ impl Discovery {
                         let Some(event) = event else { return Ok(()) };
                         match event? {
                             Event::NeighborUp(id) => {
-                                self.neighbours.lock().unwrap().0.entry(id).or_default();
+                                self.neighbours().0.entry(id).or_default();
                             }
                             Event::NeighborDown(id) => {
-                                self.neighbours.lock().unwrap().0.remove(&id);
+                                self.neighbours().0.remove(&id);
                                 self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Received(msg) => {
-                                self.neighbours.lock().unwrap().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
+                                self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
                                 self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Lagged => {
-                                self.neighbours.lock().unwrap().0.clear();
+                                self.neighbours().0.clear();
                                 break;
                             }
                             _ => continue,

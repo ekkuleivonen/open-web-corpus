@@ -59,7 +59,8 @@ impl<'a> SignedCapture<'a> {
     ) -> io::Result<Self> {
         Self::space_for(encoded.len(), bytes.len())?;
         let meta = Metadata::signed(encoded, signature);
-        let record = meta.verify()?;
+        meta.verify(peer)?;
+        let record = meta.decode_record()?;
         if record
             .request_headers
             .iter()

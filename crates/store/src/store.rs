@@ -413,6 +413,13 @@ impl Store {
 
     pub fn receive(&mut self, site: &str, signed: &SignedCapture<'_>) -> io::Result<u64> {
         let part = received(site);
+        if part
+            .dir()
+            .components()
+            .any(|name| name.as_os_str().len() > 255)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let at = signed.record.observed_at;
         if self
             .parts

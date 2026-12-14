@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex, OnceLock, Weak,
+    Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -75,7 +75,7 @@ pub(crate) struct Replication {
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
-    pub neighbours: Arc<Mutex<crate::discovery::Neighbours>>,
+    pub neighbours: Mutex<crate::discovery::Neighbours>,
     book: Mutex<Book>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
@@ -107,7 +107,7 @@ impl Replication {
                 .as_bytes(),
             cache: OnceCell::new(),
             writer: OnceLock::new(),
-            neighbours: Arc::default(),
+            neighbours: Mutex::default(),
             book: Mutex::new(disk::read(&dir.join("archive-days.json"))?),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),

@@ -478,8 +478,20 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     let mut record = CaptureRecord::new("https://example.com/terms", 1, "one");
     record.fetch_country = Some(("FI".into(), "operator".into()));
     record.http_status = Some(200);
-    let body = b"terms";
-    let visit = store.prepare(record, Some(body), Some(body))?;
+    record.requested_url = "https://example.com/terms#policy".into();
+    record.format = Some("html".into());
+    record.response_headers = vec![
+        owc_store::header(b"content-encoding", b"gzip"),
+        owc_store::header(b"set-cookie", b"a=1"),
+        owc_store::header(b"set-cookie", b"b=2"),
+    ];
+    let body = [
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 179, 201, 48, 178, 115, 78, 204, 75, 78, 205, 201, 73,
+        44, 201, 204, 207, 179, 209, 7, 10, 0, 0, 38, 208, 147, 116, 21, 0, 0, 0,
+    ];
+    let text = b"<h2>Cancellation</h2>";
+    let visit = store.prepare(record, Some(&body), Some(text))?;
+    let request = || Request::Capture(visit.encoded().len(), body.len());
     let limits = b.dir.path().join("offer.json");
     for setting in [
         r#"{"offered_roles":[]}"#,
@@ -488,13 +500,20 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     ] {
         fs::write(&limits, setting)?;
         assert!(matches!(
-            a.service.send_capture(b.id(), &visit).await,
-            WriteResult::Failed(_)
+            a.service.ask(b.id().into(), request()).await?,
+            Reply::Refused
         ));
     }
     fs::remove_file(limits)?;
-    let request = || Request::Capture(visit.encoded().len(), body.len());
-    for payload in [b"te".as_slice(), b"Terms", body] {
+    assert!(matches!(
+        a.service
+            .ask(b.id().into(), Request::Capture(1, usize::MAX))
+            .await?,
+        Reply::Refused
+    ));
+    let mut damaged = body;
+    damaged[4] ^= 1;
+    for payload in [&body[..2], &damaged, &body] {
         let (conn, mut ready) = a.service.begin(b.id().into(), &request()).await?;
         assert!(matches!(
             serde_json::from_slice(&ready.read_to_end(256).await?)?,
@@ -541,5 +560,6 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     assert_eq!(visits.len(), 1);
     assert_eq!(visits[0].record, *visit.record());
     assert_eq!(&visits[0].signature, visit.signature());
+    assert_eq!(visits[0].document.as_deref(), Some(text.as_slice()));
     Ok(())
 }

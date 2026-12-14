@@ -633,6 +633,9 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
     let mut changed = sig;
     changed[0] ^= 1;
     assert!(decode(receiver.peer(), sig, b"terms").is_err());
+    let impostor = owc_keys::load(b.path()).unwrap();
+    let forgery = impostor.sign(&owc_store::record::signed_message(first.encoded()));
+    assert!(decode(impostor.public(), forgery.to_bytes(), b"terms").is_err());
     assert!(decode(fetcher.peer(), changed, b"terms").is_err());
     assert!(decode(fetcher.peer(), sig, b"Terms").is_err());
     let original = decode(fetcher.peer(), sig, b"terms").unwrap();

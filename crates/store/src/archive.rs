@@ -91,14 +91,31 @@ impl Metadata {
         {
             return Err(corrupt(format!("{at} is in the wrong place")));
         }
-        self.verify()
-    }
-
-    pub fn verify(&self) -> io::Result<CaptureRecord> {
-        let at = format!("{} capture {}", self.part, self.sequence);
         if sha256(&self.record) != self.capture_id {
             return Err(corrupt(format!("{at} does not match its capture id")));
         }
+        let record = self.decode_record()?;
+        let peer = EndpointId::from_bytes(&record.peer)
+            .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;
+        self.verify(peer)?;
+        Ok(record)
+    }
+
+    pub fn verify(&self, peer: EndpointId) -> io::Result<()> {
+        peer.verify(
+            &signed_message(&self.record),
+            &Signature::from_bytes(&self.signature),
+        )
+        .map_err(|_| {
+            corrupt(format!(
+                "{} capture {} has a signature that does not hold",
+                self.part, self.sequence
+            ))
+        })
+    }
+
+    pub fn decode_record(&self) -> io::Result<CaptureRecord> {
+        let at = format!("{} capture {}", self.part, self.sequence);
         let record = CaptureRecord::decode(&self.record)
             .ok_or_else(|| corrupt(format!("{at} cannot be read")))?;
         if record.version != 1 || record.encode() != self.record {
@@ -109,13 +126,6 @@ impl Metadata {
                 "{at} has a document without a response body"
             )));
         }
-        let peer = EndpointId::from_bytes(&record.peer)
-            .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;
-        peer.verify(
-            &signed_message(&self.record),
-            &Signature::from_bytes(&self.signature),
-        )
-        .map_err(|_| corrupt(format!("{at} has a signature that does not hold")))?;
         Ok(record)
     }
 

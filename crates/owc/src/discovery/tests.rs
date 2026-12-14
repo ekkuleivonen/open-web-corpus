@@ -167,3 +167,90 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_otherwise() {
+    use iroh::{EndpointAddr, endpoint::BeforeConnectOutcome};
+    use owc_crawl::{CrawlRequest, CrawlStore, Pattern, archival::Archival, crawl_shared};
+    use owc_store::{Readers, Store};
+
+    #[derive(Debug)]
+    struct Dials(Arc<Mutex<Vec<EndpointId>>>);
+
+    impl EndpointHooks for Dials {
+        async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
+            self.0.lock().unwrap().push(addr.id);
+            BeforeConnectOutcome::Reject
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let dials = Arc::default();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .hooks(Dials(Arc::clone(&dials)))
+        .bind()
+        .await
+        .unwrap();
+    fs::write(
+        dir.path().join("peer.key"),
+        endpoint.secret_key().to_bytes(),
+    )
+    .unwrap();
+    let a = Arc::new(
+        Discovery::with_endpoint(dir.path(), Network::new(None).unwrap(), endpoint).unwrap(),
+    );
+    let store = CrawlStore::new(
+        Store::open(dir.path()).unwrap(),
+        owc_parse::ParseProgram::new("unused", Default::default()),
+        Readers::new(),
+    )
+    .with_network(a.clone());
+    let offer = |space| {
+        Some((
+            Instant::now(),
+            Offer {
+                offered_roles: vec!["storage:archive".into()],
+                disk_bytes: Some(space),
+                ..Default::default()
+            },
+        ))
+    };
+    let ids: Vec<_> = (0..100).map(|_| SecretKey::generate().public()).collect();
+    for &id in &ids {
+        a.neighbours().0.insert(id, offer(1));
+    }
+    let (_cancel, active) = tokio::sync::watch::channel(false);
+    let crawl = async || {
+        crawl_shared(
+            &owc_fetcher::Fetcher::new(),
+            &store,
+            dir.path(),
+            &CrawlRequest {
+                pattern: Pattern::parse("http://127.0.0.1/").unwrap(),
+                from: None,
+                limit: 1,
+            },
+            active.clone(),
+            &owc_diary::Diary::default(),
+            |_| {},
+        )
+        .await
+    };
+    crawl().await.unwrap();
+    assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
+    assert!(dials.lock().unwrap().is_empty());
+    fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
+    a.neighbours().0.insert(ids[75], offer(1 << 20));
+    assert_eq!(a.destination(8192).await, Some(ids[75]));
+    assert!(dials.lock().unwrap().is_empty());
+    a.neighbours().0.insert(ids[75], offer(1));
+    assert!(
+        crawl()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no peer offers")
+    );
+    assert_eq!(dials.lock().unwrap().len(), 1);
+    assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
+}
