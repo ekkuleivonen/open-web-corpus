@@ -28,7 +28,7 @@ impl Reservation {
         })
     }
 
-    fn fits(&self, dir: &Path, limits: Limits) -> bool {
+    pub(super) fn fits(&self, dir: &Path, limits: Limits) -> bool {
         let others = self.used.load(Ordering::Relaxed) - self.bytes;
         limits
             .after_storing(others)
@@ -144,6 +144,7 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
         .metadata()
         .map_or(0, |m| m.len());
     total += owc_store::index_input_bytes(dir)?;
+    total += super::parsed::stored(dir)?;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {

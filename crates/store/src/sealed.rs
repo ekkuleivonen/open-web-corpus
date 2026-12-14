@@ -55,6 +55,8 @@ pub struct Catalog {
     pub pending: Vec<Entry>,
     #[n(2)]
     pub mark: [u8; 32],
+    #[n(3)]
+    pub observed: u64,
 }
 
 fn root(dir: &Path, writer: bool) -> PathBuf {
@@ -84,6 +86,13 @@ impl Catalog {
     pub fn read(folder: &Path) -> io::Result<Self> {
         let path = folder.join("current");
         if !path.try_exists()? {
+            if folder.try_exists()? {
+                for item in fs::read_dir(folder)? {
+                    if item?.file_name().len() == 64 && !path.try_exists()? {
+                        return Err(damaged(&path));
+                    }
+                }
+            }
             return Ok(Self::default());
         }
         minicbor::decode(&checked(&path)?.0).map_err(|_| damaged(&path))
@@ -244,7 +253,10 @@ impl View {
                 Ok(())
             })?;
         }
-        if bounds.as_ref() != Some(&(self.range.first.clone(), self.range.last.clone())) {
+        if bounds.as_ref() != Some(&(self.range.first.clone(), self.range.last.clone()))
+            || self.lower.as_ref().is_some_and(|k| self.range.first < *k)
+            || self.upper.as_ref().is_some_and(|k| self.range.last >= *k)
+        {
             return Err(damaged(folder));
         }
         Ok(())

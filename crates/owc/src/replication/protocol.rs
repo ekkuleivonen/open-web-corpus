@@ -29,6 +29,8 @@ pub(super) enum Request {
     Confirm(String, [u8; 32]),
     Index(Segment, Statements),
     Check(Segment),
+    CheckPart(super::parsed::PartKey),
+    KeepPart(super::parsed::PartKey, Statements),
     Keep(Segment, u64, Statements, Servers),
 }
 
@@ -41,6 +43,9 @@ pub(super) enum Reply {
         limited: bool,
     },
     Stale,
+    Staged,
+    Superseded(Box<super::parsed::Head>),
+    ReadyParts(Vec<String>),
     ParsedPage(super::parsed::Page),
     Found(Servers, Option<Hit>),
     Published,
@@ -124,9 +129,16 @@ impl Replication {
         })?;
         let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
-        let bytes = if let Request::Keep(segment, ..) = request {
+        let bytes = if matches!(request, Request::Keep(..) | Request::KeepPart(..)) {
+            let serving = async {
+                match &request {
+                    Request::Keep(segment, ..) => self.provide(&conn, *segment, None).await,
+                    Request::KeepPart(key, ..) => self.provide_part(&conn, *key).await,
+                    _ => unreachable!(),
+                }
+            };
             tokio::select! {
-                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => {
+                result = timeout(TRANSFER, serving) => {
                     result??;
                     timeout(TRANSFER, read).await??
                 },
@@ -200,6 +212,18 @@ impl Replication {
                 Ok(found) => Reply::Index(self.endpoint.addr(), found),
                 Err(_) => Reply::Refused,
             },
+            Request::CheckPart(key) => self.check_part(key).await,
+            Request::KeepPart(key, statements) => {
+                ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
+                self.verify(key, &statements)?;
+                match timeout(TRANSFER, self.receive_part(&conn, key, statements)).await? {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        eprintln!("owc: refusing parsed part: {error:#}");
+                        Reply::Refused
+                    }
+                }
+            }
             Request::Check(segment) => {
                 let stored = self.local(segment, false).await.is_ok();
                 Reply::State(self.statement(segment, stored))
@@ -227,7 +251,7 @@ impl Replication {
             }
         };
         #[cfg(test)]
-        if matches!(reply, Reply::Accepted(_))
+        if matches!(reply, Reply::Accepted(_) | Reply::State(_))
             && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");

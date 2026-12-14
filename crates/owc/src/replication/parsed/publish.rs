@@ -22,6 +22,7 @@ pub(in crate::replication) struct LocalSource {
     pub version: Hash,
     pub manifest: [u8; 32],
     pub committed: u64,
+    pub replica: bool,
 }
 
 struct Copies {
@@ -38,6 +39,7 @@ pub(in crate::replication) struct Publications {
     due: BTreeSet<(Instant, Part)>,
     schedule: BTreeMap<Part, Instant>,
     retry: BTreeMap<Part, Duration>,
+    replicas: BTreeMap<Hash, Instant>,
 }
 
 impl Publications {
@@ -115,6 +117,7 @@ impl Publisher<'_> {
     }
 
     async fn publish(&mut self, tree: Tree) -> Result<()> {
+        let claim = self.peer.claim(&tree);
         let root = tree.root;
         let version = root.version();
         let source = root.source;
@@ -125,9 +128,9 @@ impl Publisher<'_> {
                 version,
                 manifest: tree.manifest,
                 committed: root.revision.committed,
+                replica: tree.seal.is_some(),
             },
         );
-        let claim = self.peer.claim(root);
         for (edge, page) in tree.pages.into_values() {
             let slot = edge.slot;
             self.distribute(
@@ -138,7 +141,7 @@ impl Publisher<'_> {
             )
             .await?;
         }
-        let digest = Hash::new(serde_json::to_vec(&(version, &claim.addr))?);
+        let digest = Hash::new(serde_json::to_vec(&(version, &claim.addr, &claim.seal))?);
         let keys = claim
             .root
             .sites()
@@ -173,7 +176,11 @@ impl Replication {
             roots.keys().collect::<Vec<_>>(),
             self.endpoint.addr(),
         ))?);
-        if known.routing != Some(routing) || readers.is_none() {
+        let reroute = known.routing != Some(routing) || readers.is_none();
+        if reroute {
+            for source in self.copies_on_disk()? {
+                known.replicas.insert(source, now);
+            }
             let dir = self.dir.clone();
             for part in
                 tokio::task::spawn_blocking(move || owc_store::discovery_parts(&dir)).await??
@@ -185,7 +192,11 @@ impl Replication {
             known.routing = Some(routing);
         }
         if let Some(readers) = &readers {
-            for part in readers.take_changes() {
+            let changes = readers.take_changes();
+            if !changes.is_empty() {
+                self.copies.dirty.notify_one();
+            }
+            for part in changes {
                 if !known.retry.contains_key(&part) {
                     known.schedule(
                         part,
@@ -193,6 +204,12 @@ impl Replication {
                     );
                 }
             }
+        }
+        for part in std::mem::take(&mut *self.copies.sealed.lock().unwrap()) {
+            known.schedule(part, now);
+        }
+        for source in std::mem::take(&mut *self.copies.published.lock().unwrap()) {
+            known.replicas.insert(source, now);
         }
         let mut publisher = Publisher {
             peer: self,
@@ -202,6 +219,31 @@ impl Replication {
             known,
         };
         let mut complete = true;
+        let due = publisher
+            .known
+            .replicas
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(source, _)| *source)
+            .take(BATCH)
+            .collect::<Vec<_>>();
+        if self.shares_parts() {
+            for source in due {
+                let result = match self.replica_tree(source).await {
+                    Ok(tree) => publisher.publish(tree).await,
+                    Err(e) => Err(e),
+                };
+                complete &= result.is_ok();
+                publisher.known.replicas.insert(
+                    source,
+                    now + if result.is_ok() {
+                        REFRESH
+                    } else {
+                        Duration::from_secs(30)
+                    },
+                );
+            }
+        }
         for _ in 0..BATCH {
             if publisher.known.due.first().is_none_or(|(at, _)| *at > now) {
                 break;
