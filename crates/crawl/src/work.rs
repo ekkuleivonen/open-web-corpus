@@ -49,6 +49,8 @@ pub struct Visit {
     pub archive: Archive,
     pub permission: Option<iroh_base::Signature>,
     pub(crate) count: usize,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug)]
@@ -103,26 +105,39 @@ impl ResultPage {
         links: impl Iterator<Item = (Url, bool)>,
     ) -> Result<Self> {
         let mut seen = HashSet::new();
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        let mut length = 0;
+        let mut lines = Vec::new();
         for (linked, jump) in links {
             let address = normal_form(&linked);
-            if !pattern.matches(&address) || !seen.insert(address) {
+            if !pattern.matches(&address) {
                 continue;
             }
-            ensure!(linked.as_str().len() <= MAX_URL, "candidate URL too long");
-            length += linked.as_str().len() + 2;
-            ensure!(
-                seen.len() <= MAX_COUNT && length <= MAX_LINKS,
-                "too many candidate links"
-            );
-            writeln!(encoder, "{}{linked}", if jump { '>' } else { '+' })?;
+            if linked.as_str().len() > MAX_URL {
+                visit.truncated = true;
+                continue;
+            }
+            if !seen.insert((address, jump)) {
+                continue;
+            }
+            if seen.len() > MAX_COUNT || lines.len() + linked.as_str().len() + 2 > MAX_LINKS {
+                visit.truncated = true;
+                break;
+            }
+            writeln!(lines, "{}{linked}", if jump { '>' } else { '+' })?;
         }
-        visit.count = seen.len();
-        let links = if visit.count == 0 {
-            Vec::new()
-        } else {
-            encoder.finish()?
+        let links = loop {
+            visit.count = lines.iter().filter(|&&b| b == b'\n').count();
+            if lines.is_empty() {
+                break Vec::new();
+            }
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(&lines)?;
+            let compressed = encoder.finish()?;
+            if compressed.len() <= MAX_REPORT - 2 * MAX_URL {
+                break compressed;
+            }
+            visit.truncated = true;
+            let half = &lines[..lines.len() / 2];
+            lines.truncate(half.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
         };
         Ok(Self { visit, links })
     }

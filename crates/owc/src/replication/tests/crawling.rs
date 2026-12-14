@@ -228,6 +228,71 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
 
 #[tokio::test]
 #[ignore]
+async fn a_large_list_of_links_caps_discovery_without_losing_the_visit() -> Result<()> {
+    let server = TestServer::start().await;
+    for kind in ["count", "bytes"] {
+        for shared in [false, true] {
+            let net = Network::new(None).unwrap();
+            let lookup = MemoryLookup::new();
+            let (first, helper) = if shared {
+                let (first, helper) = pair(&server, &net, &lookup).await?;
+                (first, Some(helper))
+            } else {
+                (
+                    Member::new(
+                        &net,
+                        &lookup,
+                        &server,
+                        true,
+                        None,
+                        crate::test_server::fast_pace(),
+                    )
+                    .await?,
+                    None,
+                )
+            };
+            let mut request = request(&server, "size.test", 5);
+            let list = request.pattern.start().join(&format!("/links/{kind}"))?;
+            request.from = Some(if shared {
+                list.join(&format!("/links/{kind}/start"))?
+            } else {
+                list.clone()
+            });
+            let mut capped = Vec::new();
+            let report = first
+                .run(&request, |visit| {
+                    if visit.truncated {
+                        capped.push(visit.address.clone());
+                    }
+                })
+                .await?;
+            assert_eq!((report.captured, report.ending), (5, Ending::Capped));
+            assert_eq!(capped, [list.clone()]);
+            let local = first.originals()?;
+            let remote = helper
+                .as_ref()
+                .map(Member::originals)
+                .transpose()?
+                .unwrap_or_default();
+            assert_eq!(local.len() + remote.len(), 5);
+            let source = if shared { &remote } else { &local };
+            assert!(source.iter().any(|o| o.record.url == list.as_str()));
+            if shared {
+                let reports = first.service().reports.lock().unwrap();
+                assert!(reports.iter().any(|(_, _, n)| *n > 100_000));
+                assert!(
+                    reports
+                        .iter()
+                        .all(|(_, n, _)| *n <= owc_crawl::work::MAX_REPORT + 1)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<()> {
     let server = TestServer::start().await;
     let net = Network::new(None).unwrap();

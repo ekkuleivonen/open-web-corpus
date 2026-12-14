@@ -348,6 +348,18 @@ impl Found {
     }
 }
 
+fn log_discovery(diary: &Diary, visit: &Visit) {
+    if visit.truncated {
+        diary.write(
+            Line::new("crawl_links_capped")
+                .text("crawl", &visit.crawl)
+                .text("address", &visit.address)
+                .number("candidates", visit.count as u64)
+                .text("problem", "some links exceeded the discovery limits"),
+        );
+    }
+}
+
 fn log_archive(diary: &Diary, fetcher: EndpointId, visit: &Visit) {
     let Some(id) = visit.id else { return };
     let line = Line::new("archive")
@@ -488,6 +500,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
             id: None,
             archive: Archive::NotKept,
             count: 0,
+            truncated: false,
             permission: None,
         };
         let mut page = ResultPage::new(visit, &pattern, links.candidates())?;
@@ -581,6 +594,7 @@ async fn recover_checks(
         log_archive(diary, fetcher, &page.visit);
         check_archive(&page.visit, queue.saved)?;
         ensure!(queue.accept(fetcher, &page)?);
+        log_discovery(diary, &page.visit);
     }
     Ok(())
 }
@@ -653,6 +667,7 @@ async fn import_unfinished(
             id: Some(stored.capture_id),
             archive,
             count: 0,
+            truncated: false,
             permission: None,
         };
         check_archive(&visit, queue.saved)?;
@@ -782,6 +797,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                     continue;
                 }
                 ended.captured = q.saved;
+                log_discovery(ended.diary, &page.visit);
                 log(&page.visit);
                 if peer != own {
                     log_archive(ended.diary, peer, &page.visit);

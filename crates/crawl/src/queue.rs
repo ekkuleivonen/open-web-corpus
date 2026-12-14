@@ -328,7 +328,6 @@ impl Queue {
             }
             if keep && total >= self.request.limit {
                 capped = true;
-                tx.execute("UPDATE progress SET capped=1", [])?;
                 return Ok(());
             }
             insert(
@@ -351,6 +350,9 @@ impl Queue {
             add(front, false, true)?;
         }
         page.candidates(|url, jump| add(url, jump, false))?;
+        if capped || visit.truncated {
+            tx.execute("UPDATE progress SET capped=1", [])?;
+        }
         tx.commit()?;
         self.due.remove(&peer);
         self.saved += u64::from(visit.id.is_some());
@@ -390,6 +392,7 @@ mod tests {
                 id: Some(kept.capture_id),
                 archive: Archive::Confirmed(store.peer()),
                 count: 0,
+                truncated: false,
                 permission: None,
             },
             &request().pattern,
@@ -508,6 +511,56 @@ mod tests {
         assert_eq!(q.ending()?, None);
         assert!(q.accept(here.peer(), &answer(&last, &mut here, &[])?)?);
         assert_eq!((q.saved, q.ending()?), (4, Some(Ending::Capped)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_link_does_not_hide_a_redirect_to_the_other_scheme() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut store = Store::open(data.path())?;
+        let peer = store.peer();
+        let mut q = Queue::open(
+            &data.path().join("queue"),
+            "1p1",
+            &request(),
+            SystemTime::now(),
+        )?;
+        let job = q.assign(peer, true)?.unwrap();
+        let visit = answer(&job, &mut store, &[])?.visit;
+        let target: Url = "http://example.com/".parse()?;
+        let page = ResultPage::new(
+            visit,
+            &request().pattern,
+            [false, false, true, true]
+                .into_iter()
+                .map(|jump| (target.clone(), jump)),
+        )?;
+        assert!(q.accept(peer, &ResultPage::decode(&page.encode()?)?)?);
+        assert_eq!(q.ready, 1);
+        let jump = q.assign(peer, false)?.unwrap();
+        assert_eq!(jump.address, target);
+        assert_eq!(jump.follows, page.visit.id);
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_an_overlong_link_caps_even_a_crawl_below_its_limit() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut store = Store::open(data.path())?;
+        let peer = store.peer();
+        let mut q = Queue::open(
+            &data.path().join("queue"),
+            "1p1",
+            &request(),
+            SystemTime::now(),
+        )?;
+        let job = q.assign(peer, false)?.unwrap();
+        let page = answer(&job, &mut store, &[&"x".repeat(65536), "/next"])?;
+        assert!(q.accept(peer, &ResultPage::decode(&page.encode()?)?)?);
+        let next = q.assign(peer, false)?.unwrap();
+        assert_eq!(next.address.path(), "/next");
+        assert!(q.accept(peer, &answer(&next, &mut store, &[])?)?);
+        assert_eq!((q.saved, q.ending()?), (2, Some(Ending::Capped)));
         Ok(())
     }
 
