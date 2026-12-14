@@ -683,6 +683,7 @@ impl Builder {
             self.retire(index.unused()?);
             self.collect(report);
         }
+        index.describe(&self.dir, part)?;
         self.retire(index.split(self.threshold, stop)?);
         let ready = index.coverage();
         let archives = archives_in(root)?;

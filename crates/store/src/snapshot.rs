@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::parsed::Index;
+use crate::parsed::{Index, ParsedRange, Published};
 use crate::part::Part;
 use crate::rows_folder::legacy_folder;
 use crate::segment::{Archive, archives_in};
@@ -37,11 +37,58 @@ pub struct PartFiles {
     pub parsed_bytes: u64,
 }
 
+fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsOf>> {
+    let mut ready = index.coverage();
+    let mut archives = Vec::new();
+    for archive in archives_in(&dir.join("parts").join(part.dir()))? {
+        let first = archive.name.first;
+        let through = ready.remove(&first).unwrap_or(first - 1);
+        if through < first - 1 || through > archive.name.last {
+            return Err(corrupt(format!(
+                "missing visits in {}",
+                archive.path.display()
+            )));
+        }
+        archives.push(DocumentsOf {
+            archive,
+            folders: Vec::new(),
+            through,
+        });
+    }
+    if !ready.is_empty() {
+        return Err(corrupt(format!("missing archive for {part}")));
+    }
+    Ok(archives)
+}
+
+pub fn published(dir: &Path, check: impl Fn(&ParsedRange) -> bool) -> io::Result<Vec<Published>> {
+    let mut views = Vec::new();
+    for part in parts_on_disk(dir)? {
+        let index = Index::load(dir, &part)?;
+        let archives = coverage(dir, &part, &index)?;
+        let committed = archives.last().map_or(0, |a| a.archive.name.last);
+        if committed == 0 {
+            continue;
+        }
+        let ready = archives.iter().map(DocumentsOf::count).sum();
+        let view = index.published(dir, &part, committed, ready)?;
+        for (range, description) in index.ranges.iter().zip(&view.ranges) {
+            if check(description) {
+                for piece in &range.pieces {
+                    piece.folder(&index.root)?;
+                }
+            }
+        }
+        views.push(view);
+    }
+    Ok(views)
+}
+
 pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
     let mut parts = Vec::new();
     for part in parts_on_disk(dir)? {
         let index = Index::load(dir, &part)?;
-        let mut coverage = index.coverage();
+        let mut archives = coverage(dir, &part, &index)?;
         let mut by_archive = BTreeMap::<u64, Vec<PathBuf>>::new();
         let mut ranges = Vec::new();
         let mut parsed_bytes = 0;
@@ -58,34 +105,18 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
             }
             ranges.push(folders);
         }
-        let mut archives = Vec::new();
-        for archive in archives_in(&dir.join("parts").join(part.dir()))? {
-            let first = archive.name.first;
-            let mut folders = by_archive.remove(&first).unwrap_or_default();
-            let mut through = coverage.remove(&first).unwrap_or(first - 1);
-            if folders.is_empty()
+        for of in &mut archives {
+            let archive = &of.archive;
+            of.folders = by_archive.remove(&archive.name.first).unwrap_or_default();
+            if of.folders.is_empty()
                 && archive.length.is_none()
                 && let Some((folder, bytes)) = legacy_folder(&archive.path)?
             {
                 parsed_bytes += bytes;
-                through = archive.name.last;
+                of.through = archive.name.last;
                 ranges[0].push(folder.clone());
-                folders.push(folder);
+                of.folders.push(folder);
             }
-            if through > archive.name.last {
-                return Err(corrupt(format!(
-                    "missing visits in {}",
-                    archive.path.display()
-                )));
-            }
-            archives.push(DocumentsOf {
-                archive,
-                folders,
-                through,
-            });
-        }
-        if !coverage.is_empty() {
-            return Err(corrupt(format!("missing archive for {part}")));
         }
         parts.push(PartFiles {
             part,

@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use owc_parse::{ParseLimits, ParseProgram};
 use owc_query::{Answer, QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, Store, build_missing_rows, snapshot};
+use owc_store::{
+    CaptureRecord, Part, Readers, RowsBuilder, Store, build_missing_rows, published, snapshot,
+};
 
 const EIGHT_TABLES: &[&str] = &[
     "SELECT capture_id, url, http_status FROM captures ORDER BY capture_id",
@@ -502,6 +504,9 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     assert_eq!(before.ranges.len(), 1);
     let folder = &before.ranges[0][0];
     let threshold = bytes(folder);
+    let parent = published(dir, |_| false).unwrap().remove(0);
+    assert_eq!(parent.ranges.len(), 1);
+    assert_eq!(parent.ranges[0].bytes, threshold);
     let expected = headings(dir, &readers).await;
     assert!(expected.len() > 6);
     let pause = readers.pause();
@@ -521,6 +526,22 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     })
     .await;
     let split = snapshot(dir).unwrap().remove(0).ranges;
+    let children = published(dir, |_| false).unwrap().remove(0);
+    assert_eq!(parent.source, children.source);
+    assert_eq!(children.ranges.len(), 2);
+    assert_eq!((children.ready, children.committed), (7, 7));
+    for (child, folders) in children.ranges.iter().zip(&split) {
+        assert_ne!(child.version, parent.ranges[0].version);
+        let visits = ids(folders);
+        assert_eq!(child.visits as usize, visits.len());
+        for row in &expected {
+            if let [Value::Text(id), Value::Text(url), ..] = row.as_slice()
+                && visits.contains(id)
+            {
+                assert!(&child.first.url <= url && url <= &child.last.url);
+            }
+        }
+    }
     let first_id = owc_store::hex(&store.records(&part()).unwrap()[6].capture_id);
     assert_eq!(ids(&split[0]), [first_id]);
     assert_eq!(ids(&split[1]).len(), 6);
@@ -586,7 +607,16 @@ async fn one_history_splits_by_time_then_id_and_never_splits_a_single_visit() {
     .await;
     let ranges = snapshot(dir).unwrap().remove(0).ranges;
     assert_eq!(ranges.len(), 6);
-    for (range, pair) in ranges.iter().zip(expected.as_chunks::<2>().0) {
+    let view = published(dir, |_| true).unwrap().remove(0);
+    assert_eq!(view.ranges.len(), ranges.len());
+    for ((range, description), pair) in ranges
+        .iter()
+        .zip(view.ranges)
+        .zip(expected.as_chunks::<2>().0)
+    {
+        assert_eq!(description.first, description.last);
+        let (_, id) = description.first.visit.unwrap();
+        assert_eq!(Value::Text(owc_store::hex(id.as_slice())), pair[0][0]);
         let visits = ids(range);
         assert_eq!(visits.len(), 1);
         assert_eq!(Value::Text(visits[0].clone()), pair[0][0]);
