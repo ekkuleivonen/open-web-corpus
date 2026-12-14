@@ -3769,6 +3769,7 @@ dependencies = [
  "anyhow",
  "bao-tree",
  "blake3",
+ "bytes",
  "chrono",
  "clap",
  "futures",

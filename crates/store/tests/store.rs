@@ -633,8 +633,8 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
             .unwrap()
     };
     let first = visit(1);
-    let decode = |peer, signature, body| {
-        SignedCapture::from_peer(peer, first.encoded().into(), signature, body)
+    let decode = |peer, signature, body: &'static [u8]| {
+        SignedCapture::from_peer(peer, first.encoded().into(), signature, body.into(), None)
     };
     let sig = *first.signature();
     let mut changed = sig;

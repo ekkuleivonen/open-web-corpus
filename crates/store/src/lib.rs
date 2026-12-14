@@ -26,4 +26,4 @@ pub use rows_folder::{
 };
 pub use segment::{Archive, hex};
 pub use snapshot::{DocumentsOf, PartFiles, published_part, snapshot};
-pub use store::{Kept, PartSnapshot, Store, Stored, discovery_parts};
+pub use store::{Kept, PartSnapshot, Store, Stored, discovery_parts, index_input_bytes};

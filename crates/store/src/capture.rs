@@ -30,7 +30,11 @@ impl SignedCapture {
                     "a document needs a response body",
                 )
             })?;
-            if decompress(&record, body)?.as_deref().unwrap_or(body) != document {
+            if decompress(&record, body, document.len() as u64)?
+                .as_deref()
+                .unwrap_or(body)
+                != document
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the response body does not yield the supplied document",
@@ -56,7 +60,8 @@ impl SignedCapture {
         peer: EndpointId,
         encoded: Vec<u8>,
         signature: [u8; 64],
-        bytes: &[u8],
+        bytes: Bytes,
+        live: Option<([u8; 32], usize)>,
     ) -> io::Result<Self> {
         Self::space_for(encoded.len(), bytes.len())?;
         let meta = Metadata::signed(encoded, signature);
@@ -82,7 +87,13 @@ impl SignedCapture {
         {
             return Err(corrupt("invalid fetching peer or URL".into()));
         }
-        let body = record.body_sha256.map(|_| bytes);
+        if let Some((id, size)) = live {
+            let length = record.fingerprint.and(record.byte_length).unwrap_or(0);
+            if meta.capture_id != id || length != size as u64 {
+                return Err(corrupt("unexpected capture or document length".into()));
+            }
+        }
+        let body = record.body_sha256.map(|_| bytes.as_ref());
         if (body.is_none() && !bytes.is_empty())
             || body.map(sha256) != record.body_sha256.as_deref().copied()
             || (body.is_some()
@@ -92,10 +103,10 @@ impl SignedCapture {
         {
             return Err(corrupt("response does not match its signed visit".into()));
         }
-        let body = body.map(Bytes::copy_from_slice);
+        let body = record.body_sha256.map(|_| bytes.clone());
         let document = if let Some(hash) = record.fingerprint {
-            let decoded = decompress(&record, bytes)?;
-            let document = decoded.as_deref().unwrap_or(bytes);
+            let decoded = decompress(&record, &bytes, record.byte_length.unwrap_or(0))?;
+            let document = decoded.as_deref().unwrap_or(&bytes);
             if sha256(document) != *hash || record.byte_length != Some(document.len() as u64) {
                 return Err(corrupt("document does not match its fingerprint".into()));
             }

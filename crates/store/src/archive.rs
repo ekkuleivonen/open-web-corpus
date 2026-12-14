@@ -327,7 +327,11 @@ impl Member {
     }
 }
 
-pub(crate) fn decompress(record: &CaptureRecord, body: &[u8]) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn decompress(
+    record: &CaptureRecord,
+    body: &[u8],
+    limit: u64,
+) -> io::Result<Option<Vec<u8>>> {
     let codings = record
         .response_headers
         .iter()
@@ -336,7 +340,7 @@ pub(crate) fn decompress(record: &CaptureRecord, body: &[u8]) -> io::Result<Opti
     if body.is_empty() || !is_gzip(codings) {
         return Ok(None);
     }
-    let mut decoder = Gzip::new(MAX_BODY);
+    let mut decoder = Gzip::new(MAX_BODY.min(limit));
     decoder.push(body)?;
     decoder.finish().map(Some)
 }
@@ -366,7 +370,7 @@ fn document(
     let Some(fingerprint) = &record.fingerprint else {
         return Ok(None);
     };
-    let bytes = if let Some(bytes) = decompress(record, body)? {
+    let bytes = if let Some(bytes) = decompress(record, body, MAX_BODY)? {
         bytes
     } else {
         response.advance(head.len());

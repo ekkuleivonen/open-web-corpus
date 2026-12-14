@@ -150,6 +150,20 @@ fn parsed(part: &Part) -> bool {
     part.prefix != RECEIVED && !(part.site.is_empty() && part.prefix.starts_with("crawl-"))
 }
 
+pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
+    let root = dir.join("parts");
+    let mut size = 0;
+    for part in parts_in(&root)?.into_iter().filter(parsed) {
+        for entry in fs::read_dir(root.join(part.dir()))? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|ext| ext == "offsets") {
+                size += entry.metadata()?.len();
+            }
+        }
+    }
+    Ok(size)
+}
+
 pub fn discovery_parts(dir: &Path) -> io::Result<BTreeSet<Part>> {
     let mut parts: BTreeSet<_> = parts_in(&dir.join("parts"))?.into_iter().collect();
     parts.extend(parts_in(&dir.join("index/parsed"))?);
@@ -484,13 +498,6 @@ impl Store {
 
     pub fn receive(&mut self, site: &str, signed: &SignedCapture) -> io::Result<u64> {
         let part = received(site);
-        if part
-            .dir()
-            .components()
-            .any(|name| name.as_os_str().len() > 255)
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         let at = signed.record.observed_at;
         if self
             .parts
@@ -508,6 +515,13 @@ impl Store {
     }
 
     fn commit(&mut self, part: &Part, signed: &SignedCapture, archive: bool) -> io::Result<Kept> {
+        if part
+            .dir()
+            .components()
+            .any(|name| name.as_os_str().len() > 255)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         if self.broken {
             return Err(io::Error::other(
                 "an earlier write failed: the store must be opened again",
@@ -624,7 +638,9 @@ impl Store {
         {
             readers.changed(part);
         }
-        self.tell();
+        if parsed(part) {
+            self.tell();
+        }
         Ok(Kept {
             capture_id: meta.capture_id,
             sequence: meta.sequence,

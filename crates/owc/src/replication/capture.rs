@@ -200,7 +200,11 @@ impl Replication {
         };
         self.reliable.lock().unwrap().remove(&id);
         let Ok(Ok(conn)) = timeout(HANDSHAKE * 2, start).await else {
-            return WriteResult::Failed("peer unavailable or refused this visit");
+            return WriteResult::Failed(if live.is_some() {
+                "index peer unavailable or refused this visit"
+            } else {
+                "archive peer unavailable or refused this visit"
+            });
         };
         let Ok(Ok((mut tx, mut rx))) = timeout(HANDSHAKE, conn.open_bi()).await else {
             return WriteResult::Failed("peer unavailable before transfer");
@@ -281,20 +285,20 @@ impl Replication {
         }
         let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
-            let (signature, bytes) = bytes.split_first_chunk::<64>().unwrap();
-            let (encoded, bytes) = bytes.split_at(record);
-            let Ok(capture) = SignedCapture::from_peer(peer, encoded.into(), *signature, bytes)
-            else {
+            let bytes = bytes::Bytes::from(bytes);
+            let (signature, rest) = bytes.split_first_chunk::<64>().unwrap();
+            let Ok(capture) = SignedCapture::from_peer(
+                peer,
+                rest[..record].into(),
+                *signature,
+                bytes.slice(64 + record..),
+                live.map(|job| (job.id, job.document)),
+            ) else {
                 return Ok(Reply::Refused);
             };
             let Some(site) = site(&Url::parse(&capture.record().url)?) else {
                 return Ok(Reply::Refused);
             };
-            if live.is_some_and(|job| {
-                job.id != capture.id() || job.document != capture.document_size()
-            }) {
-                return Ok(Reply::Refused);
-            }
             writer.with_store(|store| {
                 if !reservation.fits(&dir, role)
                     || !super::Limits::read(&dir).is_ok_and(|l| {

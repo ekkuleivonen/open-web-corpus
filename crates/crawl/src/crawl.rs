@@ -627,6 +627,9 @@ fn report_write(
         file.state = state;
         store.with_state(|_, _, _| file.write(data))?;
     }
+    if matches!(result, WriteResult::Failed(_)) {
+        store.with_state(|store, _, _| store.clear_progress(&file.id))?;
+    }
     if let Some(reason) = problem {
         return Err(io::Error::other(ArchiveError(format!(
             "archive {outcome} for {id}: {reason}"
