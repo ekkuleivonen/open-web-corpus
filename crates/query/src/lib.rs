@@ -27,8 +27,8 @@ use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
 use owc_store::{
-    Archive, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, SealedRows, Stored,
-    documents_schema, snapshot,
+    Archive, Bodies, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, SealedRows,
+    Stored, documents_schema, snapshot,
 };
 use sysinfo::System;
 use tokio::time::{Instant, timeout_at};
@@ -220,7 +220,7 @@ fn send_captures(
         sender.blocking_send(batch).is_ok()
     };
     let CapturesOf(part, archive) = item;
-    let mut records = Records::open(part, archive, false)?;
+    let mut records = Records::open(part, archive, Bodies::None)?;
     let mut stored = Vec::new();
     while let Some(record) = records.read()? {
         stored.push(record);

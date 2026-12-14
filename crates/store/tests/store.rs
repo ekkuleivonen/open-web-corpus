@@ -655,8 +655,17 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
     assert_eq!(captures[0].record, *first.record());
     assert_ne!(captures[0].capture_id, captures[1].capture_id);
     assert!(owc_store::snapshot(b.path()).unwrap().is_empty());
-    fs::write(path, b"damaged").unwrap();
+    let mut damaged = fs::read(&path).unwrap();
+    let crc = damaged.len() - 8;
+    damaged[crc] ^= 1;
+    fs::write(path, damaged).unwrap();
     assert!(receiver.receive("example.com", &original).is_err());
+    assert!(
+        receiver
+            .has_received("example.com", fetcher.peer(), visit(2).id())
+            .unwrap()
+    );
+    assert!(receiver.verify().is_err());
 }
 
 #[cfg(target_os = "linux")]

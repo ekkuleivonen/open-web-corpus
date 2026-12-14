@@ -13,7 +13,7 @@ mod store;
 mod writer;
 pub use writer::ArchivePolicy;
 
-pub use archive::{Records, read_warc};
+pub use archive::{Bodies, Records, read_warc};
 pub use documents::{DocumentBatches, DocumentsOf, read_document_batches};
 pub use part::Part;
 pub use readers::{Pause, ReaderGuard, Readers};

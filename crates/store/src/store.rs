@@ -9,7 +9,7 @@ use iroh_base::{EndpointId, SecretKey};
 use sha2::{Digest, Sha256};
 
 use crate::SignedCapture;
-use crate::archive::Records;
+use crate::archive::{Bodies, Records};
 use crate::disk::{make_dirs, sync_dir};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256};
@@ -42,16 +42,16 @@ pub struct PartSnapshot {
 
 impl PartSnapshot {
     pub fn each_record(&self, take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<u64> {
-        self.each_stored(false, take)
+        self.each_stored(Bodies::None, take)
     }
 
     pub fn each_capture(&self, take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<u64> {
-        self.each_stored(true, take)
+        self.each_stored(Bodies::All, take)
     }
 
     fn each_stored(
         &self,
-        with_documents: bool,
+        bodies: Bodies,
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
         let mut seen = HashSet::new();
@@ -74,7 +74,7 @@ impl PartSnapshot {
             take(stored)
         };
         for archive in &self.archives {
-            let mut records = Records::open(&self.part, archive, with_documents)?;
+            let mut records = Records::open(&self.part, archive, bodies)?;
             while let Some(stored) = records.read()? {
                 accept(stored)?;
             }
@@ -176,7 +176,7 @@ pub fn sealed_segments(dir: &Path) -> io::Result<Vec<(Part, PathBuf)>> {
 }
 
 pub fn sealed_records(part: &Part, segment: &Path) -> io::Result<Vec<Stored>> {
-    let mut records = Records::open(part, &Archive::sealed(segment)?, false)?;
+    let mut records = Records::open(part, &Archive::sealed(segment)?, Bodies::None)?;
     let mut all = Vec::new();
     while let Some(record) = records.read()? {
         all.push(record);
@@ -331,7 +331,7 @@ impl Store {
             }
         }
         if let Some(archive) = open {
-            let mut records = Records::open(part, archive, true)?;
+            let mut records = Records::open(part, archive, Bodies::All)?;
             let mut seen = HashSet::new();
             while let Some(stored) = records.read()? {
                 if !seen.insert(stored.capture_id) {
@@ -397,7 +397,7 @@ impl Store {
         }
         let mut found = false;
         let mut newest = None;
-        self.each_capture(&part, |stored| {
+        self.each_stored(&part, Bodies::Only(id), |stored| {
             if !stored.archived {
                 return Err(corrupt("received visit has no archive".into()));
             }
@@ -624,11 +624,10 @@ impl Store {
     fn each_stored(
         &self,
         part: &Part,
-        with_documents: bool,
+        bodies: Bodies,
         take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        self.part_snapshot_existing(part)?
-            .each_stored(with_documents, take)
+        self.part_snapshot_existing(part)?.each_stored(bodies, take)
     }
 
     pub fn each_record(
@@ -636,7 +635,7 @@ impl Store {
         part: &Part,
         take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        self.each_stored(part, false, take)
+        self.each_stored(part, Bodies::None, take)
     }
 
     pub fn each_capture(
@@ -644,7 +643,7 @@ impl Store {
         part: &Part,
         take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        self.each_stored(part, true, take)
+        self.each_stored(part, Bodies::All, take)
     }
 
     pub fn records(&self, part: &Part) -> io::Result<Vec<Stored>> {
@@ -698,14 +697,23 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
         .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
         .unwrap();
     store.writer.as_mut().unwrap().file = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let error = store
-        .record_response(&part, record(2), Some(b"lost"), Some(b"lost"))
-        .unwrap_err();
+    let sender = tempfile::tempdir().unwrap();
+    let fetcher = Store::open(sender.path()).unwrap();
+    let lost = fetcher
+        .prepare(record(2), Some(b"lost"), Some(b"lost"))
+        .unwrap();
+    let error = store.receive("example.com", &lost).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    assert!(!store.unconfirmed());
     assert!(store.record_response(&part, record(3), None, None).is_err());
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
+    assert!(
+        !store
+            .has_received("example.com", fetcher.peer(), lost.id())
+            .unwrap()
+    );
     assert_eq!(
         store.captures(&part).unwrap()[0].capture_id,
         first.capture_id

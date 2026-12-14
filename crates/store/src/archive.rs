@@ -384,6 +384,23 @@ pub(crate) struct Cursor {
     pub hash: Sha256,
 }
 
+#[derive(Clone, Copy)]
+pub enum Bodies {
+    None,
+    All,
+    Only([u8; 32]),
+}
+
+impl Bodies {
+    fn includes(self, id: [u8; 32]) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Only(wanted) => id == wanted,
+        }
+    }
+}
+
 pub struct Records {
     part: Part,
     archive: Archive,
@@ -391,11 +408,11 @@ pub struct Records {
     source: Option<(u64, PathBuf, BufReader<File>)>,
     end: u64,
     pub(crate) cursor: Cursor,
-    with_documents: bool,
+    bodies: Bodies,
 }
 
 impl Records {
-    pub fn open(part: &Part, archive: &Archive, with_documents: bool) -> io::Result<Self> {
+    pub fn open(part: &Part, archive: &Archive, bodies: Bodies) -> io::Result<Self> {
         let file = archive.file()?;
         let size = file.metadata()?.len();
         let end = archive.length.unwrap_or(size);
@@ -416,7 +433,7 @@ impl Records {
                 offset: 0,
                 hash: Sha256::new(),
             },
-            with_documents,
+            bodies,
         })
     }
 
@@ -479,7 +496,10 @@ impl Records {
         {
             return Err(corrupt("invalid SQL input length".into()));
         }
-        let document = if let Some(hash) = record.fingerprint.filter(|_| self.with_documents) {
+        let document = if let Some(hash) = record
+            .fingerprint
+            .filter(|_| self.bodies.includes(meta.capture_id))
+        {
             let text = limited(
                 ZlibDecoder::new((&mut self.reader).take(meta.following)),
                 MAX_BODY,
@@ -512,18 +532,14 @@ impl Records {
         }
         let (_, path, source) = self.source.as_mut().unwrap();
         source.seek(SeekFrom::Start(position.start))?;
-        let stored = visit(
-            source,
-            Some((&self.part, self.cursor.next)),
-            self.with_documents,
-        )
-        .map_err(|error| {
-            corrupt(format!(
-                "{} at byte {}: {error}",
-                path.display(),
-                position.start
-            ))
-        })?;
+        let stored =
+            visit(source, Some((&self.part, self.cursor.next)), self.bodies).map_err(|error| {
+                corrupt(format!(
+                    "{} at byte {}: {error}",
+                    path.display(),
+                    position.start
+                ))
+            })?;
         if source.stream_position()? != position.end {
             return Err(corrupt("wrong compressed visit length".into()));
         }
@@ -534,7 +550,7 @@ impl Records {
 fn visit(
     reader: &mut BufReader<File>,
     expected: Option<(&Part, u64)>,
-    with_documents: bool,
+    bodies: Bodies,
 ) -> io::Result<Stored> {
     let member = Member::read(reader, "metadata")?;
     let meta = Metadata::decode(&member.block)?;
@@ -544,7 +560,7 @@ fn visit(
         .stream_position()?
         .checked_add(meta.following)
         .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
-    let document = if with_documents {
+    let document = if bodies.includes(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
             return Err(corrupt("wrong compressed visit length".into()));
@@ -567,7 +583,7 @@ pub fn read_warc(path: &Path, mut take: impl FnMut(Stored) -> io::Result<()>) ->
         return Err(corrupt("empty WARC".into()));
     }
     while reader.stream_position()? < end {
-        take(visit(&mut reader, None, true)?)?;
+        take(visit(&mut reader, None, Bodies::All)?)?;
     }
     Ok(())
 }

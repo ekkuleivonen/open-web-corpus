@@ -3,7 +3,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::archive::Records;
+use crate::archive::{Bodies, Records};
 use crate::part::Part;
 use crate::rows_folder::{
     FORMATS, RowsBatches, RowsTable, damage, documents_schema, first_header, read_rows_batches,
@@ -311,7 +311,7 @@ pub fn read_document_batches(
         DocumentsOf::Sealed(sealed) => Archive::sealed(&sealed.segment)?,
         DocumentsOf::Open(open) => open.archive.clone(),
     };
-    let source = Records::open(part, &archive, true)?;
+    let source = Records::open(part, &archive, Bodies::All)?;
     Ok(DocumentBatches {
         kind: Kind::WithText(Box::new(TextBatches {
             label: archive.path,
