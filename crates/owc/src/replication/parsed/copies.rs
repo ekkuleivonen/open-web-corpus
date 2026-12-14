@@ -13,11 +13,11 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
 use super::super::{
-    History, INDEX, Limits, Replication, Reply, Servers, Statements, disk,
+    History, INDEX, Limits, Replication, Reply, Request, Servers, Statements, disk,
     maintain::{Offers, Work},
     merge,
     protocol::{HANDSHAKE, MAX_METADATA},
-    transfer,
+    routes, transfer,
 };
 use super::{
     SQL, Tree, now,
@@ -143,11 +143,24 @@ fn include(catalog: &mut Catalog, entry: Entry) -> Result<bool> {
     if catalog.pending.is_empty() {
         return Ok(true);
     }
+    if missing_boundary(catalog)?.is_some() {
+        return Ok(false);
+    }
+    catalog.active = std::mem::take(&mut catalog.pending);
+    Ok(true)
+}
+
+fn boundary(entry: &Entry) -> Result<Hash> {
+    Ok(Hash::new(minicbor::to_vec(&entry.view.lower)?))
+}
+
+fn missing_boundary(catalog: &Catalog) -> Result<Option<Hash>> {
+    let current = generation(catalog);
     for old in &catalog.active {
         let mut lower = &old.view.lower;
         let mut visits = 0;
         for next in &catalog.pending {
-            if &next.view.lower == lower {
+            if next.generation == current && &next.view.lower == lower {
                 lower = &next.view.upper;
                 visits += next.view.range.visits;
                 if lower == &old.view.upper {
@@ -156,11 +169,98 @@ fn include(catalog: &mut Catalog, entry: Entry) -> Result<bool> {
             }
         }
         if lower != &old.view.upper || visits < old.view.range.visits {
-            return Ok(false);
+            return Ok(Some(Hash::new(minicbor::to_vec(lower)?)));
         }
     }
-    catalog.active = std::mem::take(&mut catalog.pending);
-    Ok(true)
+    Ok(None)
+}
+
+impl Replication {
+    pub(in crate::replication) fn replacement(
+        &self,
+        source: Hash,
+        generation_needed: u64,
+        lower: Hash,
+    ) -> Result<Option<PartKey>> {
+        ensure!(self.shares_parts());
+        for writer in [true, false] {
+            let folder = sealed::folder(&self.dir, writer, source.as_bytes());
+            let catalog = Catalog::read(&folder)?;
+            for entry in &catalog.active {
+                if entry.generation >= generation_needed
+                    && entry.generation == generation(&catalog)
+                    && boundary(entry)? == lower
+                {
+                    return Ok(Some(PartKey::new(source, entry)?));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn catch_up(&self, folder: &Path, catalog: &Catalog) -> Result<()> {
+        let Some(lower) = missing_boundary(catalog)? else {
+            return Ok(());
+        };
+        let first = &catalog.active[0];
+        let source = Head::of(first)?.root.source;
+        let need = generation(catalog);
+        let mut targets = Servers::new();
+        for entry in catalog.active.iter().chain(&catalog.pending) {
+            let key = PartKey::new(source, entry)?;
+            let history: History = disk::read(&key.receipts(folder))?;
+            for (id, statement) in history.statements {
+                if statement.stored && self.valid(key, id, &statement) {
+                    targets.insert(id, statement.addr);
+                }
+            }
+        }
+        let mut lookup = self.parsed_lookup(
+            owc_control::parsed::Selection::Site(first.view.part.site.clone()),
+            self.roots(),
+        )?;
+        let mut claims = super::Claims::new();
+        lookup
+            .directory(&mut claims, &mut Default::default(), true)
+            .await?;
+        for claim in claims.into_values() {
+            if !claim.missing
+                && claim.root.source == source
+                && claim.seal.is_some_and(|h| h.seal.generation >= need)
+            {
+                targets.insert(claim.addr.id, claim.addr);
+            }
+        }
+        targets.remove(&self.endpoint.id());
+        let request = Request::RefreshPart(source, need, lower);
+        for (id, addr) in targets.into_iter().take(routes::CONTACTS) {
+            if self.unreachable.lock().unwrap().contains(&id) {
+                continue;
+            }
+            let Ok((conn, mut input)) = self.begin(addr, &request).await else {
+                continue;
+            };
+            let Ok(Ok(bytes)) = timeout(HANDSHAKE, input.read_to_end(MAX_METADATA)).await else {
+                continue;
+            };
+            if let Ok(Reply::Replacement(key, receipt)) = serde_json::from_slice(&bytes)
+                && key.source == source
+                && key.generation >= need
+                && receipt.stored
+                && self.valid(key, id, &receipt)
+            {
+                let reply = timeout(
+                    super::super::protocol::TRANSFER,
+                    self.receive_part(&conn, key, [(id, receipt)].into(), Some(lower)),
+                )
+                .await??;
+                if matches!(reply, Reply::State(_) | Reply::Staged { .. }) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Replication {
@@ -282,25 +382,42 @@ impl Replication {
         anyhow::bail!("missing parsed part")
     }
 
-    pub(in crate::replication) fn retire(&self, key: PartKey, head: &Head) -> Result<()> {
-        ensure!(
-            head.root.source == key.source
-                && head.root.source.as_bytes()
-                    == &owc_store::parsed_source(
-                        head.root.origin.as_bytes(),
-                        head.root.scope.as_bytes()
-                    )
-                && head.seal.generation > key.generation
-                && self.valid_certificate(&head.root, &head.seal)
-        );
-        let _permit = self.write.try_lock()?;
-        let folder = sealed::folder(&self.dir, false, key.source.as_bytes());
-        let mut catalog = Catalog::read(&folder)?;
-        if !catalog.active.is_empty() && generation(&catalog) < head.seal.generation {
+    pub(in crate::replication) fn newer(&self, key: PartKey, head: &Head) -> bool {
+        head.root.source == key.source
+            && head.root.source.as_bytes()
+                == &owc_store::parsed_source(
+                    head.root.origin.as_bytes(),
+                    head.root.scope.as_bytes(),
+                )
+            && head.root.revision.parser == owc_parse::PARSER_VERSION
+            && head.seal.generation > key.generation
+            && self.valid_certificate(&head.root, &head.seal)
+    }
+
+    fn observe(&self, folder: &Path, catalog: &mut Catalog, head: &Head) -> Result<()> {
+        if !catalog.active.is_empty() && generation(catalog) < head.seal.generation {
+            disk::save(&folder.join("successor"), head)?;
             catalog.observed = head.seal.generation;
-            catalog.publish(&folder)?;
+            catalog.publish(folder)?;
+            self.copies
+                .published
+                .lock()
+                .unwrap()
+                .insert(head.root.source);
         }
         Ok(())
+    }
+
+    pub(in crate::replication) fn retire(&self, head: &Head) -> Result<()> {
+        let _permit = self.write.try_lock()?;
+        let folder = sealed::folder(&self.dir, false, head.root.source.as_bytes());
+        self.observe(&folder, &mut Catalog::read(&folder)?, head)
+    }
+
+    fn successor(&self, folder: &Path, key: PartKey) -> Result<Head> {
+        let head: Head = serde_json::from_slice(&fs::read(folder.join("successor"))?)?;
+        ensure!(self.newer(key, &head));
+        Ok(head)
     }
 
     pub(in crate::replication) async fn alternatives(&self, key: PartKey) -> Result<Servers> {
@@ -317,11 +434,14 @@ impl Replication {
         let mut holders = Servers::new();
         for claim in claims.into_values().filter(|c| c.root.source == key.source) {
             if let Some(other) = claim.seal {
-                if other.seal.generation > key.generation {
-                    self.retire(key, &other)?;
+                if self.newer(key, &other) {
+                    self.retire(&other)?;
                     anyhow::bail!("retired parsed part");
                 }
-                if other.root == head.root && other.seal.generation == key.generation {
+                if !claim.missing
+                    && other.root == head.root
+                    && other.seal.generation == key.generation
+                {
                     holders.insert(claim.addr.id, claim.addr);
                 }
             }
@@ -344,6 +464,9 @@ impl Replication {
                 {
                     return Reply::Superseded(Box::new(head));
                 }
+                if let Ok(head) = self.successor(&folder, key) {
+                    return Reply::Superseded(Box::new(head));
+                }
                 return Reply::Stale;
             }
         }
@@ -355,6 +478,7 @@ impl Replication {
         conn: &Connection,
         key: PartKey,
         statements: Statements,
+        lower: Option<Hash>,
     ) -> Result<Reply> {
         let _permit = self.write.try_lock()?;
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
@@ -374,6 +498,9 @@ impl Replication {
             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         ensure!(Hash::new(&bytes) == key.hash);
         let entry: Entry = minicbor::decode(&bytes)?;
+        if let Some(expected) = lower {
+            ensure!(boundary(&entry)? == expected);
+        }
         let tree = self.branch(&entry)?;
         ensure!(
             tree.root.origin != self.endpoint.id()
@@ -389,10 +516,7 @@ impl Replication {
         {
             ensure!(Head::of(prior)?.root == tree.root);
         }
-        if !catalog.active.is_empty() && entry.generation > generation(&catalog) {
-            catalog.observed = entry.generation;
-            catalog.publish(&folder)?;
-        }
+        self.observe(&folder, &mut catalog, &Head::of(&entry)?)?;
         let missing = self.matching_files(&folder, &entry).await?;
         let payload = missing
             .iter()
@@ -494,6 +618,7 @@ impl Replication {
         if !active {
             return Ok(Reply::Staged { fresh: true });
         }
+        let _ = fs::remove_file(folder.join("successor"));
         Ok(self.check_part(key).await)
     }
 }
@@ -674,6 +799,13 @@ impl Replication {
                     .fetch_sub(before.saturating_sub(space(&folder)?), Ordering::Relaxed);
             }
             drop(permit);
+            if updating
+                && !catalog.active.is_empty()
+                && self.shares_parts()
+                && let Err(error) = self.catch_up(&folder, &catalog).await
+            {
+                eprintln!("owc: refreshing parsed copy: {error:#}");
+            }
             for entry in &catalog.active {
                 let proof: Proof = serde_json::from_slice(&entry.proof)?;
                 let key = PartKey::new(proof.root.source, entry)?;
@@ -733,13 +865,18 @@ impl Replication {
         let _guard = self.readers().map(|r| r.enter());
         let folder = sealed::folder(&self.dir, false, source.as_bytes());
         let catalog = Catalog::read(&folder)?;
-        ensure!(
-            catalog
-                .active
-                .first()
-                .is_some_and(|e| e.generation == generation(&catalog)),
-            "retired parsed copy"
-        );
+        let first = catalog.active.first().context("missing parsed copy")?;
+        if first.generation < generation(&catalog) {
+            let head = self.successor(&folder, PartKey::new(source, first)?)?;
+            return Ok(Tree {
+                manifest: *head.root.version().as_bytes(),
+                part: first.view.part.clone(),
+                root: head.root,
+                pages: BTreeMap::new(),
+                seal: Some(head.seal),
+                held: BTreeSet::new(),
+            });
+        }
         let mut result: Option<Tree> = None;
         for entry in catalog.active {
             let branch = self.branch(&entry)?;

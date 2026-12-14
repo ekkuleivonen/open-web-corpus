@@ -205,7 +205,7 @@ impl Replication {
             if local.replica {
                 ensure!(self.shares_parts());
                 let tree = self.replica_tree(source).await?;
-                if tree.root.version() != version {
+                if tree.root.version() != version || tree.held.is_empty() {
                     return Ok(Reply::Stale);
                 }
                 if tree.held.len() as u64 == tree.root.revision.parts {

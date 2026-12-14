@@ -14,7 +14,7 @@ use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
-const TRANSFER: Duration = Duration::from_secs(3600);
+pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
@@ -30,6 +30,7 @@ pub(super) enum Request {
     Index(Segment, Statements),
     Check(Segment),
     CheckPart(super::parsed::PartKey),
+    RefreshPart(super::Hash, u64, super::Hash),
     KeepPart(super::parsed::PartKey, Statements),
     Keep(Segment, u64, Statements, Servers),
 }
@@ -53,6 +54,7 @@ pub(super) enum Reply {
     Published,
     Index(EndpointAddr, Statements),
     State(Statement),
+    Replacement(super::parsed::PartKey, Statement),
     Candidate(EndpointAddr),
     Ready,
     Saved([u8; 32]),
@@ -215,10 +217,22 @@ impl Replication {
                 Err(_) => Reply::Refused,
             },
             Request::CheckPart(key) => self.check_part(key).await,
+            Request::RefreshPart(source, generation, lower) => {
+                let Some(key) = self.replacement(source, generation, lower)? else {
+                    return send(&mut tx, &Reply::Missing).await;
+                };
+                let reply = Reply::Replacement(key, self.statement(key, true));
+                send(&mut tx, &reply).await?;
+                tokio::select! {
+                    result = timeout(TRANSFER, self.provide_part(&conn, key)) => result??,
+                    _ = conn.closed() => (),
+                }
+                return Ok(());
+            }
             Request::KeepPart(key, statements) => {
                 ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
                 self.verify(key, &statements)?;
-                match timeout(TRANSFER, self.receive_part(&conn, key, statements)).await? {
+                match timeout(TRANSFER, self.receive_part(&conn, key, statements, None)).await? {
                     Ok(reply) => reply,
                     Err(error) => {
                         eprintln!("owc: refusing parsed part: {error:#}");

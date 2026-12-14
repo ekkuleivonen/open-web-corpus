@@ -252,6 +252,7 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
     b.service.copies.interrupt.store(true, Ordering::Relaxed);
     let interrupted = a.service.maintain_parts(&offers, 2).await?;
     assert_eq!(interrupted.under_replicated, 1);
+    b.service.unreachable.lock().unwrap().insert(a.id());
     assert_eq!(
         b.service.maintain_parts(&BTreeMap::new(), 2).await?.unknown,
         1
@@ -263,6 +264,7 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
             .as_encoded_bytes()
             .starts_with(b".partial-")
     }));
+    b.service.unreachable.lock().unwrap().clear();
     let pause = reader.readers().pause();
     let running = query(&b, &reader, SQL).await;
     assert_eq!(a.service.maintain_parts(&offers, 3).await?.protected, 1);
@@ -583,5 +585,98 @@ async fn a_staged_child_does_not_block_repair_when_its_sibling_will_not_fit() ->
         rows(query(&c, &spare, SQL).await).await,
         rows(query(&a, &writer, SQL).await).await
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_returning_holder_reports_the_gap_then_catches_up_from_the_new_holder() -> Result<()> {
+    use owc_control::parsed::Selection;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let writer = attach(&a)?;
+    let reader = attach(&b)?;
+    let _spare = attach(&c)?;
+    visit(&writer, 1)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    let offers = [b.offer(ROLES)].into();
+    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    visit(&writer, 2)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    let expected = rows(query(&a, &writer, SQL).await).await;
+    let offers = [c.offer(ROLES)].into();
+    assert_eq!(a.service.maintain_parts(&offers, 1).await?.protected, 1);
+    assert_eq!(b.service.maintain_parts(&offers, 2).await?.unknown, 1);
+    a.router.shutdown().await?;
+    drop(reader);
+    let b = b.restart(&net, &lookup).await;
+    let reader = b.attach()?;
+    b.service.unreachable.lock().unwrap().insert(a.id());
+    for peer in [&b, &c] {
+        peer.service
+            .routes([(index.id(), index.service.endpoint.addr())].into())?;
+    }
+    b.service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    let site = Selection::Site(SITE.into());
+    let gap = index.service.parsed(site.clone(), false).await?;
+    assert!(gap.incomplete && gap.views.len() == 1, "{gap:?}");
+    assert!(gap.views[0].holders.is_empty());
+    assert!(gap.views[0].sealed.as_ref().unwrap().holders.is_empty());
+    assert!(
+        !b.service
+            .parsed(Selection::Site("unrelated.org".into()), true)
+            .await?
+            .incomplete
+    );
+    assert_eq!(rows(query(&b, &reader, SQL).await).await.len(), 1);
+    c.service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    b.service.maintain_parts(&offers, 3).await?;
+    assert_eq!(rows(query(&b, &reader, SQL).await).await, expected);
+    let status = b.service.maintain_parts(&offers, 4).await?;
+    assert_eq!((status.unknown, status.protected), (0, 1));
+    b.service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    let ready = index.service.parsed(site, false).await?;
+    assert!(
+        !ready.incomplete && ready.views[0].available.len() == 2,
+        "{ready:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_false_supersession_cannot_stop_a_healthy_holder_repairing_a_shortfall() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let writer = attach(&a)?;
+    let _reader = attach(&b)?;
+    let spare = attach(&c)?;
+    visit(&writer, 1)?;
+    seal(&a, &writer, u64::MAX, u64::MAX).await?;
+    let offers = [b.offer(ROLES)].into();
+    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    let folder = folder(&b)?;
+    let mut catalog = Catalog::read(&folder)?;
+    let entry = &mut catalog.active[0];
+    entry.generation += 1;
+    let mut proof: serde_json::Value = serde_json::from_slice(&entry.proof)?;
+    proof["seal"]["generation"] = entry.generation.into();
+    entry.proof = serde_json::to_vec(&proof)?.into();
+    catalog.publish(&folder)?;
+    let offers = [b.offer(ROLES), c.offer(ROLES)].into();
+    let status = a.service.maintain_parts(&offers, 1).await?;
+    assert_eq!((status.unknown, status.protected), (0, 1));
+    assert_eq!(rows(query(&c, &spare, SQL).await).await.len(), 1);
     Ok(())
 }

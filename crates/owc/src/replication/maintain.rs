@@ -415,16 +415,14 @@ impl Replication {
                         refresh = true;
                     }
                 }
-                Ok(Reply::Superseded(head)) => {
-                    if let Work::Parsed(key) = work {
-                        self.retire(key, &head)?;
-                    }
-                    anyhow::bail!("unexpected or retired copy")
-                }
-                Ok(Reply::Stale) if matches!(work, Work::Parsed(_)) => {
+                Ok(Reply::Superseded(head)) if matches!(work, Work::Parsed(key) if self.newer(key, &head)) =>
+                {
+                    self.retire(&head)?;
                     anyhow::bail!("retired parsed part")
                 }
-                Ok(Reply::Refused) if matches!(work, Work::Parsed(_)) => {
+                Ok(Reply::Refused | Reply::Stale | Reply::Superseded(_))
+                    if matches!(work, Work::Parsed(_)) =>
+                {
                     refused.insert(id);
                     history.offline.remove(&id);
                 }
@@ -520,11 +518,9 @@ impl Replication {
                 };
                 if let Reply::Superseded(head) = &reply
                     && let Work::Parsed(key) = work
+                    && self.newer(key, head)
                 {
-                    self.retire(key, head)?;
-                    anyhow::bail!("retired parsed part");
-                }
-                if matches!(reply, Reply::Stale) && matches!(work, Work::Parsed(_)) {
+                    self.retire(head)?;
                     anyhow::bail!("retired parsed part");
                 }
                 if matches!(reply, Reply::Staged { fresh: true }) {

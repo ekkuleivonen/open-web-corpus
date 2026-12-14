@@ -141,7 +141,12 @@ impl Publisher<'_> {
             )
             .await?;
         }
-        let digest = Hash::new(serde_json::to_vec(&(version, &claim.addr, &claim.seal))?);
+        let digest = Hash::new(serde_json::to_vec(&(
+            version,
+            &claim.addr,
+            &claim.seal,
+            claim.missing,
+        ))?);
         let keys = claim
             .root
             .sites()

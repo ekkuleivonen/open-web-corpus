@@ -54,6 +54,8 @@ pub(super) struct Claim {
     signature: Signature,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seal: Option<Head>,
+    #[serde(default)]
+    missing: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,6 +88,7 @@ impl Replication {
         issued: u64,
         addr: &EndpointAddr,
         sealed: Option<&Head>,
+        missing: bool,
     ) -> Vec<u8> {
         if let Some(head) = sealed {
             return serde_json::to_vec(&(
@@ -95,6 +98,7 @@ impl Replication {
                 issued,
                 addr,
                 head,
+                missing,
             ))
             .unwrap();
         }
@@ -115,11 +119,13 @@ impl Replication {
         };
         let addr = self.endpoint.addr();
         let issued = now();
+        let missing = tree.seal.is_some() && tree.held.is_empty();
         let signature = self.endpoint.secret_key().sign(&self.head_message(
             &root,
             issued,
             &addr,
             seal.as_ref(),
+            missing,
         ));
         Claim {
             root,
@@ -127,6 +133,7 @@ impl Replication {
             addr,
             signature,
             seal,
+            missing,
         }
     }
 
@@ -136,6 +143,7 @@ impl Replication {
         now().abs_diff(claim.issued) <= LEASE
             && root.source.as_bytes()
                 == &owc_store::parsed_source(root.origin.as_bytes(), root.scope.as_bytes())
+            && (!claim.missing || (claim.seal.is_some() && claim.addr.id != root.origin))
             && claim.seal.as_ref().is_none_or(|head| {
                 head.root.source == root.source
                     && head.root.origin == root.origin
@@ -153,7 +161,13 @@ impl Replication {
                 .addr
                 .id
                 .verify(
-                    &self.head_message(root, claim.issued, &claim.addr, claim.seal.as_ref()),
+                    &self.head_message(
+                        root,
+                        claim.issued,
+                        &claim.addr,
+                        claim.seal.as_ref(),
+                        claim.missing,
+                    ),
                     &claim.signature,
                 )
                 .is_ok()
@@ -276,6 +290,9 @@ fn contributions(
             *incomplete = true;
             continue;
         };
+        if claim.missing {
+            continue;
+        }
         if let Some(sealed) = &mut entry.sealed
             && claim
                 .seal
