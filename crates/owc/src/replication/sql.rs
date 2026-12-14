@@ -187,16 +187,54 @@ impl Replication {
             roots.insert(contact, contact.into());
         }
         let remote_contact = roots.keys().any(|id| *id != own);
-        let shared = remote_contact
-            || self.inviter.is_some()
-            || self.dir.join(SHARED).try_exists()?
-            || !self.copies_on_disk()?.is_empty();
+        let shared =
+            remote_contact || self.inviter.is_some() || self.dir.join(SHARED).try_exists()?;
+        let tables = owc_query::references(sql).map_err(anyhow::Error::msg)?;
+        if tables == owc_query::Tables::Crawls && !shared {
+            let answer = owc_query::ask(&self.dir, sql, limits, readers)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], Some(false)));
+        }
+        if tables == owc_query::Tables::Crawls {
+            let mut budget = limits.memory.min(owc_control::MAX_FRAME_BYTES / 2);
+            if remote_contact {
+                budget = budget.min(
+                    Limits::read(&self.dir)
+                        .map_err(anyhow::Error::msg)?
+                        .memory_allowance() as usize,
+                );
+            }
+            let recent = owc_query::recent_limit(sql).await;
+            let catalogue = self
+                .catalogue(None, recent, &roots, &mut Default::default(), &mut budget)
+                .await?;
+            let partial = catalogue.partial || (shared && !remote_contact);
+            let summaries = catalogue.summaries();
+            ensure!(!partial || !summaries.is_empty(), "incomplete crawl lookup");
+            let answer = owc_query::ask_with_crawls(
+                vec![],
+                &summaries,
+                sql,
+                limits,
+                deadline,
+                readers.enter(),
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], Some(partial)));
+        }
+        let shared = shared || !self.copies_on_disk()?.is_empty();
         if !shared {
             let answer = owc_query::ask(&self.dir, sql, limits, readers)
                 .await
                 .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], self.pending().await));
         }
+        ensure!(
+            tables != owc_query::Tables::Both,
+            "unsupported remote SQL: ask about crawls separately from page tables"
+        );
         let question = distributed::question(sql, limits)
             .await
             .map_err(anyhow::Error::msg)?;
@@ -308,7 +346,7 @@ impl Replication {
         Ok((remote, (url, channel)))
     }
 
-    fn worker_limits(&self) -> Result<QueryLimits> {
+    pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
         let offer = Limits::read(&self.dir)
             .map_err(anyhow::Error::msg)?
             .after_storing(self.used());

@@ -10,11 +10,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::time::Instant;
 use url::Url;
 
+use crate::file::CrawlFile;
+use crate::index::{Index, Phase};
 use crate::work::{Archive, Job, ResultPage, SILENCE, Visit};
 use crate::{CrawlRequest, Ending};
 
 pub(crate) struct Queue {
     db: Connection,
+    index: Option<Index>,
     id: String,
     request: CrawlRequest,
     total: u64,
@@ -57,7 +60,40 @@ fn known(db: &Connection, address: &Url, jump: bool) -> Result<bool> {
         .exists([address.as_str(), other.as_str()])?)
 }
 
+pub(crate) fn reconcile(
+    data: &Path,
+    path: &Path,
+    file: &CrawlFile,
+    peer: EndpointId,
+) -> Result<Index> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    ensure!(
+        db.prepare("SELECT 1 FROM progress WHERE crawl=?")?
+            .exists([&file.id])?
+    );
+    let mut index = Index::open(data)?;
+    index.start(file, peer)?;
+    let saved: u64 = db.query_row("SELECT count(*) FROM pages WHERE done AND keep", [], |r| {
+        r.get(0)
+    })?;
+    let mut stmt = db.prepare("SELECT capture FROM pages WHERE done AND keep ORDER BY rowid")?;
+    index.restore(&file.id, stmt.query_map([], |r| r.get(0))?, Some(saved))?;
+    Ok(index)
+}
+
 impl Queue {
+    pub fn track(
+        &mut self,
+        data: &Path,
+        path: &Path,
+        file: &CrawlFile,
+        peer: EndpointId,
+    ) -> Result<()> {
+        self.db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS accepted ON pages(capture) WHERE capture IS NOT NULL")?;
+        self.index = Some(reconcile(data, path, file, peer)?);
+        Ok(())
+    }
+
     pub fn open(path: &Path, id: &str, request: &CrawlRequest, now: SystemTime) -> Result<Self> {
         let create = !path.try_exists()?;
         let mut db = Connection::open(path)?;
@@ -121,6 +157,7 @@ impl Queue {
         )?;
         Ok(Self {
             db,
+            index: None,
             id: id.into(),
             request: request.clone(),
             total,
@@ -199,6 +236,9 @@ impl Queue {
             [peer.to_string()],
         )?;
         self.due.remove(&peer);
+        if let Some(index) = &mut self.index {
+            index.phase(&self.id, Phase::Crawling, None, None)?;
+        }
         Ok(())
     }
 
@@ -274,7 +314,33 @@ impl Queue {
             params![page.encode()?, peer.to_string()],
         )?;
         self.due.remove(&peer);
+        if self.ready == 0
+            && self.due.is_empty()
+            && page.visit.count == 0
+            && !self
+                .db
+                .prepare("SELECT 1 FROM pages WHERE done=0 AND checking IS NULL")?
+                .exists([])?
+            && let Some(index) = &mut self.index
+        {
+            index.phase(&self.id, Phase::Archiving, None, None)?;
+        }
         Ok(())
+    }
+
+    pub fn evidence(path: &Path) -> Result<Vec<(EndpointId, Visit)>> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut stmt =
+            db.prepare("SELECT owner, checking FROM pages WHERE done=0 AND checking IS NOT NULL")?;
+        let mut rows = stmt.query([])?;
+        let mut checks = Vec::new();
+        while let Some(row) = rows.next()? {
+            checks.push((
+                row.get::<_, String>(0)?.parse()?,
+                ResultPage::decode(row.get_ref(1)?.as_blob()?)?.visit,
+            ));
+        }
+        Ok(checks)
     }
 
     pub fn checking(&self) -> Result<Option<(EndpointId, ResultPage)>> {
@@ -355,9 +421,19 @@ impl Queue {
         }
         tx.commit()?;
         self.due.remove(&peer);
+        if let Some(index) = &mut self.index
+            && let Some(capture) = visit.id
+        {
+            index.append(&self.id, [Ok(capture)])?;
+        }
         self.saved += u64::from(visit.id.is_some());
         self.total = total;
         self.ready += queued;
+        if queued > 0
+            && let Some(index) = &mut self.index
+        {
+            index.phase(&self.id, Phase::Crawling, None, None)?;
+        }
         Ok(true)
     }
 }
@@ -400,6 +476,41 @@ mod tests {
                 .iter()
                 .map(|link| (job.address.join(link).unwrap(), false)),
         )
+    }
+
+    #[test]
+    fn restart_reconciles_an_accepted_visit_but_not_a_substituted_queue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let peer = store.peer();
+        let file = CrawlFile {
+            id: "1p1".into(),
+            pattern: request().pattern.to_string(),
+            from: None,
+            limit: 100,
+            state: crate::file::State::Running,
+        };
+        let path = dir.path().join("crawls/1p1.sqlite");
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let mut queue = Queue::open(&path, &file.id, &request(), SystemTime::now())?;
+        Index::open(dir.path())?.start(&file, peer)?;
+        let job = queue.assign(peer, false)?.unwrap();
+        let page = answer(&job, &mut store, &[])?;
+        assert!(queue.accept(peer, &page)?);
+        assert!(!queue.accept(peer, &page)?);
+        drop(queue);
+        CrawlFile::recover(dir.path(), &mut store)?;
+        let index = Index::read(dir.path())?.unwrap();
+        let expected = index.record(&file.id)?.unwrap().0;
+        assert_eq!(
+            index.batch(&expected, 0, 1, false)?,
+            [(0, page.visit.id.unwrap())]
+        );
+        Connection::open(&path)?.execute("UPDATE pages SET capture=?", [[99u8; 32]])?;
+        assert!(CrawlFile::recover(dir.path(), &mut store).is_err());
+        assert_eq!(index.record(&file.id)?.unwrap().0, expected);
+        index.verify(&expected)?;
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
@@ -483,6 +594,40 @@ mod tests {
         recovered.visit.archive = Archive::Confirmed(peer);
         assert!(q.accept(peer, &recovered)?);
         assert_eq!((q.saved, q.ready), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn retirement_keeps_every_unconfirmed_write_but_no_confirmed_one() -> Result<()> {
+        let dirs = [
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        ];
+        let [mut here, mut left, mut right] =
+            dirs.each_ref().map(|d| Store::open(d.path()).unwrap());
+        let path = dirs[0].path().join("queue");
+        let mut q = Queue::open(&path, "1p1", &request(), SystemTime::now())?;
+        let seed = q.assign(here.peer(), false)?.unwrap();
+        q.accept(
+            here.peer(),
+            &answer(&seed, &mut here, &["/left", "/right"])?,
+        )?;
+        let mut expected = std::collections::BTreeMap::new();
+        for helper in [&mut left, &mut right] {
+            let job = q.assign(helper.peer(), true)?.unwrap();
+            let mut page = answer(&job, helper, &[])?;
+            page.visit.archive = Archive::Unconfirmed(here.peer().into());
+            expected.insert(helper.peer(), page.visit.id.unwrap());
+            q.accept(helper.peer(), &page)?;
+        }
+        drop(q);
+        let checks = Queue::evidence(&path)?;
+        assert_eq!(checks.len(), 2);
+        for (peer, visit) in checks {
+            assert_eq!(expected.remove(&peer), visit.id);
+            assert!(matches!(visit.archive, Archive::Unconfirmed(addr) if addr.id == here.peer()));
+        }
         Ok(())
     }
 

@@ -79,7 +79,12 @@ pub(super) fn transaction(
     ensure!(limit >= 4096, "no space for the index");
     disk::make_dir(path.parent().unwrap())?;
     let mut db = Connection::open(path)?;
+    if database == owc_crawl::index::DATABASE {
+        owc_crawl::index::Index::configure(&db)?;
+    }
     let page: u64 = db.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let old = db.pragma_query_value(None, "page_count", |r| r.get::<_, u64>(0))? * page;
+    let limit = old.saturating_add(space);
     db.pragma_update(None, "max_page_count", limit / page)?;
     let tx = db.transaction()?;
     write(&tx)?;

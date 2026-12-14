@@ -42,14 +42,16 @@ pub(super) struct Progress {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(untagged)]
-pub(super) enum Work {
+pub(super) enum Work<'a> {
+    Crawl(&'a records::Signed),
     Archive(Segment),
     Parsed(parsed::PartKey),
 }
 
-impl Work {
+impl Work<'_> {
     fn check(self) -> Request {
         match self {
+            Self::Crawl(s) => Request::CheckRecord(Box::new(s.clone())),
             Self::Archive(segment) => Request::Check(segment),
             Self::Parsed(key) => Request::CheckPart(key),
         }
@@ -57,6 +59,7 @@ impl Work {
 
     fn keep(self, size: u64, statements: Statements, servers: &Servers) -> Request {
         match self {
+            Self::Crawl(s) => Request::KeepRecord(Box::new(s.clone()), statements),
             Self::Archive(segment) => Request::Keep(segment, size, statements, servers.clone()),
             Self::Parsed(key) => Request::KeepPart(key, statements),
         }
@@ -99,6 +102,7 @@ impl Replication {
             self.protect(&offers, next),
             publish,
             self.share_parsed(),
+            self.protect_records(&offers),
             self.protect_parts(&offers)
         );
     }
@@ -163,6 +167,7 @@ impl Replication {
             .retain(|id| offers.contains_key(id));
         self.refresh(offers).await?;
         self.copies.dirty.notify_one();
+        self.records_changed.notify_one();
         let mut ready = Vec::new();
         let mut directory = routes::Directory::default();
         let mut covered = true;
@@ -366,7 +371,7 @@ impl Replication {
     pub(super) async fn top_up(
         &self,
         offers: &Offers,
-        work: Work,
+        work: Work<'_>,
         size: u64,
         now: u64,
         history: &mut History,
@@ -374,9 +379,10 @@ impl Replication {
     ) -> Result<(Check, bool)> {
         let own = self.endpoint.id();
         let statements = &mut history.statements;
-        history
-            .offline
-            .retain(|id, _| statements.get(id).is_some_and(|s| s.stored));
+        let crawl = matches!(work, Work::Crawl(_));
+        history.offline.retain(|id, _| {
+            statements.get(id).is_some_and(|s| s.stored) || (crawl && history.previous.contains(id))
+        });
         let mut live = BTreeSet::from([own]);
         let mut refused = BTreeSet::new();
         let mut waiting = 0;
@@ -386,8 +392,18 @@ impl Replication {
         }
         let goal = usize::from(self.policy.copies.get());
         let grace = u64::from(self.policy.offline_grace_seconds);
-        let mut check = statements.clone();
-        check.retain(|id, statement| *id != own && statement.stored);
+        let mut check: Servers = statements
+            .iter()
+            .filter(|(id, s)| **id != own && s.stored)
+            .map(|(id, s)| (*id, s.addr.clone()))
+            .collect();
+        if crawl {
+            for &id in &history.previous {
+                if id != own && !statements.contains_key(&id) {
+                    check.insert(id, id.into());
+                }
+            }
+        }
         if check.len().saturating_sub(history.offline.len()) + 1 >= goal {
             check.retain(|id, _| {
                 offers.contains_key(id)
@@ -398,7 +414,7 @@ impl Replication {
             });
         }
         let probes = stream::iter(check)
-            .map(|(id, receipt)| async move { (id, self.ask(receipt.addr, work.check()).await) })
+            .map(|(id, addr)| async move { (id, self.ask(addr, work.check()).await) })
             .buffer_unordered(4);
         tokio::pin!(probes);
         while let Some((id, reply)) = probes.next().await {
@@ -410,7 +426,11 @@ impl Replication {
                         live.insert(id);
                         self.reliable.lock().unwrap().insert(id);
                     }
-                    if !reply.stored || statements[&id].addr != reply.addr {
+                    if !reply.stored
+                        || statements
+                            .get(&id)
+                            .is_none_or(|s| !s.stored || s.addr != reply.addr)
+                    {
                         statements.insert(id, reply);
                         refresh = true;
                     }
@@ -420,11 +440,22 @@ impl Replication {
                     self.retire(&head)?;
                     anyhow::bail!("retired parsed part")
                 }
+                Ok(Reply::NewerRecord(new)) if let Work::Crawl(old) = work => {
+                    self.retire_record(old, &new)?;
+                    anyhow::bail!("superseded crawl")
+                }
+                Ok(Reply::Stale) if matches!(work, Work::Crawl(_)) => {
+                    anyhow::bail!("superseded crawl")
+                }
                 Ok(Reply::Refused | Reply::Stale | Reply::Superseded(_))
-                    if matches!(work, Work::Parsed(_)) =>
+                    if matches!(work, Work::Parsed(_) | Work::Crawl(_)) =>
                 {
                     refused.insert(id);
                     history.offline.remove(&id);
+                    if crawl {
+                        history.previous.remove(&id);
+                        statements.remove(&id);
+                    }
                 }
                 _ => {
                     let since = *history.offline.entry(id).or_insert(now);
@@ -435,6 +466,7 @@ impl Replication {
             }
         }
         let sharing = match work {
+            Work::Crawl(s) => self.can_send_record(s),
             Work::Archive(_) => self.allows(ARCHIVE, 0),
             Work::Parsed(_) => self.shares_parts(),
         };
@@ -472,6 +504,15 @@ impl Replication {
                         && !history.offline.contains_key(*id)
                         && !refused.contains(*id)
                         && match work {
+                            Work::Crawl(_) => willing(
+                                offer,
+                                INDEX,
+                                if history.previous.contains(*id) {
+                                    1
+                                } else {
+                                    size
+                                },
+                            ),
                             Work::Archive(_) => willing(offer, ARCHIVE, size),
                             Work::Parsed(_) => {
                                 willing(
@@ -493,7 +534,14 @@ impl Replication {
                 let reliable = self.reliable.lock().unwrap();
                 available.sort_by_key(|(id, offer)| {
                     (
-                        matches!(work, Work::Parsed(_)) && !history.previous.contains(*id),
+                        !matches!(work, Work::Archive(_)) && !history.previous.contains(*id),
+                        match work {
+                            Work::Crawl(s) => {
+                                routes::prefix(blake3::hash(s.summary.crawl.as_bytes()).as_bytes())
+                                    ^ routes::prefix(id.as_bytes())
+                            }
+                            _ => 0,
+                        },
                         !reliable.contains(*id),
                         statements.contains_key(*id),
                         Reverse(offer.disk_bytes),
@@ -501,7 +549,7 @@ impl Replication {
                     )
                 });
             }
-            if matches!(work, Work::Parsed(_)) {
+            if !matches!(work, Work::Archive(_)) {
                 available.truncate(routes::FANOUT.max(goal));
             }
             for (&id, _) in available {

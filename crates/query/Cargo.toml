@@ -21,6 +21,7 @@ prost = "0.14"
 serde = { version = "1", features = ["derive"] }
 futures = "0.3"
 owc-address = { path = "../address" }
+owc-crawl = { path = "../crawl" }
 owc-flagger = { path = "../flagger" }
 owc-store = { path = "../store" }
 rustix = { version = "1", features = ["fs", "process"] }

@@ -13,6 +13,7 @@ use super::{LocalSource, Replication, Servers, Tree};
 #[derive(Default)]
 pub(in crate::replication) struct Coverage {
     pub plan: Plan,
+    pub sites: BTreeMap<String, Vec<usize>>,
     pub servers: Servers,
     pub local: BTreeMap<Hash, LocalSource>,
 }

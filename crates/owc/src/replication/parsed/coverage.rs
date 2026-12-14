@@ -125,9 +125,21 @@ impl Replication {
         view: Option<(Hash, Hash)>,
         ids: Vec<[u8; 32]>,
     ) -> Result<Reply> {
+        let local = view.and_then(|(source, _)| self.sources.lock().unwrap().get(&source).cloned());
+        self.view_outcomes(caller, site, view, ids, local.as_ref())
+            .await
+    }
+
+    pub(in crate::replication) async fn view_outcomes(
+        &self,
+        caller: EndpointId,
+        site: String,
+        view: Option<(Hash, Hash)>,
+        ids: Vec<[u8; 32]>,
+        local: Option<&super::LocalSource>,
+    ) -> Result<Reply> {
         let (part, expected) = if let Some((source, version)) = view {
-            let local = self.sources.lock().unwrap().get(&source).cloned();
-            let Some(local) = local.as_ref().filter(|local| !local.replica) else {
+            let Some(local) = local.filter(|local| !local.replica) else {
                 ensure!(caller == self.endpoint.id() || (local.is_some() && self.shares_parts()));
                 return self.replica_outcomes(source, version, ids).await;
             };
@@ -369,5 +381,41 @@ impl WriterHeads {
                 .await;
         }
         Ok(batch.results)
+    }
+
+    pub(in crate::replication) async fn confirmed(
+        &self,
+        peer: &Replication,
+        site: &str,
+        ids: &[[u8; 32]],
+    ) -> Result<Vec<[u8; 32]>> {
+        let mut lookup = peer.parsed_lookup(Selection::Site(site.into()), self.roots.clone())?;
+        let mut batch = Batch {
+            site,
+            ids: ids.to_vec(),
+            results: (0..ids.len()).map(|_| Coverage::default()).collect(),
+        };
+        for contribution in self.all.values() {
+            let which = (0..ids.len())
+                .filter(|i| !batch.results[*i].ready)
+                .collect::<Vec<_>>();
+            if which.is_empty() {
+                break;
+            }
+            let root = &contribution.root;
+            batch
+                .check(
+                    &mut lookup,
+                    &which,
+                    Some((root.source, root.version())),
+                    contribution.holders.values().cloned(),
+                )
+                .await;
+        }
+        Ok(ids
+            .iter()
+            .zip(batch.results)
+            .filter_map(|(id, c)| c.ready.then_some(*id))
+            .collect())
     }
 }

@@ -32,6 +32,12 @@ pub(super) enum Request {
     ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
     CrawlV1(String),
     Index(Segment, Statements),
+    AnnounceRecord(Box<super::records::Notice>),
+    ListRecords(super::records::List),
+    CheckCrawls(Option<String>, Vec<super::parsed::Assignment>),
+    ReadMembers(String, super::Hash, u64),
+    CheckRecord(Box<super::records::Signed>),
+    KeepRecord(Box<super::records::Signed>, Statements),
     Check(Segment),
     CheckPart(super::parsed::PartKey),
     RefreshPart(super::Hash, u64, super::Hash),
@@ -49,6 +55,10 @@ pub(super) enum Reply {
         damaged: bool,
         limited: bool,
     },
+    Records(Vec<super::records::Notice>, bool),
+    CrawlCoverage(super::Hash, bool),
+    Members(Vec<super::Hash>),
+    NewerRecord(Box<super::records::Signed>),
     Stale,
     Outcomes(Vec<super::parsed::Outcome>),
     Writers(Vec<Option<iroh::EndpointId>>),
@@ -144,9 +154,13 @@ impl Replication {
         })?;
         let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
-        let bytes = if matches!(request, Request::Keep(..) | Request::KeepPart(..)) {
+        let bytes = if matches!(
+            request,
+            Request::Keep(..) | Request::KeepPart(..) | Request::KeepRecord(..)
+        ) {
             let serving = async {
                 match &request {
+                    Request::KeepRecord(signed, ..) => self.provide_record(&conn, signed).await,
                     Request::Keep(segment, ..) => self.provide(&conn, *segment, None).await,
                     Request::KeepPart(key, ..) => self.provide_part(&conn, *key).await,
                     _ => unreachable!(),
@@ -162,6 +176,8 @@ impl Replication {
         } else {
             let wait = if matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..)) {
                 super::capture::CAPTURE
+            } else if matches!(request, Request::CheckCrawls(..)) {
+                Duration::from_secs(120)
             } else {
                 HANDSHAKE
             };
@@ -258,6 +274,26 @@ impl Replication {
                         Reply::Refused
                     }
                 }
+            }
+            Request::CheckCrawls(site, work) => self
+                .record_scope(site, work, None)
+                .await
+                .unwrap_or(Reply::Refused),
+            Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
+            Request::ReadMembers(crawl, digest, from) => self
+                .read_members(&crawl, digest, from)
+                .unwrap_or(Reply::Refused),
+            Request::AnnounceRecord(n) => self
+                .announce(conn.remote_id(), *n)
+                .await
+                .unwrap_or(Reply::Refused),
+            Request::CheckRecord(signed) => {
+                self.check_record(&signed).await.unwrap_or(Reply::Refused)
+            }
+            Request::KeepRecord(signed, statements) => {
+                timeout(TRANSFER, self.receive_record(&conn, *signed, statements))
+                    .await?
+                    .unwrap_or(Reply::Refused)
             }
             Request::Check(segment) => {
                 let stored = self.local(segment, false).await.is_ok();

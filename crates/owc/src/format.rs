@@ -179,7 +179,12 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
     )
 }
 
-pub fn answer_table(answer: &QueryAnswer, took: Duration, pending: Option<bool>) -> String {
+pub fn answer_table(
+    answer: &QueryAnswer,
+    took: Duration,
+    pending: Option<bool>,
+    summaries: bool,
+) -> String {
     let cell = |value: &Value| match value {
         Value::Null => "NULL".to_owned(),
         Value::Integer(number) => number.to_string(),
@@ -227,10 +232,12 @@ pub fn answer_table(answer: &QueryAnswer, took: Duration, pending: Option<bool>)
     );
     let count = answer.rows.len();
     let noun = if count == 1 { "row" } else { "rows" };
-    let coverage = match pending {
-        Some(true) => "indexing pending; results may be incomplete",
-        Some(false) => "no known local indexing backlog",
-        None => "local indexing status unknown",
+    let coverage = match (summaries, pending) {
+        (true, Some(false)) => "last known crawl summaries",
+        (true, _) => "crawl lookup incomplete; showing last known summaries",
+        (false, Some(true)) => "indexing pending; results may be incomplete",
+        (false, Some(false)) => "no known local indexing backlog",
+        (false, None) => "local indexing status unknown",
     };
     lines.push(format!(
         "({count} {noun}, {:.1} s, {coverage})",

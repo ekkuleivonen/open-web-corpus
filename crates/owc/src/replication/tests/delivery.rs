@@ -158,7 +158,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
         Stall::None => None,
     };
     let diary = Diary::open(dir.path());
-    let (_send, cancel) = tokio::sync::watch::channel(false);
+    let (_send, cancel) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let started = chrono::Utc::now();
     let result = timeout(
         Duration::from_secs(3),
@@ -657,7 +657,7 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pend
     let a = &discovery.replication;
     let (fetcher, _builder) = writer(a, Some(discovery.clone()))?;
     let diary = Diary::open(dir.path());
-    let (_send, cancel) = tokio::sync::watch::channel(false);
+    let (_send, cancel) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let request = CrawlRequest {
         pattern: Pattern::parse(&format!("http://size.test:{}/terms", server.main))?,
         from: None,

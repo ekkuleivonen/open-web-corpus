@@ -8,6 +8,7 @@ pub const PROTOCOL_VERSION: u32 = 10;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
+pub const CANCEL_CRAWLS: u8 = 3;
 pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_SQL: u32 = 4;
 pub const COMMAND_CHECK_TARGET: u32 = 5;

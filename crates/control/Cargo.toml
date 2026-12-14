@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc", "derive"] }
-tokio = { version = "1.54.1", features = ["io-util", "net"] }
+tokio = { version = "1.54.1", features = ["io-util", "net", "macros"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

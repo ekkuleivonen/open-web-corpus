@@ -61,6 +61,7 @@ struct CrawlSubmission {
     progress: mpsc::Sender<CaptureEvent>,
     done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
     drop_subscriber: Arc<watch::Sender<bool>>,
+    signal: watch::Sender<owc_crawl::Signal>,
 }
 
 struct ActiveCounter(Arc<AtomicU32>);
@@ -165,7 +166,7 @@ where
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
 
-    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
     let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<UnixStream>();
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
     let (crawl_req_tx, mut crawl_req_rx) = mpsc::unbounded_channel::<CrawlSubmission>();
@@ -268,7 +269,7 @@ where
         )));
     }
 
-    let _ = cancel_tx.send(true);
+    let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
     discovery.shutdown().await;
     while crawl_tasks.join_next().await.is_some() {}
 
@@ -351,7 +352,7 @@ async fn run_crawl_worker<L, C>(
     crawl_store: Arc<CrawlStore>,
     data: Arc<PathBuf>,
     active_crawls: Arc<AtomicU32>,
-    cancel: watch::Receiver<bool>,
+    mut cancel: watch::Receiver<owc_crawl::Signal>,
     fatal_tx: mpsc::UnboundedSender<String>,
     diary: Diary,
     submission: CrawlSubmission,
@@ -363,12 +364,13 @@ async fn run_crawl_worker<L, C>(
     let mut progress = Some(submission.progress);
     let mut done = Some(submission.done);
     let mut drop_subscriber = Some(submission.drop_subscriber);
-    let result = crawl_shared(
+    let signal = submission.signal;
+    let crawl = crawl_shared(
         &fetcher,
         &crawl_store,
         &data,
         &submission.request,
-        cancel,
+        signal.subscribe(),
         &diary,
         |capture| {
             let Some(sender) = progress.as_ref() else {
@@ -382,9 +384,21 @@ async fn run_crawl_worker<L, C>(
                 }
             }
         },
-    )
-    .await;
-
+    );
+    let result = {
+        tokio::pin!(crawl);
+        tokio::select! {
+            result = &mut crawl => result,
+            _ = cancel.changed() => {
+                signal.send_if_modified(|s| {
+                    if *s != owc_crawl::Signal::Running { return false; }
+                    *s = owc_crawl::Signal::Shutdown;
+                    true
+                });
+                crawl.await
+            }
+        }
+    };
     drop(progress);
 
     match result {
@@ -403,7 +417,11 @@ async fn run_crawl_worker<L, C>(
             if let Some(done) = done {
                 let _ = done.send(Err(ControlError::new(
                     ErrorCode::Cancelled,
-                    "peer is stopping",
+                    if *signal.borrow() == owc_crawl::Signal::Cancel {
+                        "crawl cancelled"
+                    } else {
+                        "peer is stopping"
+                    },
                 )));
             }
         }
@@ -570,6 +588,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let (done_tx, mut done_rx) = mpsc::unbounded_channel();
             let (drop_tx, mut drop_rx) = watch::channel(false);
             let drop_tx = Arc::new(drop_tx);
+            let (signal, _) = watch::channel(owc_crawl::Signal::Running);
             for (pattern, crawl_request) in crawls {
                 let submitted = crawl_req_tx.send(CrawlSubmission {
                     pattern,
@@ -577,6 +596,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                     progress: progress_tx.clone(),
                     done: done_tx.clone(),
                     drop_subscriber: Arc::clone(&drop_tx),
+                    signal: signal.clone(),
                 });
                 if submitted.is_err() {
                     let _ = write_bounded(
@@ -592,6 +612,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             drop(done_tx);
 
             let mut drop_closed = false;
+            let mut listening = true;
             loop {
                 let next = tokio::select! {
                     biased;
@@ -600,6 +621,13 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                             return;
                         }
                         drop_closed = true;
+                        continue;
+                    }
+                    byte = stream.read_u8(), if listening => {
+                        listening = false;
+                        if matches!(byte, Ok(owc_control::protocol::CANCEL_CRAWLS)) {
+                            signal.send_replace(owc_crawl::Signal::Cancel);
+                        }
                         continue;
                     }
                     event = progress_rx.recv() => event,
@@ -960,7 +988,7 @@ mod tests {
             },
         ));
         let active_crawls = Arc::new(AtomicU32::new(0));
-        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let (_cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
         let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
         let (progress_tx, mut progress_rx) = mpsc::channel(1);
         let (done_tx, mut done_rx) = mpsc::unbounded_channel();
@@ -985,6 +1013,7 @@ mod tests {
                 progress: progress_tx,
                 done: done_tx,
                 drop_subscriber: Arc::new(drop_tx),
+                signal: watch::channel(owc_crawl::Signal::Running).0,
             },
         )
         .await;
