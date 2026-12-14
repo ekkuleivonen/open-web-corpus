@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use bytes::{Buf, Bytes};
 use chrono::{DateTime, SecondsFormat};
-use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
+use flate2::{
+    Compression, bufread::GzDecoder, bufread::ZlibDecoder, write::GzEncoder, write::ZlibEncoder,
+};
 use iroh_base::{EndpointId, Signature};
 use minicbor::{Decode, Encode};
 use owc_body::{Gzip, MAX_BODY, is_gzip};
@@ -18,7 +20,7 @@ use crate::record::{CaptureRecord, Header, sha256, signed_message};
 use crate::segment::Archive;
 use crate::store::{Stored, corrupt};
 
-const MAX_METADATA: u64 = 4 << 20;
+pub(crate) const MAX_METADATA: u64 = 4 << 20;
 
 #[derive(Clone, Debug, Encode, Decode)]
 pub(crate) struct Metadata {
@@ -50,6 +52,36 @@ impl<W: Write> Write for FullWrites<W> {
 }
 
 impl Metadata {
+    pub fn signed(record: Vec<u8>, signature: [u8; 64]) -> Self {
+        Self {
+            part: String::new(),
+            sequence: 0,
+            capture_id: sha256(&record),
+            signature,
+            record,
+            following: 0,
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> io::Result<Self> {
+        let meta: Self = minicbor::decode(bytes).map_err(io::Error::other)?;
+        if minicbor::to_vec(&meta).map_err(io::Error::other)? != bytes {
+            return Err(corrupt("malformed visit metadata".into()));
+        }
+        Ok(meta)
+    }
+
+    fn stored(self, record: CaptureRecord, document: Option<Vec<u8>>, archived: bool) -> Stored {
+        Stored {
+            sequence: self.sequence,
+            capture_id: self.capture_id,
+            signature: self.signature,
+            record,
+            document,
+            archived,
+        }
+    }
+
     fn check(&self, expected: Option<(&Part, u64)>) -> io::Result<CaptureRecord> {
         let at = format!("{} capture {}", self.part, self.sequence);
         if self.sequence == 0
@@ -59,6 +91,11 @@ impl Metadata {
         {
             return Err(corrupt(format!("{at} is in the wrong place")));
         }
+        self.verify()
+    }
+
+    pub fn verify(&self) -> io::Result<CaptureRecord> {
+        let at = format!("{} capture {}", self.part, self.sequence);
         if sha256(&self.record) != self.capture_id {
             return Err(corrupt(format!("{at} does not match its capture id")));
         }
@@ -135,6 +172,21 @@ impl Metadata {
         }
         gzip.finish()?;
         Ok(())
+    }
+
+    pub fn write_rows(&mut self, file: &mut File, document: Option<&[u8]>) -> io::Result<()> {
+        let mut text = Vec::new();
+        if let Some(bytes) = document {
+            let mut compressor = ZlibEncoder::new(&mut text, Compression::fast());
+            compressor.write_all(bytes)?;
+            compressor.finish()?;
+        }
+        self.following = text.len() as u64;
+        let metadata = minicbor::to_vec(self).map_err(io::Error::other)?;
+        file.write_all(&Location::ROWS.to_le_bytes())?;
+        file.write_all(&(metadata.len() as u64).to_le_bytes())?;
+        file.write_all(&metadata)?;
+        file.write_all(&text)
     }
 
     pub fn write(
@@ -390,7 +442,50 @@ impl Records {
             self.check_end()?;
             return Ok(None);
         }
-        let position = Location::read(&mut self.reader)?;
+        let stored = match Location::read(&mut self.reader)? {
+            Some(position) => self.from_warc(position)?,
+            None => self.rows()?,
+        };
+        self.cursor.offset = self.reader.stream_position()?;
+        self.cursor.next += 1;
+        self.cursor.hash.update(stored.capture_id);
+        if stored.sequence == self.archive.name.last {
+            self.check_end()?;
+        }
+        Ok(Some(stored))
+    }
+
+    fn rows(&mut self) -> io::Result<Stored> {
+        let mut size = [0; 8];
+        self.reader.read_exact(&mut size)?;
+        let length = u64::from_le_bytes(size);
+        let bytes = limited((&mut self.reader).take(length), MAX_METADATA)?;
+        let meta = Metadata::decode(&bytes)?;
+        let record = meta.check(Some((&self.part, self.cursor.next)))?;
+        let start = self.reader.stream_position()?;
+        if bytes.len() as u64 != length
+            || meta.following > self.end.saturating_sub(start)
+            || record.fingerprint.is_some() != (meta.following != 0)
+        {
+            return Err(corrupt("invalid SQL input length".into()));
+        }
+        let document = if let Some(hash) = record.fingerprint.filter(|_| self.with_documents) {
+            let text = limited(
+                ZlibDecoder::new((&mut self.reader).take(meta.following)),
+                MAX_BODY,
+            )?;
+            if self.reader.stream_position()? != start + meta.following || sha256(&text) != *hash {
+                return Err(corrupt("SQL input does not match its fingerprint".into()));
+            }
+            Some(text)
+        } else {
+            self.reader.seek(SeekFrom::Start(start + meta.following))?;
+            None
+        };
+        Ok(meta.stored(record, document, false))
+    }
+
+    fn from_warc(&mut self, position: Location) -> io::Result<Stored> {
         if self
             .source
             .as_ref()
@@ -422,13 +517,7 @@ impl Records {
         if source.stream_position()? != position.end {
             return Err(corrupt("wrong compressed visit length".into()));
         }
-        self.cursor.offset += Location::SIZE;
-        self.cursor.next += 1;
-        self.cursor.hash.update(stored.capture_id);
-        if stored.sequence == self.archive.name.last {
-            self.check_end()?;
-        }
-        Ok(Some(stored))
+        Ok(stored)
     }
 }
 
@@ -438,10 +527,7 @@ fn visit(
     with_documents: bool,
 ) -> io::Result<Stored> {
     let member = Member::read(reader, "metadata")?;
-    let meta: Metadata = minicbor::decode(&member.block).map_err(io::Error::other)?;
-    if minicbor::to_vec(&meta).map_err(io::Error::other)? != member.block {
-        return Err(corrupt("malformed visit metadata".into()));
-    }
+    let meta = Metadata::decode(&member.block)?;
     let record = meta.check(expected)?;
     member.check(&meta, &record, "metadata")?;
     let end = reader
@@ -461,13 +547,7 @@ fn visit(
         reader.seek(SeekFrom::Start(end))?;
         None
     };
-    Ok(Stored {
-        sequence: meta.sequence,
-        capture_id: meta.capture_id,
-        signature: meta.signature,
-        record,
-        document,
-    })
+    Ok(meta.stored(record, document, true))
 }
 
 pub fn read_warc(path: &Path, mut take: impl FnMut(Stored) -> io::Result<()>) -> io::Result<()> {

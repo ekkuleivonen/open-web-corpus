@@ -6,13 +6,13 @@ use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
 use iroh_base::{EndpointId, SecretKey};
-use minicbor::bytes::ByteArray;
 use sha2::{Digest, Sha256};
 
-use crate::archive::{Metadata, Records, decompress};
+use crate::SignedCapture;
+use crate::archive::Records;
 use crate::disk::{make_dirs, sync_dir};
 use crate::part::Part;
-use crate::record::{CaptureRecord, sha256, signed_message};
+use crate::record::{CaptureRecord, sha256};
 use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path, segments_in};
 
 use crate::writer::{ArchivePolicy, Commit, Writer};
@@ -21,6 +21,7 @@ use crate::writer::{ArchivePolicy, Commit, Writer};
 pub struct Kept {
     pub capture_id: [u8; 32],
     pub sequence: u64,
+    pub warc_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub struct Stored {
     pub signature: [u8; 64],
     pub record: CaptureRecord,
     pub document: Option<Vec<u8>>,
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +93,7 @@ struct PartState {
     next: u64,
     open: Option<Index>,
     latest: Option<Commit>,
+    newest: Option<i64>,
 }
 
 pub struct Store {
@@ -103,6 +106,7 @@ pub struct Store {
     changed: Option<Sender<()>>,
     parts: BTreeMap<Part, PartState>,
     broken: bool,
+    unconfirmed: bool,
 }
 
 impl Drop for Store {
@@ -115,7 +119,22 @@ pub(crate) fn corrupt(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
+const RECEIVED: &str = "received";
+
+fn received(site: &str) -> Part {
+    Part {
+        site: site.into(),
+        prefix: RECEIVED.into(),
+    }
+}
+
 pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
+    let mut parts = all_parts(dir)?;
+    parts.retain(|part| part.prefix != RECEIVED);
+    Ok(parts)
+}
+
+fn all_parts(dir: &Path) -> io::Result<Vec<Part>> {
     let root = dir.join("parts");
     let mut parts = Vec::new();
     if !root.is_dir() {
@@ -197,7 +216,7 @@ impl Store {
                 "another program is using this store",
             )
         })?;
-        let parts = parts_on_disk(dir)?;
+        let parts = all_parts(dir)?;
         let mut store = Store {
             dir: dir.to_owned(),
             key,
@@ -208,6 +227,7 @@ impl Store {
             changed: None,
             parts: BTreeMap::new(),
             broken: false,
+            unconfirmed: false,
         };
         let mut latest: Option<Commit> = None;
         for part in parts {
@@ -265,6 +285,10 @@ impl Store {
         self.parts.keys().cloned().collect()
     }
 
+    pub fn unconfirmed(&self) -> bool {
+        self.unconfirmed
+    }
+
     pub fn is_broken(&self) -> bool {
         self.broken
     }
@@ -281,6 +305,7 @@ impl Store {
         let mut state = PartState {
             next,
             open: None,
+            newest: None,
             latest: Checkpoint::read(&dir)?.and_then(|head| head.latest),
         };
         for entry in fs::read_dir(&dir)? {
@@ -331,38 +356,91 @@ impl Store {
         Ok(state)
     }
 
+    pub fn prepare<'a>(
+        &self,
+        record: CaptureRecord,
+        body: Option<&'a [u8]>,
+        document: Option<&'a [u8]>,
+    ) -> io::Result<SignedCapture<'a>> {
+        SignedCapture::prepare(&self.key, record, body, document)
+    }
+
     pub fn record_response(
         &mut self,
         part: &Part,
-        mut record: CaptureRecord,
+        record: CaptureRecord,
         body: Option<&[u8]>,
         document: Option<&[u8]>,
+    ) -> io::Result<Kept> {
+        let signed = self.prepare(record, body, document)?;
+        self.archive(part, &signed)
+    }
+
+    pub fn archive(&mut self, part: &Part, signed: &SignedCapture<'_>) -> io::Result<Kept> {
+        self.commit(part, signed, true)
+    }
+
+    pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture<'_>) -> io::Result<Kept> {
+        if *signed.record.peer != *self.peer().as_bytes()
+            || signed.record.fingerprint.is_some() != signed.document.is_some()
+        {
+            return Err(corrupt("missing local SQL input".into()));
+        }
+        self.commit(part, signed, false)
+    }
+
+    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        let part = received(site);
+        if !self.parts.contains_key(&part) {
+            return Ok(false);
+        }
+        let mut found = false;
+        let mut newest = None;
+        self.each_capture(&part, |stored| {
+            if !stored.archived {
+                return Err(corrupt("received visit has no archive".into()));
+            }
+            found |= stored.capture_id == id && *stored.record.peer == *peer.as_bytes();
+            newest = newest.max(Some(stored.record.observed_at));
+            Ok(())
+        })?;
+        self.parts.get_mut(&part).unwrap().newest = newest;
+        Ok(found)
+    }
+
+    pub fn receive(&mut self, site: &str, signed: &SignedCapture<'_>) -> io::Result<u64> {
+        let part = received(site);
+        let at = signed.record.observed_at;
+        if self
+            .parts
+            .get(&part)
+            .is_some_and(|state| state.newest.is_none_or(|time| at <= time))
+            && self.has_received(
+                site,
+                EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?,
+                signed.id(),
+            )?
+        {
+            return Ok(0);
+        }
+        Ok(self.archive(&part, signed)?.warc_bytes)
+    }
+
+    fn commit(
+        &mut self,
+        part: &Part,
+        signed: &SignedCapture<'_>,
+        archive: bool,
     ) -> io::Result<Kept> {
         if self.broken {
             return Err(io::Error::other(
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        if let Some(document) = document {
-            let body = body.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "a document needs a response body",
-                )
-            })?;
-            if decompress(&record, body)?.as_deref().unwrap_or(body) != document {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the response body does not yield the supplied document",
-                ));
-            }
-            record.byte_length = Some(document.len() as u64);
-        }
-        record.version = 1;
-        record.peer = ByteArray::from(*self.key.public().as_bytes());
-        record.body_sha256 = body.map(|bytes| sha256(bytes).into());
-        record.fingerprint = document.map(|bytes| sha256(bytes).into());
-        let kept = self.append(part, &record, body);
+        let kept = self.append(part, signed, archive);
         self.broken |= kept.is_err();
         kept
     }
@@ -370,8 +448,8 @@ impl Store {
     fn append(
         &mut self,
         part: &Part,
-        record: &CaptureRecord,
-        body: Option<&[u8]>,
+        signed: &SignedCapture<'_>,
+        archive: bool,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
@@ -382,6 +460,7 @@ impl Store {
                     next: 1,
                     open: None,
                     latest: None,
+                    newest: None,
                 },
             );
         }
@@ -407,27 +486,28 @@ impl Store {
                 hash: Sha256::new(),
             });
         }
-        let encoded = record.encode();
-        let mut meta = Metadata {
-            part: part.to_string(),
-            sequence: state.next,
-            capture_id: sha256(&encoded),
-            signature: self.key.sign(&signed_message(&encoded)).to_bytes(),
-            record: encoded,
-            following: 0,
-        };
+        let mut meta = signed.meta.clone();
+        meta.part = part.to_string();
+        meta.sequence = state.next;
         let open = state.open.as_mut().unwrap();
-        if self.writer.is_none() {
-            let writer = Writer::start(&self.dir, &self.policy, part)?;
-            if let Some(tell) = &self.deadline {
-                tell(Some(writer.deadline));
+        let warc_bytes = if archive {
+            if self.writer.is_none() {
+                let writer = Writer::start(&self.dir, &self.policy, part)?;
+                if let Some(tell) = &self.deadline {
+                    tell(Some(writer.deadline));
+                }
+                self.writer = Some(writer);
             }
-            self.writer = Some(writer);
-        }
-        let writer = self.writer.as_mut().unwrap();
-        writer.select(&self.dir, part)?;
-        let position = writer.append(&mut meta, record, body)?;
-        position.write(&mut open.file)?;
+            let writer = self.writer.as_mut().unwrap();
+            writer.select(&self.dir, part)?;
+            let position = writer.append(&mut meta, &signed.record, signed.body)?;
+            position.write(&mut open.file)?;
+            state.latest = Some(writer.commit());
+            position.end - position.start
+        } else {
+            meta.write_rows(&mut open.file, signed.document)?;
+            0
+        };
         open.file.sync_data()?;
         open.hash.update(meta.capture_id);
         let name = SegmentName {
@@ -435,22 +515,25 @@ impl Store {
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
-        state.latest = Some(writer.commit());
+        self.unconfirmed = true;
         Checkpoint {
             name,
             latest: state.latest,
             length: open.file.stream_position()?,
         }
         .publish(&dir)?;
+        state.newest = state.newest.max(Some(signed.record.observed_at));
         state.next += 1;
         if state.next - open.first >= 1024 {
             self.try_finish_index(part)?;
         }
         self.seal_due()?;
+        self.unconfirmed = false;
         self.tell();
         Ok(Kept {
             capture_id: meta.capture_id,
             sequence: meta.sequence,
+            warc_bytes,
         })
     }
 
@@ -576,14 +659,16 @@ impl Store {
     pub fn verify(&self) -> io::Result<u64> {
         let mut count = 0;
         for (part, state) in &self.parts {
-            let held = self.each_capture(part, |_| Ok(()))?;
+            let held = self.each_capture(part, |stored| {
+                count += u64::from(stored.archived);
+                Ok(())
+            })?;
             if held != state.next - 1 {
                 return Err(corrupt(format!(
                     "{part} holds {held} captures, but {} were recorded",
                     state.next - 1
                 )));
             }
-            count += held;
         }
         Ok(count)
     }

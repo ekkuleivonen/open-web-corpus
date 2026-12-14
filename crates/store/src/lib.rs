@@ -1,4 +1,6 @@
 mod archive;
+mod capture;
+pub use capture::SignedCapture;
 mod disk;
 mod documents;
 pub mod part;
@@ -20,6 +22,6 @@ pub use rows_folder::{
     Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, build_rows_folder,
     documents_schema, first_header, read_rows_batches, readable, rows_folder,
 };
-pub use segment::Archive;
+pub use segment::{Archive, hex};
 pub use snapshot::{Open, PartFiles, Piece, Sealed, SealedRows, snapshot};
 pub use store::{Kept, PartSnapshot, Store, Stored, sealed_records, sealed_segments};

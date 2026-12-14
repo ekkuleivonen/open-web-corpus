@@ -43,7 +43,7 @@ pub(crate) struct Location {
 }
 
 impl Location {
-    pub const SIZE: u64 = 24;
+    pub const ROWS: u64 = u64::MAX;
 
     pub fn write(&self, out: &mut File) -> io::Result<()> {
         for n in [self.id, self.start, self.end] {
@@ -52,21 +52,25 @@ impl Location {
         Ok(())
     }
 
-    pub fn read(input: &mut impl Read) -> io::Result<Self> {
+    pub fn read(input: &mut impl Read) -> io::Result<Option<Self>> {
         let mut next = || {
             let mut bytes = [0; 8];
             input.read_exact(&mut bytes)?;
             Ok::<_, io::Error>(u64::from_le_bytes(bytes))
         };
+        let id = next()?;
+        if id == Self::ROWS {
+            return Ok(None);
+        }
         let position = Self {
-            id: next()?,
+            id,
             start: next()?,
             end: next()?,
         };
         if position.start >= position.end || position.id > i64::MAX as u64 {
             return Err(corrupt("invalid WARC offset".into()));
         }
-        Ok(position)
+        Ok(Some(position))
     }
 }
 

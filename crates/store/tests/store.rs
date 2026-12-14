@@ -609,3 +609,49 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
         ["https://example.com/a", "https://example.com/c"]
     );
 }
+
+#[test]
+fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
+    use owc_store::SignedCapture;
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let fetcher = Store::open(a.path()).unwrap();
+    let mut receiver = Store::open(b.path()).unwrap();
+    let visit = |at| {
+        let mut record = CaptureRecord::new("https://example.com/terms", at, "crawl-1");
+        record.http_status = Some(200);
+        record.fetch_country = Some(("FI".into(), "operator".into()));
+        fetcher
+            .prepare(record, Some(b"terms"), Some(b"terms"))
+            .unwrap()
+    };
+    let first = visit(1);
+    let decode = |peer, signature, body| {
+        SignedCapture::from_peer(peer, first.encoded().into(), signature, body)
+    };
+    let sig = *first.signature();
+    let mut changed = sig;
+    changed[0] ^= 1;
+    assert!(decode(receiver.peer(), sig, b"terms").is_err());
+    assert!(decode(fetcher.peer(), changed, b"terms").is_err());
+    assert!(decode(fetcher.peer(), sig, b"Terms").is_err());
+    let original = decode(fetcher.peer(), sig, b"terms").unwrap();
+    assert!(receiver.receive("example.com", &original).unwrap() > 0);
+    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
+    let part = receiver.parts().pop().unwrap();
+    receiver.finish_index(&part).unwrap();
+    let path = receiver.seal().unwrap().unwrap();
+    drop(receiver);
+    let mut receiver = Store::open(b.path()).unwrap();
+    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
+    assert!(receiver.receive("example.com", &visit(2)).unwrap() > 0);
+    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
+    assert_eq!(receiver.verify().unwrap(), 2);
+    let captures = receiver.captures(&part).unwrap();
+    assert_eq!(captures[0].signature, sig);
+    assert_eq!(captures[0].record, *first.record());
+    assert_ne!(captures[0].capture_id, captures[1].capture_id);
+    assert!(owc_store::snapshot(b.path()).unwrap().is_empty());
+    fs::write(path, b"damaged").unwrap();
+    assert!(receiver.receive("example.com", &original).is_err());
+}
