@@ -59,7 +59,7 @@ pub struct QueryLimits {
 
 impl QueryLimits {
     pub fn of_this_machine() -> Result<QueryLimits, String> {
-        let memory = resources::memory()
+        let memory = resources::query_memory()
             .filter(|&bytes| bytes >= 2)
             .ok_or("cannot determine available memory for SQL")?;
         Ok(QueryLimits {
@@ -73,7 +73,7 @@ impl QueryLimits {
     pub fn output_exceeded(&self) -> String {
         format!(
             "the answer is more than {}, the most one query may send; narrow the query",
-            size(self.output)
+            size(self.output as u64)
         )
     }
 
@@ -90,22 +90,28 @@ impl QueryLimits {
             .contains("datafusion.runtime.max_temp_directory_size")
         {
             return format!(
-                "the query needed more than {} MiB of temporary disk space; narrow the query",
-                self.scratch >> 20
+                "the query needed more than {} of temporary disk space; narrow the query",
+                size(self.scratch)
             );
         }
         match error.find_root() {
             DataFusionError::ResourcesExhausted(_) => format!(
                 "the query needed more than {} of memory, the most one query may use; narrow the query",
-                size(self.memory)
+                size(self.memory as u64)
             ),
             _ => error.to_string(),
         }
     }
 }
 
-fn size(bytes: usize) -> String {
-    format!("{} MiB", bytes >> 20)
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} MiB", bytes >> 20)
+    } else if bytes >= 1 << 10 {
+        format!("{} KiB", bytes >> 10)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 pub struct Answer {

@@ -84,15 +84,15 @@ async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
     assert!(owc_store::snapshot(dir.path()).unwrap()[0].ranges.len() > 1);
-    let limits = QueryLimits::of_this_machine().unwrap();
-    let constrained = QueryLimits {
-        memory: limits.memory.min(256 << 20),
-        ..limits
-    };
     for (sql, counts) in [
         (HISTORY, vec![16_337_139, 0]),
         (TRIPLES, vec![180, 1_899_432, 392_496]),
     ] {
+        let limits = QueryLimits::of_this_machine().unwrap();
+        let constrained = QueryLimits {
+            memory: limits.memory.min(256 << 20),
+            ..limits
+        };
         let expected = [counts.into_iter().map(Value::Integer).collect::<Vec<_>>()];
         if limits.memory > constrained.memory {
             assert_eq!(answer(dir.path(), sql, limits).await, expected);

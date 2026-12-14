@@ -27,14 +27,14 @@ async fn a_sort_that_outgrows_memory_must_fit_in_scratch_space() {
     let refusal = answer(
         SORT,
         QueryLimits {
-            scratch: 1 << 20,
+            scratch: 512 << 10,
             ..limits
         },
     )
     .await
     .unwrap_err();
     assert!(
-        refusal.contains("1 MiB of temporary disk space"),
+        refusal.contains("512 KiB of temporary disk space"),
         "{refusal}"
     );
     assert_eq!(
