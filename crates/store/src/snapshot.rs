@@ -34,6 +34,7 @@ pub struct PartFiles {
     pub part: Part,
     pub archives: Vec<DocumentsOf>,
     pub ranges: Vec<Vec<PathBuf>>,
+    pub parsed_bytes: u64,
 }
 
 pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
@@ -43,10 +44,12 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
         let mut coverage = index.coverage();
         let mut by_archive = BTreeMap::<u64, Vec<PathBuf>>::new();
         let mut ranges = Vec::new();
+        let mut parsed_bytes = 0;
         for range in index.ranges {
             let mut folders = Vec::new();
             for piece in range.pieces {
                 let folder = piece.folder(&index.root)?;
+                parsed_bytes += piece.bytes;
                 by_archive
                     .entry(piece.archive)
                     .or_default()
@@ -62,8 +65,9 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
             let mut through = coverage.remove(&first).unwrap_or(first - 1);
             if folders.is_empty()
                 && archive.length.is_none()
-                && let Some(folder) = legacy_folder(&archive.path)?
+                && let Some((folder, bytes)) = legacy_folder(&archive.path)?
             {
+                parsed_bytes += bytes;
                 through = archive.name.last;
                 ranges[0].push(folder.clone());
                 folders.push(folder);
@@ -87,6 +91,7 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
             part,
             archives,
             ranges,
+            parsed_bytes,
         });
     }
     Ok(parts)

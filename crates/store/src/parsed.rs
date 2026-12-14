@@ -108,7 +108,7 @@ pub(crate) struct Piece {
     #[n(3)]
     count: usize,
     #[n(4)]
-    bytes: u64,
+    pub bytes: u64,
 }
 
 impl Piece {

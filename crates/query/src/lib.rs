@@ -320,6 +320,7 @@ async fn corpus(
     if parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready()) {
         guard.readers().check_rows()?;
     }
+    let parsed_bytes: u64 = parts.iter().map(|p| p.parsed_bytes).sum();
     let mut captures = Vec::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
@@ -360,7 +361,8 @@ async fn corpus(
         .with_target_partitions(partitions)
         .with_batch_size(1024)
         .with_sort_spill_reservation_bytes(1 << 20);
-    config.options_mut().optimizer.prefer_hash_join = false;
+    config.options_mut().optimizer.prefer_hash_join =
+        parsed_bytes > 0 && parsed_bytes <= limits.memory as u64 / 10;
     config.options_mut().execution.spill_compression = SpillCompression::Lz4Frame;
     context_over(SessionContext::new_with_config_rt(config, runtime), base).await
 }

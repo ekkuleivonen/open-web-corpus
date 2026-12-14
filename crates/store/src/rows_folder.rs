@@ -482,7 +482,7 @@ pub(crate) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
 }
 
-pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<PathBuf>> {
+pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<(PathBuf, u64)>> {
     let folder = segment.with_file_name(format!(
         "rows-v{PARSER_VERSION}-{}",
         segment_name(segment)?.stem()
@@ -490,8 +490,8 @@ pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<PathBuf>> {
     if !folder.try_exists()? {
         return Ok(None);
     }
-    parsed::size(&folder)?;
-    Ok(Some(folder))
+    let bytes = parsed::size(&folder)?;
+    Ok(Some((folder, bytes)))
 }
 
 fn parsed(
@@ -728,7 +728,7 @@ impl Builder {
     ) -> io::Result<()> {
         let first = archive.name.first;
         let legacy = if through < first && archive.length.is_none() {
-            legacy_folder(&archive.path)?
+            legacy_folder(&archive.path)?.map(|(folder, _)| folder)
         } else {
             None
         };
