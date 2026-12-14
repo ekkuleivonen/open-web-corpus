@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -40,7 +40,14 @@ impl Pointer {
     }
 }
 
-fn insert(path: &Path, segment: Segment, spans: &[Span], local: bool, space: u64) -> Result<u64> {
+fn insert(
+    path: &Path,
+    segment: Segment,
+    spans: &[Span],
+    hints: Option<&Servers>,
+    space: u64,
+) -> Result<u64> {
+    let local = hints.is_none();
     let old = path.metadata().map_or(0, |m| m.len());
     let limit = old.saturating_add(space);
     ensure!(limit >= 4096, "no space for the visit index");
@@ -52,6 +59,7 @@ fn insert(path: &Path, segment: Segment, spans: &[Span], local: bool, space: u64
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS files (
             file INTEGER PRIMARY KEY, day INTEGER NOT NULL, hash BLOB NOT NULL, UNIQUE(day, hash));
+        CREATE TABLE IF NOT EXISTS hints (file INTEGER PRIMARY KEY, servers BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS visits (
             id BLOB PRIMARY KEY, file INTEGER NOT NULL, start INTEGER NOT NULL,
             length INTEGER NOT NULL, local INTEGER NOT NULL) WITHOUT ROWID;
@@ -64,6 +72,13 @@ fn insert(path: &Path, segment: Segment, spans: &[Span], local: bool, space: u64
         args,
         |r| r.get(0),
     )?;
+    if let Some(servers) = hints.filter(|s| !s.is_empty()) {
+        tx.execute(
+            "INSERT INTO hints VALUES (?, ?) ON CONFLICT(file) DO UPDATE SET
+            servers=excluded.servers WHERE servers != excluded.servers",
+            params![file, serde_json::to_vec(servers)?],
+        )?;
+    }
     {
         let mut put = tx.prepare(
             "INSERT INTO visits VALUES (?, ?, ?, ?, ?)
@@ -94,8 +109,9 @@ impl Replication {
         &self,
         segment: Segment,
         spans: Vec<Span>,
-        local: bool,
+        hints: Option<Servers>,
     ) -> Result<()> {
+        let local = hints.is_none();
         ensure!(local || (1..=BATCH).contains(&spans.len()));
         for batch in spans.chunks(BATCH) {
             let _permit = if local {
@@ -116,28 +132,43 @@ impl Replication {
             self.check_index()?;
             let path = self.dir.join(DATABASE);
             let batch = batch.to_vec();
-            let extra =
-                tokio::task::spawn_blocking(move || insert(&path, segment, &batch, local, space))
-                    .await??;
+            let hints = hints.clone();
+            let extra = tokio::task::spawn_blocking(move || {
+                insert(&path, segment, &batch, hints.as_ref(), space)
+            })
+            .await??;
             self.charge(extra);
         }
         Ok(())
     }
 
-    pub(super) fn pointer(&self, id: [u8; 32]) -> Result<Option<Pointer>> {
+    pub(super) async fn lookup(&self, id: [u8; 32]) -> Result<Option<(Pointer, Servers)>> {
         let path = self.dir.join(DATABASE);
+        tokio::task::spawn_blocking(move || Self::read_pointer(&path, id)).await?
+    }
+
+    fn read_pointer(path: &Path, id: [u8; 32]) -> Result<Option<(Pointer, Servers)>> {
         if !path.try_exists()? {
             return Ok(None);
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let row = db
             .query_row(
-                "SELECT day, hash, start, length FROM visits JOIN files USING(file) WHERE id = ?",
+                "SELECT day, hash, start, length, servers FROM visits JOIN files USING(file)
+                LEFT JOIN hints USING(file) WHERE id = ?",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get::<_, Option<Vec<u8>>>(4)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((days, hash, start, length)) = row else {
+        let Some((days, hash, start, length, hints)) = row else {
             return Ok(None);
         };
         let day = NaiveDate::from_epoch_days(days).context("invalid archive day")?;
@@ -145,16 +176,22 @@ impl Replication {
             day,
             hash: Hash::from_bytes(hash),
         };
-        Ok(Some(Pointer {
-            segment,
-            start,
-            length,
-        }))
+        let hints = hints
+            .map(|v| serde_json::from_slice(&v))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Some((
+            Pointer {
+                segment,
+                start,
+                length,
+            },
+            hints,
+        )))
     }
 
-    fn batch(&self, segment: Segment, after: &[u8]) -> Result<Vec<Span>> {
-        let db =
-            Connection::open_with_flags(self.dir.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    fn batch(path: PathBuf, segment: Segment, after: Vec<u8>) -> Result<Vec<Span>> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut query = db.prepare(
             "SELECT id, start, length FROM visits WHERE local = 1
             AND file = (SELECT file FROM files WHERE day = ? AND hash = ?)
@@ -188,23 +225,32 @@ impl Replication {
             return Ok(());
         }
         let claim = self.statement(segment, true);
+        let mut directory = super::routes::Directory::default();
         let mut complete = true;
         let mut after = Vec::new();
         loop {
-            let batch = self.batch(segment, &after)?;
+            let path = self.dir.join(DATABASE);
+            let batch =
+                tokio::task::spawn_blocking(move || Self::batch(path, segment, after)).await??;
             if batch.is_empty() {
                 break;
             }
             let mut copies = vec![0; batch.len()];
-            let placements: Vec<_> = batch
-                .iter()
-                .map(|span| Key::CaptureV1(span.id).closest(roots))
-                .collect();
-            for rank in 0..roots.len().min(super::routes::FANOUT) {
+            let mut placements = Vec::with_capacity(batch.len());
+            for span in &batch {
+                placements.push(
+                    directory
+                        .targets(self, Key::CaptureV1(span.id), roots)
+                        .await,
+                );
+            }
+            for rank in 0..super::routes::FANOUT {
                 let mut groups = BTreeMap::<_, Vec<_>>::new();
                 for (i, targets) in placements.iter().enumerate() {
-                    if copies[i] < INDEX_COPIES {
-                        groups.entry(targets[rank]).or_default().push(i);
+                    if copies[i] < INDEX_COPIES
+                        && let Some(addr) = targets.get(rank)
+                    {
+                        groups.entry(addr.id).or_default().push(i);
                     }
                 }
                 for (id, entries) in groups {
@@ -212,7 +258,7 @@ impl Replication {
                         let spans = entries.iter().map(|&i| batch[i]).collect();
                         let req = Request::PublishV1(segment, claim.clone(), days.clone(), spans);
                         if !matches!(
-                            self.ask(roots[&id].clone(), req).await,
+                            self.ask(placements[entries[0]][rank].clone(), req).await,
                             Ok(Reply::Published)
                         ) {
                             continue;
@@ -225,7 +271,8 @@ impl Replication {
             }
             complete &= copies
                 .iter()
-                .all(|&count| count == INDEX_COPIES.min(roots.len()));
+                .zip(placements)
+                .all(|(&count, targets)| count > 0 && count == INDEX_COPIES.min(targets.len()));
             if batch.len() < BATCH {
                 break;
             }

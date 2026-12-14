@@ -1,11 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
-use iroh::EndpointId;
+use iroh::{EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 
 use super::{INDEX, Replication, Reply, Request, Segment, Servers, disk, maintain::Offers};
 
+pub(super) const CONTACTS: usize = 12;
 pub(super) const FANOUT: usize = 4;
 pub(super) const MAX_ROOTS: usize = 128;
 const MAX_ADDRESS: usize = 2048;
@@ -19,7 +20,7 @@ pub(super) enum Key {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Hit {
-    Visit(super::Pointer),
+    Visit(super::Pointer, Servers),
     Holders(super::Statements),
 }
 
@@ -69,7 +70,84 @@ pub(super) fn bounded(own: EndpointId, servers: Servers) -> Servers {
         .collect()
 }
 
+#[derive(Default)]
+pub(super) struct Directory(BTreeMap<EndpointId, Servers>);
+
+impl Directory {
+    pub(super) async fn targets(
+        &mut self,
+        service: &Replication,
+        key: Key,
+        roots: &Servers,
+    ) -> Vec<EndpointAddr> {
+        let mut candidates = roots.clone();
+        let mut asked = BTreeSet::new();
+        for _ in 0..CONTACTS {
+            let Some(peer) = key
+                .closest(&candidates)
+                .into_iter()
+                .find(|id| !asked.contains(id))
+            else {
+                break;
+            };
+            asked.insert(peer);
+            if peer == service.endpoint.id() {
+                if !service.allows(INDEX, 0) {
+                    candidates.remove(&peer);
+                }
+                continue;
+            }
+            if !self.0.contains_key(&peer) {
+                let routes = match service
+                    .ask(candidates[&peer].clone(), Request::Routes)
+                    .await
+                {
+                    Ok(Reply::Routes(routes)) => bounded(peer, routes),
+                    _ => Servers::new(),
+                };
+                if !routes.contains_key(&peer) {
+                    service.forget(peer);
+                }
+                if self.0.len() >= MAX_ROOTS {
+                    self.0.clear();
+                }
+                self.0.insert(peer, routes);
+            }
+            let routes = &self.0[&peer];
+            if !routes.contains_key(&peer) {
+                candidates.remove(&peer);
+            }
+            for id in key.closest(routes) {
+                if !asked.contains(&id) && id != service.endpoint.id() {
+                    candidates.entry(id).or_insert_with(|| routes[&id].clone());
+                }
+            }
+        }
+        key.closest(&candidates)
+            .into_iter()
+            .filter(|id| asked.contains(id))
+            .map(|id| candidates[&id].clone())
+            .collect()
+    }
+}
+
 impl Replication {
+    pub(super) fn load_roots(dir: &std::path::Path, own: EndpointId) -> Result<Servers> {
+        let path = dir.join(ROOTS);
+        let old = dir.join("archive-days.json");
+        let roots: Servers = disk::read(&path)?;
+        if !old.try_exists()? {
+            return Ok(bounded(own, roots));
+        }
+        let days: BTreeMap<chrono::NaiveDate, Servers> = disk::read(&old)?;
+        let mut contacts: Servers = days.into_values().flatten().collect();
+        contacts.extend(roots);
+        let next = bounded(own, contacts);
+        disk::save(&path, &next)?;
+        std::fs::remove_file(old)?;
+        Ok(next)
+    }
+
     pub(super) fn roots(&self) -> Servers {
         let mut book = self.book.lock().unwrap().clone();
         let own = self.endpoint.id();
@@ -79,6 +157,14 @@ impl Replication {
             book.remove(&own);
         }
         bounded(own, book)
+    }
+
+    pub(super) fn forget(&self, id: EndpointId) {
+        if self.book.lock().unwrap().contains_key(&id)
+            && let Err(error) = self.update_routes(Servers::new(), &[id].into())
+        {
+            eprintln!("owc: forgetting index contact: {error:#}");
+        }
     }
 
     pub(super) fn routes(&self, routes: Servers) -> Result<()> {
@@ -101,7 +187,7 @@ impl Replication {
     pub(super) async fn refresh(&self, offers: &Offers) -> Result<()> {
         let own = self.endpoint.id();
         let mut servers = Servers::new();
-        let mut remove = BTreeSet::new();
+        let mut remove = std::mem::take(&mut *self.unreachable.lock().unwrap());
         for &peer in offers.keys().filter(|id| **id != own).take(2) {
             if let Ok(Reply::Routes(routes)) = self.ask(peer.into(), Request::Routes).await {
                 servers.extend(routes);
@@ -109,6 +195,7 @@ impl Replication {
         }
         for (id, offer) in offers {
             if offer.offered_roles.iter().any(|role| role == INDEX) {
+                remove.remove(id);
                 servers.insert(
                     *id,
                     if *id == own {
@@ -125,24 +212,29 @@ impl Replication {
         self.update_routes(servers, &remove)
     }
 
-    pub(super) async fn search(&self, key: Key) -> Vec<Hit> {
+    pub(super) async fn search(&self, key: Key, mut hints: Servers) -> Vec<Hit> {
         let mut servers = self.roots();
         let mut asked = BTreeSet::from([self.endpoint.id()]);
         servers.remove(&self.endpoint.id());
         let mut found = Vec::new();
-        for _ in 0..12 {
-            let Some(peer) = key
-                .closest(&servers)
-                .into_iter()
-                .find(|id| !asked.contains(id))
-            else {
+        hints.remove(&self.endpoint.id());
+        let directed = !hints.is_empty();
+        servers.extend(hints.clone());
+        for _ in 0..CONTACTS {
+            let Some(peer) = hints.keys().next().copied().or_else(|| {
+                key.closest(&servers)
+                    .into_iter()
+                    .find(|id| !asked.contains(id))
+            }) else {
                 break;
             };
+            hints.remove(&peer);
             let addr = servers[&peer].clone();
             asked.insert(peer);
             let Ok(Reply::Found(mut routes, answer)) = self.ask(addr, Request::Find(key)).await
             else {
                 servers.remove(&peer);
+                self.forget(peer);
                 continue;
             };
             if routes.len() <= FANOUT {
@@ -150,8 +242,17 @@ impl Replication {
                 servers.extend(routes);
             }
             if let Some(reply) = answer {
+                if let Hit::Visit(_, days) = &reply
+                    && (days.len() > super::INDEX_COPIES
+                        || days.iter().any(|(id, addr)| addr.id != *id))
+                {
+                    continue;
+                }
+                if matches!(&reply, Hit::Holders(s) if s.is_empty()) {
+                    continue;
+                }
                 found.push(reply);
-                if found.len() == super::INDEX_COPIES {
+                if found.len() == super::INDEX_COPIES || (directed && hints.is_empty()) {
                     break;
                 }
             }
@@ -159,7 +260,7 @@ impl Replication {
         found
     }
 
-    pub(super) fn find(&self, key: Key) -> Reply {
+    pub(super) async fn find(&self, key: Key) -> Reply {
         let servers = self.roots();
         let routes = key
             .closest(&servers)
@@ -168,7 +269,19 @@ impl Replication {
             .collect();
         let answer = if self.allows(INDEX, 0) {
             match key {
-                Key::CaptureV1(id) => self.pointer(id).ok().flatten().map(Hit::Visit),
+                Key::CaptureV1(id) => self.lookup(id).await.ok().flatten().map(|(p, mut days)| {
+                    if let Ok(history) = disk::read::<super::History>(&self.history(p.segment))
+                        && !history.indexes.is_empty()
+                    {
+                        days = history
+                            .indexes
+                            .into_iter()
+                            .take(super::INDEX_COPIES)
+                            .map(|id| (id, servers.get(&id).cloned().unwrap_or_else(|| id.into())))
+                            .collect();
+                    }
+                    Hit::Visit(p, days)
+                }),
                 Key::HoldersV1(segment) => self
                     .index(segment, Default::default())
                     .ok()

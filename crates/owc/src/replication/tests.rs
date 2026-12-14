@@ -716,7 +716,7 @@ async fn one_middle_visit_survives_a_lost_publication_and_a_change_of_holder() -
         r#"{"offered_roles":["storage:index"]}"#,
     )?;
     recovered.service.maintain(&roots, 2).await?;
-    let pointer = index.service.pointer(id)?.unwrap();
+    let pointer = index.service.lookup(id).await?.map(|(p, _)| p).unwrap();
     assert_eq!(
         pointer,
         Pointer {
@@ -725,10 +725,21 @@ async fn one_middle_visit_survives_a_lost_publication_and_a_change_of_holder() -
             length: wanted.warc_bytes
         }
     );
-    assert_ne!(index.service.pointer(last.capture_id)?.unwrap(), pointer);
+    assert_ne!(
+        index
+            .service
+            .lookup(last.capture_id)
+            .await?
+            .map(|(p, _)| p)
+            .unwrap(),
+        pointer
+    );
     let index_bytes = index.dir.path().join(index::DATABASE).metadata()?.len();
     recovered.service.maintain(&roots, 3602).await?;
-    assert_eq!(index.service.pointer(id)?, Some(pointer));
+    assert_eq!(
+        index.service.lookup(id).await?.map(|(p, _)| p),
+        Some(pointer)
+    );
     let index = index.restart(&net, &lookup).await;
     fs::write(
         index.dir.path().join("offer.json"),
@@ -754,7 +765,12 @@ async fn one_middle_visit_survives_a_lost_publication_and_a_change_of_holder() -
     assert!(disk::inventory(index.dir.path())?.is_empty());
     let claims = index.service.index(segment, Statements::new())?;
     assert!(claims.contains_key(&recovered.id()) && !claims.contains_key(&small.id()));
-    let large = index.service.pointer(last.capture_id)?.unwrap();
+    let large = index
+        .service
+        .lookup(last.capture_id)
+        .await?
+        .map(|(p, _)| p)
+        .unwrap();
     assert_eq!(
         index
             .service
@@ -812,7 +828,7 @@ async fn one_middle_visit_survives_a_lost_publication_and_a_change_of_holder() -
                 start: 0,
                 length: first.warc_bytes,
             }],
-            false,
+            Some(Servers::new()),
         )
         .await?;
     assert_eq!(
@@ -874,7 +890,7 @@ async fn a_prefix_can_refer_to_a_separate_day_index_but_cannot_choose_the_visit(
         .publish(segment, &server(&prefix), &server(&day))
         .await?;
     assert!(!segment.index(prefix.dir.path()).exists());
-    assert!(day.service.pointer(id)?.is_none());
+    assert!(day.service.lookup(id).await?.map(|(p, _)| p).is_none());
     client.service.routes(server(&prefix))?;
     let good = client.service.visit(id, false).await.unwrap();
     assert_eq!(good.warc.len() as u64, first.warc_bytes);
@@ -978,7 +994,7 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
         .collect();
     holder
         .service
-        .add_spans(segment, spans.clone(), true)
+        .add_spans(segment, spans.clone(), None)
         .await?;
     holder
         .service
@@ -1016,11 +1032,14 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     }
     let client = Peer::new(&net, &lookup).await;
     client.service.routes(roots)?;
-    let hits = client.service.search(Key::CaptureV1(wanted.id)).await;
+    let hits = client
+        .service
+        .search(Key::CaptureV1(wanted.id), Servers::new())
+        .await;
     assert_eq!(hits.len(), INDEX_COPIES);
     for hit in hits {
         assert!(
-            matches!(hit, routes::Hit::Visit(p) if p.start == wanted.start && p.segment == segment)
+            matches!(hit, routes::Hit::Visit(p, _) if p.start == wanted.start && p.segment == segment)
         );
     }
     assert!(client.service.unreachable.lock().unwrap().is_empty());
@@ -1050,4 +1069,73 @@ fn index_contacts_and_referrals_stay_bounded_as_prefixes_split() {
     let low = Key::CaptureV1([0; 32]).closest(&book);
     let high = Key::CaptureV1([255; 32]).closest(&book);
     assert!(low.iter().all(|id| !high.contains(id)));
+}
+
+#[tokio::test]
+async fn publication_follows_prefix_referrals_and_forgets_a_departed_root() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let entry = Peer::new(&net, &lookup).await;
+    let retired = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let segment = holder.original(b"terms");
+    let mut id = [0; 32];
+    owc_store::read_warc(&segment.path(holder.dir.path(), "archive"), |s, _| {
+        id = s.capture_id;
+        Ok(())
+    })?;
+    let addr = |p: &Peer| (p.id(), p.service.endpoint.addr());
+    let first = [
+        holder.offer(&[ARCHIVE]),
+        entry.offer(&[INDEX]),
+        retired.offer(&[INDEX]),
+    ]
+    .into();
+    holder.service.maintain(&first, 1).await?;
+    retired.router.shutdown().await?;
+    let remaining = [holder.offer(&[ARCHIVE]), entry.offer(&[INDEX])].into();
+    holder.service.maintain(&remaining, 2).await?;
+    assert!(
+        !holder
+            .service
+            .book
+            .lock()
+            .unwrap()
+            .contains_key(&retired.id())
+    );
+    let mut keys = (0..100).map(|_| SecretKey::generate()).collect::<Vec<_>>();
+    keys.sort_by_key(|k| {
+        u64::from_be_bytes(*k.public().as_bytes().first_chunk().unwrap())
+            ^ u64::from_be_bytes(*id.first_chunk().unwrap())
+    });
+    let mut peers = Vec::new();
+    for key in keys.drain(..5) {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let roots = peers.iter().map(addr).collect::<Servers>();
+    peers[4].service.routes(roots.clone())?;
+    holder
+        .service
+        .publish(segment, &[addr(&peers[4])].into(), &[addr(&entry)].into())
+        .await?;
+    for p in &peers[..2] {
+        assert!(p.service.lookup(id).await?.map(|(p, _)| p).is_some());
+        p.service.book.lock().unwrap().clear();
+    }
+    let mut other = roots;
+    other.extend(
+        keys.into_iter()
+            .map(|key| (key.public(), key.public().into())),
+    );
+    reader.service.routes(other)?;
+    let visit = reader.service.visit(id, false).await.unwrap();
+    assert_eq!(
+        owc_store::verify_visit(&visit.warc, id)?
+            .document
+            .as_deref(),
+        Some(b"terms".as_slice())
+    );
+    assert!(reader.service.unreachable.lock().unwrap().is_empty());
+    Ok(())
 }

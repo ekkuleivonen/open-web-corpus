@@ -103,7 +103,7 @@ impl fmt::Debug for Replication {
 
 impl Replication {
     pub fn open(dir: &Path, network: &Network, endpoint: Endpoint) -> Result<Self> {
-        let book = routes::bounded(endpoint.id(), disk::read(&dir.join(routes::ROOTS))?);
+        let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
             endpoint,
@@ -179,7 +179,7 @@ impl Replication {
             .await??;
             ensure!(stamp == checked);
             std::fs::File::open(path.parent().unwrap())?.sync_all()?;
-            match self.add_spans(segment, spans, true).await {
+            match self.add_spans(segment, spans, None).await {
                 Ok(()) => {
                     self.checked.lock().unwrap().insert(segment, checked);
                 }

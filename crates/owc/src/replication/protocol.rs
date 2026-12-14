@@ -143,7 +143,7 @@ impl Replication {
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
             Request::Routes => Reply::Routes(self.roots()),
-            Request::Find(key) => self.find(key),
+            Request::Find(key) => self.find(key).await,
             Request::ReadV1(pointer) => {
                 let range = pointer.start..pointer.end()?;
                 timeout(
@@ -157,8 +157,8 @@ impl Replication {
                 if servers.len() <= super::INDEX_COPIES
                     && claim.stored
                     && self.valid(segment, conn.remote_id(), &claim)
-                    && self.add_spans(segment, spans, false).await.is_ok()
-                    && self.routes(servers).is_ok()
+                    && servers.iter().all(|(id, addr)| *id == addr.id)
+                    && self.add_spans(segment, spans, Some(servers)).await.is_ok()
                 {
                     Reply::Published
                 } else {

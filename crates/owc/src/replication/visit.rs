@@ -5,7 +5,9 @@ use std::sync::Weak;
 use anyhow::{Result, ensure};
 use owc_control::{ControlError, ErrorCode, Visit};
 
-use super::{Key, Limits, Pointer, Replication, Statements, disk, index, merge, routes::Hit};
+use super::{
+    Key, Limits, Pointer, Replication, Servers, Statements, disk, index, merge, routes::Hit,
+};
 
 const UNAVAILABLE: &str = "visit unavailable: incomplete archive lookup or no verified response";
 const PENDING: &str = "publication pending: this visit is still in an open archive";
@@ -43,13 +45,13 @@ impl Replication {
         .await?
     }
 
-    async fn read_remote(&self, id: [u8; 32], pointer: Pointer) -> Option<Visit> {
+    async fn read_remote(&self, id: [u8; 32], pointer: Pointer, days: Servers) -> Option<Visit> {
         if !self.fits(pointer) {
             return None;
         }
         let segment = pointer.segment;
         let mut holders = self.index(segment, Statements::new()).unwrap_or_default();
-        for hit in self.search(Key::HoldersV1(segment)).await {
+        for hit in self.search(Key::HoldersV1(segment), days).await {
             if let Hit::Holders(statements) = hit
                 && self.verify(segment, &statements).is_ok()
             {
@@ -58,8 +60,14 @@ impl Replication {
         }
         holders.remove(&self.endpoint.id());
         let mut holders: Vec<_> = holders.into_values().filter(|s| s.stored).collect();
-        holders.sort_by_key(|s| std::cmp::Reverse(s.issued));
-        for statement in holders.into_iter().take(super::routes::FANOUT) {
+        let offers = self.neighbours.lock().unwrap().offers();
+        holders.sort_by_key(|s| {
+            (
+                !offers.contains_key(&s.addr.id),
+                std::cmp::Reverse(s.issued),
+            )
+        });
+        for statement in holders.into_iter().take(super::routes::CONTACTS) {
             if let Ok(visit) = self.range(statement.addr, pointer).await
                 && let Ok(Some(verified)) = tokio::task::spawn_blocking(move || {
                     owc_store::verify_visit(&visit.warc, id).ok().map(|_| visit)
@@ -75,9 +83,9 @@ impl Replication {
     pub(crate) async fn visit(&self, id: [u8; 32], local: bool) -> Result<Visit, ControlError> {
         let generation = self.generation.load(super::Ordering::Relaxed);
         let covered = self.progress.lock().unwrap().covered == Some(generation);
-        let pointer = self.pointer(id);
-        if let Ok(Some(pointer)) = pointer
-            && let Ok(visit) = self.read_local(id, pointer).await
+        let pointer = self.lookup(id).await;
+        if let Ok(Some((pointer, _))) = &pointer
+            && let Ok(visit) = self.read_local(id, *pointer).await
         {
             return Ok(visit);
         }
@@ -105,18 +113,20 @@ impl Replication {
         if let Ok(Some(pointer)) = pointer {
             pointers.push(pointer);
         }
-        for hit in self.search(Key::CaptureV1(id)).await {
-            if let Hit::Visit(found) = hit
-                && !pointers.contains(&found)
-            {
+        for hit in self.search(Key::CaptureV1(id), Servers::new()).await {
+            if let Hit::Visit(found, days) = hit {
+                if let Some((_, known)) = pointers.iter_mut().find(|(p, _)| *p == found) {
+                    known.extend(days);
+                    continue;
+                }
                 if let Ok(visit) = self.read_local(id, found).await {
                     return Ok(visit);
                 }
-                pointers.push(found);
+                pointers.push((found, days));
             }
         }
-        for pointer in pointers {
-            if let Some(visit) = self.read_remote(id, pointer).await {
+        for (pointer, days) in pointers {
+            if let Some(visit) = self.read_remote(id, pointer, days).await {
                 return Ok(visit);
             }
         }

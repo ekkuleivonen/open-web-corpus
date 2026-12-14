@@ -94,7 +94,6 @@ impl Replication {
             progress.checks.retain(|id, _| segments.contains_key(id));
             progress.published.retain(|id, _| segments.contains_key(id));
         }
-        self.unreachable.lock().unwrap().clear();
         self.reliable
             .lock()
             .unwrap()
@@ -102,11 +101,12 @@ impl Replication {
         self.refresh(offers).await?;
         let roots = self.book.lock().unwrap().clone();
         let revision = Hash::new(serde_json::to_vec(&roots.keys().collect::<Vec<_>>())?);
+        let mut directory = routes::Directory::default();
         let mut covered = true;
         let mut order: Vec<_> = segments.into_iter().rev().collect();
         order.sort_by_key(|(_, has_history)| *has_history);
         for (segment, _) in order {
-            let result = self.repair(offers, segment, now).await;
+            let result = self.repair(offers, segment, now, &mut directory).await;
             let due = self
                 .progress
                 .lock()
@@ -154,18 +154,22 @@ impl Replication {
         Ok(self.status(Instant::now()).unwrap())
     }
 
-    async fn sync(&self, segment: Segment, history: &mut History, now: u64) -> Result<Servers> {
+    async fn sync(
+        &self,
+        segment: Segment,
+        history: &mut History,
+        now: u64,
+        directory: &mut routes::Directory,
+    ) -> Result<Servers> {
         let statements = &mut history.statements;
         let indexes = &mut history.indexes;
         let wait_for_index = !indexes.is_empty()
             && now.saturating_sub(history.index_offline_since.unwrap_or(now))
                 < u64::from(self.policy.offline_grace_seconds);
         let book = self.book.lock().unwrap().clone();
-        let mut candidates: Vec<_> = Key::HoldersV1(segment)
-            .closest(&book)
-            .into_iter()
-            .map(|id| book[&id].clone())
-            .collect();
+        let mut candidates = directory
+            .targets(self, Key::HoldersV1(segment), &book)
+            .await;
         for id in indexes.iter() {
             if !candidates.iter().any(|addr| addr.id == *id) {
                 candidates.push(book.get(id).cloned().unwrap_or_else(|| (*id).into()));
@@ -223,6 +227,7 @@ impl Replication {
         offers: &Offers,
         segment: Segment,
         now: u64,
+        directory: &mut routes::Directory,
     ) -> Result<(Check, Servers)> {
         let own = self.endpoint.id();
         let (_, size) = self.local(segment).await?;
@@ -238,7 +243,7 @@ impl Replication {
                 .statements
                 .insert(own, self.statement(segment, true));
         }
-        let mut servers = self.sync(segment, &mut history, now).await?;
+        let mut servers = self.sync(segment, &mut history, now, directory).await?;
         let statements = &mut history.statements;
         history
             .offline
@@ -342,7 +347,7 @@ impl Replication {
         }
         disk::save(&path, &history)?;
         if refresh && !servers.is_empty() {
-            servers = self.sync(segment, &mut history, now).await?;
+            servers = self.sync(segment, &mut history, now, directory).await?;
             disk::save(&path, &history)?;
         }
         Ok((
