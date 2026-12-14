@@ -124,6 +124,8 @@ pub struct ArchiveStatus {
     pub unknown: u64,
     #[n(4)]
     pub offline_copies: u64,
+    #[n(5)]
+    pub oldest_check_seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]

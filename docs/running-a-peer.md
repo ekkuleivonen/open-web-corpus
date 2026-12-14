@@ -106,7 +106,9 @@ On the first peer, try `owc crawl https://example.com/terms --limit 1` with a pu
 - **1 protected**: two or more distinct peers including this one confirmed copies. In a two-peer network you can now stop the first peer and [read the copy on the second](#read-a-saved-response-offline), even without the site. With more files, check for **no** open, under-replicated or unknown files before relying on this.
 - **Unknown**: a check is pending, a file failed verification or no known daily index answered. This isn’t evidence of zero copies or of protection. `owc status --json` shows `peer.protection` and `peer.archives`; `null` means no current result.
 
-These counts are for files on this computer, not a network census. **Offline copies** are previous confirmations still within the grace period that couldn’t be checked, not currently available copies. Losing an offer doesn’t prove deletion. Each holder checks on sealing, on offer changes and about once a minute. It gives an unreachable holder 24 hours by default from the first failed check, including time across restarts, before replacing it. A first missing copy doesn’t wait. A holder that returns can confirm its file again. Concurrent repairs can leave extra copies.
+These counts are for files on this computer, not a network census. Status updates one file at a time. It shows the age of the oldest result (`oldest_check_seconds` in JSON) and treats results three minutes old as unknown. When checking a collection after a restart, OWC prioritises newly sealed files before rechecking older ones.
+
+**Offline copies** are previous confirmations still within the grace period that couldn’t be checked, not currently available copies. Losing an offer doesn’t prove deletion. Each holder checks on sealing, on offer changes and about once a minute. It gives an unreachable holder 24 hours by default from the first failed check, including time across restarts, before replacing it. A first missing copy doesn’t wait. A holder that returns can confirm its file again. Concurrent repairs can leave extra copies.
 
 ### What gets copied
 

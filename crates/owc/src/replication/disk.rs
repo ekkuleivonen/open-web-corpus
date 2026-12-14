@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{BTreeSet, Hash, Segment};
+use super::{BTreeMap, Hash, Segment};
 
 pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match fs::read(path) {
@@ -63,8 +63,8 @@ pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
-    let mut segments = BTreeSet::new();
+pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<Segment, bool>> {
+    let mut segments = BTreeMap::new();
     for area in ["archive", "replicas", "replication"] {
         for path in files(&dir.join(area))? {
             let name = path.file_name().unwrap().to_string_lossy();
@@ -78,7 +78,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
             };
             let segment = Segment::parse(&path)
                 .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
-            segments.insert(segment);
+            segments.insert(segment, area == "replication");
         }
     }
     Ok(segments)

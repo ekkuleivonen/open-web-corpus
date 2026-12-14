@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use futures::{StreamExt, stream};
-use owc_control::Offer;
-use tokio::time::{MissedTickBehavior, interval};
+use owc_control::{ArchiveStatus, Offer};
+use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::*;
 
@@ -16,7 +16,42 @@ fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
         && offer.disk_bytes.is_some_and(|space| space >= bytes)
 }
 
+struct Check {
+    at: Instant,
+    protected: Option<bool>,
+    offline: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Progress {
+    pub(super) count: Option<u64>,
+    checks: BTreeMap<Segment, Check>,
+}
+
 impl Replication {
+    pub fn status(&self, now: Instant) -> Option<ArchiveStatus> {
+        let progress = self.progress.lock().unwrap();
+        let mut status = ArchiveStatus {
+            open: u64::from(self.open.load(Ordering::Relaxed)),
+            unknown: progress.count?,
+            ..Default::default()
+        };
+        for check in progress.checks.values() {
+            let age = now.saturating_duration_since(check.at).as_secs();
+            if age >= 180 {
+                continue;
+            }
+            status.offline_copies += check.offline;
+            if let Some(protected) = check.protected {
+                status.unknown -= 1;
+                status.protected += u64::from(protected);
+                status.under_replicated += u64::from(!protected);
+                status.oldest_check_seconds = status.oldest_check_seconds.max(Some(age));
+            }
+        }
+        Some(status)
+    }
+
     pub async fn run(&self, offers: impl Fn() -> Offers) {
         let mut periodic = interval(Duration::from_secs(60));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -29,26 +64,22 @@ impl Replication {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            let generation = self.generation.load(Ordering::Relaxed);
-            if let Some(status) = self.status.lock().unwrap().as_mut() {
-                status.unknown += status.protected;
-                status.protected = 0;
-            }
-            let offers = offers();
-            let checked = self
-                .maintain(&offers, now)
-                .await
-                .inspect_err(|error| eprintln!("owc: archive protection: {error:#}"));
-            let mut status = self.status.lock().unwrap();
-            if self.generation.load(Ordering::Relaxed) == generation {
-                *status = checked.ok();
+            if let Err(error) = self.maintain(&offers(), now).await {
+                eprintln!("owc: archive protection: {error:#}");
+                *self.progress.lock().unwrap() = Progress::default();
             }
         }
     }
 
     pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
-        let mut status = ArchiveStatus::default();
+        let generation = self.generation.load(Ordering::Relaxed);
         let segments = disk::inventory(&self.dir)?;
+        {
+            let mut progress = self.progress.lock().unwrap();
+            let arrivals = self.generation.load(Ordering::Relaxed) - generation;
+            progress.count = Some(segments.len() as u64 + arrivals);
+            progress.checks.retain(|id, _| segments.contains_key(id));
+        }
         self.unreachable.lock().unwrap().clear();
         self.reliable
             .lock()
@@ -63,13 +94,22 @@ impl Replication {
                 self.routes(routes)?;
             }
         }
-        for segment in segments {
-            if let Err(error) = self.repair(offers, segment, now, &mut status).await {
-                eprintln!("owc: {} {}: {error:#}", segment.day, segment.hash);
-                status.unknown += 1;
+        let mut order: Vec<_> = segments.into_iter().rev().collect();
+        order.sort_by_key(|(_, has_history)| *has_history);
+        for (segment, _) in order {
+            let result = self.repair(offers, segment, now).await;
+            let mut progress = self.progress.lock().unwrap();
+            match result {
+                Ok(check) => {
+                    progress.checks.insert(segment, check);
+                }
+                Err(error) => {
+                    eprintln!("owc: {} {}: {error:#}", segment.day, segment.hash);
+                    progress.checks.remove(&segment);
+                }
             }
         }
-        Ok(status)
+        Ok(self.status(Instant::now()).unwrap())
     }
 
     async fn sync(
@@ -146,13 +186,7 @@ impl Replication {
         Ok(servers)
     }
 
-    async fn repair(
-        &self,
-        offers: &Offers,
-        segment: Segment,
-        now: u64,
-        status: &mut ArchiveStatus,
-    ) -> Result<()> {
+    async fn repair(&self, offers: &Offers, segment: Segment, now: u64) -> Result<Check> {
         let own = self.endpoint.id();
         let (_, size) = self.local(segment).await?;
         let path = self.history(segment);
@@ -220,6 +254,7 @@ impl Replication {
             }
         }
         if live.len() + waiting < goal && self.allows(ARCHIVE, 0) {
+            self.progress.lock().unwrap().checks.remove(&segment);
             let mut available: Vec<_> = offers
                 .iter()
                 .filter(|(id, offer)| {
@@ -273,14 +308,11 @@ impl Replication {
             servers = self.sync(segment, offers, &mut history, now).await?;
             disk::save(&path, &history)?;
         }
-        status.offline_copies += waiting as u64;
-        if servers.is_empty() || !history.statements[&own].stored {
-            status.unknown += 1;
-        } else if live.len() >= goal {
-            status.protected += 1;
-        } else {
-            status.under_replicated += 1;
-        }
-        Ok(())
+        Ok(Check {
+            at: Instant::now(),
+            protected: (!servers.is_empty() && history.statements[&own].stored)
+                .then_some(live.len() >= goal),
+            offline: waiting as u64,
+        })
     }
 }

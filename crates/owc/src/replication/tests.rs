@@ -417,3 +417,36 @@ async fn losing_both_indexes_does_not_delay_a_first_copy_or_prevent_rebuilding()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let offers = [a.offer(&[ARCHIVE, INDEX]), b.offer(&[ARCHIVE])].into();
+    a.original(b"first");
+    a.service.open.store(true, Ordering::Relaxed);
+    let mut first = std::pin::pin!(a.service.maintain(&offers, 0));
+    assert!(futures::poll!(&mut first).is_pending());
+    let status = a.service.status(tokio::time::Instant::now()).unwrap();
+    assert_eq!(status.unknown, 1);
+    assert_eq!(status.open, 1);
+    assert_eq!(first.await?.protected, 1);
+    a.service.open.store(false, Ordering::Relaxed);
+    a.original(b"second");
+    a.service.new_segment();
+    let mut next = std::pin::pin!(a.service.maintain(&offers, 1));
+    assert!(futures::poll!(&mut next).is_pending());
+    let status = a.service.status(tokio::time::Instant::now()).unwrap();
+    assert_eq!(status.protected, 1);
+    assert_eq!(status.unknown, 1);
+    let expired = a
+        .service
+        .status(tokio::time::Instant::now() + Duration::from_secs(180))
+        .unwrap();
+    assert_eq!(expired.protected, 0);
+    assert_eq!(expired.unknown, 2);
+    assert_eq!(next.await?.protected, 2);
+    Ok(())
+}

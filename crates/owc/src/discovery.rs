@@ -187,20 +187,7 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             offer: self.own.lock().unwrap().clone(),
-            archives: self
-                .replication
-                .status
-                .lock()
-                .unwrap()
-                .clone()
-                .map(|mut status| {
-                    status.open = u64::from(
-                        self.replication
-                            .open
-                            .load(std::sync::atomic::Ordering::Relaxed),
-                    );
-                    status
-                }),
+            archives: self.replication.status(Instant::now()),
             neighbours: self.neighbours.lock().unwrap().current(Instant::now()),
         }
     }

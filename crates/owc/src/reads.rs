@@ -35,6 +35,9 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         )),
         None => lines.push("archives: protection unknown".into()),
     }
+    if let Some(age) = info.archives.as_ref().and_then(|a| a.oldest_check_seconds) {
+        lines.push(format!("oldest protection check: {age}s ago"));
+    }
     for (id, offer) in &info.neighbours {
         let current = offer
             .as_ref()

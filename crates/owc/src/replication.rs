@@ -15,7 +15,6 @@ use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use iroh::{Endpoint, EndpointAddr, EndpointId, Signature};
 use iroh_blobs::{Hash, store::fs::FsStore};
-use owc_control::ArchiveStatus;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OnceCell};
 
@@ -83,7 +82,7 @@ pub(crate) struct Replication {
     generation: AtomicU64,
     pub open: AtomicBool,
     pub changed: Notify,
-    pub status: Mutex<Option<ArchiveStatus>>,
+    progress: Mutex<maintain::Progress>,
 }
 
 impl fmt::Debug for Replication {
@@ -113,7 +112,7 @@ impl Replication {
             generation: AtomicU64::default(),
             open: AtomicBool::default(),
             changed: Notify::new(),
-            status: Mutex::default(),
+            progress: Mutex::default(),
         })
     }
 
@@ -122,10 +121,10 @@ impl Replication {
     }
 
     pub fn new_segment(&self) {
-        let mut status = self.status.lock().unwrap();
+        let mut progress = self.progress.lock().unwrap();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        if let Some(status) = status.as_mut() {
-            status.unknown += 1;
+        if let Some(count) = &mut progress.count {
+            *count += 1;
         }
         self.changed.notify_one();
     }
@@ -287,7 +286,7 @@ impl Replication {
 
 pub fn verify_archives(dir: &Path) -> Result<u64> {
     let mut replicas = 0;
-    for segment in disk::inventory(dir)? {
+    for segment in disk::inventory(dir)?.into_keys() {
         let original = segment.path(dir, "archive");
         let replica = segment.path(dir, "replicas");
         if original.try_exists()? {
