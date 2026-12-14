@@ -1,4 +1,6 @@
 use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks};
+use owc_crawl::{CrawlRequest, CrawlStore, Pattern, crawl_shared};
+use owc_store::{Readers, Store};
 use tokio::time::timeout;
 
 use super::*;
@@ -168,11 +170,23 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
     .unwrap();
 }
 
+fn attach(peer: &Arc<Discovery>, store: Store) -> Arc<CrawlStore> {
+    let store = Arc::new(
+        CrawlStore::new(
+            store,
+            owc_parse::ParseProgram::new("unused", Default::default()),
+            Readers::new(),
+        )
+        .with_network(peer.clone()),
+    );
+    peer.replication.writer.set(Arc::downgrade(&store)).unwrap();
+    store
+}
+
 #[tokio::test]
 async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_otherwise() {
     use iroh::{EndpointAddr, endpoint::BeforeConnectOutcome};
-    use owc_crawl::{CrawlRequest, CrawlStore, Pattern, archival::Archival, crawl_shared};
-    use owc_store::{Readers, Store};
+    use owc_crawl::archival::Archival;
 
     #[derive(Debug)]
     struct Dials(Arc<Mutex<Vec<EndpointId>>>);
@@ -199,15 +213,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     let a = Arc::new(
         Discovery::with_endpoint(dir.path(), Network::new(None).unwrap(), endpoint).unwrap(),
     );
-    let store = Arc::new(
-        CrawlStore::new(
-            Store::open(dir.path()).unwrap(),
-            owc_parse::ParseProgram::new("unused", Default::default()),
-            Readers::new(),
-        )
-        .with_network(a.clone()),
-    );
-    a.replication.writer.set(Arc::downgrade(&store)).unwrap();
+    let store = attach(&a, Store::open(dir.path()).unwrap());
     let offer = |space| {
         Some((
             Instant::now(),
@@ -265,9 +271,33 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
 }
 
 #[tokio::test]
-async fn one_lookup_reaches_an_archive_unknown_to_the_fetcher() -> anyhow::Result<()> {
-    use owc_crawl::{CrawlRequest, CrawlStore, Pattern, crawl_shared};
-    use owc_store::{Readers, Store};
+async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restarts()
+-> anyhow::Result<()> {
+    use owc_crawl::{
+        CrawlOutcome,
+        file::{CrawlFile, State},
+    };
+    use owc_store::ArchivePolicy;
+
+    #[derive(Debug)]
+    struct Transfer {
+        source: std::path::PathBuf,
+        receiver: EndpointId,
+        connection: Arc<Mutex<Option<Connection>>>,
+    }
+
+    impl EndpointHooks for Transfer {
+        async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
+            if conn.remote_id() == self.receiver {
+                let file = CrawlFile::all(&self.source).unwrap().pop().unwrap();
+                assert!(
+                    matches!(file.state, State::Unconfirmed {peer, ..} if peer.endpoint_addr().id == self.receiver)
+                );
+                *self.connection.lock().unwrap() = Some(conn.clone());
+            }
+            AfterHandshakeOutcome::Accept
+        }
+    }
 
     let hub_dir = tempfile::tempdir()?;
     let a_dir = tempfile::tempdir()?;
@@ -281,61 +311,101 @@ async fn one_lookup_reaches_an_archive_unknown_to_the_fetcher() -> anyhow::Resul
         Endpoint::bind(presets::Minimal).await?,
     )
     .unwrap();
-    let join = || Network::join(&hub.invite()).unwrap();
+    let invite = hub.invite();
+    let join = || Network::join(&invite).unwrap();
+    let b = Arc::new(
+        Discovery::with_endpoint(
+            b_dir.path(),
+            join(),
+            Endpoint::bind(presets::Minimal).await?,
+        )
+        .unwrap(),
+    );
+    let receiver = b.router.endpoint().id();
+    let connection = Arc::default();
+    let middle = hub.router.endpoint().addr();
     let a = Endpoint::builder(presets::Minimal)
-        .address_lookup(MemoryLookup::from_endpoint_info([hub
-            .router
-            .endpoint()
-            .addr()]))
+        .address_lookup(MemoryLookup::from_endpoint_info([middle]))
+        .hooks(Transfer {
+            source: a_dir.path().to_owned(),
+            receiver,
+            connection: Arc::clone(&connection),
+        })
         .bind()
         .await?;
-    fs::write(a_dir.path().join("peer.key"), a.secret_key().to_bytes())?;
+    let key = a.secret_key().clone();
+    fs::write(a_dir.path().join("peer.key"), key.to_bytes())?;
     let a = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), a).unwrap());
-    let b = Discovery::with_endpoint(
+    a.own.lock().unwrap().ip_country = Some("FI".into());
+    let fetcher = attach(&a, Store::open(a_dir.path())?);
+    let mut store = Store::open_with(
         b_dir.path(),
-        join(),
-        Endpoint::bind(presets::Minimal).await?,
-    )
-    .unwrap();
-    let attach = |peer: &Discovery, store| {
-        let store = Arc::new(store);
-        peer.replication.writer.set(Arc::downgrade(&store)).unwrap();
-        store
-    };
-    let open = |dir: &Path| {
-        CrawlStore::new(
-            Store::open(dir).unwrap(),
-            owc_parse::ParseProgram::new("unused", Default::default()),
-            Readers::new(),
-        )
-    };
-    let fetcher = attach(&a, open(a_dir.path()).with_network(a.clone()));
-    let archive = attach(&b, open(b_dir.path()));
+        ArchivePolicy {
+            max_age: Duration::ZERO,
+            ..Default::default()
+        },
+    )?;
+    store.on_deadline(move |deadline| {
+        if deadline.is_none()
+            && let Some(conn) = connection.lock().unwrap().take()
+        {
+            conn.close(1u8.into(), b"lost receipt");
+        }
+    });
+    let archive = attach(&b, store);
     let _contact = hub
         .router
         .endpoint()
         .connect(b.router.endpoint().addr(), replication::ALPN)
         .await?;
     a.neighbours().0.insert(hub.router.endpoint().id(), None);
-    hub.neighbours().0.insert(
-        b.router.endpoint().id(),
-        Some((Instant::now(), b.status(0).offer)),
-    );
+    hub.neighbours()
+        .0
+        .insert(receiver, Some((Instant::now(), b.status(0).offer)));
     let (_cancel, active) = tokio::sync::watch::channel(false);
-    crawl_shared(
-        &owc_fetcher::Fetcher::new(),
-        &fetcher,
-        a_dir.path(),
-        &CrawlRequest {
-            pattern: Pattern::parse("http://127.0.0.1/").unwrap(),
-            from: None,
-            limit: 1,
-        },
-        active,
-        &owc_diary::Diary::default(),
-        |_| {},
-    )
-    .await?;
+    let request = CrawlRequest {
+        pattern: Pattern::parse("http://127.0.0.1/").unwrap(),
+        from: None,
+        limit: 1,
+    };
+    let mut visits = 0;
+    let mut crawl = async |store: &CrawlStore| {
+        crawl_shared(
+            &owc_fetcher::Fetcher::new(),
+            store,
+            a_dir.path(),
+            &request,
+            active.clone(),
+            &owc_diary::Diary::default(),
+            |_| visits += 1,
+        )
+        .await
+    };
+    let error = crawl(&fetcher).await.unwrap_err();
+    assert!(error.to_string().contains("archive unconfirmed"), "{error}");
+    let saved = archive
+        .with_store(|s| s.captures(&s.parts()[0]))?
+        .pop()
+        .unwrap();
+    assert_eq!(
+        saved.record.fetch_country,
+        Some(("FI".into(), "dbip-country-lite".into()))
+    );
+    drop(fetcher);
+    a.shutdown().await;
+    hub.shutdown().await;
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
+        .bind()
+        .await?;
+    let restarted = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), endpoint).unwrap());
+    let fetcher = attach(&restarted, Store::open(a_dir.path())?);
+    let CrawlOutcome::Finished(report) = crawl(&fetcher).await? else {
+        panic!("cancelled")
+    };
+    assert_eq!(report.crawl, saved.record.crawl);
+    assert_eq!(report.captured, 1);
+    assert_eq!(visits, 1);
     assert_eq!(archive.with_store(|s| s.verify())?, 1);
     Ok(())
 }
