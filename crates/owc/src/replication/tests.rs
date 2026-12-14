@@ -27,6 +27,9 @@ impl Peer {
 
     async fn open(network: &Network, lookup: &MemoryLookup, dir: TempDir, key: SecretKey) -> Self {
         let endpoint = Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
             .secret_key(key)
             .address_lookup(lookup.clone())
             .bind()
