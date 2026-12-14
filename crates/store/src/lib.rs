@@ -27,7 +27,7 @@ pub use rows_folder::{
     first_header, read_rows_batches, readable,
 };
 pub use segment::{Archive, hex};
-pub use snapshot::{DocumentsOf, PartFiles, published_part, snapshot};
+pub use snapshot::{DocumentsOf, PartFiles, published_part, snapshot, snapshot_part};
 pub use store::{
     Kept, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts, index_input_bytes,
 };
