@@ -1,4 +1,6 @@
 mod capture;
+mod catchup;
+mod crawl;
 mod disk;
 mod index;
 mod live;
@@ -90,17 +92,27 @@ pub(crate) struct Replication {
     policy: Protection,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
+    helper: OnceLock<Box<dyn crawl::Helper>>,
+    #[cfg(test)]
+    crawl_memory: OnceLock<u64>,
+    #[cfg(test)]
+    edit_report: OnceLock<fn(&mut Vec<u8>)>,
+    fetching: tokio::sync::Mutex<()>,
+    replies: Semaphore,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     book: Mutex<Servers>,
+    builds: Mutex<catchup::Claims>,
+    sealed: Notify,
     sources: Mutex<BTreeMap<Hash, parsed::LocalSource>>,
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, Verified>>,
     retry_bytes: Arc<Semaphore>,
     write: tokio::sync::Mutex<()>,
-    live_write: tokio::sync::Mutex<()>,
+    live_write: Arc<tokio::sync::Mutex<()>>,
+    repair_write: tokio::sync::Mutex<()>,
     pub(crate) live_bytes: Arc<Semaphore>,
     database: Arc<tokio::sync::Mutex<()>>,
     receipts: Mutex<()>,
@@ -115,6 +127,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     lose_acceptance: AtomicBool,
     #[cfg(test)]
+    short_reply: AtomicBool,
+    #[cfg(test)]
     reply_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
     reached_gate: Notify,
@@ -124,6 +138,8 @@ pub(crate) struct Replication {
     payloads: Mutex<Vec<(EndpointId, usize)>>,
     #[cfg(test)]
     traffic: Mutex<Vec<(EndpointId, usize)>>,
+    #[cfg(test)]
+    reports: Mutex<Vec<(EndpointId, usize, usize)>>,
 }
 
 impl fmt::Debug for Replication {
@@ -144,6 +160,13 @@ impl Replication {
             secret: *blake3::keyed_hash(&network.topic, &serde_json::to_vec(&network.protection)?)
                 .as_bytes(),
             cache: OnceCell::new(),
+            helper: OnceLock::new(),
+            #[cfg(test)]
+            crawl_memory: OnceLock::new(),
+            #[cfg(test)]
+            edit_report: OnceLock::new(),
+            fetching: tokio::sync::Mutex::new(()),
+            replies: Semaphore::new(owc_crawl::work::MAX_HELPERS),
             writer: OnceLock::new(),
             neighbours: Mutex::default(),
             inviter: network
@@ -151,13 +174,16 @@ impl Replication {
                 .as_ref()
                 .map(|ticket| ticket.endpoint_addr().clone()),
             book: Mutex::new(book),
+            builds: Mutex::default(),
+            sealed: Notify::new(),
             sources: Mutex::default(),
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             retry_bytes: Arc::new(Semaphore::new(16 << 20)),
             write: tokio::sync::Mutex::new(()),
-            live_write: tokio::sync::Mutex::new(()),
+            live_write: Arc::default(),
+            repair_write: tokio::sync::Mutex::new(()),
             live_bytes: Arc::new(Semaphore::new(128 << 20)),
             database: Arc::default(),
             receipts: Mutex::default(),
@@ -172,6 +198,8 @@ impl Replication {
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
             #[cfg(test)]
+            short_reply: AtomicBool::default(),
+            #[cfg(test)]
             reply_gate: tokio::sync::Mutex::default(),
             #[cfg(test)]
             reached_gate: Notify::new(),
@@ -181,6 +209,8 @@ impl Replication {
             payloads: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
+            #[cfg(test)]
+            reports: Mutex::default(),
         })
     }
 
@@ -195,6 +225,7 @@ impl Replication {
             *count += 1;
         }
         self.changed.notify_one();
+        self.sealed.notify_one();
     }
 
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {

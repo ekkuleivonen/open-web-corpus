@@ -58,6 +58,16 @@ impl Sites {
         }
     }
 
+    pub(crate) fn ready(&self, name: &str) -> bool {
+        let sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
+        sites.get(name).is_none_or(|lock| {
+            lock.try_lock().is_ok_and(|site| {
+                site.next
+                    .is_none_or(|next| next <= Instant::now() + self.pace.interval)
+            })
+        })
+    }
+
     pub(crate) async fn slot(&self, site: &str) -> Slot {
         let lock = {
             let mut sites = self
@@ -163,6 +173,21 @@ mod tests {
             interval: SECOND,
             longest_wait: Duration::from_secs(60),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_site_and_a_long_backoff_decline_help_until_the_normal_interval() {
+        let sites = Sites::new(pace());
+        let slot = sites.slot("example.com").await;
+        assert!(!sites.ready("example.com"));
+        slot.finish(Outcome::Strained(Some(SECOND * 40)));
+        assert!(!sites.ready("example.com"));
+        assert!(sites.ready("other.test"));
+        tokio::time::advance(SECOND * 39).await;
+        assert!(sites.ready("example.com"));
+        let start = Instant::now();
+        sites.slot("example.com").await.unused();
+        assert_eq!(start.elapsed(), SECOND);
     }
 
     #[tokio::test(start_paused = true)]

@@ -2,6 +2,8 @@ pub mod archival;
 pub mod crawl;
 pub mod file;
 pub mod pattern;
+mod queue;
+pub mod work;
 
 #[cfg(test)]
 #[path = "../../parse_program.rs"]

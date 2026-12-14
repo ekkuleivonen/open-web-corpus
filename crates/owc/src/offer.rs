@@ -50,16 +50,32 @@ impl Limits {
             .is_none_or(|roles| roles.iter().any(|s| s == role))
     }
 
+    pub fn can_build(&self, bytes: u64) -> bool {
+        self.allows("storage:archive")
+            && self.cpu_millicores != Some(0)
+            && self.fits_in_memory(bytes)
+    }
+
     pub fn allows_capture(&self, role: &str, bytes: u64) -> bool {
         self.allows(role)
             && (!matches!(role, "storage:index" | "compute:sql") || self.cpu_millicores != Some(0))
             && self.fits_in_memory(bytes)
     }
 
-    pub fn memory_allowance(&self) -> u64 {
+    pub fn allows_fetch(&self, required: u64) -> bool {
+        self.allows("compute:crawl")
+            && self.cpu_millicores != Some(0)
+            && self.memory_bytes.is_none_or(|cap| cap >= required)
+    }
+
+    pub fn share_of(&self, available: Option<u64>) -> u64 {
         self.memory_bytes
             .unwrap_or(u64::MAX)
-            .min(memory().map_or(u64::MAX, |n| n / 2))
+            .min(available.map_or(u64::MAX, |n| n / 2))
+    }
+
+    pub fn memory_allowance(&self) -> u64 {
+        self.share_of(memory())
     }
 
     pub fn fits_in_memory(&self, bytes: u64) -> bool {

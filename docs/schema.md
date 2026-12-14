@@ -20,6 +20,8 @@ A requester checks at most 12 remote holder claims. A holder admits up to two re
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches in a successful query describe the collection, not the whole web.
 
+On a network of one, **indexing pending** warns of unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. This status describes local progress, not crawl completeness. On a shared network, known gaps in selected published coverage are errors instead.
+
 ## Reading the tables
 
 Types are written plainly: text, integer, timestamp (always UTC), boolean, map, array.
@@ -36,7 +38,7 @@ hosts ──< pages ──1 captures ──1 documents
                          └──< csv
 ```
 
-- **`captures` records indexed visits**, failed fetches included. Each has a `capture_id`. In builds from `main` the [index writer](running-a-peer.md#where-to-query-a-visit) can differ from both the fetching peer (`peer`) and the archive peer. A local fetch needn’t appear here. A visit can be queryable before its archive seals. A row does not confirm that the original was saved. [Archive copies](running-a-peer.md#check-for-another-copy) keep the same ID and signature; they don’t add visits, documents or parsed rows on the receiving peer. A separate [sealed parsed copy](running-a-peer.md#query-a-parsed-copy) supplies the same capture columns and `documents.text` without a local WARC. `peer` still identifies the fetcher, not the holder.
+- **`captures` records indexed visits**, failed fetches included. Each has a `capture_id`. In builds from `main` the [index writer](running-a-peer.md#where-to-query-a-visit) can differ from both the fetching peer (`peer`) and the archive peer. A local fetch needn’t appear here. A visit can be queryable before its archive seals. A row does not confirm that the original was saved. [Archive copies](running-a-peer.md#check-for-another-copy) keep the same ID and signature; copying a WARC doesn’t copy SQL tables. A holder can later [fill missing visits](running-a-peer.md#fill-gaps-from-sealed-archives) here or at another writer. A separate [sealed parsed copy](running-a-peer.md#query-a-parsed-copy) supplies the same capture columns and `documents.text` without a local WARC. `peer` still identifies the fetcher, not the holder.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.

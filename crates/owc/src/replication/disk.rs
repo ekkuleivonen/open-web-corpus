@@ -166,7 +166,7 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
             }
         }
     }
-    for area in ["archive", "replicas", "index/archive"] {
+    for area in ["archive", "replicas", "index/archive", "index/checks"] {
         for file in files(&dir.join(area))? {
             if area == "replicas"
                 && file

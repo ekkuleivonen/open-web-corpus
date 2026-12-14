@@ -116,6 +116,7 @@ fn size(bytes: u64) -> String {
 }
 
 pub struct Answer {
+    pub rows_pending: bool,
     pub columns: Vec<String>,
     pub cost: distributed::Cost,
     batches: SendableRecordBatchStream,
@@ -322,8 +323,9 @@ async fn over_parts(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
     shared: Option<&SessionContext>,
-) -> Result<SessionContext, String> {
-    if parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready()) {
+) -> Result<(SessionContext, bool), String> {
+    let pending = parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready());
+    if pending {
         guard.readers().check_rows()?;
     }
     let parsed_bytes: u64 = parts.iter().map(|p| p.parsed_bytes).sum();
@@ -362,7 +364,7 @@ async fn over_parts(
         }
         None => session(limits, parsed_bytes)?,
     };
-    context_over(context, base).await
+    Ok((context_over(context, base).await?, pending))
 }
 
 fn session(limits: QueryLimits, parsed_bytes: u64) -> Result<SessionContext, String> {
@@ -460,7 +462,7 @@ pub async fn ask_snapshot(
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let context = over_parts(parts, limits, &guard, None).await?;
+    let (context, rows_pending) = over_parts(parts, limits, &guard, None).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -480,6 +482,7 @@ pub async fn ask_snapshot(
         .map_err(|error| limits.said(&error))?;
     Ok(Answer {
         cost: distributed::Cost::new(plan, &context),
+        rows_pending,
         columns,
         batches,
         limits,

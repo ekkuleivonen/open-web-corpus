@@ -16,10 +16,11 @@ pub(super) const WIDTH: usize = 16;
 pub(super) struct Filter {
     pub site: Option<String>,
     bounds: Option<(ParsedKey, ParsedKey)>,
+    pub visits: Vec<ParsedKey>,
     pub hosts: Option<(String, String)>,
 }
 
-fn key(point: &Point) -> Result<ParsedKey> {
+pub(super) fn key(point: &Point) -> Result<ParsedKey> {
     Ok(ParsedKey::new(&point.url, point.visit)?)
 }
 
@@ -88,12 +89,18 @@ impl Filter {
         Ok(Self {
             site,
             bounds,
+            visits: Vec::new(),
             hosts,
         })
     }
 
     pub fn matches(&self, sites: &BTreeSet<String>, first: &ParsedKey, last: &ParsedKey) -> bool {
         self.site.as_ref().is_none_or(|s| sites.contains(s))
+            && (self.visits.is_empty()
+                || self
+                    .visits
+                    .iter()
+                    .any(|k| (first <= k && k <= last) || first.url == k.url || last.url == k.url))
             && self
                 .bounds
                 .as_ref()

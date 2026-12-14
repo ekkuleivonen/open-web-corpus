@@ -21,6 +21,7 @@ use url::Url;
 
 use super::{
     ARCHIVE, INDEX, Replication, Reply, Request, Reservation,
+    live::{Delivery, Source},
     maintain::willing,
     protocol::{HANDSHAKE, send},
 };
@@ -33,6 +34,7 @@ pub(super) struct Live {
     pub parser: u32,
     pub id: [u8; 32],
     pub document: usize,
+    pub indexes: [Option<EndpointId>; super::INDEX_COPIES],
 }
 
 impl Live {
@@ -41,7 +43,13 @@ impl Live {
             parser: owc_parse::PARSER_VERSION,
             id: capture.id(),
             document: capture.document_size(),
+            indexes: [None; super::INDEX_COPIES],
         }
+    }
+
+    pub fn with_indexes(mut self, indexes: &[EndpointAddr]) -> Self {
+        self.indexes = std::array::from_fn(|i| indexes.get(i).map(|addr| addr.id));
+        self
     }
 
     pub fn space(&self, record: usize, body: usize) -> io::Result<u64> {
@@ -54,6 +62,19 @@ impl Live {
 }
 
 impl Archival for Discovery {
+    fn helpers(&self) -> Vec<EndpointId> {
+        self.replication.helpers()
+    }
+
+    fn invite_fetcher(
+        self: Arc<Self>,
+        peer: EndpointId,
+        site: String,
+        pulls: tokio::sync::mpsc::Sender<owc_crawl::work::Pull>,
+    ) -> Pending<'static, Result<()>> {
+        Box::pin(async move { self.replication.share(peer, site, pulls).await })
+    }
+
     fn indexing(self: Arc<Self>) -> Box<dyn owc_crawl::archival::Indexing> {
         Box::new(super::live::Crawl::new(self))
     }
@@ -112,14 +133,28 @@ impl Archival for Discovery {
         &'a self,
         peer: EndpointAddr,
         site: &'a str,
+        permission: Option<(EndpointId, iroh::Signature)>,
         id: [u8; 32],
     ) -> Pending<'a, WriteResult> {
         Box::pin(async move {
-            match self
-                .replication
-                .ask(peer, Request::Confirm(site.to_owned(), id))
-                .await
-            {
+            let service = &self.replication;
+            let reply = match permission {
+                Some((fetcher, permission)) if peer.id == service.endpoint.id() => {
+                    service
+                        .check_for(peer.id, site.into(), id, fetcher, permission)
+                        .await
+                }
+                Some((fetcher, permission)) => {
+                    service
+                        .ask(
+                            peer,
+                            Request::ConfirmForV1(site.into(), id, fetcher, permission),
+                        )
+                        .await
+                }
+                None => service.ask(peer, Request::Confirm(site.into(), id)).await,
+            };
+            match reply {
                 Ok(Reply::Saved(saved)) if saved == id => WriteResult::Confirmed,
                 Ok(Reply::Missing) => WriteResult::Failed("the receiver did not save this visit"),
                 _ => WriteResult::Unconfirmed,
@@ -169,7 +204,18 @@ impl Replication {
         role: &str,
         bytes: u64,
     ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
-        let lock = if role == INDEX {
+        self.admit_transfer(role, bytes, false).await
+    }
+
+    pub(super) async fn admit_transfer(
+        &self,
+        role: &str,
+        bytes: u64,
+        repair: bool,
+    ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
+        let lock = if repair {
+            &self.repair_write
+        } else if role == INDEX {
             &self.live_write
         } else {
             &self.write
@@ -194,11 +240,21 @@ impl Replication {
         &self,
         peer: EndpointAddr,
         capture: &SignedCapture,
-        live: Option<(Live, &owc_diary::Diary)>,
+        live: Option<Delivery<'_>>,
     ) -> WriteResult {
         let (record, body) = (capture.encoded().len(), capture.body().len());
         let request = match live {
-            Some((job, _)) => Request::LiveV1(record, body, job),
+            Some(Delivery {
+                job,
+                source: Source::Sealed,
+                ..
+            }) => {
+                let Ok(signer) = EndpointId::from_bytes(&capture.record().peer) else {
+                    return WriteResult::Failed("invalid fetching peer");
+                };
+                Request::ForwardV1(record, body, job, signer)
+            }
+            Some(delivery) => Request::LiveV2(record, body, delivery.job),
             None => Request::Capture(record, body),
         };
         let id = peer.id;
@@ -232,7 +288,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
         let result = super::live::awaiting_receipt(
-            live.map(|(_, diary)| diary),
+            live.and_then(|delivery| delivery.source.diary()),
             capture,
             id,
             timeout(CAPTURE, transfer),
@@ -280,6 +336,7 @@ impl Replication {
         record: usize,
         body: usize,
         live: Option<Live>,
+        original: Option<EndpointId>,
     ) -> Result<Reply> {
         let (role, bytes) = match live {
             Some(job) => (INDEX, job.space(record, body)),
@@ -288,20 +345,21 @@ impl Replication {
         let Ok(bytes) = bytes else {
             return Ok(Reply::Refused);
         };
-        let Some((_permit, writer, reservation)) = self.admit(role, bytes).await else {
+        let Some((_permit, writer, reservation)) =
+            self.admit_transfer(role, bytes, original.is_some()).await
+        else {
             return Ok(Reply::Refused);
         };
 
         send(tx, &Reply::Ready).await?;
         let (reply, mut rx) = timeout(HANDSHAKE, conn.accept_bi()).await??;
         *tx = reply;
-        let peer = conn.remote_id();
+        let peer = original.unwrap_or_else(|| conn.remote_id());
         let bytes = timeout(CAPTURE, rx.read_to_end(64 + record + body)).await??;
         if bytes.len() != 64 + record + body {
             return Ok(Reply::Refused);
         }
-        let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || {
+        let verified = tokio::task::spawn_blocking(move || {
             let bytes = bytes::Bytes::from(bytes);
             let (signature, rest) = bytes.split_first_chunk::<64>().unwrap();
             let Ok(capture) = SignedCapture::from_peer(
@@ -311,13 +369,33 @@ impl Replication {
                 bytes.slice(64 + record..),
                 live.map(|job| (job.id, job.document)),
             ) else {
-                return Ok(Reply::Refused);
+                return None;
             };
-            let Some(site) = site(&Url::parse(&capture.record().url)?) else {
-                return Ok(Reply::Refused);
-            };
+            let site = site(&Url::parse(&capture.record().url).ok()?)?;
+            Some((capture, site))
+        })
+        .await?;
+        let Some((capture, site)) = verified else {
+            return Ok(Reply::Refused);
+        };
+        if let Some(job) = live
+            && (!reservation.fits_capture(&self.dir, INDEX)
+                || self.assign(job, &capture).await.is_err())
+        {
+            return Ok(Reply::Refused);
+        }
+        let dir = self.dir.clone();
+        let yield_to = original.is_some().then(|| self.live_write.clone());
+        tokio::task::spawn_blocking(move || {
             if live.is_some() {
-                return super::live::accept(&dir, &writer, &site, &capture, reservation);
+                return super::live::accept(
+                    &dir,
+                    &writer,
+                    &site,
+                    &capture,
+                    reservation,
+                    yield_to.as_deref(),
+                );
             }
             writer.with_store(|store| {
                 if !reservation.fits_capture(&dir, ARCHIVE) {

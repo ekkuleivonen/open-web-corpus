@@ -853,4 +853,73 @@ async fn an_upgrade_accounts_for_old_copies_but_only_reclaims_replaced_writer_fi
     Ok(())
 }
 
+#[tokio::test]
+async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let origin = Peer::new(&net, &lookup).await;
+    let archive = Peer::new(&net, &lookup).await;
+    let first = Peer::new(&net, &lookup).await;
+    let second = Peer::new(&net, &lookup).await;
+    let writer = attach(&origin)?;
+    let _first = attach(&first)?;
+    let _second = attach(&second)?;
+    for n in 1..=2 {
+        visit(&writer, n)?;
+    }
+    let original = writer.with_store(|s| s.seal())?.unwrap();
+    let segment = Segment::parse(&original).unwrap();
+    for peer in [&archive, &first] {
+        let replica = segment.path(&peer.service.dir, "replicas");
+        fs::create_dir_all(replica.parent().unwrap())?;
+        fs::copy(&original, replica)?;
+    }
+    seal(&origin, &writer, 1, 1).await?;
+    origin.service.maintain_parts(&BTreeMap::new(), 0).await?;
+    let outgoing = sealed::folders(origin.dir.path(), true)?.remove(0);
+    let source = outgoing.file_name().unwrap().to_str().unwrap().parse()?;
+    let parts = Catalog::read(&outgoing)?.active;
+    assert_eq!(parts.len(), 2);
+    let mut routes = Servers::new();
+    for (holder, entry) in [&first, &second].into_iter().zip(parts) {
+        let key = parsed::PartKey::new(source, &entry)?;
+        let receipts = [(origin.id(), origin.service.statement(key, true))].into();
+        let reply = origin
+            .service
+            .ask(holder.id().into(), Request::KeepPart(key, receipts))
+            .await?;
+        assert!(matches!(reply, Reply::State(s) if s.stored));
+        routes.insert(holder.id(), holder.service.endpoint.addr());
+    }
+    origin.router.shutdown().await?;
+    settings(&archive, r#"{"offered_roles":["storage:archive"]}"#)?;
+    archive.service.routes(routes)?;
+    let (id, offer) = first.offer(ROLES);
+    archive.service.neighbours.lock().unwrap().offer(id, offer);
+    let diary = owc_diary::Diary::default();
+    settings(&first, "{}")?;
+    let local = first.service.check_segment(segment, &diary).await?;
+    assert_eq!(
+        (local.confirmed, local.accepted, local.complete),
+        (1, 0, false)
+    );
+    assert!(first.service.attempts.lock().unwrap().is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    for (n, holder) in [(1, &first), (2, &second)] {
+        holder
+            .service
+            .publish_parsed(&mut parsed::Publications::default())
+            .await?;
+        let batch = archive.service.check_segment(segment, &diary).await?;
+        assert_eq!(
+            (batch.confirmed, batch.accepted, batch.complete),
+            (n, 0, n == 2)
+        );
+        assert!(archive.service.attempts.lock().unwrap().is_empty());
+    }
+    Ok(())
+}
+
 mod distributed;

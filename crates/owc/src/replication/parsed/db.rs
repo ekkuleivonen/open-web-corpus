@@ -14,7 +14,7 @@ use super::{Filter, LEASE, Operation, Update, now, tree::span};
 
 pub(in crate::replication) const DATABASE: &str = "index/parsed-v1.sqlite";
 
-fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> {
+fn initialise(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS entries (
         holder BLOB NOT NULL, source BLOB NOT NULL, level INTEGER NOT NULL, position INTEGER NOT NULL,
         issued INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID;
@@ -27,6 +27,11 @@ fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> 
         END;
         CREATE INDEX IF NOT EXISTS by_source ON sites(holder, source);
         CREATE INDEX IF NOT EXISTS heads ON entries(level) WHERE level = -1;")?;
+    Ok(())
+}
+
+fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> {
+    initialise(tx)?;
     let (source, level, position) = match update {
         Update::Head(claim) => (claim.root.source, -1, 0),
         Update::Page(slot, _, page) => {
@@ -78,28 +83,30 @@ fn put(tx: &Transaction<'_>, holder: EndpointId, update: &Update) -> Result<()> 
     Ok(())
 }
 
-fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
+fn heads(db: &Connection, filter: &Filter, limits: &Limits, history: bool) -> Result<Reply> {
     let cutoff = now().saturating_sub(LEASE);
+    let since = if history { 0 } else { cutoff };
     if !db
         .prepare("SELECT 1 FROM entries WHERE level = -1 AND issued >= ?")?
-        .exists([cutoff])?
+        .exists([since])?
     {
         return Ok(Reply::Missing);
     }
     let mut statement = db.prepare(if filter.site.is_some() {
-        "SELECT data FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
+        "SELECT data, issued FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
             (SELECT holder,source FROM sites WHERE site IN (?2, ''))"
     } else {
-        "SELECT data FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
+        "SELECT data, issued FROM entries WHERE level = -1 AND issued >= ?1 AND (holder,source) IN
             (SELECT holder,source FROM sites WHERE lo <= ?3 AND hi >= ?2)"
     })?;
     let mut rows = if let Some(site) = &filter.site {
-        statement.query(params![cutoff, site])?
+        statement.query(params![since, site])?
     } else {
         let (lo, hi) = filter.hosts.clone().unwrap_or_else(|| span(""));
-        statement.query(params![cutoff, lo, hi])?
+        statement.query(params![since, lo, hi])?
     };
     let mut claims = Vec::new();
+    let mut expired = Vec::new();
     let mut damaged = false;
     let mut limited = false;
     let mut left = limits
@@ -122,7 +129,11 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
         match claim.root.matches(filter) {
             Ok(true) => {
                 left -= data.len();
-                claims.push(*claim);
+                if row.get::<_, u64>(1)? < cutoff {
+                    expired.push(*claim);
+                } else {
+                    claims.push(*claim);
+                }
             }
             Ok(false) => (),
             Err(_) => damaged = true,
@@ -130,6 +141,7 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
     }
     Ok(Reply::ParsedHeads {
         claims,
+        expired,
         damaged,
         limited,
     })
@@ -138,11 +150,31 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits) -> Result<Reply> {
 fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
     let path = dir.join(DATABASE);
     if !path.try_exists()? {
+        if let Operation::Writers(_, slots) = op {
+            return Ok(Reply::Writers(vec![None; slots.len()]));
+        }
         return Ok(Reply::Missing);
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     match op {
-        Operation::Heads(selection) => heads(&db, &Filter::new(&selection)?, limits),
+        Operation::Writers(parser, slots) => {
+            if !db.table_exists(None, "writers")? {
+                return Ok(Reply::Writers(vec![None; slots.len()]));
+            }
+            let mut read = db.prepare("SELECT writer FROM writers WHERE parser=? AND slot=?")?;
+            let mut writers = Vec::with_capacity(slots.len());
+            for slot in slots {
+                let writer = read
+                    .query_row(params![parser, slot.as_bytes()], |r| {
+                        r.get::<_, [u8; 32]>(0)
+                    })
+                    .optional()?;
+                writers.push(writer.as_ref().map(EndpointId::from_bytes).transpose()?);
+            }
+            Ok(Reply::Writers(writers))
+        }
+        Operation::Heads(selection) => heads(&db, &Filter::new(&selection)?, limits, false),
+        Operation::History(selection) => heads(&db, &Filter::new(&selection)?, limits, true),
         Operation::Read(holder, slot) => {
             let data: Vec<u8> = db.query_row(
                 "SELECT data FROM entries WHERE (holder, source, level, position) = (?, ?, ?, ?) AND issued >= ?",
@@ -176,7 +208,7 @@ impl Replication {
             let _permit = permit;
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             db.execute(
-                "DELETE FROM entries WHERE issued < ?",
+                "DELETE FROM entries WHERE level >= 0 AND issued < ?",
                 [now().saturating_sub(LEASE)],
             )?;
             Ok(())
@@ -192,6 +224,11 @@ impl Replication {
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
         let size = serde_json::to_vec(&op)?.len();
         ensure!(size <= MAX_METADATA && limits.fits_in_memory(size as u64));
+        if let Operation::Outcomes(parser, site, view, ids) = op {
+            ensure!(limits.allows(super::SQL) || peer == self.endpoint.id());
+            ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
+            return self.outcomes(peer, site, view, ids).await;
+        }
         if let Operation::Check(source, version, selection) = op {
             ensure!(limits.allows_capture(super::SQL, 1));
             let filter = Filter::new(&selection)?;
@@ -236,26 +273,71 @@ impl Replication {
         }
         ensure!(limits.allows(INDEX));
         let dir = self.dir.clone();
-        let Operation::Put(update) = op else {
-            return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
-        };
-        ensure!(now().abs_diff(update.issued()) < LEASE);
-        if let Update::Head(claim) = &update {
-            ensure!(claim.addr.id == peer && self.valid_head(claim));
+        match &op {
+            Operation::Put(update) => {
+                ensure!(now().abs_diff(update.issued()) < LEASE);
+                if let Update::Head(claim) = update {
+                    ensure!(claim.addr.id == peer && self.valid_head(claim));
+                }
+            }
+            Operation::Build(parser, hash) => return self.claim_build(peer, *parser, *hash),
+            Operation::Assign(parser, _) => ensure!(*parser == owc_parse::PARSER_VERSION),
+            _ => {
+                if let Operation::Writers(_, slots) = &op {
+                    ensure!((1..=super::BATCH).contains(&slots.len()));
+                }
+                let _opening = if dir
+                    .join(DATABASE)
+                    .metadata()
+                    .is_ok_and(|file| file.len() > 0)
+                {
+                    None
+                } else {
+                    Some(timeout(HANDSHAKE, self.database.lock()).await?)
+                };
+                return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
+            }
         }
         let permit = timeout(HANDSHAKE, Arc::clone(&self.database).lock_owned()).await?;
         let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
         ensure!(limits.allows(INDEX) && limits.fits_in_memory(size as u64));
         let space = limits
+            .clone()
             .after_storing(self.used())
             .space(&dir)
             .context("cannot check index space")?;
         let used = Arc::clone(&self.used);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            index::transaction(&dir, &used, DATABASE, space, |tx| put(tx, peer, &update))
+            if space == 0
+                && let Operation::Assign(parser, slot) = op
+            {
+                return get(&dir, Operation::Writers(parser, vec![slot]), &limits);
+            }
+            index::transaction(&dir, &used, DATABASE, space, |tx| match op {
+                Operation::Put(update) => put(tx, peer, &update),
+                Operation::Assign(parser, slot) => {
+                    initialise(tx)?;
+                    tx.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS writers (
+                        parser INTEGER NOT NULL, slot BLOB NOT NULL, writer BLOB NOT NULL,
+                        PRIMARY KEY(parser,slot)) WITHOUT ROWID;",
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO writers VALUES (?,?,?)",
+                        params![parser, slot.as_bytes(), peer.as_bytes()],
+                    )?;
+                    ensure!(
+                        tx.prepare("SELECT 1 FROM writers WHERE parser=? AND slot=? AND writer=?")?
+                            .exists(params![parser, slot.as_bytes(), peer.as_bytes()])?,
+                        "already assigned to a different writer"
+                    );
+                    Ok(())
+                }
+                _ => unreachable!(),
+            })?;
+            Ok(Reply::Published)
         })
-        .await??;
-        Ok(Reply::Published)
+        .await?
     }
 }

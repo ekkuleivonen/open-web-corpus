@@ -5,13 +5,10 @@ use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
 use iroh_blobs::Hash;
 use owc_control::parsed::Plan;
-use owc_store::{
-    PartFiles, ReaderGuard,
-    sealed::{self, Catalog},
-};
+use owc_store::{PartFiles, ReaderGuard, sealed};
 use serde::{Deserialize, Serialize};
 
-use super::{LocalSource, Replication, Servers, Tree, copies};
+use super::{LocalSource, Replication, Servers, Tree};
 
 #[derive(Default)]
 pub(in crate::replication) struct Coverage {
@@ -116,22 +113,17 @@ impl Replication {
                     "SQL replica not offered"
                 );
                 let folder = sealed::folder(&self.dir, false, pin.source.as_bytes());
-                let catalog = Catalog::read(&folder)?;
+                let (tree, entries) = self.verified_replica(pin.source).await?;
+                let root = tree.root;
+                ensure!(
+                    root.version() == pin.version && root.revision.ready == root.revision.committed,
+                    "stale SQL replica"
+                );
                 let mut remaining = pin.parts;
-                for entry in &catalog.active {
-                    if !remaining.remove(&owc_store::hex(&entry.view.range.id)) {
-                        continue;
+                for entry in entries {
+                    if remaining.remove(&owc_store::hex(&entry.view.range.id)) {
+                        parts.push(entry.view.files(&folder)?);
                     }
-                    let root = self.branch(entry)?.root;
-                    ensure!(
-                        entry.generation == copies::generation(&catalog)
-                            && root.source == pin.source
-                            && root.version() == pin.version
-                            && root.revision.ready == root.revision.committed
-                            && self.matching_files(&folder, entry).await?.is_empty(),
-                        "stale or damaged SQL replica"
-                    );
-                    parts.push(entry.view.files(&folder)?);
                 }
                 ensure!(remaining.is_empty(), "missing assigned SQL replica");
             } else {

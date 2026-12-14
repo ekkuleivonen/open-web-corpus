@@ -159,6 +159,9 @@ where
         .set(Arc::downgrade(&crawl_store))
         .unwrap();
     let fetcher = Arc::new(fetcher);
+    discovery
+        .replication
+        .enable_crawling(fetcher.clone(), diary.clone());
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
 
@@ -184,6 +187,7 @@ where
 
     let exchange = discovery.exchange(&data);
     let replicate = discovery.replicate();
+    let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(diary.clone()));
     let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due));
     tokio::pin!(exchange, shutdown, replicate);
 
@@ -194,6 +198,7 @@ where
                 break;
             }
             _ = &mut replicate => unreachable!(),
+            _ = &mut catch_up => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {
                     Err(error) => format!("offer exchange stopped: {error}"),
@@ -254,6 +259,7 @@ where
     }
 
     drop(sealing);
+    drop(catch_up);
     crawl_req_rx.close();
     while let Some(submission) = crawl_req_rx.recv().await {
         let _ = submission.done.send(Err(ControlError::new(
@@ -670,7 +676,7 @@ async fn send_answer(
     readers: &Arc<Readers>,
 ) {
     let last = match send_rows(writer, peer, sql, readers).await {
-        Ok(()) => Response::answer_done(),
+        Ok(pending) => Response::answer_done(pending),
         Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
         Err(None) => return,
     };
@@ -682,7 +688,7 @@ async fn send_rows(
     peer: &crate::replication::Replication,
     sql: Option<String>,
     readers: &Arc<Readers>,
-) -> Result<(), Option<String>> {
+) -> Result<Option<bool>, Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
     let limits = QueryLimits::of_this_machine()?;
     let deadline = tokio::time::Instant::now() + limits.time;
@@ -704,7 +710,7 @@ async fn send_rows(
     .await
     .unwrap_or_else(|_| Err(Some(limits.time_exceeded())));
     running.finish(&result);
-    result
+    result.map(|()| running.pending)
 }
 
 fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {

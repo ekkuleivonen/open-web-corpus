@@ -249,15 +249,19 @@ pub async fn holder(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
 ) -> Result<Holder, String> {
-    let context = over_parts(parts, limits, guard, None).await?;
-    make_holder(fragment, context, limits).await
+    let (context, pending) = over_parts(parts, limits, guard, None).await?;
+    make_holder(fragment, context, pending, limits).await
 }
 
 async fn make_holder(
     fragment: &Fragment,
     context: SessionContext,
+    pending: bool,
     limits: QueryLimits,
 ) -> Result<Holder, String> {
+    if pending {
+        return Err("SQL snapshot contains unfinished rows".into());
+    }
     let plan = fragment.bind(&context).await.map_err(|e| e.to_string())?;
     let physical = context
         .state()
@@ -289,8 +293,8 @@ impl Distributed {
         limits: QueryLimits,
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
-        let context = over_parts(parts, limits, guard, Some(&self.context)).await?;
-        make_holder(&self.fragment, context, limits).await
+        let (context, pending) = over_parts(parts, limits, guard, Some(&self.context)).await?;
+        make_holder(&self.fragment, context, pending, limits).await
     }
 
     pub async fn execute(
@@ -309,6 +313,7 @@ impl Distributed {
             .execute(0, ctx.task_ctx())
             .map_err(|e| limits.said(&e))?;
         Ok(Answer {
+            rows_pending: false,
             columns: self.columns,
             batches,
             limits,
