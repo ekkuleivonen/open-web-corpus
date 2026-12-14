@@ -96,6 +96,23 @@ HAVING count(*) > 1;
 
 ## Corpus tables
 
+### `crawls`
+
+In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) reads summaries without reading page rows or visit lists.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `crawl` | text | Crawl ID, as in `captures.crawl` |
+| `peer` | text | ID of the peer that started the crawl, not necessarily the fetcher |
+| `pattern` | text | The address pattern as understood by OWC |
+| `capture_limit` | integer | Maximum number of visits to keep, not a predicted total |
+| `status` | text | `crawling`, `archiving`, `indexing`, `completed`, `failed` or `cancelled` |
+| `archived` | integer | Distinct accepted visits with confirmed archive writes |
+| `indexed` | integer | Those visits with confirmed indexing outcomes, including recorded parse errors |
+| `started_at` | timestamp | When the crawl started |
+| `updated_at` | timestamp | Last change of state or confirmed progress, not the last time the starter was seen |
+| `finished_at` | timestamp | When the crawl completed, failed or was cancelled; otherwise `NULL` |
+
 ### `hosts`
 
 One row per host name in the corpus.

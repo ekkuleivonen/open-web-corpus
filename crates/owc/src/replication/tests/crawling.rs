@@ -809,3 +809,241 @@ async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
     assert_eq!(server.log().await.len(), 101);
     Ok(())
 }
+
+async fn sql(dir: &std::path::Path, sql: &str) -> Result<(bool, Vec<Vec<owc_query::Value>>)> {
+    let mut answer = owc_query::ask(
+        dir,
+        sql,
+        owc_query::QueryLimits::of_this_machine().unwrap(),
+        &Readers::new(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    let mut rows = Vec::new();
+    while let Some(batch) = answer.next_rows().await {
+        rows.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    Ok((answer.rows_pending, rows))
+}
+
+const PROGRESS: &str = "SELECT crawl, peer, pattern, capture_limit, status, archived, indexed, started_at, updated_at, finished_at FROM crawls ORDER BY started_at DESC LIMIT 10";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site() -> Result<()> {
+    use owc_crawl::index::{DATABASE, Index};
+    use owc_query::Value::{Integer, Null, Text};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let first = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let other = Peer::new(&net, &lookup).await;
+    let mut request = request(&server, "size.test", 1000);
+    request.pattern = Pattern::parse(&format!("http://size.test:{}/progress/*", server.main))?;
+    let a = first.service();
+    let offers = [other.offer(&[INDEX])].into();
+    let mut withheld = Some(
+        a.live_bytes
+            .try_acquire_many(a.live_bytes.available_permits() as u32)?,
+    );
+    let mut expected = Vec::new();
+    let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
+    let result = timeout(
+        Duration::from_secs(180),
+        crawl_shared(
+            &first.fetcher,
+            &first.store,
+            first.dir.path(),
+            &request,
+            rx,
+            &Diary::default(),
+            |visit| {
+                expected.push(visit.id.unwrap());
+                if expected.len() == 3 {
+                    drop(withheld.take());
+                }
+                if expected.len() % 16 == 0 {
+                    let mut jobs = std::mem::take(&mut *first.discovery.indexing.lock().unwrap());
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(async {
+                            while let Some(job) = jobs.join_next().await {
+                                job.unwrap();
+                            }
+                        })
+                    });
+                }
+            },
+        ),
+    )
+    .await??;
+    let CrawlOutcome::Finished(report) = result else {
+        panic!("cancelled")
+    };
+    assert_eq!((report.captured, report.ending), (1000, Ending::Capped));
+    assert_eq!(server.log().await.len(), 1000);
+    drop(server);
+    let mut jobs = std::mem::take(&mut *first.discovery.indexing.lock().unwrap());
+    while let Some(job) = jobs.join_next().await {
+        job?;
+    }
+    let part = owc_store::Part::whole_site("size.test");
+    assert_eq!(first.store.with_store(|s| s.records(&part))?.len(), 997);
+    let path = first.store.with_store(|s| s.seal())?.unwrap();
+    let segment = Segment::parse(&path).unwrap();
+    let program = parse_program::parse_program(Default::default());
+    let build =
+        || owc_store::build_missing_rows(first.dir.path(), &program, &AtomicBool::new(false));
+    build()?;
+    a.maintain_records(&offers, 0, true).await?;
+    let (pending, rows) = sql(other.dir.path(), PROGRESS).await?;
+    assert!(!pending);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0][..7],
+        [
+            Text(report.crawl.clone()),
+            Text(first.id().to_string()),
+            Text(request.pattern.to_string()),
+            Integer(1000),
+            Text("indexing".into()),
+            Integer(1000),
+            Integer(997)
+        ]
+    );
+    assert_eq!(rows[0][9], Null);
+    assert!(
+        sql(first.dir.path(), "SELECT count(*) FROM dom WHERE name='h9'")
+            .await?
+            .0
+    );
+    let mut delivered = 0;
+    for _ in 0..1000usize.div_ceil(parsed::BATCH) {
+        delivered += a.check_segment(segment, &Diary::default()).await?.accepted;
+    }
+    assert_eq!(delivered, 3);
+    a.maintain_records(&offers, 1, true).await?;
+    assert_eq!(sql(other.dir.path(), PROGRESS).await?.1, rows);
+    build()?;
+    a.maintain_records(&offers, 2, true).await?;
+    let (pending, errors) =
+        sql(first.dir.path(), "SELECT count(parse_error) FROM documents").await?;
+    assert!(!pending);
+    assert_eq!(errors, [vec![Integer(1)]]);
+    assert_eq!(
+        sql(first.dir.path(), "SELECT count(*) FROM dom WHERE name='h1'")
+            .await?
+            .1,
+        [vec![Integer(1)]]
+    );
+    first.discovery.shutdown().await;
+    let other = other.restart(&net, &lookup).await;
+    let after = sql(other.dir.path(), PROGRESS).await?.1;
+    assert_eq!(
+        after[0][4..7],
+        [Text("completed".into()), Integer(1000), Integer(1000)]
+    );
+    assert_eq!(after[0][7], rows[0][7]);
+    assert_ne!(after[0][9], Null);
+    assert_eq!(sql(other.dir.path(), PROGRESS).await?.1, after);
+    assert!(
+        sql(other.dir.path(), "SELECT count(*) FROM captures")
+            .await?
+            .0
+    );
+    let index = Index::read(other.dir.path())?.unwrap();
+    let s = index.summaries()?.pop().unwrap();
+    index.verify(&s)?;
+    assert_eq!(
+        index
+            .batch(&s, 0, 1000, false)?
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(!other.dir.path().join("crawls").exists());
+    assert!(
+        fs::read_dir(first.dir.path().join("crawls"))?
+            .next()
+            .is_none()
+    );
+    println!(
+        "{rows:?} -> {after:?}; 3 repairs with site stopped, {} bytes on replica, {} summary bytes, {} ID bytes",
+        other.dir.path().join(DATABASE).metadata()?.len(),
+        serde_json::to_vec(&s)?.len(),
+        32 * s.archived
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn running_cancelled_and_failed_crawls_do_not_need_a_page_index() -> Result<()> {
+    use owc_query::Value::{Integer, Null, Text};
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let a = first.service();
+    let dir = first.dir.path();
+    let _held = a.live_write.lock().await;
+    let writing = a.write.lock().await;
+    let (cancel, rx) = watch::channel(owc_crawl::Signal::Running);
+    let request = request(&server, "feeds.test", 50);
+    let diary = Diary::default();
+    let mut crawl = Box::pin(crawl_shared(
+        &first.fetcher,
+        &first.store,
+        dir,
+        &request,
+        rx,
+        &diary,
+        |_| {
+            cancel.send(owc_crawl::Signal::Cancel).unwrap();
+        },
+    ));
+    tokio::select! {
+        biased;
+        result=&mut crawl=>panic!("finished before fetching: {result:?}"),
+        result=sql(dir,PROGRESS)=>{
+            let (pending,rows)=result?;
+            assert!(!pending);
+            assert_eq!(rows[0][4..7],[Text("crawling".into()),Integer(0),Integer(0)]);
+            assert_eq!(rows[0][9],Null);
+        }
+    }
+    drop(writing);
+    assert_eq!(crawl.await?, CrawlOutcome::Cancelled);
+    let cancelled = sql(dir, PROGRESS).await?.1.remove(0);
+    assert_eq!(
+        cancelled[4..7],
+        [Text("cancelled".into()), Integer(1), Integer(0)]
+    );
+    assert_ne!(cancelled[9], Null);
+    fs::write(dir.join("offer.json"), r#"{"offered_roles":[]}"#)?;
+    assert!(first.run(&request, |_| {}).await.is_err());
+    let rows = sql(dir, PROGRESS).await?.1;
+    assert_eq!(
+        rows[0][4..7],
+        [Text("failed".into()), Integer(0), Integer(0)]
+    );
+    assert_ne!(rows[0][9], Null);
+    assert_eq!(rows[1], cancelled);
+    assert!(fs::read_dir(dir.join("crawls"))?.next().is_none());
+    Ok(())
+}

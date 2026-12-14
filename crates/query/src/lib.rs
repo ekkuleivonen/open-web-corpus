@@ -1,5 +1,7 @@
 mod captures;
 mod column;
+mod crawls;
+pub use crawls::summaries_only;
 mod dom;
 mod hosts;
 pub mod resources;
@@ -145,6 +147,7 @@ const VIEWS: &[(&str, &str)] = &[
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
+        ("crawls", crawls::table(&[])?),
         ("captures", Arc::new(EmptyTable::new(schema_of(CAPTURES)))),
         ("documents", Arc::new(EmptyTable::new(documents_schema()))),
         ("dom", Arc::new(EmptyTable::new(dom::schema()))),
@@ -154,7 +157,7 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     }
     let context = context_over(SessionContext::new(), base).await?;
     let mut tables = Vec::new();
-    for name in ["captures", "documents", "dom"]
+    for name in ["crawls", "captures", "documents", "dom"]
         .into_iter()
         .chain(ROWS_TABLES.iter().map(|table| table.name()))
         .chain(VIEWS.iter().map(|(name, _)| *name))
@@ -313,11 +316,11 @@ fn captures_table(
 }
 
 async fn corpus(
-    data: &Path,
+    parts: Vec<owc_store::PartFiles>,
+    summaries: &[owc_crawl::index::Summary],
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
 ) -> Result<(SessionContext, bool), String> {
-    let parts = snapshot(data).map_err(|error| format!("reading the store: {error}"))?;
     let pending = parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready());
     if pending {
         guard.readers().check_rows()?;
@@ -342,6 +345,7 @@ async fn corpus(
             .collect()
     };
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
+        ("crawls", crawls::table(summaries)?),
         ("captures", captures_table(captures, guard)?),
         ("documents", documents_table(documents, guard)),
         (
@@ -421,11 +425,24 @@ pub async fn ask(
     limits: QueryLimits,
     readers: &Arc<Readers>,
 ) -> Result<Answer, String> {
+    ask_with_crawls(data, sql, limits, readers, None).await
+}
+
+pub async fn ask_with_crawls(
+    data: &Path,
+    sql: &str,
+    limits: QueryLimits,
+    readers: &Arc<Readers>,
+    summaries: Option<Vec<owc_crawl::index::Summary>>,
+) -> Result<Answer, String> {
     let deadline = Instant::now() + limits.time;
     let guard = readers.enter();
-    timeout_at(deadline, planned(data, sql, limits, deadline, guard))
-        .await
-        .unwrap_or_else(|_| Err(limits.time_exceeded()))
+    timeout_at(
+        deadline,
+        planned(data, sql, limits, deadline, guard, summaries),
+    )
+    .await
+    .unwrap_or_else(|_| Err(limits.time_exceeded()))
 }
 
 async fn planned(
@@ -434,8 +451,40 @@ async fn planned(
     limits: QueryLimits,
     deadline: Instant,
     guard: Arc<ReaderGuard>,
+    summaries: Option<Vec<owc_crawl::index::Summary>>,
 ) -> Result<Answer, String> {
-    let (context, rows_pending) = corpus(data, limits, &guard).await?;
+    let only = summaries_only(sql)?;
+    let dir = data.to_path_buf();
+    let pin = guard.clone();
+    let (parts, summaries, missing) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let _guard = pin;
+        let index = owc_crawl::index::Index::read(&dir).map_err(|e| e.to_string())?;
+        let summaries = match summaries {
+            Some(rows) => rows,
+            None => index
+                .as_ref()
+                .map(|db| db.summaries())
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default(),
+        };
+        let parts = if only {
+            vec![]
+        } else {
+            snapshot(&dir).map_err(|error| format!("reading the store: {error}"))?
+        };
+        let missing = !only
+            && !summaries.is_empty()
+            && !index.is_some_and(|db| {
+                db.covers(&summaries, &parts, limits.memory / 8)
+                    .unwrap_or(false)
+            });
+        Ok((parts, summaries, missing))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let (context, rows_pending) = corpus(parts, &summaries, limits, &guard).await?;
+    let rows_pending = rows_pending || missing;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
