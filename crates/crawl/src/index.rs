@@ -117,7 +117,10 @@ impl Summary {
 fn initialise(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS records (
         number INTEGER PRIMARY KEY, crawl TEXT UNIQUE NOT NULL, summary BLOB NOT NULL,
-        signature BLOB, start_url TEXT, reason TEXT, evidence BLOB);
+        signature BLOB, start_url TEXT, reason TEXT, evidence BLOB,
+        site TEXT NOT NULL, started INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS recent ON records(started DESC,crawl);
+        CREATE INDEX IF NOT EXISTS site_records ON records(site,started DESC,crawl);
         CREATE TABLE IF NOT EXISTS members (
         number INTEGER NOT NULL, ordinal INTEGER NOT NULL, capture BLOB NOT NULL, ready INTEGER NOT NULL,
         PRIMARY KEY(number,ordinal), UNIQUE(number,capture)) WITHOUT ROWID;
@@ -147,8 +150,22 @@ impl Index {
     }
 
     pub fn summaries(&self) -> Result<Vec<Summary>> {
-        let mut stmt = self.0.prepare("SELECT summary FROM records")?;
-        let mut rows = stmt.query([])?;
+        self.list(None, None)
+    }
+
+    pub fn list(&self, site: Option<&str>, recent: Option<usize>) -> Result<Vec<Summary>> {
+        let query = if site.is_some() {
+            "SELECT summary FROM records WHERE site=?2 ORDER BY started DESC,crawl LIMIT ?1"
+        } else {
+            "SELECT summary FROM records ORDER BY started DESC,crawl LIMIT ?1"
+        };
+        let mut stmt = self.0.prepare(query)?;
+        let limit = recent.map_or(-1, |n| n as i64);
+        let mut rows = if let Some(site) = site {
+            stmt.query(params![limit, site])?
+        } else {
+            stmt.query([limit])?
+        };
         let mut summaries = Vec::new();
         while let Some(row) = rows.next()? {
             summaries.push(serde_json::from_slice(row.get_ref(0)?.as_blob()?)?);
@@ -233,8 +250,14 @@ impl Index {
             return Ok(());
         }
         self.0.execute(
-            "INSERT INTO records(crawl,summary,start_url) VALUES(?,?,?)",
-            params![file.id, serde_json::to_vec(&summary)?, file.from],
+            "INSERT INTO records(crawl,summary,start_url,site,started) VALUES(?,?,?,?,?)",
+            params![
+                file.id,
+                serde_json::to_vec(&summary)?,
+                file.from,
+                summary.site()?,
+                started_at
+            ],
         )?;
         Ok(())
     }
@@ -272,6 +295,15 @@ impl Index {
         id: &str,
         captures: impl IntoIterator<Item = rusqlite::Result<Id>>,
     ) -> Result<()> {
+        self.restore(id, captures, None)
+    }
+
+    pub(crate) fn restore(
+        &mut self,
+        id: &str,
+        captures: impl IntoIterator<Item = rusqlite::Result<Id>>,
+        saved: Option<u64>,
+    ) -> Result<()> {
         self.change(id, |tx, number, s| {
             let mut put = tx.prepare(
                 "INSERT INTO members VALUES(?,?,?,0) ON CONFLICT(number,capture) DO NOTHING",
@@ -284,6 +316,10 @@ impl Index {
                     s.archived += 1;
                 }
             }
+            ensure!(
+                saved.is_none_or(|n| n == s.archived),
+                "crawl membership disagrees with queue"
+            );
             Ok(())
         })
     }
@@ -337,13 +373,15 @@ impl Index {
         for s in summaries.iter().filter(|s| s.archived > 0) {
             self.verify(s)?;
             left += s.archived as usize;
-            ensure!(left.div_ceil(8) <= memory);
+            ensure!(left <= memory);
             seen.insert(&s.crawl, vec![false; s.archived as usize]);
         }
         if left == 0 {
             return Ok(true);
         }
-        let mut find=self.0.prepare("SELECT ordinal FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND capture=?")?;
+        let mut find = self.0.prepare(
+            "SELECT ordinal FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND capture=?",
+        )?;
         for files in parts {
             for of in &files.archives {
                 let mut records =
@@ -429,8 +467,14 @@ pub fn install(
     } else {
         ensure!(start == 0);
         tx.execute(
-            "INSERT INTO records(crawl,summary,signature) VALUES(?,?,?)",
-            params![summary.crawl, bytes, signature],
+            "INSERT INTO records(crawl,summary,signature,site,started) VALUES(?,?,?,?,?)",
+            params![
+                summary.crawl,
+                bytes,
+                signature,
+                summary.site()?,
+                summary.started_at
+            ],
         )?;
         (tx.last_insert_rowid(), [0; 32])
     };

@@ -1025,10 +1025,13 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         let mut queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
         file.state = State::Running;
         queue.track(data, &path, &file, own)?;
-        let marker = data.join("crawls").join(&file.id);
-        if marker.try_exists()? {
-            std::fs::remove_file(marker)?;
-        }
+        store.with_state(|_, _, _| -> io::Result<()> {
+            let marker = data.join("crawls").join(&file.id);
+            if marker.try_exists()? {
+                std::fs::remove_file(marker)?;
+            }
+            Ok(())
+        })?;
         ended.captured = queue.saved;
         recover_checks(store, &mut queue, &archive_part, diary).await?;
         ended.captured = queue.saved;
@@ -1093,13 +1096,16 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     } else {
         None
     };
-    index.phase(&file.id, phase, reason.as_deref(), evidence.as_deref())?;
-    store.with_state(|s, _, _| s.clear_progress(&file.id))?;
-    for old in [path, data.join("crawls").join(&file.id)] {
-        if old.try_exists()? {
-            std::fs::remove_file(old)?;
+    store.with_state(|store, _, _| -> Result<()> {
+        index.phase(&file.id, phase, reason.as_deref(), evidence.as_deref())?;
+        store.clear_progress(&file.id)?;
+        for old in [path, data.join("crawls").join(&file.id)] {
+            if old.try_exists()? {
+                std::fs::remove_file(old)?;
+            }
         }
-    }
+        Ok(())
+    })?;
     let Some(ending) = run? else {
         ended.ending = "cancelled";
         return Ok(CrawlOutcome::Cancelled);

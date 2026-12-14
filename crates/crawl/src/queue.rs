@@ -76,16 +76,8 @@ pub(crate) fn reconcile(
     let saved: u64 = db.query_row("SELECT count(*) FROM pages WHERE done AND keep", [], |r| {
         r.get(0)
     })?;
-    let count = || -> Result<u64> { Ok(index.record(&file.id)?.unwrap().0.archived) };
-    if saved != count()? {
-        let mut stmt =
-            db.prepare("SELECT capture FROM pages WHERE done AND keep ORDER BY rowid")?;
-        index.append(&file.id, stmt.query_map([], |r| r.get(0))?)?;
-        ensure!(
-            index.record(&file.id)?.unwrap().0.archived == saved,
-            "crawl membership disagrees with queue"
-        );
-    }
+    let mut stmt = db.prepare("SELECT capture FROM pages WHERE done AND keep ORDER BY rowid")?;
+    index.restore(&file.id, stmt.query_map([], |r| r.get(0))?, Some(saved))?;
     Ok(index)
 }
 

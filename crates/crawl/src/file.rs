@@ -78,15 +78,6 @@ pub(crate) fn valid_id(name: &str) -> bool {
 
 impl CrawlFile {
     pub fn write(&self, data: &Path) -> io::Result<()> {
-        self.save(data, false)
-    }
-
-    #[cfg(test)]
-    fn with_queue(&self, data: &Path) -> io::Result<()> {
-        self.save(data, true)
-    }
-
-    fn save(&self, data: &Path, queued: bool) -> io::Result<()> {
         let dir = crawls_dir(data);
         if !dir.is_dir() {
             fs::create_dir_all(&dir)?;
@@ -100,9 +91,6 @@ impl CrawlFile {
         );
         if let Some(from) = &self.from {
             text.push_str(&format!("from {from}\n"));
-        }
-        if queued {
-            text.push_str("queue sqlite\n");
         }
         let unfinished = dir.join(format!("{}.tmp", self.id));
         let mut file = OpenOptions::new()
@@ -162,11 +150,13 @@ impl CrawlFile {
     pub fn recover(data: &Path, store: &mut owc_store::Store) -> io::Result<()> {
         let mut pending = HashSet::new();
         let mut ended = HashSet::new();
+        let index = crate::index::Index::read(data).map_err(io::Error::other)?;
         for file in Self::all(data)? {
             let path = crawls_dir(data).join(format!("{}.sqlite", file.id));
             if file.state == State::Running
                 && path.try_exists()?
-                && !crawls_dir(data).join(&file.id).try_exists()?
+                && let Some(db) = &index
+                && db.record(&file.id).map_err(io::Error::other)?.is_some()
             {
                 crate::queue::reconcile(data, &path, &file, store.peer())
                     .map_err(io::Error::other)?;
@@ -346,8 +336,12 @@ mod tests {
     #[test]
     fn a_lost_queue_is_not_an_invitation_to_recreate_a_crawl_from_local_pages() {
         let data = tempfile::tempdir().unwrap();
-        crawl("18eea1p7").with_queue(data.path()).unwrap();
+        let file = crawl("18eea1p7");
+        let mut index = crate::index::Index::open(data.path()).unwrap();
+        let store = owc_store::Store::open(data.path()).unwrap();
+        index.start(&file, store.peer()).unwrap();
         assert!(CrawlFile::all(data.path()).is_err());
+        fs::create_dir_all(crawls_dir(data.path())).unwrap();
         let queue = data.path().join("crawls/18eea1p7.sqlite");
         fs::write(queue, []).unwrap();
         assert!(CrawlFile::all(data.path()).is_err());
