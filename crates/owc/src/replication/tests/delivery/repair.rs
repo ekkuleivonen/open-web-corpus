@@ -511,3 +511,35 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     assert!(check(&peer, segment).await?.complete);
     Ok(())
 }
+
+#[tokio::test]
+async fn one_visit_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    let fetcher = Peer::new(&net, &lookup).await;
+    let (source, _builder) = writer(&fetcher.service, None)?;
+    let mut record = CaptureRecord::new(TERMS, 1, "terms");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let text = vec![b'x'; 16 << 10];
+    let large = source.with_store(|s| s.prepare(record, Some(&text), Some(&text)))?;
+    let small = visit(&source, TERMS, 2);
+    let id = small.id();
+    let segment = sealed(&peer, &[large, small])?;
+    let rows = peer.attach()?;
+    settings(
+        &peer.service,
+        &format!(r#"{{"memory_bytes":{}}}"#, owc_store::MAX_VISIT + 4096),
+    );
+    let first = check(&peer, segment).await?;
+    assert_eq!(
+        (first.visits, first.accepted, first.complete),
+        (2, 1, false)
+    );
+    let kept = rows.with_store(|s| s.records(&Part::whole_site("example.com")))?;
+    assert_eq!(kept[0].capture_id, id);
+    settings(&peer.service, "{}");
+    assert_eq!(check(&peer, segment).await?.accepted, 1);
+    Ok(())
+}

@@ -190,19 +190,31 @@ impl Replication {
                 continue;
             }
             let id = *key.visit.unwrap().1;
-            ensure!(
-                self.building(pointer.length + owc_store::MAX_VISIT + document),
-                "not offering archive reads"
-            );
+            let mut line = Line::new("index_repair")
+                .text("capture_id", owc_store::hex(&id))
+                .text("segment", pointer.segment.hash)
+                .number("parser", PARSER_VERSION.into());
+            let memory = (pointer.length + owc_store::MAX_VISIT).saturating_add(document);
+            if !self.building(memory) {
+                diary.write(
+                    line.text("outcome", "pending")
+                        .text("problem", "not offering archive reads"),
+                );
+                continue;
+            }
             let capture = self
                 .local_bytes(pointer, move |warc| Ok(owc_store::signed_visit(&warc, id)?))
                 .await?;
             let job = Live::new(&capture);
             let bytes = job.space(capture.encoded().len(), capture.body().len())?;
-            ensure!(
-                self.building(bytes),
-                "not offering enough memory to forward visit"
-            );
+            line = line.text("crawl", &capture.record().crawl);
+            if !self.building(bytes) {
+                diary.write(
+                    line.text("outcome", "pending")
+                        .text("problem", "not offering enough memory to forward visit"),
+                );
+                continue;
+            }
             let placement = Placement {
                 site,
                 writers: result.writers,
@@ -213,11 +225,6 @@ impl Replication {
             let (writer, outcome) = self
                 .place_visit(&choices, &capture, job, bytes, placement)
                 .await;
-            let mut line = Line::new("index_repair")
-                .text("capture_id", owc_store::hex(&id))
-                .text("crawl", &capture.record().crawl)
-                .text("segment", pointer.segment.hash)
-                .number("parser", PARSER_VERSION.into());
             if let Some(peer) = writer {
                 line = line.text("peer", peer);
             }
@@ -359,11 +366,20 @@ impl Replication {
                 continue;
             }
             let dir = self.dir.clone();
-            let Ok(Ok(segments)) = tokio::task::spawn_blocking(move || disk::inventory(&dir)).await
-            else {
-                continue;
+            let inventory = tokio::task::spawn_blocking(move || disk::inventory(&dir)).await;
+            let segments = match inventory.map_err(anyhow::Error::from).and_then(|s| s) {
+                Ok(segments) => segments,
+                Err(error) => {
+                    diary.write(
+                        Line::new("index_check")
+                            .text("outcome", "pending")
+                            .text("problem", error),
+                    );
+                    continue;
+                }
             };
             for segment in segments.into_keys() {
+                tokio::task::yield_now().await;
                 if let Err(error) = self.check_segment(segment, &diary).await {
                     diary.write(
                         Line::new("index_check")
