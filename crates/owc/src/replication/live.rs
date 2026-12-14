@@ -194,11 +194,13 @@ pub(super) fn accept(
     site: &str,
     capture: &SignedCapture,
     space: Reservation,
+    yield_to: Option<&tokio::sync::Mutex<()>>,
 ) -> Result<Reply> {
     let plan = writer.with_store(|store| store.plan_rows(&Part::whole_site(site), capture));
     let Ok(rows) = plan.prepare() else {
         return Ok(Reply::Refused);
     };
+    let _commit = yield_to.map(|live| live.try_lock()).transpose()?;
     writer.with_store(|store| {
         if !space.fits_capture(dir, INDEX) {
             return Ok(Reply::Refused);
@@ -242,17 +244,18 @@ pub(super) struct Placement<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Delivery<'a> {
     pub job: Live,
-    pub indexes: &'a [EndpointAddr],
     pub source: Source<'a>,
 }
 
 impl Replication {
-    pub(super) async fn assign(&self, delivery: Delivery<'_>, writer: EndpointId) -> Result<()> {
+    pub(super) async fn assign(&self, job: Live, capture: &SignedCapture) -> Result<()> {
+        let writer = self.endpoint.id();
+        let slot = iroh_blobs::Hash::new(capture.encoded());
         let mut budget = super::protocol::MAX_METADATA;
         let mut stored = false;
-        for addr in delivery.indexes {
-            let op = Operation::Assign(delivery.job.parser, delivery.job.id, writer);
-            match self.exchange_parsed(addr.clone(), op, &mut budget).await? {
+        for id in job.indexes.into_iter().flatten() {
+            let op = Operation::Assign(job.parser, slot);
+            match self.exchange_parsed(id.into(), op, &mut budget).await? {
                 Reply::Published => stored = true,
                 Reply::Writers(prior) if prior.as_slice() == [None] => (),
                 Reply::Writers(prior) if prior.as_slice() == [Some(writer)] => stored = true,
@@ -395,8 +398,7 @@ impl Replication {
     ) -> (Option<EndpointId>, WriteResult) {
         let (range, mut preferred, mut candidates) = self.candidates(&placement, space);
         let delivery = Delivery {
-            job: live,
-            indexes: placement.indexes,
+            job: live.with_indexes(placement.indexes),
             source: placement.source,
         };
         let mut last = (None, WriteResult::Failed("no willing index writer"));
@@ -417,20 +419,12 @@ impl Replication {
                         let dir = self.dir.clone();
                         let signed = capture.clone();
                         let site = placement.site.to_owned();
-                        if self.assign(delivery, id).await.is_err() {
+                        if self.assign(delivery.job, capture).await.is_err() {
                             return (Some(id), WriteResult::Failed("index placement unresolved"));
                         }
-                        let _commit = if repair {
-                            let Ok(permit) = timeout(HANDSHAKE, self.live_write.lock()).await
-                            else {
-                                return (Some(id), WriteResult::Failed("local writer busy"));
-                            };
-                            Some(permit)
-                        } else {
-                            None
-                        };
+                        let yield_to = repair.then(|| self.live_write.clone());
                         let saving = tokio::task::spawn_blocking(move || {
-                            accept(&dir, &writer, &site, &signed, space)
+                            accept(&dir, &writer, &site, &signed, space, yield_to.as_deref())
                         });
                         match awaiting_receipt(placement.source.diary(), capture, id, saving).await
                         {

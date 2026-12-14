@@ -109,8 +109,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
                 b.id().into(),
                 &fresh,
                 Some(live::Delivery {
-                    job,
-                    indexes: &[index.service.endpoint.addr()],
+                    job: job.with_indexes(&[index.service.endpoint.addr()]),
                     source: live::Source::Fetcher(&owc_diary::Diary::default())
                 })
             )
@@ -204,6 +203,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
             &reader.service,
             "example.com",
             &keys,
+            &[Hash::new([]); 3],
             &mut Default::default(),
         )
         .await?;
@@ -418,6 +418,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
             &small.service,
             "example.com",
             &keys,
+            &vec![Hash::new([]); keys.len()],
             &mut Default::default(),
         )
         .await?;
@@ -726,6 +727,7 @@ async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_ret
             &index.service,
             "example.com",
             &keys,
+            &vec![Hash::new([]); keys.len()],
             &mut Default::default(),
         )
         .await?;

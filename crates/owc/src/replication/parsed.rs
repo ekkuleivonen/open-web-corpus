@@ -75,8 +75,8 @@ pub(super) enum Operation {
     Read(EndpointId, Slot),
     Check(Hash, Hash, Selection),
     Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
-    Assign(u32, [u8; 32], EndpointId),
-    Writers(u32, Vec<[u8; 32]>),
+    Assign(u32, Hash),
+    Writers(u32, Vec<Hash>),
     Build(u32, Hash),
 }
 
@@ -365,7 +365,7 @@ impl Lookup<'_> {
                     plan.incomplete = true;
                     return Ok(indexes);
                 }
-                if placing && indexes.len() < INDEX_COPIES {
+                if placing && (self.expired.is_some() || indexes.len() < INDEX_COPIES) {
                     indexes.push(addr.clone());
                 }
                 let reply = self

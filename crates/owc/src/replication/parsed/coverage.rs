@@ -11,7 +11,35 @@ use serde::{Deserialize, Serialize};
 use super::{CONTACTS, Operation, Replication, Reply, WriterHeads};
 
 pub(in crate::replication) const BATCH: usize = 128;
-pub(in crate::replication) type Known = BTreeMap<Hash, Vec<usize>>;
+
+#[derive(Default, Serialize, Deserialize)]
+pub(in crate::replication) struct Known {
+    histories: BTreeMap<Hash, (u64, Vec<usize>)>,
+    writers: BTreeMap<usize, EndpointId>,
+}
+
+impl Known {
+    pub(in crate::replication) fn is_empty(&self) -> bool {
+        self.histories.is_empty() && self.writers.is_empty()
+    }
+
+    pub(in crate::replication) fn assigned(&mut self, at: usize, writer: EndpointId) {
+        self.writers.insert(at, writer);
+    }
+
+    fn history(&mut self, root: &super::Root, which: &[usize]) {
+        let committed = root.revision.committed;
+        if !which.is_empty()
+            && self
+                .histories
+                .get(&root.source)
+                .is_none_or(|(n, _)| *n <= committed)
+        {
+            self.histories
+                .insert(root.source, (committed, which.to_vec()));
+        }
+    }
+}
 
 fn possible(root: &super::Root, keys: &[ParsedKey]) -> Result<Vec<usize>> {
     if root.revision.ready < root.revision.committed {
@@ -126,34 +154,35 @@ impl WriterHeads {
         peer: &Replication,
         site: &str,
         keys: &[ParsedKey],
+        slots: &[Hash],
         known: &mut Known,
     ) -> Result<Vec<Coverage>> {
-        ensure!((1..=BATCH).contains(&keys.len()) && !self.indexes.is_empty());
+        ensure!(
+            (1..=BATCH).contains(&keys.len())
+                && keys.len() == slots.len()
+                && !self.indexes.is_empty()
+        );
         let mut lookup = peer.parsed_lookup(Selection::Site(site.into()), self.roots.clone())?;
         lookup.budget = lookup.budget.min(self.budget);
         lookup.filter.visits = keys.to_vec();
-        for (source, root) in &self.expired {
-            if self
-                .all
-                .get(source)
-                .is_none_or(|c| c.root.revision.committed < root.revision.committed)
-            {
-                let which = possible(root, keys)?;
-                if !which.is_empty() {
-                    known.insert(*source, which);
-                }
-            }
+        for root in self.expired.values() {
+            known.history(root, &possible(root, keys)?);
         }
         let mut batch = Batch {
             site,
             ids: keys.iter().map(|k| *k.visit.unwrap().1).collect(),
-            results: keys.iter().map(|_| Coverage::default()).collect(),
-        };
-        for (source, which) in known.iter() {
-            if !self.all.contains_key(source)
-                || self.expired.get(source).is_some_and(|root| {
-                    root.revision.committed > self.all[source].root.revision.committed
+            results: (0..keys.len())
+                .map(|i| Coverage {
+                    owner: known.writers.get(&i).copied(),
+                    ..Coverage::default()
                 })
+                .collect(),
+        };
+        for (source, (committed, which)) in &known.histories {
+            if self
+                .all
+                .get(source)
+                .is_none_or(|c| c.root.revision.committed < *committed)
             {
                 for &i in which {
                     batch
@@ -182,9 +211,7 @@ impl WriterHeads {
                 for &i in &which {
                     batch.results[i].unresolved = true;
                 }
-                if !which.is_empty() {
-                    known.insert(root.source, which);
-                }
+                known.history(root, &which);
                 continue;
             }
             let ranges = parts
@@ -223,9 +250,7 @@ impl WriterHeads {
                     }
                 }
             }
-            if !which.is_empty() {
-                known.insert(root.source, which.clone());
-            }
+            known.history(root, &which);
             let mut holders = contribution.holders.values().cloned().collect::<Vec<_>>();
             holders.sort_by_key(|a| a.id != peer.endpoint.id());
             batch
@@ -246,8 +271,8 @@ impl WriterHeads {
         }
         ensure!(!lookup.directory.partial && lookup.budget > 0);
         for index in &self.indexes {
-            let ids = remaining.iter().map(|&i| batch.ids[i]).collect();
-            let op = Operation::Writers(PARSER_VERSION, ids);
+            let requested = remaining.iter().map(|&i| slots[i]).collect();
+            let op = Operation::Writers(PARSER_VERSION, requested);
             let Reply::Writers(writers) = peer
                 .exchange_parsed(index.clone(), op, &mut lookup.budget)
                 .await?
@@ -258,8 +283,12 @@ impl WriterHeads {
             for (&i, writer) in remaining.iter().zip(writers) {
                 if let Some(writer) = writer {
                     let result = &mut batch.results[i];
-                    result.unresolved |= result.owner.is_some_and(|id| id != writer);
-                    result.owner = Some(writer);
+                    if result.owner.is_some_and(|id| id != writer) {
+                        result.unresolved = true;
+                    } else {
+                        result.owner = Some(writer);
+                        known.assigned(i, writer);
+                    }
                 }
             }
         }

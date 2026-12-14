@@ -308,7 +308,7 @@ async fn a_second_crawl_can_look_up_a_writer_while_the_first_creates_the_directo
     let _db = rusqlite::Connection::open(path)?;
     let assign = peer.service.parsed_request(
         peer.id(),
-        parsed::Operation::Assign(owc_parse::PARSER_VERSION, first.id(), peer.id()),
+        parsed::Operation::Assign(owc_parse::PARSER_VERSION, Hash::new(first.encoded())),
     );
     let choices = Choices::default();
     let (assigned, delivered, ()) = tokio::join!(
@@ -344,6 +344,8 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
     }
     settings(&b.service, r#"{"disk_bytes":0}"#);
     let first = visit(&fetcher, TERMS, 1);
+    let public_id = parsed::Operation::Assign(owc_parse::PARSER_VERSION, first.id().into());
+    index.service.parsed_request(d.id(), public_id).await?;
     let choices = Choices::default();
     let confirmed = (Some(c.id()), WriteResult::Confirmed);
     assert_eq!(submit(&a, &choices, &first).await, confirmed);
@@ -399,17 +401,24 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     let (fetcher, _builder) = writer(&a.service, None)?;
     let rows = b.attach()?;
     let capture = visit(&fetcher, TERMS, 1);
-    let job = Live::new(&capture);
+    let job = Live::new(&capture).with_indexes(&[b.service.endpoint.addr()]);
     let space = job.space(capture.encoded().len(), capture.body().len())?;
     let (_permit, local, reservation) = a.service.admit(INDEX, space).await.unwrap();
     settings(&a.service, r#"{"offered_roles":[]}"#);
     assert!(matches!(
-        live::accept(&a.service.dir, &local, "example.com", &capture, reservation)?,
+        live::accept(
+            &a.service.dir,
+            &local,
+            "example.com",
+            &capture,
+            reservation,
+            None
+        )?,
         Reply::Refused
     ));
     assert!(local.with_store(|s| s.parts()).is_empty());
     assert_eq!(a.service.used(), 0);
-    let request = |job| Request::LiveV1(capture.encoded().len(), capture.body().len(), job);
+    let request = |job| Request::LiveV2(capture.encoded().len(), capture.body().len(), job);
     assert!(
         other
             .service
@@ -501,7 +510,6 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
                 &capture,
                 Some(live::Delivery {
                     job,
-                    indexes: &[b.service.endpoint.addr()],
                     source: live::Source::Fetcher(&Diary::default())
                 })
             )
@@ -552,7 +560,8 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
             .all(|r| *r == (Some(b.id()), WriteResult::Confirmed)),
         "{results:?}"
     );
-    assert_eq!(a.service.traffic.lock().unwrap().len(), 2 + arrivals.len());
+    assert_eq!(a.service.traffic.lock().unwrap().len(), 2);
+    assert_eq!(b.service.traffic.lock().unwrap().len(), arrivals.len());
     offer(&a.service, c.id(), INDEX, 10 << 20);
     let overlap = format!("{TERMS}/01");
     assert_eq!(

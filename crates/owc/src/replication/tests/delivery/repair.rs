@@ -267,6 +267,48 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
 }
 
 #[tokio::test]
+async fn losing_a_directory_after_acceptance_cannot_send_the_visit_to_a_second_writer() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let archive = Peer::new(&net, &lookup).await;
+    let first = Peer::new(&net, &lookup).await;
+    let replacement = Peer::new(&net, &lookup).await;
+    let writer = first.attach()?;
+    let capture = visit(&writer, TERMS, 1);
+    let segment = sealed(&archive, &[capture])?;
+    route(&archive, &first)?;
+    assert_eq!(check(&archive, segment).await?.accepted, 1);
+    let archive = archive.restart(&net, &lookup).await;
+    archive.service.forget(first.id());
+    archive
+        .service
+        .unreachable
+        .lock()
+        .unwrap()
+        .insert(first.id());
+    route(&archive, &replacement)?;
+    let other = replacement.attach()?;
+    let pending = check(&archive, segment).await?;
+    assert!(!pending.complete && pending.accepted == 0);
+    assert!(archive.service.payloads.lock().unwrap().is_empty());
+    assert!(other.with_store(|store| store.parts()).is_empty());
+    archive
+        .service
+        .unreachable
+        .lock()
+        .unwrap()
+        .remove(&first.id());
+    build_missing_rows(
+        first.dir.path(),
+        &parse_program::parse_program(Default::default()),
+        &AtomicBool::new(false),
+    )?;
+    assert!(check(&archive, segment).await?.complete);
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -302,11 +344,17 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
     let db = rusqlite::Connection::open(index.dir.path().join(parsed::DATABASE))?;
     db.execute("UPDATE entries SET issued = 0", [])?;
     index.service.expire_parsed().await?;
+    settings(&index.service, r#"{"cpu_millicores":0}"#);
     let first = check(&archive, segment).await?;
     assert_eq!(
         (first.confirmed, first.accepted, first.complete),
-        (0, 1, false)
+        (0, 0, false)
     );
+    assert_eq!(attempts(&archive), [index.id()]);
+    db.execute("DELETE FROM entries", [])?;
+    settings(&index.service, "{}");
+    let gap = check(&archive, segment).await?;
+    assert_eq!((gap.confirmed, gap.accepted, gap.complete), (0, 1, false));
     ready(&index.service, 1).await?;
     assert_eq!(
         headings(&index.service, &new, "terms").await[0][0],
@@ -318,13 +366,6 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
         (offline.confirmed, offline.accepted, offline.complete),
         (1, 0, false)
     );
-    db.execute("DELETE FROM entries", [])?;
-    let vanished = check(&archive, segment).await?;
-    assert_eq!(
-        (vanished.confirmed, vanished.accepted, vanished.complete),
-        (1, 0, false)
-    );
-    publish(&holder).await?;
     archive
         .service
         .unreachable
@@ -539,6 +580,15 @@ async fn one_visit_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Res
         &peer.service,
         &format!(r#"{{"memory_bytes":{}}}"#, owc_store::MAX_VISIT + 4096),
     );
+    let live = peer.service.live_write.lock().await;
+    let deferred = timeout(Duration::from_secs(2), check(&peer, segment)).await??;
+    assert!(!deferred.complete && deferred.accepted == 0);
+    assert!(
+        !rows
+            .with_store(|store| store.parts())
+            .contains(&Part::whole_site("example.com"))
+    );
+    drop(live);
     let first = check(&peer, segment).await?;
     assert_eq!(
         (first.visits, first.accepted, first.complete),

@@ -34,6 +34,7 @@ pub(super) struct Live {
     pub parser: u32,
     pub id: [u8; 32],
     pub document: usize,
+    pub indexes: [Option<EndpointId>; super::INDEX_COPIES],
 }
 
 impl Live {
@@ -42,7 +43,13 @@ impl Live {
             parser: owc_parse::PARSER_VERSION,
             id: capture.id(),
             document: capture.document_size(),
+            indexes: [None; super::INDEX_COPIES],
         }
+    }
+
+    pub fn with_indexes(mut self, indexes: &[EndpointAddr]) -> Self {
+        self.indexes = std::array::from_fn(|i| indexes.get(i).map(|addr| addr.id));
+        self
     }
 
     pub fn space(&self, record: usize, body: usize) -> io::Result<u64> {
@@ -220,7 +227,7 @@ impl Replication {
                 };
                 Request::ForwardV1(record, body, job, signer)
             }
-            Some(delivery) => Request::LiveV1(record, body, delivery.job),
+            Some(delivery) => Request::LiveV2(record, body, delivery.job),
             None => Request::Capture(record, body),
         };
         let id = peer.id;
@@ -238,11 +245,6 @@ impl Replication {
                 "archive peer unavailable or refused this visit"
             });
         };
-        if let Some(delivery) = live
-            && self.assign(delivery, id).await.is_err()
-        {
-            return WriteResult::Failed("index placement unresolved");
-        }
         let Ok(Ok((mut tx, mut rx))) = timeout(HANDSHAKE, conn.open_bi()).await else {
             return WriteResult::Failed("peer unavailable before transfer");
         };
@@ -330,13 +332,7 @@ impl Replication {
         if bytes.len() != 64 + record + body {
             return Ok(Reply::Refused);
         }
-        let _commit = if original.is_some() {
-            Some(timeout(HANDSHAKE, self.live_write.lock()).await?)
-        } else {
-            None
-        };
-        let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || {
+        let verified = tokio::task::spawn_blocking(move || {
             let bytes = bytes::Bytes::from(bytes);
             let (signature, rest) = bytes.split_first_chunk::<64>().unwrap();
             let Ok(capture) = SignedCapture::from_peer(
@@ -346,13 +342,33 @@ impl Replication {
                 bytes.slice(64 + record..),
                 live.map(|job| (job.id, job.document)),
             ) else {
-                return Ok(Reply::Refused);
+                return None;
             };
-            let Some(site) = site(&Url::parse(&capture.record().url)?) else {
-                return Ok(Reply::Refused);
-            };
+            let site = site(&Url::parse(&capture.record().url).ok()?)?;
+            Some((capture, site))
+        })
+        .await?;
+        let Some((capture, site)) = verified else {
+            return Ok(Reply::Refused);
+        };
+        if let Some(job) = live
+            && (!reservation.fits_capture(&self.dir, INDEX)
+                || self.assign(job, &capture).await.is_err())
+        {
+            return Ok(Reply::Refused);
+        }
+        let dir = self.dir.clone();
+        let yield_to = original.is_some().then(|| self.live_write.clone());
+        tokio::task::spawn_blocking(move || {
             if live.is_some() {
-                return super::live::accept(&dir, &writer, &site, &capture, reservation);
+                return super::live::accept(
+                    &dir,
+                    &writer,
+                    &site,
+                    &capture,
+                    reservation,
+                    yield_to.as_deref(),
+                );
             }
             writer.with_store(|store| {
                 if !reservation.fits_capture(&dir, ARCHIVE) {

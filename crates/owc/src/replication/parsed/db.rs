@@ -150,22 +150,24 @@ fn heads(db: &Connection, filter: &Filter, limits: &Limits, history: bool) -> Re
 fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
     let path = dir.join(DATABASE);
     if !path.try_exists()? {
-        if let Operation::Writers(_, ids) = op {
-            return Ok(Reply::Writers(vec![None; ids.len()]));
+        if let Operation::Writers(_, slots) = op {
+            return Ok(Reply::Writers(vec![None; slots.len()]));
         }
         return Ok(Reply::Missing);
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     match op {
-        Operation::Writers(parser, ids) => {
+        Operation::Writers(parser, slots) => {
             if !db.table_exists(None, "writers")? {
-                return Ok(Reply::Writers(vec![None; ids.len()]));
+                return Ok(Reply::Writers(vec![None; slots.len()]));
             }
-            let mut read = db.prepare("SELECT writer FROM writers WHERE parser=? AND id=?")?;
-            let mut writers = Vec::with_capacity(ids.len());
-            for id in ids {
+            let mut read = db.prepare("SELECT writer FROM writers WHERE parser=? AND slot=?")?;
+            let mut writers = Vec::with_capacity(slots.len());
+            for slot in slots {
                 let writer = read
-                    .query_row(params![parser, id], |r| r.get::<_, [u8; 32]>(0))
+                    .query_row(params![parser, slot.as_bytes()], |r| {
+                        r.get::<_, [u8; 32]>(0)
+                    })
                     .optional()?;
                 writers.push(writer.as_ref().map(EndpointId::from_bytes).transpose()?);
             }
@@ -266,10 +268,10 @@ impl Replication {
                 }
             }
             Operation::Build(parser, hash) => return self.claim_build(peer, *parser, *hash),
-            Operation::Assign(..) => (),
+            Operation::Assign(parser, _) => ensure!(*parser == owc_parse::PARSER_VERSION),
             _ => {
-                if let Operation::Writers(_, ids) = &op {
-                    ensure!((1..=super::BATCH).contains(&ids.len()));
+                if let Operation::Writers(_, slots) = &op {
+                    ensure!((1..=super::BATCH).contains(&slots.len()));
                 }
                 let _opening = if dir
                     .join(DATABASE)
@@ -295,26 +297,26 @@ impl Replication {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if space == 0
-                && let Operation::Assign(parser, id, _) = op
+                && let Operation::Assign(parser, slot) = op
             {
-                return get(&dir, Operation::Writers(parser, vec![id]), &limits);
+                return get(&dir, Operation::Writers(parser, vec![slot]), &limits);
             }
             index::transaction(&dir, &used, DATABASE, space, |tx| match op {
                 Operation::Put(update) => put(tx, peer, &update),
-                Operation::Assign(parser, id, writer) => {
+                Operation::Assign(parser, slot) => {
                     initialise(tx)?;
                     tx.execute_batch(
                         "CREATE TABLE IF NOT EXISTS writers (
-                        parser INTEGER NOT NULL, id BLOB NOT NULL, writer BLOB NOT NULL,
-                        PRIMARY KEY(parser,id)) WITHOUT ROWID;",
+                        parser INTEGER NOT NULL, slot BLOB NOT NULL, writer BLOB NOT NULL,
+                        PRIMARY KEY(parser,slot)) WITHOUT ROWID;",
                     )?;
                     tx.execute(
                         "INSERT OR IGNORE INTO writers VALUES (?,?,?)",
-                        params![parser, id, writer.as_bytes()],
+                        params![parser, slot.as_bytes(), peer.as_bytes()],
                     )?;
                     ensure!(
-                        tx.prepare("SELECT 1 FROM writers WHERE parser=? AND id=? AND writer=?")?
-                            .exists(params![parser, id, writer.as_bytes()])?,
+                        tx.prepare("SELECT 1 FROM writers WHERE parser=? AND slot=? AND writer=?")?
+                            .exists(params![parser, slot.as_bytes(), peer.as_bytes()])?,
                         "already assigned to a different writer"
                     );
                     Ok(())

@@ -168,6 +168,7 @@ fn a_stalled_pass_yields_the_claim_without_delaying_the_next_batch_or_new_work()
 
 struct Site {
     keys: Vec<ParsedKey>,
+    slots: Vec<Hash>,
     pointers: Vec<(Pointer, u64)>,
 }
 
@@ -189,8 +190,10 @@ fn scan(
             .map_err(std::io::Error::other)?;
         let group = sites.entry(site).or_insert_with(|| Site {
             keys: Vec::new(),
+            slots: Vec::new(),
             pointers: Vec::new(),
         });
+        group.slots.push(Hash::new(record.encode()));
         group.keys.push(ParsedKey::new(
             &record.url,
             Some((record.observed_at, stored.capture_id)),
@@ -236,10 +239,16 @@ impl Replication {
             "not offering sealed checks"
         );
         let heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone(), true)).await??;
-        let coverage = heads.coverage(self, site, &group.keys, known).await?;
+        let coverage = heads
+            .coverage(self, site, &group.keys, &group.slots, known)
+            .await?;
         let choices = Choices::default();
-        for ((key, (pointer, document)), result) in
-            group.keys.into_iter().zip(group.pointers).zip(coverage)
+        for (at, ((key, (pointer, document)), result)) in group
+            .keys
+            .into_iter()
+            .zip(group.pointers)
+            .zip(coverage)
+            .enumerate()
         {
             if result.ready {
                 batch.confirmed += 1;
@@ -286,6 +295,9 @@ impl Replication {
                 .await;
             if let Some(peer) = writer {
                 line = line.text("peer", peer);
+                if matches!(outcome, WriteResult::Confirmed | WriteResult::Unconfirmed) {
+                    known.assigned(at, peer);
+                }
             }
             diary.write(match outcome {
                 WriteResult::Confirmed => {

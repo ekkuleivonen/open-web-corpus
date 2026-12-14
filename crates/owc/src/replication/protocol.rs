@@ -25,7 +25,7 @@ pub(super) enum Request {
     PublishV1(super::index::Batch),
     FindArchive(u64),
     Capture(usize, usize),
-    LiveV1(usize, usize, super::capture::Live),
+    LiveV2(usize, usize, super::capture::Live),
     ForwardV1(usize, usize, super::capture::Live, iroh::EndpointId),
     Confirm(String, [u8; 32]),
     Index(Segment, Statements),
@@ -180,7 +180,7 @@ impl Replication {
                 self.receive_capture(&conn, &mut tx, record, body, None, None)
                     .await?
             }
-            Request::LiveV1(record, body, live) => {
+            Request::LiveV2(record, body, live) => {
                 self.receive_capture(&conn, &mut tx, record, body, Some(live), None)
                     .await?
             }
