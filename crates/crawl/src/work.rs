@@ -99,6 +99,21 @@ impl ResultPage {
         })
     }
 
+    pub fn from_helper(bytes: &[u8]) -> Result<Self> {
+        let mut page = Self::decode(bytes)?;
+        ensure!(page.visit.id.is_some() && !matches!(page.visit.archive, Archive::NotKept));
+        ensure!(i64::try_from(page.visit.attempt).is_ok());
+        if let Err(problem) = page.candidates(|_, _| Ok(())) {
+            if matches!(page.visit.archive, Archive::Confirmed(_)) {
+                return Err(problem);
+            }
+            page.visit.truncated = true;
+            page.visit.count = 0;
+            page.links.clear();
+        }
+        Ok(page)
+    }
+
     pub(crate) fn new(
         mut visit: Visit,
         pattern: &Pattern,

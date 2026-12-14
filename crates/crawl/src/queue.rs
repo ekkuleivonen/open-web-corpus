@@ -466,6 +466,12 @@ mod tests {
         assert_eq!(q.ready, 0);
         let mut page = answer(&job, &mut store, &["/next"])?;
         page.visit.archive = Archive::Unconfirmed(peer.into());
+        let mut broken = page.encode()?;
+        broken.pop();
+        let notice = ResultPage::from_helper(&broken)?;
+        assert!(matches!(notice.visit.archive, Archive::Unconfirmed(_)));
+        assert!(notice.visit.truncated);
+        assert!(notice.links.is_empty());
         assert!(q.accept(peer, &page)?);
         drop(q);
         let mut q = Queue::open(&path, "1p1", &request(), now + Duration::from_secs(900))?;

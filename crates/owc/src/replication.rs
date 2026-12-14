@@ -91,6 +91,8 @@ pub(crate) struct Replication {
     helper: OnceLock<Box<dyn crawl::Helper>>,
     #[cfg(test)]
     crawl_memory: OnceLock<u64>,
+    #[cfg(test)]
+    edit_report: OnceLock<fn(&mut Vec<u8>)>,
     fetching: tokio::sync::Mutex<()>,
     replies: Semaphore,
     pub writer: OnceLock<Weak<CrawlStore>>,
@@ -150,6 +152,8 @@ impl Replication {
             helper: OnceLock::new(),
             #[cfg(test)]
             crawl_memory: OnceLock::new(),
+            #[cfg(test)]
+            edit_report: OnceLock::new(),
             fetching: tokio::sync::Mutex::new(()),
             replies: Semaphore::new(owc_crawl::work::MAX_HELPERS),
             writer: OnceLock::new(),

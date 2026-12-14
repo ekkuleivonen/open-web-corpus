@@ -267,7 +267,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_visit() -> Resu
                 })
                 .await?;
             assert_eq!((report.captured, report.ending), (5, Ending::Capped));
-            assert_eq!(capped, [list.clone()]);
+            assert_eq!(capped, std::slice::from_ref(&list));
             let local = first.originals()?;
             let remote = helper
                 .as_ref()
@@ -327,6 +327,7 @@ async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<(
     let mut gap = i64::MAX;
     let mut urls = BTreeSet::new();
     let mut archived = 0;
+    let mut remote = 0;
     for m in helpers.iter().chain([&first]) {
         assert!(m.service().payloads.lock().unwrap().is_empty());
         let mut times = Vec::new();
@@ -334,6 +335,7 @@ async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<(
             if stored.record.crawl == report.crawl {
                 assert!(urls.insert(stored.record.url));
                 archived += stored.record.byte_length.unwrap();
+                remote += usize::from(m.id() != first.id());
                 times.push(stored.record.observed_at);
             }
         }
@@ -348,8 +350,11 @@ async fn a_hundred_offers_do_not_get_a_hundred_copies_of_the_queue() -> Result<(
     let reports = first.service().reports.lock().unwrap();
     let bytes = reports.iter().map(|r| r.1).sum::<usize>();
     let links = reports.iter().map(|r| r.2).sum::<usize>();
+    assert_eq!(reports.len(), remote);
+    assert!((1..8 << 20).contains(&disk));
+    assert!(links > 0 && bytes < archived as usize);
     println!(
-        "100 offers: one seed, no pulls; 100 visits, {active} fetchers, peak {peak} helper sessions, shortest gap {gap} ns, peak starter queue {disk} bytes, {} remote reports {bytes} bytes including {links} gzip candidates, {archived} document bytes, archive and SQL transfer 0 bytes",
+        "100 injected offers: one seed, no pulls; 100 visits, {active} fetchers, peak {peak} helper sessions, shortest gap {gap} ns, peak starter queue {disk} bytes, {} remote reports {bytes} bytes including {links} gzip candidates, {archived} document bytes, archive and SQL transfer 0 bytes",
         reports.len()
     );
     Ok(())
@@ -652,6 +657,8 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
         }
     };
     for settings in [
+        r#"{"offered_roles":["compute:crawl"]}"#,
+        r#"{"disk_bytes":0}"#,
         r#"{"cpu_millicores":0}"#,
         r#"{"memory_bytes":1024}"#,
         r#"{"offered_roles":[]}"#,
@@ -670,14 +677,55 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
 }
 
 #[tokio::test]
-async fn losing_the_connection_with_one_visit_due_does_not_finish_or_stall_the_crawl() -> Result<()>
-{
+async fn a_declined_invitation_wakes_again_even_if_no_fetch_has_finished() -> Result<()> {
     let server = TestServer::start().await;
     let (first, helper) = pair(&server, &Network::new(None).unwrap(), &MemoryLookup::new()).await?;
+    let busy = helper.service().fetching.lock().await;
+    let request = request(&server, "feeds.test", 3);
+    let crawl = first.run(&request, |_| {});
+    let available = async {
+        helper.service().reached_gate.notified().await;
+        drop(busy);
+    };
+    let (report, _) = timeout(Duration::from_secs(6), async {
+        tokio::join!(crawl, available)
+    })
+    .await?;
+    assert_eq!(report?.captured, 3);
+    assert_eq!(helper.originals()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn losing_the_connection_with_one_visit_due_does_not_finish_or_stall_the_crawl() -> Result<()>
+{
+    missing_report(None).await
+}
+
+#[tokio::test]
+async fn broken_and_oversized_reports_are_not_treated_as_empty_link_lists() -> Result<()> {
+    missing_report(Some(|bytes| {
+        let first = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+        bytes.truncate(first);
+        bytes.extend_from_slice(b"broken gzip");
+    }))
+    .await?;
+    missing_report(Some(|bytes| {
+        bytes.resize(owc_crawl::work::MAX_REPORT + 1, 0)
+    }))
+    .await
+}
+
+async fn missing_report(edit: Option<fn(&mut Vec<u8>)>) -> Result<()> {
+    let server = TestServer::start().await;
+    let (first, helper) = pair(&server, &Network::new(None).unwrap(), &MemoryLookup::new()).await?;
+    if let Some(edit) = edit {
+        helper.service().edit_report.set(edit).unwrap();
+    }
     let hold = helper.service().reply_gate.lock().await;
     let request = request(&server, "big.test", 100);
     let (_tx, rx) = watch::channel(false);
-    let diary = Diary::default();
+    let diary = Diary::open(first.dir.path());
     let ready = tokio::sync::Notify::new();
     let mut seen = BTreeSet::new();
     let mut crawl = Box::pin(crawl_shared(
@@ -713,8 +761,19 @@ async fn losing_the_connection_with_one_visit_due_does_not_finish_or_stall_the_c
         [helper.id().to_string()],
         |r| r.get(0),
     )?;
-    helper.service().endpoint.close().await;
+    if edit.is_none() {
+        helper.service().endpoint.close().await;
+    }
     drop(hold);
+    let log = first.dir.path().join(owc_diary::NEWEST);
+    tokio::select! {
+        result = &mut crawl => panic!("interrupted report ended the crawl: {result:?}"),
+        result = timeout(Duration::from_secs(10), async {
+            while !fs::read_to_string(&log).is_ok_and(|lines| lines.contains("crawl_interrupted")) {
+                tokio::task::yield_now().await;
+            }
+        }) => result?,
+    }
     tokio::time::pause();
     let due = std::time::UNIX_EPOCH + Duration::from_nanos(expiry);
     let left = due.duration_since(std::time::SystemTime::now())?;
@@ -738,6 +797,8 @@ async fn losing_the_connection_with_one_visit_due_does_not_finish_or_stall_the_c
     };
     assert_eq!(report.captured, 100);
     assert_eq!(seen.len(), 100);
+    diary.close();
+    assert!(fs::read_to_string(log)?.contains("crawl_retry"));
     let originals = first.originals()?;
     assert_eq!(originals.len(), 100);
     let retried = originals

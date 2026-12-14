@@ -15,11 +15,11 @@ use owc_diary::Diary;
 use owc_fetcher::{AddressCheck, Fetcher, Lookup, site};
 use tokio::{
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 use super::{
-    Limits, Replication, Reply, Request,
+    ARCHIVE, Limits, Replication, Reply, Request,
     protocol::{HANDSHAKE, MAX_METADATA, send},
 };
 
@@ -94,7 +94,11 @@ impl Replication {
 
     fn can_help(&self) -> bool {
         Limits::read(&self.dir).is_ok_and(|limits| {
-            limits.allows_fetch(FETCH_MEMORY) && self.crawl_allowance(&limits) >= FETCH_MEMORY
+            let minimum = owc_store::SignedCapture::space_for(1, 0).unwrap();
+            limits.allows_fetch(FETCH_MEMORY)
+                && self.crawl_allowance(&limits) >= FETCH_MEMORY
+                && (self.admits(ARCHIVE, minimum)
+                    || self.preferred(self.endpoint.id(), minimum).is_some())
         })
     }
 
@@ -116,14 +120,15 @@ impl Replication {
         let mut first = true;
         loop {
             let wait = if first { HANDSHAKE } else { SILENCE };
-            let (mut tx, mut rx) = timeout(wait, conn.accept_bi()).await??;
-            let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_REPORT + 1)).await??;
+            let deadline = Instant::now() + wait;
+            let (mut tx, mut rx) = timeout_at(deadline, conn.accept_bi()).await??;
+            let bytes = timeout_at(deadline, rx.read_to_end(MAX_REPORT + 1)).await??;
             let (&ready, bytes) = bytes.split_first().context("incomplete pull")?;
             ensure!(ready <= 1 && bytes.is_empty() == first);
             let page = if first {
                 None
             } else {
-                let page = ResultPage::decode(bytes)?;
+                let page = ResultPage::from_helper(bytes).context("invalid crawl report")?;
                 if let Archive::Unconfirmed(receiver) = &page.visit.archive {
                     peer.verify(
                         &receipt(
@@ -141,7 +146,7 @@ impl Replication {
                 self.reports.lock().unwrap().push((
                     peer,
                     bytes.len() + 1,
-                    bytes.len() - serde_json::to_vec(&page.visit)?.len() - 1,
+                    bytes.len() - bytes.iter().position(|&b| b == b'\n').unwrap() - 1,
                 ));
                 Some(page)
             };
@@ -171,7 +176,7 @@ impl Replication {
         tx: &mut SendStream,
         host: String,
     ) -> Result<()> {
-        let _permit = self.fetching.try_lock()?;
+        let permit = self.fetching.try_lock();
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self
             .writer
@@ -179,13 +184,24 @@ impl Replication {
             .and_then(std::sync::Weak::upgrade)
             .context("store closed")?;
         let ready = || self.can_help() && !store.is_broken() && helper.ready(&host);
-        ensure!(ready());
+        if permit.is_err() || !ready() {
+            #[cfg(test)]
+            self.reached_gate.notify_one();
+            send(tx, &Reply::Refused).await?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        }
         let indexing = store.indexing().context("peer not running")?;
         send(tx, &Reply::Ready).await?;
         let mut previous = Vec::new();
         loop {
             let willing = ready();
-            let next = timeout(HANDSHAKE, async {
+            let wait = if previous.is_empty() {
+                HANDSHAKE
+            } else {
+                SILENCE
+            };
+            let next = timeout(wait, async {
                 let (mut tx, mut rx) = conn.open_bi().await?;
                 tx.write_all(&[u8::from(willing)]).await?;
                 tx.write_all(&previous).await?;
@@ -209,6 +225,9 @@ impl Replication {
             previous = page.encode()?;
             #[cfg(test)]
             {
+                if let Some(edit) = self.edit_report.get() {
+                    edit(&mut previous);
+                }
                 self.reached_gate.notify_one();
                 drop(self.reply_gate.lock().await);
             }

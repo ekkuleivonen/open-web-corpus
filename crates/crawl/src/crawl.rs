@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::queue::Queue;
-use crate::work::{Archive, Job, MAX_HELPERS, Pull, ResultPage, Visit};
+use crate::work::{Archive, Job, MAX_HELPERS, Pull, ResultPage, SILENCE, Visit};
 use anyhow::{Context, Result, ensure};
 use iroh_base::{EndpointAddr, EndpointId};
 use minicbor::bytes::ByteArray;
@@ -355,7 +355,7 @@ fn log_discovery(diary: &Diary, visit: &Visit) {
                 .text("crawl", &visit.crawl)
                 .text("address", &visit.address)
                 .number("candidates", visit.count as u64)
-                .text("problem", "some links exceeded the discovery limits"),
+                .text("problem", "not all candidate links could be returned"),
         );
     }
 }
@@ -722,6 +722,35 @@ async fn import_unfinished(
     Ok(true)
 }
 
+#[derive(Default)]
+struct Invitations {
+    delays: HashMap<EndpointId, (Tick, Duration)>,
+    interrupted: HashSet<EndpointId>,
+}
+
+impl Invitations {
+    fn postpone(&mut self, peer: EndpointId, declined: bool) {
+        let delay = match self.delays.get(&peer) {
+            Some((_, delay)) if declined => (*delay * 2).min(SILENCE),
+            _ => Duration::from_secs(1),
+        };
+        self.delays.insert(peer, (Tick::now() + delay, delay));
+    }
+
+    fn ready(&self, peer: &EndpointId, now: Tick, wake: &mut Option<Tick>) -> bool {
+        if self.interrupted.contains(peer) {
+            return false;
+        }
+        if let Some(&(at, _)) = self.delays.get(peer)
+            && at > now
+        {
+            *wake = Some(wake.map_or(at, |current| current.min(at)));
+            return false;
+        }
+        true
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
     worker: &mut Worker<'_, L, C, S>,
@@ -736,7 +765,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
     let (pulls, mut incoming) = mpsc::channel::<Pull>(MAX_HELPERS);
     let mut sessions = JoinSet::new();
     let mut connected = HashSet::new();
-    let mut tried = HashMap::new();
+    let mut invitations = Invitations::default();
     let mut waited = false;
     loop {
         if is_cancelled(cancel) {
@@ -775,6 +804,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 if !busy && ((q.ready > 0 && !cooling) || (q.ready == 0 && q.due.is_empty())) {
                     break;
                 }
+                let mut wake = q.due.values().min().copied();
                 if let Some(network) = &network
                     && q.ready > 0
                     && connected.len() < MAX_HELPERS
@@ -784,11 +814,10 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                         .saturating_sub(q.due.len() + starting)
                         .min(q.ready.saturating_sub(starting));
                     let now = Tick::now();
-                    tried.retain(|_, until| *until > now);
                     for peer in network
                         .helpers()
                         .into_iter()
-                        .filter(|p| !q.due.contains_key(p) && !tried.contains_key(p))
+                        .filter(|p| !q.due.contains_key(p) && invitations.ready(p, now, &mut wake))
                         .filter(|p| connected.insert(*p))
                         .take(slots)
                     {
@@ -798,7 +827,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                         sessions.spawn(async move { (peer, run.await) });
                     }
                 }
-                q.due.values().min().copied()
+                wake
             };
             let expiry = async {
                 match deadline {
@@ -822,11 +851,13 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 Some(joined) = sessions.join_next(), if !sessions.is_empty() => {
                     let (peer, result) = joined?;
                     connected.remove(&peer);
-                    if let Err(error) = result && queue.lock().unwrap().due.contains_key(&peer) {
+                    if let Err(error) = &result && queue.lock().unwrap().due.contains_key(&peer) {
+                        invitations.interrupted.insert(peer);
                         ended.diary.write(Line::new("crawl_interrupted")
                             .text("crawl", &ended.crawl).text("fetcher", peer).text("problem", error));
+                    } else {
+                        invitations.postpone(peer, result.is_err());
                     }
-                    tried.insert(peer,Tick::now()+std::time::Duration::from_secs(1));
                     continue;
                 }
             };
@@ -1123,6 +1154,28 @@ mod tests {
     use crate::parse_program::parse_program;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_declining_peer_gets_fewer_invitations_and_a_lost_report_stops_them() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = Store::open(data.path())?.peer();
+        let mut invites = Invitations::default();
+        for seconds in [1, 2, 4, 8, 16, 32, 64, 120, 120] {
+            invites.postpone(peer, true);
+            let mut wake = None;
+            assert!(!invites.ready(&peer, Tick::now(), &mut wake));
+            let wait = Duration::from_secs(seconds);
+            assert_eq!(wake, Some(Tick::now() + wait));
+            tokio::time::advance(wait).await;
+            assert!(invites.ready(&peer, Tick::now(), &mut None));
+        }
+        invites.postpone(peer, false);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(invites.ready(&peer, Tick::now(), &mut None));
+        invites.interrupted.insert(peer);
+        assert!(!invites.ready(&peer, Tick::now() + SILENCE, &mut None));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_page_whose_parse_is_stopped_gives_no_links_but_its_redirect_and_refresh_are_followed()
