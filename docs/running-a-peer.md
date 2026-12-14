@@ -1,6 +1,6 @@
 # Running a peer
 
-A peer is one running copy of OWC. It uses your internet connection and keeps what it collects on your computer. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
+A peer is one running copy of OWC. It uses your internet connection. You can query your visits on this computer even when another computer keeps the originals. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
 
 ## Before you crawl
 
@@ -30,7 +30,7 @@ Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one addre
 
 ## Invite another computer
 
-**Check permission to share before inviting or joining.** By default, peers automatically send and keep complete sealed archives. One file can include visits to several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
+**Check permission to share before inviting or joining.** By default, peers can keep the first copy of a visit for each other and automatically share complete sealed archives. One file can include visits to several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
 
 To [limit your offer](#limit-what-you-offer) before connecting, add `--no-start` to `network create` or `network join`, set `peer/offer.json`, then run `owc peer start`.
 
@@ -52,17 +52,17 @@ The joining peer saves the inviter’s contact details and retries about once a 
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
-Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. Archive messages are separate: they include the original archive day, file hash and signed holder details, which can include contact addresses. Membership gives no access to the private control socket or diary and no permission to start crawls or run SQL on your computer.
+Connecting can reveal network addresses to peers and services. The **offer** contains roles, capacity estimates and an optional country hint, not IP addresses, machine totals, private usage, invitations, keys or pages. A neighbour can remember what it receives. A peer looking for space can ask one neighbour for a suitable peer ID. Archive messages are separate: they can carry a signed visit, or the original archive day, file hash and signed holder details, which can include contact addresses. Membership gives no access to the private control socket or diary and no permission to start crawls or run SQL on your computer.
 
 The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Offers go only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). A five-role example is 100 bytes, about 6 kB per hour per neighbour in each direction before transport overhead and extra updates. Delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
 
 ### Limit what you offer
 
-Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), sending and keeping archive copies (`storage:archive`) and serving daily archive indexes (`storage:index`). The three compute roles don’t assign work. Remove `storage:archive` to stop new file transfers. Remove `storage:index` to stop serving the index. This doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity or cap your own crawls or queries.
+Both creation and joining enable all five roles: fetching (`compute:crawl`), answering queries (`compute:sql`), parsing (`compute:parse`), keeping originals and sharing archive copies (`storage:archive`) and serving daily archive indexes (`storage:index`). The three compute roles don’t assign work. Remove `storage:archive` to stop accepting new originals and sharing sealed files. **Your own crawls can then send each new visit to another peer.** Remove `storage:index` to stop serving the index. This doesn’t delete files or withdraw existing signed confirmations. Offers don’t reserve capacity. SQL and parsing still run locally.
 
 OWC reassesses the offer on refresh. It offers half the available parallelism (1,000 millicores per CPU), half the available memory and half the space available to this user on the data filesystem. Memory accounts for reported cgroup limits and the process address space limit where available. Under a cgroup limit, file cache can reduce the estimate even when the system could reclaim it. A missing reading is `null`, not zero. Inbound speed is unknown. Outbound speed starts unknown and uses actual archive uploads lasting at least one second. The first sets the estimate; each later sample contributes a quarter. This measures recent transfers, not unused bandwidth.
 
-To offer SQL and up to 64 MiB for indexes but no archive transfers, save this as `peer/offer.json` inside the data folder:
+To offer SQL and up to 64 MiB for indexes without accepting originals or sharing sealed files, save this as `peer/offer.json` inside the data folder:
 
 ```json
 {
@@ -73,13 +73,13 @@ To offer SQL and up to 64 MiB for indexes but no archive transfers, save this as
 }
 ```
 
-Caps can only reduce the automatic share. The receiver checks its own limits, not just the last offer. Incoming WARC files and daily index entries count against `disk_bytes`; allow extra space for your own collection, local bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. Local crawls and SQL still work. Removing the file restores the defaults.
+Caps can only reduce the automatic share. The receiver checks its own limits, not just the last offer. Open and sealed WARCs, replicas and daily index entries count against `disk_bytes`. Leave extra room for local SQL data, bookkeeping and temporary files. Omit a field to use its default, or set `offered_roles` to `[]` for no roles. The peer checks the file every two seconds. If the settings are invalid at startup or later, the peer logs a warning, offers no roles and reports unknown capacities until you correct them. SQL still works. New visits need a willing receiver. Removing the file restores the defaults.
 
 ### Optional IP country
 
 For a local lookup, download the monthly [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) MMDB, decompress it and put it at `peer/dbip-country-lite.mmdb` inside the data folder. Replace it monthly and restart the peer to pick up a new file straight away. [IP Geolocation by DB-IP](https://db-ip.com/).
 
-OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. It isn’t added to captures.
+OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the visit and names `dbip-country-lite` as its source.
 
 ## Use the desktop app
 
@@ -89,6 +89,26 @@ For remote access, first connect in Terminal and verify the computer’s identit
 
 Remote control doesn’t copy pages home. Queries run on the selected computer. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
 
+## Where the first copy goes
+
+In builds from `main`, your peer fetches first. It keeps the original if it would accept the same visit from a neighbour: it offers `storage:archive`, has enough disk space and memory, and its writer is free. Otherwise it checks current offers for `storage:archive` and enough space, preferring peers that have confirmed earlier writes. If none qualify, it can ask one neighbour for a suggestion. It sends the signed visit to **one** receiver. That peer checks permission, space, the fetching peer’s signature and the original body before confirming a durable write. This isn’t a backup yet.
+
+For example, on a computer with room for SQL but not an archive, set `peer/offer.json` to `{"disk_bytes":0}`. [Invite or join](#invite-another-computer) a trusted computer with archive space. Wait for its offer in `owc status`, then try a page you may share:
+
+```sh
+owc crawl https://example.com/terms --limit 1
+owc peer diary --json --limit 20
+owc sql "SELECT d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'"
+```
+
+When another peer takes the original, the fetching computer keeps signed metadata and the decoded text for SQL, not a WARC or a separate copy of the original HTTP body. Parsed rows appear as they are built, even while the other computer’s file is open. The receiver doesn’t build SQL rows from your visit. Check `owc status` **on the receiver** for later copies.
+
+A request line or SQL row doesn’t prove the original was saved. Check the crawl result and the `archive` entries in the fetching peer’s diary:
+
+- **Confirmed**: the crawl counts the visit. The diary gives its `capture_id` and the ID of the peer that kept it.
+- **Failed**: the crawl stops without counting the visit, for example if nobody offers space. Correct the problem before starting a new visit.
+- **Unconfirmed**: a write may have succeeded but the reply was lost. Bring the same receiver back online, then repeat the identical crawl command. The fetching peer checks the same `capture_id` with that receiver, even after a restart. It doesn’t fetch the page again to resolve the write. Repeating a *finished* crawl makes a new visit instead.
+
 ## Check for another copy
 
 For a new network the defaults are equivalent to:
@@ -97,9 +117,9 @@ For a new network the defaults are equivalent to:
 owc network create --copies 2 --max-age-seconds 900 --offline-grace-seconds 86400
 ```
 
-The copy count **includes the original**. A target of 1 needs no other computer. These settings apply to the whole network; joining peers receive them in the signed invitation. There’s no size setting.
+The copy count **includes the original**. A target of 1 means no backup. It still needs a receiver if the fetching computer can’t keep the original. These settings apply to the whole network; joining peers receive them in the signed invitation. There’s no size setting.
 
-On the first peer, try `owc crawl https://example.com/terms --limit 1` with a public address you may collect and share. Run `owc status`. A finished crawl isn’t a backup. In a fresh network with a target of 2, look for these changes:
+On a peer with local archive space, try `owc crawl https://example.com/terms --limit 1` with a public address you may collect and share. Run `owc status`. A finished crawl isn’t a backup. In a fresh network with a target of 2, look for these changes:
 
 - **1 open (pending)**: the page is saved locally. You can query it now. Leave the peer running to seal the file even when idle.
 - **1 under-replicated**: the file has sealed but fewer than two distinct peers have confirmed readable copies. Keep the original. Invite a second peer or check its offer, space and connectivity. OWC retries automatically.
@@ -114,7 +134,7 @@ These counts are for files on this computer, not a network census. Status update
 
 One writer appends complete visits from all sites and crawls to one open WARC. It seals at the first of its compressed size target, 15 minutes from the first write by default, or midnight UTC. A visit in progress finishes first. Later visits and restarts don’t restart the clock. If the peer was stopped, it seals overdue files when it starts. The deadline is for sealing, **not** completing a transfer.
 
-Each file starts with a target of one minute’s estimated upload, or 64 MiB without a reading. OWC takes the smaller of this estimate and one sixteenth of the free space on the data filesystem, then bounds the result to 1–256 MiB. The space you offer others doesn’t limit your own files. OWC never splits a visit.
+Each file starts with a target of one minute’s estimated upload, or 64 MiB without a reading. OWC takes the smaller of this estimate and one sixteenth of the free space on the data filesystem, then bounds the result to 1–256 MiB. The `disk_bytes` cap affects whether you can accept a visit, not this sealing target. OWC never splits a visit.
 
 Each holder tries to fill only the shortfall, preferring willing neighbours that have confirmed files before and have enough space. Iroh Blobs transfers the sealed file. The receiver checks its BLAKE3 hash, signed visits and bodies, then confirms only after saving it durably. A retry can confirm an existing file without another transfer or another visit. A second copy costs one file’s worth of transfer and disk space, plus verification, indexes and protocol overhead.
 
@@ -152,4 +172,4 @@ with open('example.warc.gz', 'rb') as archive:
 
 The default limit is 24 MiB both before and after gzip decompression. A refused, interrupted or over-limit fetch has metadata but no complete response. Check `captures.flags` in the [SQL reference](schema.md#captures). A complete HTTP error response, such as a 404, can still have a body. Keeping binary files uses extra disk space.
 
-With the peer stopped, `owc peer verify` recovers an interrupted append, then checks the visits, signatures, bodies and sealed hashes. It reports replica files separately from local visits. An unconfirmed tail can be discarded on recovery. If verification reports damage, keep the affected folder and check your backup. Listing captures alone doesn’t read every response body.
+With the peer stopped, `owc peer verify` recovers an interrupted append, then checks the visits, signatures, bodies and sealed hashes. It counts visits in this peer’s WARCs, including originals it kept for other peers, and reports replica files separately. It also checks local SQL inputs, but can’t verify a remote original offline. An unconfirmed tail can be discarded on recovery. If verification reports damage, keep the affected folder and check your backup. Listing captures alone doesn’t read every response body.
