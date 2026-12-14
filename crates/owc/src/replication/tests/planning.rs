@@ -96,6 +96,12 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         copy_fixture(&a.dir.path().join(area), &b.dir.path().join(area))?;
     }
     let mut copy = holder(&b, &roots)?;
+    let fresh = first.prepare(CaptureRecord::new(TERMS, 8, "crawl-2"), None, None)?;
+    assert!(
+        copy.keep_rows(&Part::whole_site("example.com"), &fresh)
+            .is_err()
+    );
+    assert!(!copy.is_broken());
     let mut second = holder(&other, &roots)?;
     let another = keep(&mut second, TERMS, 2)?;
     assert_ne!(id, another);
@@ -145,6 +151,19 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         }
     }
     assert!(!reader.dir.path().join(parsed::DATABASE).exists());
+    let writers = reader
+        .service
+        .writer_heads("example.com", reader.service.roots())
+        .await?
+        .writers(&reader.service, TERMS)
+        .await?;
+    assert_eq!(
+        writers
+            .into_iter()
+            .map(|(_, addr)| addr.id)
+            .collect::<BTreeSet<_>>(),
+        [a.id(), other.id()].into()
+    );
     limits(&reader, r#"{"offered_roles":[],"memory_bytes":1024}"#);
     let capped = reader.service.parsed(url.clone(), false).await?;
     assert!(capped.incomplete && capped.limited && capped.views.is_empty());

@@ -9,6 +9,7 @@ use crate::archive::{MAX_METADATA, Metadata, decompress};
 use crate::record::{CaptureRecord, sha256, signed_message};
 use crate::store::corrupt;
 
+#[derive(Clone)]
 pub struct SignedCapture {
     pub(crate) record: CaptureRecord,
     pub(crate) meta: Metadata,

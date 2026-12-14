@@ -163,7 +163,7 @@ impl Replication {
         .await??;
         let reply = match request {
             Request::FindArchive(bytes) => {
-                if self.admits(bytes) {
+                if self.admits(super::ARCHIVE, bytes) {
                     Reply::Candidate(self.endpoint.addr())
                 } else if let Some(id) = self.preferred(conn.remote_id(), bytes) {
                     Reply::Candidate(self.address(id).await)

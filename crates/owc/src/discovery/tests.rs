@@ -246,7 +246,11 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
         )
         .await
     };
-    let busy = a.replication.admit(8192).await.unwrap();
+    let busy = a
+        .replication
+        .admit(replication::ARCHIVE, 8192)
+        .await
+        .unwrap();
     let mut local = std::pin::pin!(crawl());
     assert!(futures::poll!(&mut local).is_pending());
     assert!(dials.lock().unwrap().is_empty());

@@ -35,7 +35,7 @@ pub(crate) use protocol::ALPN;
 use protocol::{Reply, Request};
 use routes::Key;
 
-const ARCHIVE: &str = "storage:archive";
+pub(crate) const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
 const INDEX_COPIES: usize = 2;
 
@@ -111,6 +111,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     attempts: Mutex<Vec<EndpointId>>,
     #[cfg(test)]
+    payloads: Mutex<Vec<(EndpointId, usize)>>,
+    #[cfg(test)]
     traffic: Mutex<Vec<(EndpointId, usize)>>,
 }
 
@@ -155,6 +157,8 @@ impl Replication {
             lose_acceptance: AtomicBool::default(),
             #[cfg(test)]
             attempts: Mutex::default(),
+            #[cfg(test)]
+            payloads: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
         })

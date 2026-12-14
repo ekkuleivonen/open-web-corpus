@@ -8,7 +8,6 @@ use owc_crawl::{CrawlOutcome, CrawlRequest, Pattern, archival::WriteResult, craw
 use owc_diary::Diary;
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store, hex};
-use std::time::Instant;
 use test_server::TestServer;
 
 fn settings(peer: &Replication, limits: &str) {
@@ -146,7 +145,7 @@ async fn terms(remote: bool, stall: bool) -> Result<()> {
     };
     let diary = Diary::open(dir.path());
     let (_send, cancel) = tokio::sync::watch::channel(false);
-    let started = Instant::now();
+    let started = chrono::Utc::now();
     let result = timeout(
         Duration::from_secs(3),
         crawl_shared(
@@ -168,7 +167,7 @@ async fn terms(remote: bool, stall: bool) -> Result<()> {
         panic!("cancelled")
     };
     assert_eq!(report.captured, 1);
-    let confirmed = started.elapsed();
+
     let original = originals
         .with_store(|store| {
             let part = store
@@ -201,7 +200,7 @@ async fn terms(remote: bool, stall: bool) -> Result<()> {
             Value::Text("Cancellation".into())
         ]]
     );
-    let queried = started.elapsed();
+    let queried = chrono::Utc::now() - started;
     let mut jobs = std::mem::take(&mut *discovery.indexing.lock().unwrap());
     jobs.join_next().await.unwrap()?;
     diary.close();
@@ -227,9 +226,22 @@ async fn terms(remote: bool, stall: bool) -> Result<()> {
         assert!(!dir.path().join("index/parsed").exists());
         assert_eq!(a.attempts.lock().unwrap().as_slice(), [b.id()]);
     }
+    let log = log();
+    let line = log
+        .lines()
+        .find(|line| line.contains("\"confirmed\""))
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(line)?;
+    let confirmed =
+        chrono::DateTime::parse_from_rfc3339(event["time"].as_str().unwrap())?.to_utc() - started;
+    let (confirmed, queried) = (confirmed.to_std()?, queried.to_std()?);
+    let payloads = a.payloads.lock().unwrap();
     let bytes = if remote {
-        original.record.encode().len() + 64 + 40
+        let size = original.record.encode().len() + 64 + 40;
+        assert_eq!(payloads.as_slice(), [(c.id(), size), (b.id(), size)]);
+        size
     } else {
+        assert!(payloads.is_empty());
         0
     };
     let metadata: usize = a.traffic.lock().unwrap().iter().map(|(_, n)| n).sum();
@@ -291,19 +303,33 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
     );
     assert_eq!(attempts(&a), [c.id()]);
     let used = c.service.used();
+    drop(_c);
+    drop(rows);
+    let c = c.restart(&network, &lookup).await;
+    assert!(used > 0);
+    assert_eq!(c.service.used(), used);
+    let (rows, _c) = writer(&c.service, None)?;
     assert_eq!(submit(&a, &choices, &next).await, confirmed);
     assert_eq!(attempts(&a), [c.id()]);
     assert_eq!(c.service.used(), used);
-    ready(&c.service, 2).await?;
+    let third = visit(&fetcher, TERMS, 3);
+    assert_eq!(submit(&a, &choices, &third).await, confirmed);
+    assert_eq!(attempts(&a), [c.id()]);
+    ready(&c.service, 3).await?;
     let answer = headings(&c.service, &rows, "terms").await;
-    assert_eq!(answer.len(), 2);
+    assert_eq!(answer.len(), 3);
     assert_eq!(answer[0][0], Value::Text(hex(&first.id())));
     assert_eq!(answer[1][0], Value::Text(hex(&next.id())));
-    let third = visit(&fetcher, TERMS, 3);
+    assert_eq!(answer[2][0], Value::Text(hex(&third.id())));
+    let full = Peer::new(&network, &lookup).await;
+    let _full = full.attach()?;
+    offer(&a.service, offline, INDEX, 0);
+    offer(&a.service, full.id(), INDEX, 4 << 20);
+    settings(&full.service, r#"{"memory_bytes":0}"#);
     settings(&c.service, r#"{"offered_roles":[]}"#);
-    let result = submit(&a, &choices, &third).await;
+    let result = submit(&a, &choices, &visit(&fetcher, TERMS, 4)).await;
     assert!(matches!(result.1, WriteResult::Failed(_)));
-    assert_eq!(attempts(&a), [c.id(), offline, b.id()]);
+    assert_eq!(attempts(&a), [c.id(), full.id(), b.id()]);
     assert!(spare.with_store(|s| s.parts()).is_empty());
     assert_eq!(headings(&c.service, &rows, "terms").await, answer);
     Ok(())
@@ -341,10 +367,12 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
             .await?,
         Reply::Refused
     ));
-    for change in ["id", "body", "space"] {
+    for change in ["id", "length", "body", "space"] {
         let mut declared = job;
         if change == "id" {
             declared.id[0] ^= 1;
+        } else if change == "length" {
+            declared.document -= 1;
         }
         let (conn, mut ready) = a.service.begin(b.id().into(), &request(declared)).await?;
         assert!(matches!(
@@ -370,6 +398,15 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
         assert!(rows.with_store(|s| s.parts()).is_empty());
         assert_eq!(b.service.used(), 0);
     }
+    settings(&b.service, "{}");
+    assert_eq!(
+        a.service.deliver(b.id().into(), &capture, Some(job)).await,
+        WriteResult::Confirmed
+    );
+    let plan = b.service.parsed(Selection::Url(TERMS.into()), true).await?;
+    assert!(plan.incomplete);
+    assert_eq!((plan.views[0].committed, plan.views[0].parsed), (1, 0));
+    assert!(plan.views[0].parts.is_empty());
     Ok(())
 }
 
@@ -386,7 +423,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     let (fetcher, _a) = writer(&a.service, None)?;
     let (second, _other) = writer(&other.service, None)?;
     let (rows, builder) = writer(&b.service, None)?;
-    let (_rows, _c) = writer(&c.service, None)?;
+    let (other_rows, _c) = writer(&c.service, None)?;
     for peer in [&a, &other, &b, &c] {
         peer.service
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
@@ -437,7 +474,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     let parent = heads().await?.writers(&a.service, &overlap).await?;
     assert_eq!(parent.len(), 1);
     drop(builder);
-    let _split = RowsBuilder::start_with(
+    let split = RowsBuilder::start_with(
         b.dir.path().into(),
         parse_program::parse_program(Default::default()),
         rows.readers().clone(),
@@ -445,11 +482,12 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
         |e| panic!("{e}"),
     );
     timeout(Duration::from_secs(15), async {
-        while !_split.is_waiting() {
+        while !split.is_waiting() {
             tokio::task::yield_now().await;
         }
     })
     .await?;
+    rows.with_store(|store| store.tell_when_changed(split.waker()));
     publish(&b).await?;
     let children = heads().await?;
     let left = children.writers(&a.service, &overlap).await?;
@@ -457,7 +495,10 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     assert_ne!(left[0].0, parent[0].0);
     assert_ne!(left[0].0, right[0].0);
     publish(&c).await?;
-    let plan = a.service.parsed(Selection::Url(overlap), false).await?;
+    let plan = a
+        .service
+        .parsed(Selection::Url(overlap.clone()), false)
+        .await?;
     assert!(!plan.incomplete, "{plan:?}");
     assert_eq!(plan.views.len(), 2);
     assert_eq!(
@@ -468,5 +509,97 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
             .sum::<u64>(),
         3
     );
+    a.service.reliable.lock().unwrap().insert(c.id());
+    let left = visit(&fetcher, &overlap, 23);
+    let right = visit(&fetcher, &format!("{TERMS}/20"), 24);
+    let (one, two) = tokio::join!(submit(&a, &choices, &left), submit(&a, &choices, &right));
+    assert_eq!(one, (Some(c.id()), WriteResult::Confirmed));
+    assert_eq!(two, (Some(b.id()), WriteResult::Confirmed));
+    ready(&b.service, 22).await?;
+    ready(&c.service, 2).await?;
+    for (peer, store, expected) in [(&b, &rows, right.id()), (&c, &other_rows, left.id())] {
+        assert_eq!(
+            headings(&peer.service, store, "terms")
+                .await
+                .last()
+                .unwrap()[0],
+            Value::Text(hex(&expected))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pending() -> Result<()>
+{
+    let server = TestServer::start().await;
+    let network = Network::new(None).unwrap();
+    let dir = tempfile::tempdir()?;
+    let endpoint = Endpoint::bind(presets::Minimal).await?;
+    let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
+    let a = &discovery.replication;
+    let (fetcher, _builder) = writer(a, Some(discovery.clone()))?;
+    let diary = Diary::open(dir.path());
+    let (_send, cancel) = tokio::sync::watch::channel(false);
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&format!("http://size.test:{}/terms", server.main))?,
+        from: None,
+        limit: 1,
+    };
+    let crawl = async || {
+        let outcome = crawl_shared(
+            &server.fetcher(),
+            &fetcher,
+            dir.path(),
+            &request,
+            cancel.clone(),
+            &diary,
+            |_| {},
+        )
+        .await?;
+        let CrawlOutcome::Finished(report) = outcome else {
+            panic!("cancelled")
+        };
+        assert_eq!(report.captured, 1);
+        let mut jobs = std::mem::take(&mut *discovery.indexing.lock().unwrap());
+        while let Some(job) = jobs.join_next().await {
+            job?;
+        }
+        Ok::<_, anyhow::Error>(report.crawl)
+    };
+    settings(a, r#"{"offered_roles":["storage:archive"]}"#);
+    let no_writer = crawl().await?;
+    settings(a, "{}");
+    let space = a
+        .live_bytes
+        .try_acquire_many(a.live_bytes.available_permits() as u32)?;
+    let full = crawl().await?;
+    drop(space);
+    let missing = SecretKey::generate().public();
+    a.routes([(missing, missing.into())].into())?;
+    a.unreachable.lock().unwrap().insert(missing);
+    let unavailable = crawl().await?;
+    diary.close();
+    let log = fs::read_to_string(dir.path().join(owc_diary::NEWEST))?;
+    for (id, reason) in [
+        (no_writer, "no willing index writer"),
+        (full, "live queue full"),
+        (unavailable, "parsed lookup unavailable"),
+    ] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains(&id) && line.contains("\"confirmed\""))
+        );
+        assert!(
+            log.lines().any(|line| line.contains(&id)
+                && line.contains("\"pending\"")
+                && line.contains(reason)),
+            "{log}"
+        );
+    }
+    assert!(a.attempts.lock().unwrap().is_empty());
+    assert!(owc_store::snapshot(dir.path())?.is_empty());
+    assert_eq!(fetcher.with_store(|store| store.verify())?, 3);
+    assert_eq!(server.log().await.len(), 3);
     Ok(())
 }

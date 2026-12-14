@@ -5,23 +5,17 @@ use std::{
     time::Instant,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId};
-use owc_crawl::{
-    CrawlStore,
-    archival::{Indexing, WriteResult},
-};
+use owc_crawl::archival::{Indexing, WriteResult};
 use owc_diary::{Diary, Line};
 use owc_store::{Part, SignedCapture, Store, hex};
-use tokio::{
-    sync::{MutexGuard, OnceCell},
-    time::timeout,
-};
+use tokio::{sync::OnceCell, time::timeout};
 use url::Url;
 
 use super::{
-    INDEX, Limits, Replication, Reply, Reservation, capture::Live, maintain::willing,
-    parsed::WriterHeads, protocol::HANDSHAKE,
+    INDEX, Replication, Reply, Reservation, capture::Live, maintain::willing, parsed::WriterHeads,
+    protocol::HANDSHAKE,
 };
 use crate::discovery::Discovery;
 
@@ -42,14 +36,16 @@ impl Crawl {
     }
 }
 
+type Lookup = OnceCell<Option<WriterHeads>>;
+
 #[derive(Default)]
 pub(super) struct Choices {
     ranges: Mutex<BTreeMap<String, EndpointId>>,
-    looking: Mutex<BTreeMap<String, Weak<OnceCell<WriterHeads>>>>,
+    looking: Mutex<BTreeMap<String, Weak<Lookup>>>,
 }
 
 impl Choices {
-    fn discovery(&self, site: &str) -> Arc<OnceCell<WriterHeads>> {
+    fn discovery(&self, site: &str) -> Arc<Lookup> {
         let mut looking = self.looking.lock().unwrap();
         if let Some(cell) = looking.get(site).and_then(Weak::upgrade) {
             return cell;
@@ -165,29 +161,6 @@ pub(super) fn accept(
 }
 
 impl Replication {
-    fn can_index(&self, bytes: u64) -> bool {
-        Limits::read(&self.dir).is_ok_and(|limits| {
-            limits.can_index()
-                && limits.fits_in_memory(bytes)
-                && limits
-                    .after_storing(self.used())
-                    .space(&self.dir)
-                    .is_some_and(|n| n >= bytes)
-        })
-    }
-
-    pub(super) async fn admit_live(
-        &self,
-        bytes: u64,
-    ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
-        let permit = timeout(HANDSHAKE, self.live_write.lock()).await.ok()?;
-        let writer = self.writer.get()?.upgrade()?;
-        if writer.is_broken() || !self.can_index(bytes) {
-            return None;
-        }
-        Some((permit, writer, self.reserve(bytes).ok()?))
-    }
-
     async fn candidates(
         &self,
         choices: &Choices,
@@ -210,15 +183,17 @@ impl Replication {
         } else {
             let cell = choices.discovery(site);
             let heads = cell
-                .get_or_try_init(|| self.writer_heads(site, roots))
-                .await?;
+                .get_or_init(|| async { self.writer_heads(site, roots).await.ok() })
+                .await
+                .as_ref()
+                .context("parsed lookup unavailable")?;
             heads.writers(self, url).await?
         };
         let range = writers
             .first()
             .map_or_else(|| site.to_owned(), |(id, _)| id.clone());
         let mut candidates = BTreeMap::new();
-        if self.can_index(space) {
+        if self.admits(INDEX, space) {
             candidates.insert(own, own.into());
         }
         for (id, offer) in &offers {
@@ -278,11 +253,17 @@ impl Replication {
             #[cfg(test)]
             self.attempts.lock().unwrap().push(id);
             let outcome = if id == self.endpoint.id() {
-                match self.admit_live(space).await {
+                match self.admit(INDEX, space).await {
                     Some((_guard, writer, space)) => {
-                        match writer.with_store(|store| accept(store, &site, capture, space)) {
-                            Ok(Reply::Accepted(_)) => WriteResult::Confirmed,
-                            Err(_) => WriteResult::Unconfirmed,
+                        let capture = capture.clone();
+                        let site = site.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            writer.with_store(|store| accept(store, &site, &capture, space))
+                        })
+                        .await
+                        {
+                            Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,
+                            Err(_) | Ok(Err(_)) => WriteResult::Unconfirmed,
                             _ => WriteResult::Failed("local writer refused the visit"),
                         }
                     }

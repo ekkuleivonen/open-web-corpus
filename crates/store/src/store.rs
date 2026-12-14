@@ -447,68 +447,60 @@ impl Store {
             if state.writable == Some(false) {
                 return Err(io::Error::other("cannot write to a parsed replica"));
             }
-            if state
-                .newest
-                .is_none_or(|time| signed.record.observed_at <= time)
-            {
-                let mut existing = None;
-                let mut newest = None;
-                self.each_stored(part, Bodies::Only(signed.id()), |row| {
-                    if row.capture_id == signed.id() {
-                        existing = Some(Kept {
-                            capture_id: row.capture_id,
-                            sequence: row.sequence,
-                            warc_bytes: 0,
-                            input_bytes: 0,
-                        });
-                    }
-                    newest = newest.max(Some(row.record.observed_at));
-                    Ok(())
-                })?;
-                self.parts.get_mut(part).unwrap().newest = newest;
-                if let Some(kept) = existing {
-                    return Ok(kept);
-                }
-            }
+        }
+        if let Some(existing) = self.replay(part, signed)? {
+            return Ok(existing);
         }
         self.commit(part, signed, false)
     }
 
-    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
+    fn replay(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Option<Kept>> {
+        if self.parts.get(part).is_none_or(|state| {
+            state
+                .newest
+                .is_some_and(|time| signed.record.observed_at > time)
+        }) {
+            return Ok(None);
+        }
+        let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
+        self.find(part, peer, signed.id())
+    }
+
+    fn find(&mut self, part: &Part, peer: EndpointId, id: [u8; 32]) -> io::Result<Option<Kept>> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        let part = received(site);
-        if !self.parts.contains_key(&part) {
-            return Ok(false);
+        if !self.parts.contains_key(part) {
+            return Ok(None);
         }
-        let mut found = false;
+        let mut found = None;
         let mut newest = None;
-        self.each_stored(&part, Bodies::Only(id), |stored| {
-            if !stored.archived {
+        self.each_stored(part, Bodies::Only(id), |stored| {
+            if part.prefix == RECEIVED && !stored.archived {
                 return Err(corrupt("received visit has no archive".into()));
             }
-            found |= stored.capture_id == id && *stored.record.peer == *peer.as_bytes();
+            if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
+                found = Some(Kept {
+                    capture_id: id,
+                    sequence: stored.sequence,
+                    warc_bytes: 0,
+                    input_bytes: 0,
+                });
+            }
             newest = newest.max(Some(stored.record.observed_at));
             Ok(())
         })?;
-        self.parts.get_mut(&part).unwrap().newest = newest;
+        self.parts.get_mut(part).unwrap().newest = newest;
         Ok(found)
+    }
+
+    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
+        Ok(self.find(&received(site), peer, id)?.is_some())
     }
 
     pub fn receive(&mut self, site: &str, signed: &SignedCapture) -> io::Result<u64> {
         let part = received(site);
-        let at = signed.record.observed_at;
-        if self
-            .parts
-            .get(&part)
-            .is_some_and(|state| state.newest.is_none_or(|time| at <= time))
-            && self.has_received(
-                site,
-                EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?,
-                signed.id(),
-            )?
-        {
+        if self.replay(&part, signed)?.is_some() {
             return Ok(0);
         }
         Ok(self.archive(&part, signed)?.warc_bytes)
@@ -544,7 +536,7 @@ impl Store {
                     open: None,
                     latest: None,
                     newest: None,
-                    writable: None,
+                    writable: Some(true),
                 },
             );
         }

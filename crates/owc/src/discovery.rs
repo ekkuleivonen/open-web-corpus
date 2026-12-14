@@ -217,6 +217,10 @@ impl Discovery {
 
     pub async fn shutdown(&self) {
         let mut jobs = std::mem::take(&mut *self.indexing.lock().unwrap());
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while jobs.join_next().await.is_some() {}
+        })
+        .await;
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
     }

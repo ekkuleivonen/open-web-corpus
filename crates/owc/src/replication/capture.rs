@@ -71,7 +71,7 @@ impl Archival for Discovery {
         Box::pin(async move {
             let service = &self.replication;
             let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
-            let Some((_permit, writer, space)) = service.admit(bytes).await else {
+            let Some((_permit, writer, space)) = service.admit(ARCHIVE, bytes).await else {
                 return Ok(false);
             };
             let kept = writer.with_store(|store| store.original(part, capture))?;
@@ -149,9 +149,10 @@ impl Replication {
             .map(|(id, _)| id)
     }
 
-    pub(super) fn admits(&self, bytes: u64) -> bool {
+    pub(super) fn admits(&self, role: &str, bytes: u64) -> bool {
         super::Limits::read(&self.dir).is_ok_and(|limits| {
-            limits.allows(ARCHIVE)
+            limits.allows(role)
+                && (role != INDEX || limits.can_index())
                 && limits.fits_in_memory(bytes)
                 && limits
                     .after_storing(self.used())
@@ -162,11 +163,17 @@ impl Replication {
 
     pub(crate) async fn admit(
         &self,
+        role: &str,
         bytes: u64,
     ) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>, Reservation)> {
-        let permit = timeout(HANDSHAKE, self.write.lock()).await.ok()?;
+        let lock = if role == INDEX {
+            &self.live_write
+        } else {
+            &self.write
+        };
+        let permit = timeout(HANDSHAKE, lock.lock()).await.ok()?;
         let writer = self.writer.get()?.upgrade()?;
-        if writer.is_broken() || !self.admits(bytes) {
+        if writer.is_broken() || !self.admits(role, bytes) {
             return None;
         }
         Some((permit, writer, self.reserve(bytes).ok()?))
@@ -214,6 +221,11 @@ impl Replication {
             tx.write_all(capture.encoded()).await?;
             tx.write_all(capture.body()).await?;
             tx.finish()?;
+            #[cfg(test)]
+            self.payloads
+                .lock()
+                .unwrap()
+                .push((id, capture.signature().len() + record + body));
             Ok::<_, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
         };
         let result = timeout(CAPTURE, transfer).await;
@@ -260,18 +272,14 @@ impl Replication {
         body: usize,
         live: Option<Live>,
     ) -> Result<Reply> {
-        let (role, admit) = if let Some(job) = live {
-            let Ok(bytes) = job.space(record, body) else {
-                return Ok(Reply::Refused);
-            };
-            (INDEX, self.admit_live(bytes).await)
-        } else {
-            let Ok(bytes) = SignedCapture::space_for(record, body) else {
-                return Ok(Reply::Refused);
-            };
-            (ARCHIVE, self.admit(bytes).await)
+        let (role, bytes) = match live {
+            Some(job) => (INDEX, job.space(record, body)),
+            None => (ARCHIVE, SignedCapture::space_for(record, body)),
         };
-        let Some((_permit, writer, reservation)) = admit else {
+        let Ok(bytes) = bytes else {
+            return Ok(Reply::Refused);
+        };
+        let Some((_permit, writer, reservation)) = self.admit(role, bytes).await else {
             return Ok(Reply::Refused);
         };
 
