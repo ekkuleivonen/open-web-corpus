@@ -237,6 +237,47 @@ fn a_previous_versions_sealed_rows_are_moved_without_parsing_again() {
 }
 
 #[test]
+fn restart_reclaims_superseded_versions_and_an_already_imported_folder_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
+    let segment = seal(dir, &mut store);
+    build(dir, &program()).unwrap();
+    let current = folder_for(dir, &segment).unwrap();
+    let versions = current.parent().unwrap().parent().unwrap();
+    let name = segment
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("segment-")
+        .unwrap();
+    let old = PARSER_VERSION - 1;
+    let obsolete = [
+        versions.join(format!("v{old}")),
+        part_dir(dir).join(format!("rows-v{old}-{name}")),
+        part_dir(dir).join(format!("rows-v{PARSER_VERSION}-{name}")),
+    ];
+    let keep = [
+        versions.join(format!("v{}", PARSER_VERSION + 1)),
+        part_dir(dir).join(format!("rows-v{old}-backup")),
+    ];
+    let head = part_dir(dir).join(format!("parsed-v{old}"));
+    fs::write(&head, b"old").unwrap();
+    for path in obsolete.iter().chain(&keep) {
+        fs::create_dir(path).unwrap();
+    }
+    assert_eq!(build(dir, &program()).unwrap(), 0);
+    for path in obsolete.iter().chain([&head]) {
+        assert!(!path.exists(), "{} was left behind", path.display());
+    }
+    assert!(keep.iter().all(|p| p.exists()));
+    assert_eq!(link_count(&current), 1);
+    assert_eq!(store.verify().unwrap(), 1);
+}
+
+#[test]
 fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();

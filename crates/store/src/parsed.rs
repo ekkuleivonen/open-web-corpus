@@ -11,6 +11,7 @@ use url::Url;
 use crate::disk::{make_dirs, sync_dir};
 use crate::record::sha256;
 use crate::rows_folder::{ALL_TABLES, Tables, check_ids, stopped};
+use crate::segment::Archive;
 use crate::store::corrupt;
 use crate::{Part, Stored, hex};
 
@@ -251,11 +252,44 @@ impl Index {
             let entry = entry?;
             if let Ok(id) = entry.file_name().to_string_lossy().parse::<u64>()
                 && !live.contains(&id)
+                && entry.file_type()?.is_dir()
             {
                 unused.push(entry.path());
             }
         }
         Ok(unused)
+    }
+
+    pub fn previous_versions(&self, archives: &[Archive]) -> io::Result<Vec<PathBuf>> {
+        let mut old = Vec::new();
+        for version in 0..PARSER_VERSION {
+            let folder = self.root.with_file_name(format!("v{version}"));
+            let head = self.head.with_file_name(format!("parsed-v{version}"));
+            if folder.is_dir() {
+                old.push(folder);
+            }
+            if head.is_file() {
+                old.push(head);
+            }
+        }
+        for archive in archives.iter().filter(|a| a.length.is_none()) {
+            let stem = archive.name.stem();
+            for version in 0..=PARSER_VERSION {
+                let folder = archive
+                    .path
+                    .with_file_name(format!("rows-v{version}-{stem}"));
+                if folder.is_dir() {
+                    old.push(folder);
+                }
+            }
+        }
+        if !old.is_empty() {
+            for piece in self.ranges.iter().flat_map(|r| &r.pieces) {
+                piece.folder(&self.root)?;
+            }
+            sync_dir(self.head.parent().unwrap())?;
+        }
+        Ok(old)
     }
 
     fn piece(

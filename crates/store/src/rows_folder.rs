@@ -600,6 +600,7 @@ struct Builder {
     failed: HashSet<PathBuf>,
     superseded: HashMap<PathBuf, u64>,
     checked: HashSet<PathBuf>,
+    upgraded: HashSet<PathBuf>,
     built: u64,
 }
 
@@ -614,6 +615,7 @@ impl Builder {
             failed: HashSet::new(),
             superseded: HashMap::new(),
             checked: HashSet::new(),
+            upgraded: HashSet::new(),
             built: 0,
         }
     }
@@ -655,7 +657,12 @@ impl Builder {
             if !self.readers.clear_of(*cutoff) {
                 return true;
             }
-            if let Err(error) = fs::remove_dir_all(path)
+            let removed = if path.is_file() {
+                fs::remove_file(path)
+            } else {
+                fs::remove_dir_all(path)
+            };
+            if let Err(error) = removed
                 && error.kind() != io::ErrorKind::NotFound
             {
                 report(error);
@@ -678,7 +685,8 @@ impl Builder {
         }
         self.retire(index.split(self.threshold, stop)?);
         let ready = index.coverage();
-        for archive in archives_in(root)? {
+        let archives = archives_in(root)?;
+        for archive in &archives {
             let first = archive.name.first;
             let through = ready.get(&first).copied().unwrap_or(first - 1);
             if through == archive.name.last || self.failed.contains(&archive.path) {
@@ -687,16 +695,25 @@ impl Builder {
             if stop.load(Ordering::Relaxed) {
                 return Err(stopped());
             }
-            if let Err(error) = self.piece(part, &mut index, &archive, through, stop) {
+            if let Err(error) = self.piece(part, &mut index, archive, through, stop) {
                 if stop.load(Ordering::Relaxed) {
                     return Err(error);
                 }
                 self.checked.remove(root);
-                self.failed.insert(archive.path);
+                self.failed.insert(archive.path.clone());
                 self.readers.set_build_error(Some(error.to_string()));
                 report(error);
             }
             return Ok(true);
+        }
+        if !self.upgraded.contains(root)
+            && !ready.is_empty()
+            && archives
+                .iter()
+                .all(|a| ready.get(&a.name.first) == Some(&a.name.last))
+        {
+            self.retire(index.previous_versions(&archives)?);
+            self.upgraded.insert(root.to_owned());
         }
         Ok(false)
     }
