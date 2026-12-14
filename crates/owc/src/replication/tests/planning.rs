@@ -142,6 +142,10 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         }
     }
     assert!(!reader.dir.path().join(parsed::DATABASE).exists());
+    limits(&reader, r#"{"offered_roles":[],"memory_bytes":1024}"#);
+    let capped = reader.service.parsed(url.clone(), false).await?;
+    assert!(capped.incomplete && capped.views.is_empty());
+    limits(&reader, r#"{"offered_roles":[]}"#);
     limits(&a, r#"{"offered_roles":[]}"#);
     let surviving = reader.service.parsed(url.clone(), false).await?;
     assert!(!surviving.incomplete);

@@ -120,11 +120,20 @@ impl Replication {
         .await?
     }
 
-    async fn exchange_parsed(&self, addr: EndpointAddr, op: Operation) -> Result<Reply> {
+    async fn exchange_parsed(
+        &self,
+        addr: EndpointAddr,
+        op: Operation,
+        remaining: &mut usize,
+    ) -> Result<Reply> {
+        ensure!(*remaining > 0, "parsed lookup exceeds memory budget");
         if addr.id == self.endpoint.id() {
-            self.parsed_request(addr.id, op).await
+            let response = self.parsed_request(addr.id, op).await?;
+            charge(remaining, &response)?;
+            Ok(response)
         } else {
-            self.ask(addr, Request::ParsedV1(Box::new(op))).await
+            self.ask_bounded(addr, Request::ParsedV1(Box::new(op)), remaining)
+                .await
         }
     }
 
@@ -143,8 +152,9 @@ impl Replication {
         let mut copies = 0;
         for addr in targets {
             ensure!(self.allows(SQL, 0));
+            let mut remaining = super::protocol::MAX_METADATA;
             if matches!(
-                self.exchange_parsed(addr, Operation::Put(update.clone()))
+                self.exchange_parsed(addr, Operation::Put(update.clone()), &mut remaining)
                     .await,
                 Ok(Reply::Published)
             ) {
@@ -266,6 +276,13 @@ impl Contribution {
     }
 }
 
+fn charge(remaining: &mut usize, value: &impl Serialize) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(serde_json::to_vec(value)?.len())
+        .ok_or_else(|| anyhow::anyhow!("parsed lookup exceeds memory budget"))?;
+    Ok(())
+}
+
 struct Lookup<'a> {
     peer: &'a Replication,
     roots: Servers,
@@ -287,14 +304,14 @@ impl Lookup<'_> {
             for addr in &targets {
                 if let Ok(Reply::ParsedPage(page)) = self
                     .peer
-                    .exchange_parsed(addr.clone(), Operation::Read(*holder, edge.slot))
+                    .exchange_parsed(
+                        addr.clone(),
+                        Operation::Read(*holder, edge.slot),
+                        &mut self.budget,
+                    )
                     .await
                     && page.edge(edge.slot).is_ok_and(|expected| expected == *edge)
                 {
-                    self.budget = self
-                        .budget
-                        .checked_sub(serde_json::to_vec(&page)?.len())
-                        .ok_or_else(|| anyhow::anyhow!("parsed lookup exceeds memory budget"))?;
                     return Ok(page);
                 }
             }
@@ -317,7 +334,9 @@ impl Lookup<'_> {
         }
         while let Some(edge) = todo.pop() {
             let page = if let Some(tree) = local {
-                tree.pages[&(edge.slot.level, edge.slot.position)].1.clone()
+                let page = &tree.pages[&(edge.slot.level, edge.slot.position)].1;
+                charge(&mut self.budget, page)?;
+                page.clone()
             } else {
                 self.page(&edge, &contribution.holders).await?
             };
@@ -340,7 +359,9 @@ impl Lookup<'_> {
                 self.checks += 1;
                 let check = Operation::Check(root.source, version, self.selection.clone());
                 if matches!(
-                    self.peer.exchange_parsed(addr.clone(), check).await,
+                    self.peer
+                        .exchange_parsed(addr.clone(), check, &mut self.budget)
+                        .await,
                     Ok(Reply::Ready)
                 ) {
                     available.push(addr.id.to_string());
@@ -369,6 +390,14 @@ impl Replication {
         let mut plan = Plan::default();
         let mut all = BTreeMap::new();
         let filter = Filter::new(&selection)?;
+        let allowance = Limits::read(&self.dir)
+            .map_err(anyhow::Error::msg)?
+            .memory_allowance();
+        let budget = allowance.min((owc_control::MAX_FRAME_BYTES / 2) as u64) as usize;
+        if serde_json::to_vec(&selection)?.len() > budget {
+            plan.incomplete = true;
+            return Ok(plan);
+        }
         let trees = match self.trees(Some(filter.clone())).await {
             Ok(trees) => trees,
             Err(_) => {
@@ -383,18 +412,27 @@ impl Replication {
             filter,
             selection,
             checks: 0,
-            budget: owc_control::MAX_FRAME_BYTES / 2,
+            budget,
         };
         for tree in &trees {
             if tree.root.matches(&lookup.filter)? {
-                Contribution::merge(&mut all, self.claim(tree.root.clone()))?;
+                let claim = self.claim(tree.root.clone());
+                if charge(&mut lookup.budget, &claim).is_err() {
+                    plan.incomplete = true;
+                    break;
+                }
+                Contribution::merge(&mut all, claim)?;
             }
         }
         if !local {
             for addr in lookup.directory.targets(self, heads(), &lookup.roots).await {
                 let id = addr.id;
                 let response = self
-                    .exchange_parsed(addr, Operation::Heads(lookup.selection.clone()))
+                    .exchange_parsed(
+                        addr,
+                        Operation::Heads(lookup.selection.clone()),
+                        &mut lookup.budget,
+                    )
                     .await;
                 match response {
                     Ok(Reply::Missing) => (),

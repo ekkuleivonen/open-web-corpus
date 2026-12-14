@@ -96,6 +96,16 @@ impl Replication {
     }
 
     pub(super) async fn ask(&self, peer: EndpointAddr, request: Request) -> Result<Reply> {
+        let mut remaining = MAX_METADATA;
+        self.ask_bounded(peer, request, &mut remaining).await
+    }
+
+    pub(super) async fn ask_bounded(
+        &self,
+        peer: EndpointAddr,
+        request: Request,
+        remaining: &mut usize,
+    ) -> Result<Reply> {
         let id = peer.id;
         ensure!(
             matches!(request, Request::Confirm(..))
@@ -105,20 +115,25 @@ impl Replication {
         let (conn, mut rx) = self.begin(peer, &request).await.inspect_err(|_| {
             self.unreachable.lock().unwrap().insert(id);
         })?;
-        let read = rx.read_to_end(MAX_METADATA);
+        let read = rx.read_to_end(MAX_METADATA.min(*remaining));
         tokio::pin!(read);
-        let wait = if let Request::Keep(segment, ..) = request {
+        let bytes = if let Request::Keep(segment, ..) = request {
             tokio::select! {
-                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => result??,
-                bytes = &mut read => return Ok(serde_json::from_slice(&bytes?)?),
+                result = timeout(TRANSFER, self.provide(&conn, segment, None)) => {
+                    result??;
+                    timeout(TRANSFER, read).await??
+                },
+                bytes = &mut read => bytes?,
             }
-            TRANSFER
-        } else if matches!(request, Request::Confirm(..)) {
-            super::capture::CAPTURE
         } else {
-            HANDSHAKE
+            let wait = if matches!(request, Request::Confirm(..)) {
+                super::capture::CAPTURE
+            } else {
+                HANDSHAKE
+            };
+            timeout(wait, read).await??
         };
-        let bytes = timeout(wait, read).await??;
+        *remaining -= bytes.len();
         #[cfg(test)]
         self.traffic
             .lock()
