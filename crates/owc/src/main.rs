@@ -433,7 +433,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 .map_err(client_error)?
                 .crawls_until(
                     crawls,
-                    |event| eprintln!("{}", log_line(&event)),
+                    |event| eprint!("{}", log_line(&event) + "\n"),
                     |report| {
                         let _ = std::io::stderr().flush();
                         println!("{}", crawl_summary(&report));
