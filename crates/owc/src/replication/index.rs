@@ -313,7 +313,10 @@ impl Replication {
         tx: &mut SendStream,
         batch: Batch,
     ) -> Result<Reply> {
-        if !self.allows(INDEX, 0)
+        let Ok(limits) = Limits::read(&self.dir) else {
+            return Ok(Reply::Refused);
+        };
+        if !limits.allows(INDEX)
             || !batch.claim.stored
             || !self.valid(batch.segment, conn.remote_id(), &batch.claim)
             || batch.days.len() > INDEX_COPIES
@@ -325,7 +328,12 @@ impl Replication {
         if self.received(&batch).await? {
             return Ok(Reply::Published);
         }
-        if !Limits::read(&self.dir).is_ok_and(|l| l.fits_in_memory(batch.length as u64)) {
+        if !limits.fits_in_memory(batch.length as u64)
+            || limits
+                .after_storing(self.used())
+                .space(&self.dir)
+                .is_none_or(|n| n == 0)
+        {
             return Ok(Reply::Refused);
         }
         send(tx, &Reply::Ready).await?;

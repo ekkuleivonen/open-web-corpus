@@ -1002,7 +1002,7 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     }
     fs::write(
         peers[0].dir.path().join("offer.json"),
-        r#"{"offered_roles":[]}"#,
+        r#"{"offered_roles":["storage:index"],"disk_bytes":0}"#,
     )?;
     let segment = Segment {
         day: NaiveDate::from_epoch_days(1).unwrap(),
@@ -1045,7 +1045,6 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     }
     assert_eq!(copies.len() as u64, count);
     assert!(spans.iter().all(|span| copies[&span.id] == INDEX_COPIES));
-    roots.remove(&peers[0].id());
     let holder = holder.restart(&net, &lookup).await;
     let restarted = peers.remove(1).restart(&net, &lookup).await;
     roots.insert(restarted.id(), restarted.service.endpoint.addr());
@@ -1073,6 +1072,7 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     println!(
         "span payload bytes: {sent} initially, {replay} after restart, {rebuilt} after losing one index"
     );
+    roots.remove(&peers[0].id());
     let high = roots.keys().filter(|id| id.as_bytes()[0] >= 128).count() >= 2;
     let wanted = spans
         .iter()
@@ -1361,6 +1361,17 @@ async fn a_full_batch_can_outlast_the_handshake_but_must_match_its_digest() -> R
         serde_json::to_vec(&request)?.len(),
         bytes.len()
     );
+    let offer = index.dir.path().join("offer.json");
+    fs::write(&offer, r#"{"disk_bytes":0}"#)?;
+    let handshake = async || {
+        let (_conn, mut rx) = holder
+            .service
+            .begin(index.service.endpoint.addr(), &request)
+            .await?;
+        Ok::<Reply, anyhow::Error>(serde_json::from_slice(&rx.read_to_end(256).await?)?)
+    };
+    assert!(matches!(handshake().await?, Reply::Refused));
+    fs::remove_file(&offer)?;
     for damaged in [true, false] {
         let (conn, mut rx) = holder
             .service
@@ -1389,6 +1400,8 @@ async fn a_full_batch_can_outlast_the_handshake_but_must_match_its_digest() -> R
         }
         assert_eq!(index.service.lookup(spans[0].id).await?.is_some(), !damaged);
     }
+    fs::write(&offer, r#"{"disk_bytes":0}"#)?;
+    assert!(matches!(handshake().await?, Reply::Published));
     Ok(())
 }
 
@@ -1430,4 +1443,24 @@ async fn slow_publication_cannot_hold_up_the_next_archive_check() -> Result<()> 
         () = holder.service.run(offers) => unreachable!(),
         result = timeout(Duration::from_secs(3), observe) => result?,
     }
+}
+
+#[test]
+fn retiring_the_day_book_keeps_contacts_and_requires_a_durable_replacement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let own = SecretKey::generate().public();
+    let peer = SecretKey::generate().public();
+    let day = NaiveDate::from_epoch_days(1).unwrap();
+    let old = dir.path().join("archive-days.json");
+    let new = dir.path().join(routes::ROOTS);
+    let servers = Servers::from([(peer, peer.into())]);
+    disk::save(&old, &BTreeMap::from([(day, servers.clone())]))?;
+    fs::create_dir(&new)?;
+    assert!(Replication::load_roots(dir.path(), own).is_err());
+    assert!(old.exists());
+    fs::remove_dir(&new)?;
+    assert_eq!(Replication::load_roots(dir.path(), own)?, servers);
+    assert!(!old.exists());
+    assert_eq!(disk::read::<Servers>(&new)?, servers);
+    Ok(())
 }

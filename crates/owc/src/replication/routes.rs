@@ -39,12 +39,16 @@ impl Key {
     }
 
     pub(super) fn closest(self, servers: &Servers) -> Vec<EndpointId> {
+        self.nearest(servers, FANOUT)
+    }
+
+    fn nearest(self, servers: &Servers, limit: usize) -> Vec<EndpointId> {
         let target = self.prefix();
         let mut ids: Vec<_> = servers.keys().copied().collect();
         let distance = |id: &EndpointId| prefix(id.as_bytes()) ^ target;
-        if ids.len() > FANOUT {
-            ids.select_nth_unstable_by_key(FANOUT, distance);
-            ids.truncate(FANOUT);
+        if ids.len() > limit {
+            ids.select_nth_unstable_by_key(limit, distance);
+            ids.truncate(limit);
         }
         ids.sort_unstable_by_key(distance);
         ids
@@ -80,7 +84,11 @@ impl Directory {
         key: Key,
         roots: &Servers,
     ) -> Vec<EndpointAddr> {
-        let mut candidates = roots.clone();
+        let mut candidates = key
+            .nearest(roots, CONTACTS)
+            .into_iter()
+            .map(|id| (id, roots[&id].clone()))
+            .collect::<Servers>();
         let mut asked = BTreeSet::new();
         for _ in 0..CONTACTS {
             let Some(peer) = key

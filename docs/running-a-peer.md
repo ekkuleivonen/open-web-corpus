@@ -187,7 +187,11 @@ OWC tries this computer’s sealed files first. Add `--local` to stop there. Oth
 - **Unavailable**: the lookup is incomplete or no verified answer arrived. A remote file may still be open. Check connectivity, offers and free space, then retry. An absent index, an offline holder or a failed check cannot prove a visit never existed.
 - **No such capture**: `--local` checked a complete local index and found no match. This says nothing about other computers.
 
-Each holder rebuilds the capture index from verified sealed files, including replicas. `peer/index/visits-v1.sqlite` maps each ID to the file’s original UTC day, hash, offset and compressed length. The day comes from the archive, not the signed fetch time. Separate visits to the same URL keep separate IDs. After sealing, holders send batches to up to two willing `storage:index` peers per ID, preferring matching ID prefixes. A peer can serve the index without storing any WARC. It needs space for the database as well as the daily receipts. Interrupted publication is retried; a protected file needn’t be searchable yet. Lookups follow a bounded number of index contacts, not every peer or every day.
+Each holder rebuilds the capture index from verified sealed files, including replicas. `peer/index/visits-v1.sqlite` maps each ID to the file’s original UTC day, hash, offset and compressed length. The day comes from the archive, not the signed fetch time. Separate visits to the same URL keep separate IDs. A peer can serve the index without storing any WARC. It needs space for the database as well as the daily receipts.
+
+After sealing, holders follow referrals towards matching ID prefixes and send batches to up to two willing `storage:index` peers per ID. An index peer remembers the hash of each saved batch. After a restart or interruption, the holder checks those hashes before sending missing batches. If the set of index peers changes, a batch can change too. Publication runs separately from checks on archive copies, so a protected file needn’t be searchable yet.
+
+A lookup can ask up to 12 index peers for the capture’s location. The answer can point to different index peers for the daily receipts. OWC tries up to 12 index peers for those receipts and up to 12 holders per location, preferring current neighbours. It stops when it verifies a visit. It doesn’t search every peer or every day.
 
 ## Protect the evidence
 
