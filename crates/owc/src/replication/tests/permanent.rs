@@ -113,7 +113,7 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
         .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
         .await?;
     let spare = [c.offer(&[INDEX])].into();
-    a.router.shutdown().await?;
+    b.service.unreachable.lock().unwrap().insert(a.id());
     b.service.maintain_records(&spare, 1, true).await?;
     assert!(c.service.signed_record("1p1")?.is_none());
     let mut answer = b
@@ -134,14 +134,15 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
     assert!(answer.next_rows().await.unwrap().is_none());
     answer.finish(&Ok(()));
     drop(db);
-    let a = a.restart(&net, &lookup).await;
     let offers = [a.offer(&[INDEX]), c.offer(&[INDEX])].into();
     b.service.refresh(&offers).await?;
     b.service.maintain_records(&offers, 86400, true).await?;
+    assert!(b.service.reliable.lock().unwrap().contains(&a.id()));
     assert!(c.service.signed_record("1p1")?.is_none());
-    a.router.shutdown().await?;
+    b.service.unreachable.lock().unwrap().insert(a.id());
     b.service.maintain_records(&spare, 86401, true).await?;
     let b = b.restart(&net, &lookup).await;
+    b.service.unreachable.lock().unwrap().insert(a.id());
     b.service.maintain_records(&spare, 172800, true).await?;
     assert!(c.service.signed_record("1p1")?.is_none());
     b.service.maintain_records(&spare, 172801, true).await?;
@@ -502,11 +503,9 @@ async fn conflicting_starters_and_forks_do_not_hide_unrelated_crawls() -> Result
             conflicting.archived = 0;
             conflicting.digest = [0; 32];
             conflicting.updated_at += 1;
-            let signature = a
-                .service
-                .endpoint
-                .secret_key()
-                .sign(&a.service.record_message(&conflicting)?);
+            let signature = a.service.endpoint.secret_key().sign(
+                &crate::replication::records::Signed::message(a.service.secret, &conflicting)?,
+            );
             raw.execute(
                 "UPDATE records SET summary=?,signature=?",
                 rusqlite::params![
@@ -580,6 +579,8 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
     )?;
     let store = writer.attach()?;
     let mut db = Index::open(writer.dir.path())?;
+    let starter = Peer::new(&net, &lookup).await;
+    let mut remote = Index::open(starter.dir.path())?;
     let part = Part::whole_site("example.org");
     for i in 1..=500 {
         let file = CrawlFile {
@@ -589,7 +590,12 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
             limit: 1,
             state: State::Running,
         };
-        db.start(&file, writer.id())?;
+        let (db, peer) = if i == 1 {
+            (&mut remote, starter.id())
+        } else {
+            (&mut db, writer.id())
+        };
+        db.start(&file, peer)?;
         let capture = store.with_store(|s| {
             let visit = s.prepare(
                 CaptureRecord::new("https://example.org/", i, &file.id),
@@ -603,6 +609,11 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
         db.phase(&file.id, Phase::Finished, None, None)?;
         db.confirmed(&file.id, &[capture])?;
     }
+    starter
+        .service
+        .maintain_records(&[writer.offer(&[INDEX])].into(), 0, true)
+        .await?;
+    assert!(writer.dir.path().join(records::DIRECTORY).exists());
     owc_store::build_missing_rows(
         writer.dir.path(),
         &owc_parse::ParseProgram::new("unused", Default::default()),

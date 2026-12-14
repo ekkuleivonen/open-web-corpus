@@ -83,7 +83,7 @@ impl Replication {
     }
 
     fn verify_notice(&self, n: &Notice) -> Result<()> {
-        self.verify_record(&n.signed)?;
+        n.signed.verify(self.secret)?;
         ensure!(n.holder.stored && self.valid(&n.signed, n.holder.addr.id, &n.holder));
         Ok(())
     }
@@ -368,20 +368,22 @@ impl Replication {
             return Ok(response(true));
         }
         let path = self.dir.join(DIRECTORY);
-        if path.try_exists()? {
-            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            if db
-                .prepare("SELECT 1 FROM notices WHERE ?1 IS NULL OR site=?1")?
-                .exists([&site])?
-            {
-                return Ok(response(false));
-            }
-        }
+        let empty_directory = || -> Result<bool> {
+            Ok(!path.try_exists()?
+                || !Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+                    .prepare("SELECT 1 FROM notices WHERE ?1 IS NULL OR site=?1")?
+                    .exists([&site])?)
+        };
         let Some(db) = Index::read(&self.dir)? else {
-            return Ok(response(true));
+            return Ok(response(empty_directory()?));
         };
         if work.is_empty() {
-            return Ok(response(false));
+            let mut empty = true;
+            db.list(site.as_deref(), (i64::MAX, ""), 1, |_, _| {
+                empty = false;
+                Ok(())
+            })?;
+            return Ok(response(empty && empty_directory()?));
         }
         let (limits, _permit) = if local.is_some() {
             (
@@ -395,6 +397,7 @@ impl Replication {
         let deadline = std::time::Instant::now() + limits.time;
         let parts = self.open_assigned(work, local, &guard).await?;
         let own = self.endpoint.id();
+        let secret = self.secret;
         let checked = tokio::task::spawn_blocking(move || -> Result<bool> {
             let _guard = guard;
             let mut summaries = Vec::new();
@@ -408,10 +411,17 @@ impl Replication {
                         std::time::Instant::now() < deadline,
                         "crawl coverage time limit exceeded"
                     );
-                    ensure!(
-                        s.peer == own && signature.is_none(),
-                        "not the crawl starter"
-                    );
+                    let s = if let Some(signature) = signature {
+                        let signed = Signed {
+                            summary: s,
+                            signature,
+                        };
+                        signed.verify(secret)?;
+                        signed.summary
+                    } else {
+                        ensure!(s.peer == own, "not the crawl starter");
+                        s
+                    };
                     left = left
                         .checked_sub(512 + s.pattern.len())
                         .context("crawl coverage memory limit exceeded")?;
@@ -419,6 +429,27 @@ impl Replication {
                     Ok(())
                 },
             )?;
+            if path.try_exists()? {
+                let dir = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                let mut stmt =
+                    dir.prepare("SELECT data FROM notices WHERE ?1 IS NULL OR site=?1")?;
+                let mut rows = stmt.query([site])?;
+                while let Some(row) = rows.next()? {
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "crawl coverage time limit exceeded"
+                    );
+                    let n: Notice = serde_json::from_slice(row.get_ref(0)?.as_blob()?)?;
+                    n.signed.verify(secret)?;
+                    let advertised = n.signed.summary;
+                    let Some((here, _)) = db.record(&advertised.crawl)? else {
+                        return Ok(false);
+                    };
+                    if here != advertised && !here.succeeds(&advertised) {
+                        return Ok(false);
+                    }
+                }
+            }
             db.covers(&summaries, &parts, left, deadline)
         })
         .await?;

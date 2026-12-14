@@ -78,24 +78,24 @@ impl Signed {
     fn version(&self) -> Hash {
         Hash::new(self.signature.to_bytes())
     }
-}
 
-impl Replication {
-    pub(super) fn record_message(&self, summary: &Summary) -> Result<Vec<u8>> {
+    pub(in crate::replication) fn message(secret: [u8; 32], summary: &Summary) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
             "owc:crawl:v1",
-            Hash::new(self.secret),
+            Hash::new(secret),
             summary,
         ))?)
     }
 
-    pub(super) fn verify_record(&self, signed: &Signed) -> Result<()> {
-        let s = &signed.summary;
+    fn verify(&self, secret: [u8; 32]) -> Result<()> {
+        let s = &self.summary;
         s.validate()?;
-        s.peer.verify(&self.record_message(s)?, &signed.signature)?;
+        s.peer.verify(&Self::message(secret, s)?, &self.signature)?;
         Ok(())
     }
+}
 
+impl Replication {
     pub(super) fn signed_record(&self, id: &str) -> Result<Option<Signed>> {
         let Some(db) = Index::read(&self.dir)? else {
             return Ok(None);
@@ -112,12 +112,12 @@ impl Replication {
                 ensure!(summary.peer == self.endpoint.id());
                 self.endpoint
                     .secret_key()
-                    .sign(&self.record_message(&summary)?)
+                    .sign(&Signed::message(self.secret, &summary)?)
             }
             Some(signature) => signature,
         };
         let signed = Signed { summary, signature };
-        self.verify_record(&signed)?;
+        signed.verify(self.secret)?;
         Ok(signed)
     }
 
@@ -135,7 +135,7 @@ impl Replication {
 
     pub(super) async fn check_record(&self, signed: &Signed) -> Result<Reply> {
         ensure!(self.can_send_record(signed));
-        self.verify_record(signed)?;
+        signed.verify(self.secret)?;
         let summary = &signed.summary;
         let mut stored = false;
         if let Some(local) = self.signed_record(&summary.crawl)? {
@@ -195,7 +195,7 @@ impl Replication {
         }
         let _permit = self.record_write.lock().await;
         ensure!(self.offers_records());
-        self.verify_record(&signed)?;
+        signed.verify(self.secret)?;
         self.verify(&signed, &statements)?;
         ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
         let s = &signed.summary;
@@ -284,7 +284,7 @@ impl Replication {
     }
 
     pub(super) fn retire_record(&self, old: &Signed, new: &Signed) -> Result<()> {
-        self.verify_record(new)?;
+        new.verify(self.secret)?;
         ensure!(old.summary.peer != self.endpoint.id() && new.summary.succeeds(&old.summary));
         let receipts = Receipts {
             version: Some(old.version()),
