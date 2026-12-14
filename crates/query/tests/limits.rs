@@ -13,19 +13,40 @@ async fn answer(sql: &str, limits: QueryLimits) -> Result<usize, String> {
     Ok(rows)
 }
 
-const SORT: &str = "SELECT value FROM generate_series(1, 10000000) ORDER BY value DESC";
+const SORT: &str = "SELECT value FROM generate_series(1, 3000000) ORDER BY value DESC";
 
 #[tokio::test]
-async fn a_query_that_needs_more_memory_than_its_limit_stops_and_says_so() {
+async fn a_sort_that_outgrows_memory_must_fit_in_scratch_space() {
     let limits = QueryLimits {
-        memory: 32 << 20,
+        memory: 16 << 20,
+        scratch: 0,
         ..QueryLimits::of_this_machine().unwrap()
     };
     let refusal = answer(SORT, limits).await.unwrap_err();
-    assert!(refusal.contains("more than 32 MiB of memory"), "{refusal}");
+    assert!(refusal.contains("more than 16 MiB of memory"), "{refusal}");
+    let refusal = answer(
+        SORT,
+        QueryLimits {
+            scratch: 1 << 20,
+            ..limits
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refusal.contains("1 MiB of temporary disk space"),
+        "{refusal}"
+    );
     assert_eq!(
-        answer(SORT, QueryLimits::of_this_machine().unwrap()).await,
-        Ok(10_000_000)
+        answer(
+            SORT,
+            QueryLimits {
+                scratch: 128 << 20,
+                ..limits
+            }
+        )
+        .await,
+        Ok(3_000_000)
     );
 }
 

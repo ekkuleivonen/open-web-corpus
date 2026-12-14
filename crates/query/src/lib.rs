@@ -2,6 +2,7 @@ mod captures;
 mod column;
 mod dom;
 mod hosts;
+pub mod resources;
 mod rows;
 
 use std::path::{Path, PathBuf};
@@ -18,8 +19,10 @@ use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
 use datafusion::catalog::TableProvider;
 use datafusion::catalog::empty::EmptyTable;
 use datafusion::catalog::streaming::StreamingTable;
+use datafusion::common::config::SpillCompression;
 use datafusion::error::DataFusionError;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
+use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
@@ -30,7 +33,7 @@ use owc_store::{
     Archive, Bodies, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, SealedRows,
     Stored, documents_schema, snapshot,
 };
-use sysinfo::System;
+
 use tokio::time::{Instant, timeout_at};
 
 use crate::captures::{CAPTURES, Capture};
@@ -50,18 +53,19 @@ pub enum Value {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryLimits {
     pub memory: usize,
+    pub scratch: u64,
     pub time: Duration,
     pub output: usize,
 }
 
 impl QueryLimits {
     pub fn of_this_machine() -> Result<QueryLimits, String> {
-        let mut system =
-            System::new().map_err(|error| format!("reading this machine's memory: {error}"))?;
-        system.refresh_memory();
-        let memory = system.total_memory();
+        let memory = resources::memory()
+            .filter(|&bytes| bytes >= 2)
+            .ok_or("cannot determine available memory for SQL")?;
         Ok(QueryLimits {
             memory: usize::try_from(memory / 2).unwrap_or(usize::MAX),
+            scratch: resources::disk(&std::env::temp_dir()).unwrap_or(0) / 16,
             time: Duration::from_secs(120),
             output: 80 << 20,
         })
@@ -82,6 +86,12 @@ impl QueryLimits {
     }
 
     fn said(&self, error: &DataFusionError) -> String {
+        if error.to_string().contains("max_temp_directory_size") {
+            return format!(
+                "the query needed more than {} MiB of temporary disk space; narrow the query",
+                self.scratch >> 20
+            );
+        }
         match error.find_root() {
             DataFusionError::ResourcesExhausted(_) => format!(
                 "the query needed more than {} of memory, the most one query may use; narrow the query",
@@ -295,7 +305,7 @@ fn captures_table(
 
 async fn corpus(
     data: &Path,
-    memory: usize,
+    limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
 ) -> Result<SessionContext, String> {
     let parts = snapshot(data).map_err(|error| format!("reading the store: {error}"))?;
@@ -330,18 +340,29 @@ async fn corpus(
     for table in ROWS_TABLES {
         base.push((table.name(), rows_table(table, folders.clone(), guard)));
     }
+    let mut disk = DiskManagerBuilder::default()
+        .with_max_temp_directory_size(limits.scratch)
+        .with_max_spill_merge_fan_in(8);
+    if limits.scratch == 0 {
+        disk.set_mode(DiskManagerMode::Disabled);
+    }
     let runtime = RuntimeEnvBuilder::new()
-        .with_memory_limit(memory, 1.0)
-        .with_disk_manager_builder(
-            DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled),
-        )
+        .with_memory_pool(Arc::new(FairSpillPool::new(limits.memory)))
+        .with_disk_manager_builder(disk)
         .build_arc()
         .map_err(|error| error.to_string())?;
-    context_over(
-        SessionContext::new_with_config_rt(SessionConfig::new(), runtime),
-        base,
-    )
-    .await
+    let mut config = SessionConfig::new();
+    let partitions = config
+        .target_partitions()
+        .min(limits.memory / (128 << 20))
+        .max(2);
+    config = config
+        .with_target_partitions(partitions)
+        .with_batch_size(1024)
+        .with_sort_spill_reservation_bytes(1 << 20);
+    config.options_mut().optimizer.prefer_hash_join = false;
+    config.options_mut().execution.spill_compression = SpillCompression::Lz4Frame;
+    context_over(SessionContext::new_with_config_rt(config, runtime), base).await
 }
 
 async fn context_over(
@@ -400,7 +421,7 @@ async fn planned(
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let context = corpus(data, limits.memory, &guard).await?;
+    let context = corpus(data, limits, &guard).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
