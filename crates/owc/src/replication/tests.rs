@@ -887,7 +887,12 @@ async fn a_prefix_can_refer_to_a_separate_day_index_but_cannot_choose_the_visit(
     )?;
     holder
         .service
-        .publish(segment, &server(&prefix), &server(&day))
+        .publish(
+            segment,
+            &server(&prefix),
+            &server(&day),
+            &mut routes::Directory::default(),
+        )
         .await?;
     assert!(!segment.index(prefix.dir.path()).exists());
     assert!(day.service.lookup(id).await?.map(|(p, _)| p).is_none());
@@ -1014,7 +1019,12 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     holder.service.add_spans(segment, &spans, None).await?;
     let sent = holder
         .service
-        .publish(segment, &roots, &Servers::new())
+        .publish(
+            segment,
+            &roots,
+            &Servers::new(),
+            &mut routes::Directory::default(),
+        )
         .await?;
     assert!(sent > 0);
     assert_eq!(peers[0].service.used(), 0);
@@ -1041,13 +1051,23 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     roots.insert(restarted.id(), restarted.service.endpoint.addr());
     let replay = holder
         .service
-        .publish(segment, &roots, &Servers::new())
+        .publish(
+            segment,
+            &roots,
+            &Servers::new(),
+            &mut routes::Directory::default(),
+        )
         .await?;
     assert_eq!(replay, 0);
     fs::remove_file(restarted.dir.path().join(index::DATABASE))?;
     let rebuilt = holder
         .service
-        .publish(segment, &roots, &Servers::new())
+        .publish(
+            segment,
+            &roots,
+            &Servers::new(),
+            &mut routes::Directory::default(),
+        )
         .await?;
     assert!(rebuilt > 0 && rebuilt < sent);
     println!(
@@ -1151,7 +1171,12 @@ async fn publication_follows_prefix_referrals_and_forgets_a_departed_root() -> R
     peers[4].service.routes(roots.clone())?;
     holder
         .service
-        .publish(segment, &[addr(&peers[4])].into(), &[addr(&entry)].into())
+        .publish(
+            segment,
+            &[addr(&peers[4])].into(),
+            &[addr(&entry)].into(),
+            &mut routes::Directory::default(),
+        )
         .await?;
     for p in &peers[..2] {
         assert!(p.service.lookup(id).await?.map(|(p, _)| p).is_some());
@@ -1239,7 +1264,12 @@ async fn checking_and_publishing_are_independent_of_a_replica_transfer() -> Resu
     let roots = [(busy.id(), busy.service.endpoint.addr())].into();
     holder
         .service
-        .publish(other, &roots, &Servers::new())
+        .publish(
+            other,
+            &roots,
+            &Servers::new(),
+            &mut routes::Directory::default(),
+        )
         .await?;
     assert_eq!(
         busy.service.used(),
@@ -1360,4 +1390,44 @@ async fn a_full_batch_can_outlast_the_handshake_but_must_match_its_digest() -> R
         assert_eq!(index.service.lookup(spans[0].id).await?.is_some(), !damaged);
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn slow_publication_cannot_hold_up_the_next_archive_check() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let offers = || [holder.offer(&[ARCHIVE]), index.offer(&[INDEX])].into();
+    let busy = index.service.database.lock().await;
+    let first = holder.original(b"first");
+    let mut id = [0; 32];
+    first.check(&first.path(holder.dir.path(), "archive"), |span| {
+        id = span.id
+    })?;
+    let wait_for = async |count| {
+        while !holder
+            .service
+            .status(tokio::time::Instant::now())
+            .is_some_and(|status| status.under_replicated == count)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    let observe = async {
+        wait_for(1).await;
+        assert!(index.service.lookup(id).await?.is_none());
+        holder.original(b"second");
+        holder.service.new_segment();
+        wait_for(2).await;
+        drop(busy);
+        while !matches!(index.service.lookup(id).await, Ok(Some(_))) {
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        () = holder.service.run(offers) => unreachable!(),
+        result = timeout(Duration::from_secs(3), observe) => result?,
+    }
 }

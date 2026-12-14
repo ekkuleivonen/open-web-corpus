@@ -394,16 +394,17 @@ impl Replication {
         segment: Segment,
         roots: &Servers,
         days: &Servers,
+        directory: &mut super::routes::Directory,
     ) -> Result<usize> {
         if roots.is_empty() {
             return Ok(0);
         }
         let mut sent = 0;
         let claim = self.statement(segment, true);
-        let mut directory = super::routes::Directory::default();
         let mut complete = true;
         let mut after = Vec::new();
         loop {
+            ensure!(self.allows(super::ARCHIVE, 0));
             let path = self.dir.join(DATABASE);
             let batch =
                 tokio::task::spawn_blocking(move || Self::batch(path, segment, after)).await??;

@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use futures::{StreamExt, stream};
 use owc_control::{ArchiveStatus, Offer};
+use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::*;
@@ -20,6 +21,12 @@ struct Check {
     at: Instant,
     protected: Option<bool>,
     offline: u64,
+}
+
+#[derive(Default)]
+struct Round {
+    now: u64,
+    ready: Vec<(Segment, Servers)>,
 }
 
 #[derive(Default)]
@@ -55,6 +62,17 @@ impl Replication {
     }
 
     pub async fn run(&self, offers: impl Fn() -> Offers) {
+        let (next, mut rounds) = watch::channel(Arc::new(Round::default()));
+        let publish = async {
+            while rounds.changed().await.is_ok() {
+                let round = Arc::clone(&rounds.borrow_and_update());
+                self.publish_pending(&round).await;
+            }
+        };
+        tokio::join!(self.protect(offers, next), publish);
+    }
+
+    async fn protect(&self, offers: impl Fn() -> Offers, next: watch::Sender<Arc<Round>>) {
         let mut periodic = interval(Duration::from_secs(60));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -66,9 +84,14 @@ impl Replication {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            if let Err(error) = self.maintain(&offers(), now).await {
-                eprintln!("owc: archive protection: {error:#}");
-                *self.progress.lock().unwrap() = Progress::default();
+            match self.check_archives(&offers(), now).await {
+                Ok(round) => {
+                    next.send_replace(Arc::new(round));
+                }
+                Err(error) => {
+                    eprintln!("owc: archive protection: {error:#}");
+                    *self.progress.lock().unwrap() = Progress::default();
+                }
             }
         }
     }
@@ -85,7 +108,14 @@ impl Replication {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
+        let round = self.check_archives(offers, now).await?;
+        self.publish_pending(&round).await;
+        Ok(self.status(Instant::now()).unwrap())
+    }
+
+    async fn check_archives(&self, offers: &Offers, now: u64) -> Result<Round> {
         let generation = self.generation.load(Ordering::Relaxed);
         let segments = disk::inventory(&self.dir)?;
         self.check_index()?;
@@ -101,23 +131,13 @@ impl Replication {
             .unwrap()
             .retain(|id| offers.contains_key(id));
         self.refresh(offers).await?;
-        let roots = self.book.lock().unwrap().clone();
-        let revision = Hash::new(serde_json::to_vec(&roots.keys().collect::<Vec<_>>())?);
+        let mut ready = Vec::new();
         let mut directory = routes::Directory::default();
         let mut covered = true;
         let mut order: Vec<_> = segments.into_iter().rev().collect();
         order.sort_by_key(|(_, has_history)| *has_history);
         for (segment, _) in order {
             let result = self.repair(offers, segment, now, &mut directory).await;
-            let due = self
-                .progress
-                .lock()
-                .unwrap()
-                .published
-                .get(&segment)
-                .is_none_or(|(version, at)| {
-                    *version != revision || now.saturating_sub(*at) >= 3600
-                });
             let indexed = self
                 .checked
                 .lock()
@@ -125,25 +145,12 @@ impl Replication {
                 .get(&segment)
                 .is_some_and(|f| f.indexed);
             covered &= indexed && result.is_ok();
-            if let Ok((_, servers)) = &result
-                && indexed
-                && due
-                && self.allows(ARCHIVE, 0)
-            {
-                match self.publish(segment, &roots, servers).await {
-                    Ok(_) => {
-                        self.progress
-                            .lock()
-                            .unwrap()
-                            .published
-                            .insert(segment, (revision, now));
-                    }
-                    Err(error) => eprintln!("owc: {} visit index: {error:#}", segment.hash),
-                }
-            }
             let mut progress = self.progress.lock().unwrap();
             match result {
-                Ok((check, _)) => {
+                Ok((check, servers)) => {
+                    if indexed {
+                        ready.push((segment, servers));
+                    }
                     progress.checks.insert(segment, check);
                 }
                 Err(error) => {
@@ -165,7 +172,52 @@ impl Replication {
                 );
             progress.covered = covered.then_some(generation);
         }
-        Ok(self.status(Instant::now()).unwrap())
+        Ok(Round { now, ready })
+    }
+
+    async fn publish_pending(&self, round: &Round) {
+        let roots = self.book.lock().unwrap().clone();
+        if roots.is_empty() || !self.allows(ARCHIVE, 0) {
+            return;
+        }
+        let mut routing = blake3::Hasher::new();
+        for id in roots.keys() {
+            routing.update(id.as_bytes());
+        }
+        let mut directory = routes::Directory::default();
+        for (segment, servers) in &round.ready {
+            let revision = Hash::from(
+                routing
+                    .clone()
+                    .update(&serde_json::to_vec(servers).unwrap())
+                    .finalize(),
+            );
+            let due = self
+                .progress
+                .lock()
+                .unwrap()
+                .published
+                .get(segment)
+                .is_none_or(|(version, at)| {
+                    *version != revision || round.now.saturating_sub(*at) >= 3600
+                });
+            if !due {
+                continue;
+            }
+            match self
+                .publish(*segment, &roots, servers, &mut directory)
+                .await
+            {
+                Ok(_) => {
+                    self.progress
+                        .lock()
+                        .unwrap()
+                        .published
+                        .insert(*segment, (revision, round.now));
+                }
+                Err(error) => eprintln!("owc: {} visit index: {error:#}", segment.hash),
+            }
+        }
     }
 
     async fn sync(
