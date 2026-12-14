@@ -26,6 +26,11 @@ const LIFETIME: Duration = Duration::from_secs(180);
 pub(crate) struct Neighbours(BTreeMap<EndpointId, Option<(Instant, Offer)>>);
 
 impl Neighbours {
+    #[cfg(test)]
+    pub(crate) fn offer(&mut self, id: EndpointId, offer: Offer) {
+        self.0.insert(id, Some((Instant::now(), offer)));
+    }
+
     fn receive(&mut self, from: EndpointId, scope: DeliveryScope, bytes: &[u8], now: Instant) {
         if scope == DeliveryScope::Neighbors
             && let Some(entry) = self.0.get_mut(&from)
@@ -71,6 +76,7 @@ impl Neighbours {
 pub(crate) struct Discovery {
     network: Network,
     pub replication: Arc<Replication>,
+    pub(crate) indexing: Mutex<tokio::task::JoinSet<()>>,
     router: Router,
     gossip: Gossip,
     initial_limits: Result<Limits, String>,
@@ -158,7 +164,11 @@ impl Discovery {
         Self::with_endpoint(dir, network, endpoint)
     }
 
-    fn with_endpoint(dir: &Path, network: Network, endpoint: Endpoint) -> Result<Self, String> {
+    pub(crate) fn with_endpoint(
+        dir: &Path,
+        network: Network,
+        endpoint: Endpoint,
+    ) -> Result<Self, String> {
         let replication = Arc::new(
             Replication::open(dir, &network, endpoint.clone()).map_err(|e| e.to_string())?,
         );
@@ -179,6 +189,7 @@ impl Discovery {
         Ok(Self {
             network,
             replication,
+            indexing: Mutex::default(),
             router,
             gossip,
             initial_limits: limits,
@@ -205,6 +216,8 @@ impl Discovery {
     }
 
     pub async fn shutdown(&self) {
+        let mut jobs = std::mem::take(&mut *self.indexing.lock().unwrap());
+        jobs.shutdown().await;
         let _ = self.router.shutdown().await;
     }
 

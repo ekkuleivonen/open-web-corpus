@@ -271,6 +271,10 @@ impl Index {
         Ok(index)
     }
 
+    pub(crate) fn writable(&self, peer: iroh_base::EndpointId) -> bool {
+        self.origin.is_none_or(|id| *id == *peer.as_bytes())
+    }
+
     pub fn describe(&mut self, dir: &Path) -> io::Result<bool> {
         if self.origin.is_some() {
             return Ok(false);

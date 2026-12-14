@@ -1,6 +1,7 @@
 mod capture;
 mod disk;
 mod index;
+mod live;
 mod maintain;
 mod parsed;
 mod protocol;
@@ -95,6 +96,8 @@ pub(crate) struct Replication {
     checked: Mutex<BTreeMap<Segment, Verified>>,
     retry_bytes: Arc<Semaphore>,
     write: tokio::sync::Mutex<()>,
+    live_write: tokio::sync::Mutex<()>,
+    live_bytes: Arc<Semaphore>,
     database: Arc<tokio::sync::Mutex<()>>,
     receipts: Mutex<()>,
     used: Arc<AtomicU64>,
@@ -103,6 +106,10 @@ pub(crate) struct Replication {
     pub open: AtomicBool,
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
+    #[cfg(test)]
+    lose_acceptance: AtomicBool,
+    #[cfg(test)]
+    attempts: Mutex<Vec<EndpointId>>,
     #[cfg(test)]
     traffic: Mutex<Vec<(EndpointId, usize)>>,
 }
@@ -134,6 +141,8 @@ impl Replication {
             checked: Mutex::default(),
             retry_bytes: Arc::new(Semaphore::new(16 << 20)),
             write: tokio::sync::Mutex::new(()),
+            live_write: tokio::sync::Mutex::new(()),
+            live_bytes: Arc::new(Semaphore::new(128 << 20)),
             database: Arc::default(),
             receipts: Mutex::default(),
             used: Arc::new(AtomicU64::new(disk::stored(dir)?)),
@@ -142,6 +151,10 @@ impl Replication {
             open: AtomicBool::default(),
             changed: Notify::new(),
             progress: Mutex::default(),
+            #[cfg(test)]
+            lose_acceptance: AtomicBool::default(),
+            #[cfg(test)]
+            attempts: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
         })

@@ -60,7 +60,7 @@ class OriginalResponse(WorldTest):
         self.world.owc(b, "network", "create", "--max-age-seconds", "20")
         ticket = self.world.owc(b, "network", "invite").strip()
         self.world.owc(a, "network", "join", ticket, "--no-start")
-        run("docker", "exec", "-i", self.world.container(a), "tee", f"{root}/offer.json", input='{"disk_bytes":0}')
+        run("docker", "exec", "-i", self.world.container(a), "tee", f"{root}/offer.json", input='{"offered_roles":["compute:sql","storage:index"]}')
         self.world.owc(a, "peer", "start")
         deadline = time.monotonic() + 30
         while True:

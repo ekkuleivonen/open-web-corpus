@@ -25,6 +25,7 @@ pub(super) enum Request {
     PublishV1(super::index::Batch),
     FindArchive(u64),
     Capture(usize, usize),
+    LiveV1(usize, usize, super::capture::Live),
     Confirm(String, [u8; 32]),
     Index(Segment, Statements),
     Check(Segment),
@@ -48,6 +49,7 @@ pub(super) enum Reply {
     Candidate(EndpointAddr),
     Ready,
     Saved([u8; 32]),
+    Accepted([u8; 32]),
     Missing,
     Refused,
 }
@@ -170,7 +172,12 @@ impl Replication {
                 }
             }
             Request::Capture(record, body) => {
-                self.receive_capture(&conn, &mut tx, record, body).await?
+                self.receive_capture(&conn, &mut tx, record, body, None)
+                    .await?
+            }
+            Request::LiveV1(record, body, live) => {
+                self.receive_capture(&conn, &mut tx, record, body, Some(live))
+                    .await?
             }
             Request::Confirm(site, id) => self.confirm(conn.remote_id(), site, id).await?,
             Request::ParsedV1(op) => self
@@ -219,6 +226,13 @@ impl Replication {
                 }
             }
         };
+        #[cfg(test)]
+        if matches!(reply, Reply::Accepted(_))
+            && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
+        {
+            conn.close(1u8.into(), b"lost acceptance");
+            return Ok(());
+        }
         send(&mut tx, &reply).await?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())

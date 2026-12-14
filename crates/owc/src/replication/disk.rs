@@ -28,10 +28,14 @@ impl Reservation {
         })
     }
 
-    pub(super) fn fits(&self, dir: &Path) -> bool {
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(super) fn fits(&self, dir: &Path, role: &str) -> bool {
         let others = self.used.load(Ordering::Relaxed) - self.bytes;
         Limits::read(dir).is_ok_and(|limits| {
-            limits.allows(super::ARCHIVE)
+            limits.allows(role)
                 && limits
                     .after_storing(others)
                     .space(dir)
