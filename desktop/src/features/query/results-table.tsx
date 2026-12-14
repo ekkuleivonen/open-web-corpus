@@ -12,8 +12,8 @@ type ResultRow = { index: number; values: Value[] };
 const COPIED_MS = 1500;
 
 function coverage(pending: QueryResult["localIndexPending"]) {
-  if (pending == null) return "Index coverage unknown.";
-  return pending ? "Indexing is pending. Results may be incomplete." : "Network coverage not checked.";
+  if (pending == null) return "Local indexing status unknown.";
+  return pending ? "Indexing is pending. Results may be incomplete." : "No known local indexing backlog.";
 }
 
 export function ResultsTable({ result }: { result: QueryResult }) {
@@ -85,7 +85,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
         )}
       </div>
       <p className="shrink-0 border-b px-4 py-1 text-xs text-muted-foreground">
-        Local rows only. {coverage(result.localIndexPending)}
+        {coverage(result.localIndexPending)}
       </p>
       {result.rows.length === 0 ? (
         <NoRows />

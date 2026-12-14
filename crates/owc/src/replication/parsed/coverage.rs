@@ -125,9 +125,21 @@ impl Replication {
         view: Option<(Hash, Hash)>,
         ids: Vec<[u8; 32]>,
     ) -> Result<Reply> {
+        let local = view.and_then(|(source, _)| self.sources.lock().unwrap().get(&source).cloned());
+        self.view_outcomes(caller, site, view, ids, local.as_ref())
+            .await
+    }
+
+    pub(in crate::replication) async fn view_outcomes(
+        &self,
+        caller: EndpointId,
+        site: String,
+        view: Option<(Hash, Hash)>,
+        ids: Vec<[u8; 32]>,
+        local: Option<&super::LocalSource>,
+    ) -> Result<Reply> {
         let (part, expected) = if let Some((source, version)) = view {
-            let local = self.sources.lock().unwrap().get(&source).cloned();
-            let Some(local) = local.as_ref().filter(|local| !local.replica) else {
+            let Some(local) = local.filter(|local| !local.replica) else {
                 ensure!(caller == self.endpoint.id() || (local.is_some() && self.shares_parts()));
                 return self.replica_outcomes(source, version, ids).await;
             };

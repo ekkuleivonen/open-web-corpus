@@ -13,6 +13,12 @@ workspace = true
 [dependencies]
 async-trait = "0.1.92"
 datafusion = { version = "56.0.0", default-features = false, features = ["sql", "string_expressions", "datetime_expressions", "regex_expressions", "unicode_expressions", "nested_expressions"] }
+datafusion-distributed = { version = "=6.0.0", default-features = false, features = ["grpc", "sql"] }
+datafusion-proto = { version = "56.0.0", default-features = false }
+datafusion-proto-common = "56.0.0"
+uuid = { version = "1", features = ["v4"] }
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
 futures = "0.3"
 owc-address = { path = "../address" }
 owc-crawl = { path = "../crawl" }

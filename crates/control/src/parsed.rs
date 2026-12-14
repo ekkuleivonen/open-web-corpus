@@ -17,6 +17,8 @@ pub enum Selection {
     Url(#[n(0)] String),
     #[n(2)]
     Range(#[n(0)] Point, #[n(1)] Point),
+    #[n(3)]
+    All,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]

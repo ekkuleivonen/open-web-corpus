@@ -940,16 +940,17 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
         .routes([(first.id(), a.endpoint.addr())].into())?;
     let mut answer = reader
         .service
-        .crawl_answer(
+        .sql(
             PROGRESS,
-            owc_query::QueryLimits::of_this_machine().unwrap(),
             &Readers::new(),
+            owc_query::QueryLimits::of_this_machine().unwrap(),
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    assert!(!answer.rows_pending);
+    assert_eq!(answer.pending, Some(false));
     assert_eq!(answer.next_rows().await.unwrap().unwrap(), rows);
-    assert!(answer.next_rows().await.is_none());
+    assert!(answer.next_rows().await.unwrap().is_none());
+    answer.finish(&Ok(()));
     let (summary_peers, summary_bytes) = planning::traffic(&reader);
     assert_eq!(summary_peers.len(), 1);
     assert!(summary_bytes < 4096);
@@ -957,6 +958,17 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     a.publish_parsed(&mut parsed::Publications::default())
         .await?;
     let before = reader.service.parsed(site.clone(), false).await?;
+    let zero = "SELECT count(*) FROM captures WHERE site='size.test' AND http_status=404";
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    assert!(
+        reader
+            .service
+            .sql(zero, &Readers::new(), limits)
+            .await
+            .err()
+            .unwrap()
+            .contains("incomplete SQL coverage")
+    );
     assert!(before.incomplete && !before.views.is_empty(), "{before:?}");
     assert_eq!(rows.len(), 1);
     assert_eq!(
@@ -994,6 +1006,17 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     let (coverage_peers, coverage_bytes) = planning::traffic(&reader);
     assert_eq!(coverage_peers.len(), 1);
     assert!(coverage_bytes > 32000);
+    let mut complete = reader
+        .service
+        .sql(zero, &Readers::new(), limits)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        complete.next_rows().await.unwrap().unwrap(),
+        [vec![Integer(0)]]
+    );
+    assert!(complete.next_rows().await.unwrap().is_none());
+    complete.finish(&Ok(()));
     assert!(Index::read(reader.dir.path())?.is_none());
     println!(
         "summary: {} peer, {summary_bytes} bytes; site coverage: {} peer, {coverage_bytes} bytes",
@@ -1012,7 +1035,14 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     );
     first.discovery.shutdown().await;
     let other = other.restart(&net, &lookup).await;
-    let after = sql(other.dir.path(), PROGRESS).await?.1;
+    let mut survived = other
+        .service
+        .sql(PROGRESS, &Readers::new(), limits)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let after = survived.next_rows().await.unwrap().unwrap();
+    assert!(survived.next_rows().await.unwrap().is_none());
+    survived.finish(&Ok(()));
     assert_eq!(
         after[0][4..7],
         [Text("completed".into()), Integer(1000), Integer(1000)]
@@ -1150,10 +1180,10 @@ async fn another_peer_can_see_a_pending_last_archive_write_without_counting_it()
         }
         let mut answer = reader
             .service
-            .crawl_answer(
+            .sql(
                 PROGRESS,
-                owc_query::QueryLimits::of_this_machine().unwrap(),
                 &Readers::new(),
+                owc_query::QueryLimits::of_this_machine().unwrap(),
             )
             .await
             .map_err(anyhow::Error::msg)?;

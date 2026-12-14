@@ -235,9 +235,9 @@ pub fn answer_table(
     let coverage = match (summaries, pending) {
         (true, Some(false)) => "last known crawl summaries",
         (true, _) => "crawl lookup incomplete; showing last known summaries",
-        (false, Some(true)) => "local rows only; indexing pending; results may be incomplete",
-        (false, Some(false)) => "local rows only; network coverage not checked",
-        (false, None) => "local rows only; index coverage unknown",
+        (false, Some(true)) => "indexing pending; results may be incomplete",
+        (false, Some(false)) => "no known local indexing backlog",
+        (false, None) => "local indexing status unknown",
     };
     lines.push(format!(
         "({count} {noun}, {:.1} s, {coverage})",

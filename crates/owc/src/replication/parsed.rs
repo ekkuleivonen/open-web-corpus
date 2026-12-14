@@ -5,6 +5,8 @@ mod proof;
 pub(super) use copies::{Copies, stored};
 pub(super) use proof::{Head, PartKey};
 mod publish;
+mod snapshot;
+pub(super) use snapshot::{Assignment, Coverage};
 mod tree;
 
 use std::collections::BTreeMap;
@@ -700,14 +702,37 @@ impl Replication {
     }
 
     pub(crate) async fn parsed(&self, selection: Selection, local: bool) -> Result<Plan> {
-        let mut plan = Plan::default();
+        Ok(self
+            .coverage(
+                selection,
+                if local { Servers::new() } else { self.roots() },
+                local,
+                false,
+            )
+            .await?
+            .plan)
+    }
+
+    pub(super) async fn coverage(
+        &self,
+        selection: Selection,
+        roots: Servers,
+        local: bool,
+        sql: bool,
+    ) -> Result<Coverage> {
+        let mut coverage = Coverage::default();
+        let plan = &mut coverage.plan;
         let mut claims = Claims::new();
-        let mut lookup =
-            self.parsed_lookup(selection, if local { Servers::new() } else { self.roots() })?;
+        let selection = if sql && Filter::new(&selection).is_err() {
+            Selection::All
+        } else {
+            selection
+        };
+        let mut lookup = self.parsed_lookup(selection, roots)?;
         if lookup.budget == 0 {
             plan.incomplete = true;
             plan.limited = true;
-            return Ok(plan);
+            return Ok(coverage);
         }
         let mut trees = BTreeMap::new();
         let dir = self.dir.clone();
@@ -734,18 +759,53 @@ impl Replication {
                 _ => (),
             }
         }
-        self.include_replicas(&mut lookup, &mut claims, &mut trees, &mut plan)
+        self.include_replicas(&mut lookup, &mut claims, &mut trees, plan)
             .await?;
         if !local {
-            lookup.directory(&mut claims, &mut plan, false).await?;
+            lookup.expired = sql.then(BTreeMap::new);
+            lookup.directory(&mut claims, plan, false).await?;
         }
-        let mut servers = Servers::new();
-        for (source, contribution) in contributions(claims, &trees, &mut plan.incomplete) {
-            servers.extend(contribution.holders.clone());
+        let current = contributions(claims, &trees, &mut plan.incomplete);
+        if let Some(expired) = lookup.expired.take() {
+            for (source, prior) in expired {
+                if lookup.filter.site.as_ref().is_none_or(|s| *s == prior.site) {
+                    plan.incomplete |= current
+                        .get(&source)
+                        .is_none_or(|c| c.root.revision.committed < prior.revision.committed);
+                }
+            }
+        }
+        for (source, contribution) in current {
             let tree = trees
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
+            if sql {
+                if lookup
+                    .filter
+                    .site
+                    .as_ref()
+                    .is_some_and(|s| s != &contribution.root.site)
+                {
+                    continue;
+                }
+                if contribution.root.revision.parser != owc_parse::PARSER_VERSION {
+                    plan.incomplete = true;
+                }
+            }
+            if sql || matches!(lookup.selection, Selection::Site(_)) {
+                coverage
+                    .sites
+                    .entry(contribution.root.site.clone())
+                    .or_default()
+                    .push(plan.views.len());
+                coverage.servers.extend(contribution.holders.clone());
+                if let Some(tree) = tree {
+                    coverage.local.insert(source, LocalSource::of(tree));
+                }
+            }
+            let origin = contribution.root.origin.to_string();
             let view = lookup.view(contribution, tree).await;
+            plan.incomplete |= sql && view.stale.contains(&origin);
             let covered = !view.available.is_empty()
                 || (!view.parts.is_empty()
                     && view.partial.as_ref().is_some_and(|p| {
@@ -753,24 +813,28 @@ impl Replication {
                             .iter()
                             .all(|part| p.values().any(|ids| ids.contains(&part.id)))
                     }));
+            plan.limited |= sql && !covered && !view.unchecked.is_empty();
             plan.incomplete |= view.missing_branch || !covered || view.parsed < view.committed;
             plan.views.push(view);
         }
-        if !local
-            && !plan.incomplete
-            && let Selection::Site(site) = &lookup.selection
-        {
+        if !local && !plan.incomplete && (sql || matches!(lookup.selection, Selection::Site(_))) {
             let check = async {
                 let catalogue = self
-                    .catalogue(Some(site), None, &lookup.roots, &mut lookup.budget)
+                    .catalogue(
+                        lookup.filter.site.as_deref(),
+                        None,
+                        &lookup.roots,
+                        &mut lookup.directory,
+                        &mut lookup.budget,
+                    )
                     .await?;
-                self.check_coverage(&catalogue, &plan, &servers, &mut lookup.budget)
+                self.check_coverage(&catalogue, &coverage, &mut lookup.budget)
                     .await
             };
-            plan.incomplete |= check.await.is_err();
+            coverage.plan.incomplete |= check.await.is_err();
         }
-        plan.limited |= lookup.budget == 0;
-        plan.incomplete |= plan.limited;
-        Ok(plan)
+        coverage.plan.limited |= lookup.budget == 0;
+        coverage.plan.incomplete |= coverage.plan.limited || lookup.directory.partial;
+        Ok(coverage)
     }
 }

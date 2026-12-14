@@ -21,14 +21,27 @@ pub(super) const CRAWLS: &[Column<Summary>] = &[
     Column::Timestamp("finished_at", |s| s.finished_at),
 ];
 
-pub fn summaries_only(sql: &str) -> Result<bool, String> {
+#[derive(PartialEq, Eq)]
+pub enum Tables {
+    Crawls,
+    Pages,
+    Both,
+}
+
+pub fn references(sql: &str) -> Result<Tables, String> {
     let state = SessionContext::new().state();
     let dialect = state.config().options().sql_parser.dialect;
     let tables = state
         .sql_to_statement(sql, &dialect)
         .and_then(|s| state.resolve_table_references(&s))
         .map_err(|e| e.to_string())?;
-    Ok(!tables.is_empty() && tables.iter().all(|t| t.table() == "crawls"))
+    Ok(if !tables.iter().any(|t| t.table() == "crawls") {
+        Tables::Pages
+    } else if tables.iter().all(|t| t.table() == "crawls") {
+        Tables::Crawls
+    } else {
+        Tables::Both
+    })
 }
 
 pub async fn recent_limit(sql: &str) -> Option<usize> {

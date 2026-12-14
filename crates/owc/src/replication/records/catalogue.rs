@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
-use owc_control::parsed::Plan;
 use owc_crawl::index::{Index, Summary, extend};
 use owc_parse::PARSER_VERSION;
 use rusqlite::{Connection, OpenFlags, params};
@@ -172,44 +171,14 @@ impl Replication {
         Ok(notices)
     }
 
-    pub(crate) async fn crawl_answer(
-        &self,
-        sql: &str,
-        limits: owc_query::QueryLimits,
-        readers: &std::sync::Arc<owc_store::Readers>,
-    ) -> Result<owc_query::Answer, String> {
-        let offers = self.neighbours.lock().unwrap().offers();
-        let roots = self.offered_roots(&offers);
-        let mut budget = limits.memory.min(4 << 20);
-        let recent = owc_query::recent_limit(sql).await;
-        let catalogue = tokio::time::timeout(
-            limits.time,
-            self.catalogue(None, recent, &roots, &mut budget),
-        )
-        .await
-        .map_err(|_| "crawl lookup timed out".to_owned())?
-        .map_err(|e| e.to_string())?;
-        let partial = catalogue.partial;
-        let mut answer = owc_query::ask_with_crawls(
-            &self.dir,
-            sql,
-            limits,
-            readers,
-            Some(catalogue.summaries()),
-        )
-        .await?;
-        answer.rows_pending |= partial;
-        Ok(answer)
-    }
-
     pub(in crate::replication) async fn catalogue(
         &self,
         site: Option<&str>,
         recent: Option<usize>,
         roots: &Servers,
+        directory: &mut Directory,
         budget: &mut usize,
     ) -> Result<Catalogue> {
-        let mut directory = Directory::default();
         let mut result = Catalogue::default();
         let mut notices = self.list_records(site, recent, *budget)?;
         let mut asked = BTreeSet::from([self.endpoint.id()]);
@@ -295,8 +264,7 @@ impl Replication {
     pub(in crate::replication) async fn check_coverage(
         &self,
         catalogue: &Catalogue,
-        plan: &Plan,
-        servers: &Servers,
+        coverage: &parsed::Coverage,
         budget: &mut usize,
     ) -> Result<()> {
         ensure!(!catalogue.partial, "incomplete crawl directory");
@@ -308,8 +276,10 @@ impl Replication {
                 for id in &ids {
                     digest = extend(digest, *id)
                 }
-                for view in &plan.views {
-                    let version = Some((view.source.parse()?, view.version.parse()?));
+                for &i in coverage.sites.get(&site).into_iter().flatten() {
+                    let view = &coverage.plan.views[i];
+                    let source = view.source.parse()?;
+                    let version = Some((source, view.version.parse()?));
                     for holder in view
                         .available
                         .iter()
@@ -320,11 +290,26 @@ impl Replication {
                             break;
                         }
                         let id: EndpointId = holder.parse()?;
-                        let addr = servers.get(&id).cloned().unwrap_or_else(|| id.into());
-                        let op =
-                            Operation::Outcomes(PARSER_VERSION, site.clone(), version, ids.clone());
-                        if let Ok(Reply::Outcomes(answer)) =
+                        let reply = if id == self.endpoint.id() {
+                            self.view_outcomes(
+                                id,
+                                site.clone(),
+                                version,
+                                ids.clone(),
+                                coverage.local.get(&source),
+                            )
+                            .await
+                        } else {
+                            let addr = coverage.servers[&id].clone();
+                            let op = Operation::Outcomes(
+                                PARSER_VERSION,
+                                site.clone(),
+                                version,
+                                ids.clone(),
+                            );
                             self.exchange_parsed(addr, op, budget).await
+                        };
+                        if let Ok(Reply::Outcomes(answer)) = reply
                             && answer.len() == ids.len()
                         {
                             ids = ids

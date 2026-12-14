@@ -153,7 +153,7 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
         a.dir.path().join("peer.key"),
         a.service.endpoint.secret_key().to_bytes(),
     )?;
-    let mut store = Store::open(a.dir.path())?;
+    let store = Store::open(a.dir.path())?;
     let mut db = start(&a)?;
     let part = Part::whole_site("example.org");
     let visit = |time| {
@@ -174,15 +174,17 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
         )
     };
     let site = Selection::Site("example.org".into());
-    store.keep_rows(&part, &first)?;
-    store.keep_rows(&part, &extra)?;
+    drop(store);
+    let store = a.attach()?;
+    store.with_store(|s| s.keep_rows(&part, &first))?;
+    store.with_store(|s| s.keep_rows(&part, &extra))?;
     build()?;
     let limits = owc_query::QueryLimits::of_this_machine().unwrap();
     let readers = Readers::new();
     let empty = "SELECT count(*) FROM captures WHERE http_status=404";
     for incomplete in [true, false] {
         if !incomplete {
-            store.keep_rows(&part, &missing)?;
+            store.with_store(|s| s.keep_rows(&part, &missing))?;
             build()?;
         }
         a.service
@@ -199,12 +201,26 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
             answer.next_rows().await.unwrap().unwrap(),
             [vec![owc_query::Value::Integer(0)]]
         );
+        let plan = a.service.parsed(site.clone(), false).await?;
+        assert_eq!(plan.incomplete, incomplete, "{plan:?}");
         a.service
             .publish_parsed(&mut parsed::Publications::default())
             .await?;
         let plan = reader.service.parsed(site.clone(), false).await?;
         assert_eq!(plan.incomplete, incomplete, "{plan:?}");
         assert_eq!(plan.views[0].parsed, if incomplete { 2 } else { 3 });
+        let result = reader.service.sql(empty, &readers, limits).await;
+        if incomplete {
+            assert!(result.err().unwrap().contains("incomplete SQL coverage"));
+        } else {
+            let mut complete = result.map_err(anyhow::Error::msg)?;
+            assert_eq!(
+                complete.next_rows().await.unwrap().unwrap(),
+                [vec![owc_query::Value::Integer(0)]]
+            );
+            assert!(complete.next_rows().await.unwrap().is_none());
+            complete.finish(&Ok(()));
+        }
     }
     a.service.short_reply.store(true, Ordering::Relaxed);
     assert!(reader.service.parsed(site, false).await?.incomplete);
@@ -239,10 +255,10 @@ async fn recent_summaries_are_bounded_even_on_a_peer_with_more_than_one_frame_of
     assert_eq!(owc_query::recent_limit(query).await, Some(10));
     let mut answer = reader
         .service
-        .crawl_answer(
+        .sql(
             query,
-            owc_query::QueryLimits::of_this_machine().unwrap(),
             &owc_store::Readers::new(),
+            owc_query::QueryLimits::of_this_machine().unwrap(),
         )
         .await
         .map_err(anyhow::Error::msg)?;

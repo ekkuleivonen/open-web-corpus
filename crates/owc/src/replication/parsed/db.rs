@@ -230,7 +230,7 @@ impl Replication {
             return self.outcomes(peer, site, view, ids).await;
         }
         if let Operation::Check(source, version, selection) = op {
-            ensure!(limits.allows(super::SQL));
+            ensure!(limits.allows_capture(super::SQL, 1));
             let filter = Filter::new(&selection)?;
             let local = self
                 .sources

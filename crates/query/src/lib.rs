@@ -1,7 +1,8 @@
 mod captures;
 mod column;
 mod crawls;
-pub use crawls::{recent_limit, summaries_only};
+pub use crawls::{Tables, recent_limit, references};
+pub mod distributed;
 mod dom;
 mod hosts;
 pub mod resources;
@@ -24,7 +25,7 @@ use datafusion::catalog::streaming::StreamingTable;
 use datafusion::common::config::SpillCompression;
 use datafusion::error::DataFusionError;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
-use datafusion::execution::memory_pool::FairSpillPool;
+use datafusion::execution::memory_pool::{FairSpillPool, PeakRecordingPool};
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
@@ -79,7 +80,7 @@ impl QueryLimits {
         )
     }
 
-    fn time_exceeded(&self) -> String {
+    pub fn time_exceeded(&self) -> String {
         format!(
             "the query took more than {} seconds, the most one query may take; narrow the query",
             self.time.as_secs_f64()
@@ -119,6 +120,7 @@ fn size(bytes: u64) -> String {
 pub struct Answer {
     pub rows_pending: bool,
     pub columns: Vec<String>,
+    pub cost: distributed::Cost,
     batches: SendableRecordBatchStream,
     limits: QueryLimits,
     deadline: Instant,
@@ -145,9 +147,8 @@ const VIEWS: &[(&str, &str)] = &[
     ("hosts", include_str!("hosts.sql")),
 ];
 
-pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
+fn empty_tables() -> Vec<(&'static str, Arc<dyn TableProvider>)> {
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
-        ("crawls", crawls::table(&[])?),
         ("captures", Arc::new(EmptyTable::new(schema_of(CAPTURES)))),
         ("documents", Arc::new(EmptyTable::new(documents_schema()))),
         ("dom", Arc::new(EmptyTable::new(dom::schema()))),
@@ -155,6 +156,12 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     for table in ROWS_TABLES {
         base.push((table.name(), Arc::new(EmptyTable::new(table.schema()))));
     }
+    base
+}
+
+pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
+    let mut base = empty_tables();
+    base.push(("crawls", crawls::table(&[])?));
     let context = context_over(SessionContext::new(), base).await?;
     let mut tables = Vec::new();
     for name in ["crawls", "captures", "documents", "dom"]
@@ -315,11 +322,11 @@ fn captures_table(
     ))
 }
 
-async fn corpus(
+async fn over_parts(
     parts: Vec<owc_store::PartFiles>,
-    summaries: &[owc_crawl::index::Summary],
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
+    shared: Option<&SessionContext>,
 ) -> Result<(SessionContext, bool), String> {
     let pending = parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready());
     if pending {
@@ -345,7 +352,6 @@ async fn corpus(
             .collect()
     };
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
-        ("crawls", crawls::table(summaries)?),
         ("captures", captures_table(captures, guard)?),
         ("documents", documents_table(documents, guard)),
         (
@@ -356,6 +362,16 @@ async fn corpus(
     for table in ROWS_TABLES {
         base.push((table.name(), rows_table(table, files_for(table), guard)));
     }
+    let context = match shared {
+        Some(ctx) => {
+            SessionContext::new_with_config_rt(config(limits, parsed_bytes), ctx.runtime_env())
+        }
+        None => session(limits, parsed_bytes)?,
+    };
+    Ok((context_over(context, base).await?, pending))
+}
+
+fn session(limits: QueryLimits, parsed_bytes: u64) -> Result<SessionContext, String> {
     let mut disk = DiskManagerBuilder::default()
         .with_max_temp_directory_size(limits.scratch)
         .with_max_spill_merge_fan_in(8);
@@ -363,10 +379,19 @@ async fn corpus(
         disk.set_mode(DiskManagerMode::Disabled);
     }
     let runtime = RuntimeEnvBuilder::new()
-        .with_memory_pool(Arc::new(FairSpillPool::new(limits.memory)))
+        .with_memory_pool(Arc::new(PeakRecordingPool::new(Arc::new(
+            FairSpillPool::new(limits.memory),
+        ))))
         .with_disk_manager_builder(disk)
         .build_arc()
         .map_err(|error| error.to_string())?;
+    Ok(SessionContext::new_with_config_rt(
+        config(limits, parsed_bytes),
+        runtime,
+    ))
+}
+
+fn config(limits: QueryLimits, parsed_bytes: u64) -> SessionConfig {
     let mut config = SessionConfig::new();
     let partitions = config
         .target_partitions()
@@ -379,8 +404,7 @@ async fn corpus(
     config.options_mut().optimizer.prefer_hash_join =
         parsed_bytes > 0 && parsed_bytes <= limits.memory as u64 / 10;
     config.options_mut().execution.spill_compression = SpillCompression::Lz4Frame;
-    let context = context_over(SessionContext::new_with_config_rt(config, runtime), base).await?;
-    Ok((context, pending))
+    config
 }
 
 async fn context_over(
@@ -425,66 +449,68 @@ pub async fn ask(
     limits: QueryLimits,
     readers: &Arc<Readers>,
 ) -> Result<Answer, String> {
-    ask_with_crawls(data, sql, limits, readers, None).await
-}
-
-pub async fn ask_with_crawls(
-    data: &Path,
-    sql: &str,
-    limits: QueryLimits,
-    readers: &Arc<Readers>,
-    summaries: Option<Vec<owc_crawl::index::Summary>>,
-) -> Result<Answer, String> {
     let deadline = Instant::now() + limits.time;
     let guard = readers.enter();
-    timeout_at(
-        deadline,
-        planned(data, sql, limits, deadline, guard, summaries),
-    )
+    timeout_at(deadline, async {
+        let only = references(sql)? == Tables::Crawls;
+        let dir = data.to_path_buf();
+        let pin = guard.clone();
+        let (parts, summaries, missing) =
+            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                let _guard = pin;
+                let index = owc_crawl::index::Index::read(&dir).map_err(|e| e.to_string())?;
+                let summaries = index
+                    .as_ref()
+                    .map(|db| db.summaries())
+                    .transpose()
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default();
+                let parts = if only {
+                    vec![]
+                } else {
+                    snapshot(&dir).map_err(|error| format!("reading the store: {error}"))?
+                };
+                let missing = !only
+                    && !summaries.is_empty()
+                    && !index.is_some_and(|db| {
+                        db.covers(&summaries, &parts, limits.memory / 8)
+                            .unwrap_or(false)
+                    });
+                Ok((parts, summaries, missing))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+        let mut answer = ask_with_crawls(parts, &summaries, sql, limits, deadline, guard).await?;
+        answer.rows_pending |= missing;
+        Ok(answer)
+    })
     .await
     .unwrap_or_else(|_| Err(limits.time_exceeded()))
 }
 
-async fn planned(
-    data: &Path,
+pub async fn ask_snapshot(
+    parts: Vec<owc_store::PartFiles>,
     sql: &str,
     limits: QueryLimits,
     deadline: Instant,
     guard: Arc<ReaderGuard>,
-    summaries: Option<Vec<owc_crawl::index::Summary>>,
 ) -> Result<Answer, String> {
-    let only = summaries_only(sql)?;
-    let dir = data.to_path_buf();
-    let pin = guard.clone();
-    let (parts, summaries, missing) = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let _guard = pin;
-        let index = owc_crawl::index::Index::read(&dir).map_err(|e| e.to_string())?;
-        let summaries = match summaries {
-            Some(rows) => rows,
-            None => index
-                .as_ref()
-                .map(|db| db.summaries())
-                .transpose()
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default(),
-        };
-        let parts = if only {
-            vec![]
-        } else {
-            snapshot(&dir).map_err(|error| format!("reading the store: {error}"))?
-        };
-        let missing = !only
-            && !summaries.is_empty()
-            && !index.is_some_and(|db| {
-                db.covers(&summaries, &parts, limits.memory / 8)
-                    .unwrap_or(false)
-            });
-        Ok((parts, summaries, missing))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let (context, rows_pending) = corpus(parts, &summaries, limits, &guard).await?;
-    let rows_pending = rows_pending || missing;
+    ask_with_crawls(parts, &[], sql, limits, deadline, guard).await
+}
+
+pub async fn ask_with_crawls(
+    parts: Vec<owc_store::PartFiles>,
+    summaries: &[owc_crawl::index::Summary],
+    sql: &str,
+    limits: QueryLimits,
+    deadline: Instant,
+    guard: Arc<ReaderGuard>,
+) -> Result<Answer, String> {
+    let (context, rows_pending) = over_parts(parts, limits, &guard, None).await?;
+    context
+        .register_table("crawls", crawls::table(summaries)?)
+        .map_err(|e| e.to_string())?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -495,11 +521,15 @@ async fn planned(
         .iter()
         .map(|field| field.name().clone())
         .collect();
-    let batches = frame
-        .execute_stream()
+    let task = Arc::new(frame.task_ctx());
+    let plan = frame
+        .create_physical_plan()
         .await
         .map_err(|error| limits.said(&error))?;
+    let batches = datafusion::physical_plan::execute_stream(plan.clone(), task)
+        .map_err(|error| limits.said(&error))?;
     Ok(Answer {
+        cost: distributed::Cost::new(plan, &context),
         rows_pending,
         columns,
         batches,

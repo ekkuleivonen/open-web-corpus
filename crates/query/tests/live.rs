@@ -946,6 +946,9 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     assert_eq!(before.len(), 1);
     let pause = readers.pause();
     let old = ask(dir, question, limits(), &readers).await.unwrap();
+    let guard = readers.enter();
+    let (version, pinned) = owc_store::snapshot_part(dir, part()).unwrap();
+    assert_eq!(version.ready, 1);
     store.finish_index(&part()).unwrap();
     keep(&mut store, 1, pages[1]);
     wait_until("second visit", || pieced_through(dir) == 2).await;
@@ -993,6 +996,12 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     assert!(first.exists());
     drop(pause);
     assert_eq!(rows_of(old).await, before);
+    assert!(first.exists());
+    let deadline = tokio::time::Instant::now() + limits().time;
+    let assigned = owc_query::ask_snapshot(vec![pinned], question, limits(), deadline, guard)
+        .await
+        .unwrap();
+    assert_eq!(rows_of(assigned).await, before);
     wait_until("the old stream is released", || !first.exists()).await;
     assert_eq!(answers(dir, &readers).await, expected);
 }
