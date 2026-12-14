@@ -3,23 +3,44 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
+use iroh::{
+    EndpointAddr,
+    endpoint::{Connection as PeerConnection, SendStream},
+};
 use iroh_blobs::Hash;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 
 use super::{
     Arc, AtomicU64, INDEX, INDEX_COPIES, Key, Limits, Replication, Reply, Request, Reservation,
-    Segment, Servers, disk,
+    Segment, Servers, Statement,
+    capture::CAPTURE,
+    disk,
+    protocol::{HANDSHAKE, send},
 };
 
 pub(super) const DATABASE: &str = "index/visits-v1.sqlite";
-const BATCH: usize = 2048;
+pub(super) const BATCH: usize = 2048;
+const MAX_BATCH_BYTES: usize = BATCH * 64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, minicbor::Encode, minicbor::Decode)]
 pub(super) struct Span {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub id: [u8; 32],
+    #[n(1)]
     pub start: u64,
+    #[n(2)]
     pub length: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Batch {
+    pub segment: Segment,
+    pub claim: Statement,
+    pub days: Servers,
+    pub digest: Hash,
+    pub length: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -30,6 +51,10 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
+    pub(super) fn deadline(self) -> std::time::Duration {
+        CAPTURE + std::time::Duration::from_secs(self.length.div_ceil(64 << 10))
+    }
+
     pub(super) fn end(self) -> Result<u64> {
         ensure!((1..=owc_store::MAX_VISIT).contains(&self.length));
         let end = self
@@ -62,11 +87,16 @@ fn insert(
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS files (
             file INTEGER PRIMARY KEY, day INTEGER NOT NULL, hash BLOB NOT NULL, UNIQUE(day, hash));
+        CREATE TABLE IF NOT EXISTS batches (
+            file INTEGER NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(file, digest)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS hints (file INTEGER PRIMARY KEY, servers BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS visits (
             id BLOB PRIMARY KEY, file INTEGER NOT NULL, start INTEGER NOT NULL,
             length INTEGER NOT NULL, local INTEGER NOT NULL) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS by_file ON visits(file) WHERE local = 1;",
+        CREATE INDEX IF NOT EXISTS by_file ON visits(file) WHERE local = 1;
+        CREATE TRIGGER IF NOT EXISTS invalidate_batches AFTER UPDATE ON visits
+        WHEN (old.file, old.start, old.length) != (new.file, new.start, new.length)
+        BEGIN DELETE FROM batches WHERE file = old.file; END;",
     )?;
     let args = params![segment.day.to_epoch_days(), segment.hash.as_bytes()];
     tx.execute("INSERT OR IGNORE INTO files(day, hash) VALUES (?, ?)", args)?;
@@ -75,6 +105,13 @@ fn insert(
         args,
         |r| r.get(0),
     )?;
+    if !local && !spans.is_empty() {
+        let hash = Hash::new(minicbor::to_vec(spans)?);
+        tx.execute(
+            "INSERT OR IGNORE INTO batches VALUES (?, ?)",
+            params![file, hash.as_bytes()],
+        )?;
+    }
     if let Some(servers) = hints.filter(|s| !s.is_empty()) {
         tx.execute(
             "INSERT INTO hints VALUES (?, ?) ON CONFLICT(file) DO UPDATE SET
@@ -86,10 +123,11 @@ fn insert(
         let mut put = tx.prepare(
             "INSERT INTO visits VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET file=excluded.file, start=excluded.start,
-            length=excluded.length, local=excluded.local
-            WHERE (excluded.local OR NOT visits.local) AND
-              (visits.local != excluded.local OR visits.file != excluded.file
-               OR visits.start != excluded.start OR visits.length != excluded.length)",
+            length=excluded.length, local=1 WHERE excluded.local AND (NOT visits.local OR
+                (visits.file, visits.start, visits.length) != (excluded.file, excluded.start, excluded.length))",
+        )?;
+        let mut same = tx.prepare(
+            "SELECT 1 FROM visits WHERE id = ? AND file = ? AND start = ? AND length = ?",
         )?;
         for span in spans {
             Pointer {
@@ -98,7 +136,12 @@ fn insert(
                 length: span.length,
             }
             .end()?;
-            put.execute(params![span.id, file, span.start, span.length, local])?;
+            ensure!(
+                put.execute(params![span.id, file, span.start, span.length, local])? == 1
+                    || local
+                    || same.exists(params![span.id, file, span.start, span.length])?,
+                "conflicting capture pointer"
+            );
         }
     }
     let pages: u64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
@@ -120,36 +163,42 @@ impl Replication {
         let local = hints.is_none();
         ensure!(local || (1..=BATCH).contains(&spans.len()));
         for batch in spans.chunks(BATCH) {
-            let permit = tokio::time::timeout(
-                super::protocol::HANDSHAKE,
-                Arc::clone(&self.database).lock_owned(),
-            )
-            .await?;
-            let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
-            ensure!(
-                local
-                    || (limits.allows(INDEX)
-                        && limits.fits_in_memory(std::mem::size_of_val(batch) as u64))
-            );
-            let space = limits
-                .after_storing(self.used())
-                .space(&self.dir)
-                .context("cannot check index space")?;
-            if !self.dir.join(DATABASE).try_exists()? {
-                ensure!(space >= 4096, "no space for the visit index");
-                self.check_index()?;
-            }
-            let dir = self.dir.clone();
-            let used = Arc::clone(&self.used);
-            let batch = batch.to_vec();
-            let hints = hints.clone();
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                insert(&dir, &used, segment, &batch, hints.as_ref(), space)
-            })
-            .await??;
+            self.write_batch(segment, batch, hints.clone()).await?;
         }
         Ok(())
+    }
+
+    async fn write_batch(
+        &self,
+        segment: Segment,
+        batch: &[Span],
+        hints: Option<Servers>,
+    ) -> Result<()> {
+        let local = hints.is_none();
+        let permit =
+            tokio::time::timeout(HANDSHAKE, Arc::clone(&self.database).lock_owned()).await?;
+        let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
+        ensure!(
+            local
+                || (limits.allows(INDEX)
+                    && limits.fits_in_memory(std::mem::size_of_val(batch) as u64))
+        );
+        let space = limits
+            .after_storing(self.used())
+            .space(&self.dir)
+            .context("cannot check index space")?;
+        if !self.dir.join(DATABASE).try_exists()? {
+            ensure!(space >= 4096, "no space for the visit index");
+            self.check_index()?;
+        }
+        let dir = self.dir.clone();
+        let used = Arc::clone(&self.used);
+        let batch = batch.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            insert(&dir, &used, segment, &batch, hints.as_ref(), space)
+        })
+        .await?
     }
 
     pub(super) async fn lookup(&self, id: [u8; 32]) -> Result<Option<(Pointer, Servers)>> {
@@ -225,15 +274,131 @@ impl Replication {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    async fn received(&self, batch: &Batch) -> Result<bool> {
+        let path = self.dir.join(DATABASE);
+        let segment = batch.segment;
+        let digest = batch.digest;
+        let known =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                if !path.try_exists()? {
+                    return Ok(None);
+                }
+                let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                if !db.table_exists(None, "batches")? {
+                    return Ok(None);
+                }
+                let args = params![
+                    segment.day.to_epoch_days(),
+                    segment.hash.as_bytes(),
+                    digest.as_bytes()
+                ];
+                Ok(db.query_row(
+                "SELECT servers FROM batches JOIN files USING(file) LEFT JOIN hints USING(file)
+                 WHERE day = ? AND hash = ? AND digest = ?",
+                args, |r| r.get::<_, Option<Vec<u8>>>(0),
+            ).optional()?)
+            })
+            .await??;
+        let Some(hints) = known else { return Ok(false) };
+        if !batch.days.is_empty() && hints != Some(serde_json::to_vec(&batch.days)?) {
+            self.write_batch(segment, &[], Some(batch.days.clone()))
+                .await?;
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn receive_batch(
+        &self,
+        conn: &PeerConnection,
+        tx: &mut SendStream,
+        batch: Batch,
+    ) -> Result<Reply> {
+        if !self.allows(INDEX, 0)
+            || !batch.claim.stored
+            || !self.valid(batch.segment, conn.remote_id(), &batch.claim)
+            || batch.days.len() > INDEX_COPIES
+            || batch.days.iter().any(|(id, addr)| *id != addr.id)
+            || !(1..=MAX_BATCH_BYTES).contains(&batch.length)
+        {
+            return Ok(Reply::Refused);
+        }
+        if self.received(&batch).await? {
+            return Ok(Reply::Published);
+        }
+        if !Limits::read(&self.dir).is_ok_and(|l| l.fits_in_memory(batch.length as u64)) {
+            return Ok(Reply::Refused);
+        }
+        send(tx, &Reply::Ready).await?;
+        let bytes = timeout(CAPTURE, async {
+            let (reply, mut rx) = conn.accept_bi().await?;
+            *tx = reply;
+            Ok::<_, anyhow::Error>(rx.read_to_end(batch.length).await?)
+        })
+        .await??;
+        ensure!(bytes.len() == batch.length && Hash::new(&bytes) == batch.digest);
+        let mut decoder = minicbor::Decoder::new(&bytes);
+        let spans = decoder
+            .array_iter::<Span>()?
+            .take(BATCH + 1)
+            .collect::<Result<Vec<_>, _>>()?;
+        ensure!(decoder.position() == bytes.len() && minicbor::to_vec(&spans)? == bytes);
+        if self
+            .add_spans(batch.segment, &spans, Some(batch.days))
+            .await
+            .is_ok()
+        {
+            Ok(Reply::Published)
+        } else {
+            Ok(Reply::Refused)
+        }
+    }
+
+    async fn send_batch(
+        &self,
+        peer: EndpointAddr,
+        segment: Segment,
+        claim: Statement,
+        days: Servers,
+        spans: Vec<Span>,
+    ) -> Result<usize> {
+        let bytes = minicbor::to_vec(spans)?;
+        let batch = Batch {
+            segment,
+            claim,
+            days,
+            digest: Hash::new(&bytes),
+            length: bytes.len(),
+        };
+        let (conn, mut rx) = self.begin(peer, &Request::PublishV1(batch)).await?;
+        let reply = timeout(CAPTURE, rx.read_to_end(256)).await??;
+        match serde_json::from_slice(&reply)? {
+            Reply::Published => return Ok(0),
+            Reply::Ready => (),
+            _ => anyhow::bail!("index refused publication"),
+        }
+        timeout(CAPTURE, async {
+            let (mut tx, mut rx) = conn.open_bi().await?;
+            tx.write_all(&bytes).await?;
+            tx.finish()?;
+            ensure!(matches!(
+                serde_json::from_slice(&rx.read_to_end(256).await?)?,
+                Reply::Published
+            ));
+            Ok(bytes.len())
+        })
+        .await?
+    }
+
     pub(super) async fn publish(
         &self,
         segment: Segment,
         roots: &Servers,
         days: &Servers,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if roots.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
+        let mut sent = 0;
         let claim = self.statement(segment, true);
         let mut directory = super::routes::Directory::default();
         let mut complete = true;
@@ -266,13 +431,19 @@ impl Replication {
                 for (id, entries) in groups {
                     if id != self.endpoint.id() {
                         let spans = entries.iter().map(|&i| batch[i]).collect();
-                        let req = Request::PublishV1(segment, claim.clone(), days.clone(), spans);
-                        if !matches!(
-                            self.ask(placements[entries[0]][rank].clone(), req).await,
-                            Ok(Reply::Published)
-                        ) {
+                        let Ok(bytes) = self
+                            .send_batch(
+                                placements[entries[0]][rank].clone(),
+                                segment,
+                                claim.clone(),
+                                days.clone(),
+                                spans,
+                            )
+                            .await
+                        else {
                             continue;
-                        }
+                        };
+                        sent += bytes;
                     }
                     for i in entries {
                         copies[i] += 1;
@@ -289,6 +460,6 @@ impl Replication {
             after = batch.last().unwrap().id.to_vec();
         }
         ensure!(complete, "visit publication incomplete");
-        Ok(())
+        Ok(sent)
     }
 }

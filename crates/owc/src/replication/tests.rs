@@ -906,6 +906,19 @@ async fn a_prefix_can_refer_to_a_separate_day_index_but_cannot_choose_the_visit(
         latest.dir.path().join("offer.json"),
         r#"{"offered_roles":[]}"#,
     )?;
+    let mut withdrawn = Vec::new();
+    for _ in 0..3 {
+        let peer = Peer::new(&net, &lookup).await;
+        day.service.index(
+            segment,
+            [(peer.id(), peer.service.statement(segment, true))].into(),
+        )?;
+        fs::write(
+            peer.dir.path().join("offer.json"),
+            r#"{"offered_roles":[]}"#,
+        )?;
+        withdrawn.push(peer);
+    }
     assert_eq!(client.service.visit(id, false).await.unwrap(), good);
     fs::write(
         holder.dir.path().join("offer.json"),
@@ -951,6 +964,12 @@ async fn a_prefix_can_refer_to_a_separate_day_index_but_cannot_choose_the_visit(
         length: 1,
     };
     assert!(bad.end().is_err());
+    let large = Pointer {
+        start: 0,
+        length: 20 << 20,
+        ..bad
+    };
+    assert!(large.deadline() > Duration::from_secs(large.length / 250_000));
     assert!(
         Pointer {
             start: 0,
@@ -993,10 +1012,11 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
         })
         .collect();
     holder.service.add_spans(segment, &spans, None).await?;
-    holder
+    let sent = holder
         .service
         .publish(segment, &roots, &Servers::new())
         .await?;
+    assert!(sent > 0);
     assert_eq!(peers[0].service.used(), 0);
     let mut copies = BTreeMap::new();
     let mut bytes = 0;
@@ -1016,6 +1036,23 @@ async fn prefix_placement_survives_a_refusal_without_copying_every_id_to_every_i
     assert_eq!(copies.len() as u64, count);
     assert!(spans.iter().all(|span| copies[&span.id] == INDEX_COPIES));
     roots.remove(&peers[0].id());
+    let holder = holder.restart(&net, &lookup).await;
+    let restarted = peers.remove(1).restart(&net, &lookup).await;
+    roots.insert(restarted.id(), restarted.service.endpoint.addr());
+    let replay = holder
+        .service
+        .publish(segment, &roots, &Servers::new())
+        .await?;
+    assert_eq!(replay, 0);
+    fs::remove_file(restarted.dir.path().join(index::DATABASE))?;
+    let rebuilt = holder
+        .service
+        .publish(segment, &roots, &Servers::new())
+        .await?;
+    assert!(rebuilt > 0 && rebuilt < sent);
+    println!(
+        "span payload bytes: {sent} initially, {replay} after restart, {rebuilt} after losing one index"
+    );
     let high = roots.keys().filter(|id| id.as_bytes()[0] >= 128).count() >= 2;
     let wanted = spans
         .iter()
@@ -1240,5 +1277,87 @@ async fn a_full_index_keeps_the_verified_stamp_and_retries_when_space_returns() 
     drop(reserved);
     service.maintain(&maintain::Offers::new(), 180).await?;
     assert!(peer.dir.path().join(index::DATABASE).is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_member_cannot_replace_an_existing_pointer_by_reannouncing_the_id() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let segment = peer.original(b"original");
+    let mut span = Span {
+        id: [0; 32],
+        start: 0,
+        length: 0,
+    };
+    segment.check(&segment.path(peer.dir.path(), "archive"), |s| span = s)?;
+    peer.service
+        .add_spans(segment, &[span], Some(Servers::new()))
+        .await?;
+    let forged = Span { start: 1, ..span };
+    assert!(
+        peer.service
+            .add_spans(segment, &[forged], Some(Servers::new()))
+            .await
+            .is_err()
+    );
+    assert_eq!(peer.service.lookup(span.id).await?.unwrap().0.start, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_batch_can_outlast_the_handshake_but_must_match_its_digest() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let segment = holder.original(b"terms");
+    let spans = (0..index::BATCH)
+        .map(|i| Span {
+            id: *blake3::hash(&i.to_be_bytes()).as_bytes(),
+            start: (i * 1000) as u64,
+            length: 1000,
+        })
+        .collect::<Vec<_>>();
+    let bytes = minicbor::to_vec(&spans)?;
+    let request = Request::PublishV1(index::Batch {
+        segment,
+        claim: holder.service.statement(segment, true),
+        days: Servers::new(),
+        digest: Hash::new(&bytes),
+        length: bytes.len(),
+    });
+    println!(
+        "{} header and {} span bytes for a full batch",
+        serde_json::to_vec(&request)?.len(),
+        bytes.len()
+    );
+    for damaged in [true, false] {
+        let (conn, mut rx) = holder
+            .service
+            .begin(index.service.endpoint.addr(), &request)
+            .await?;
+        assert!(matches!(
+            serde_json::from_slice(&rx.read_to_end(256).await?)?,
+            Reply::Ready
+        ));
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        let mut data = bytes.clone();
+        if damaged {
+            data[10] ^= 1;
+        }
+        tx.write_all(&data[..1]).await?;
+        tokio::time::pause();
+        tokio::time::advance(protocol::HANDSHAKE + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        tx.write_all(&data[1..]).await?;
+        tx.finish()?;
+        let reply = rx.read_to_end(256).await;
+        if damaged {
+            assert!(reply.is_err());
+        } else {
+            assert!(matches!(serde_json::from_slice(&reply?)?, Reply::Published));
+        }
+        assert_eq!(index.service.lookup(spans[0].id).await?.is_some(), !damaged);
+    }
     Ok(())
 }

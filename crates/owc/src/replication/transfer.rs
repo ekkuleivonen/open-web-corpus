@@ -25,7 +25,7 @@ use owc_control::Visit;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-use super::{ARCHIVE, Pointer, Replication, Segment, Servers, Statements, capture::CAPTURE, disk};
+use super::{ARCHIVE, Pointer, Replication, Segment, Servers, Statements, disk};
 
 pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
     let root = dir.join("blob-cache");
@@ -108,7 +108,7 @@ impl Replication {
         let request =
             GetRequest::blob_ranges(pointer.segment.hash, ChunkRanges::bytes(pointer.start..end));
         let (conn, _reply) = self.begin(peer, &super::Request::ReadV1(pointer)).await?;
-        timeout(CAPTURE, async {
+        timeout(pointer.deadline(), async {
             let connection = fsm::start(conn, request, Default::default()).next().await?;
             let fsm::ConnectedNext::StartRoot(root) = connection.next().await? else {
                 bail!("missing WARC range")

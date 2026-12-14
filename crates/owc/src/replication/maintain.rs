@@ -131,7 +131,7 @@ impl Replication {
                 && self.allows(ARCHIVE, 0)
             {
                 match self.publish(segment, &roots, servers).await {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.progress
                             .lock()
                             .unwrap()

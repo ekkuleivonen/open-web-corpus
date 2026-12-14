@@ -9,9 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{
-    Key, Pointer, Replication, Segment, Servers, Span, Statement, Statements, routes::Hit,
-};
+use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, routes::Hit};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 const MAX_METADATA: usize = 512 << 10;
@@ -23,7 +21,7 @@ pub(super) enum Request {
     Routes,
     Find(Key),
     ReadV1(Pointer),
-    PublishV1(Segment, Statement, Servers, Vec<Span>),
+    PublishV1(super::index::Batch),
     FindArchive(u64),
     Capture(usize, usize),
     Confirm(String, [u8; 32]),
@@ -147,24 +145,13 @@ impl Replication {
             Request::ReadV1(pointer) => {
                 let range = pointer.start..pointer.end()?;
                 timeout(
-                    super::capture::CAPTURE,
+                    pointer.deadline(),
                     self.provide(&conn, pointer.segment, Some(range)),
                 )
                 .await??;
                 Reply::Ready
             }
-            Request::PublishV1(segment, claim, servers, spans) => {
-                if servers.len() <= super::INDEX_COPIES
-                    && claim.stored
-                    && self.valid(segment, conn.remote_id(), &claim)
-                    && servers.iter().all(|(id, addr)| *id == addr.id)
-                    && self.add_spans(segment, &spans, Some(servers)).await.is_ok()
-                {
-                    Reply::Published
-                } else {
-                    Reply::Refused
-                }
-            }
+            Request::PublishV1(batch) => self.receive_batch(&conn, &mut tx, batch).await?,
             Request::Index(segment, statements) => match self.index(segment, statements) {
                 Ok(found) => Reply::Index(self.endpoint.addr(), found),
                 Err(_) => Reply::Refused,
