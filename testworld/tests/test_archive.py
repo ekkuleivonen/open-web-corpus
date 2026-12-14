@@ -28,6 +28,16 @@ class OriginalResponse(WorldTest):
             self.assertLess(time.monotonic(), deadline, output)
             time.sleep(0.5)
 
+    def index_check(self, archive, outcome):
+        deadline = time.monotonic() + 40
+        while True:
+            events = self.world.owc(archive, "peer", "diary", "--json", "--limit", "30")
+            fields = (entry["fields"] for entry in json.loads(events)["entries"])
+            if any(e["what"] == "index_check" and e["outcome"] == outcome for e in fields):
+                break
+            self.assertLess(time.monotonic(), deadline, events)
+            time.sleep(0.5)
+
     def isolated(self, peer, query):
         code, output = self.world.run_owc(peer, ["sql", query])
         self.assertNotEqual(code, 0, output)
@@ -183,19 +193,12 @@ class OriginalResponse(WorldTest):
         requests = self.world.requests()
         self.assertEqual(len(requests), 1)
         query = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
-        self.wait_for("under_replicated")
+        self.index_check(archive, "pending")
         self.isolated(archive, query)
         self.world.owc(archive, "peer", "stop")
         run("docker", "exec", self.world.container(archive), "rm", f"{root}/offer.json")
         self.world.owc(archive, "peer", "start")
-        deadline = time.monotonic() + 40
-        while True:
-            events = self.world.owc(archive, "peer", "diary", "--json", "--limit", "30")
-            fields = (entry["fields"] for entry in json.loads(events)["entries"])
-            if any(e["what"] == "index_check" and e["outcome"] == "complete" for e in fields):
-                break
-            self.assertLess(time.monotonic(), deadline, events)
-            time.sleep(0.5)
+        self.index_check(archive, "complete")
         self.isolated(archive, query)
         self.world.mend()
         self.world.owc(fetcher, "peer", "start")
