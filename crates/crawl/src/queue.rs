@@ -328,6 +328,21 @@ impl Queue {
         Ok(())
     }
 
+    pub fn evidence(path: &Path) -> Result<Vec<(EndpointId, Visit)>> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut stmt =
+            db.prepare("SELECT owner, checking FROM pages WHERE done=0 AND checking IS NOT NULL")?;
+        let mut rows = stmt.query([])?;
+        let mut checks = Vec::new();
+        while let Some(row) = rows.next()? {
+            checks.push((
+                row.get::<_, String>(0)?.parse()?,
+                ResultPage::decode(row.get_ref(1)?.as_blob()?)?.visit,
+            ));
+        }
+        Ok(checks)
+    }
+
     pub fn checking(&self) -> Result<Option<(EndpointId, ResultPage)>> {
         let row = self
             .db

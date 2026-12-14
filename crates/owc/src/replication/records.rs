@@ -150,13 +150,13 @@ impl Replication {
         signed: Signed,
         statements: Statements,
     ) -> Result<Reply> {
-        let _permit = self.record_write.try_lock()?;
+        let _permit = self.record_write.lock().await;
         ensure!(self.offers_records());
         self.verify_record(&signed)?;
         self.verify(&signed, &statements)?;
         ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
         let s = &signed.summary;
-        ensure!(s.peer != self.endpoint.id() && s.parser == PARSER_VERSION);
+        ensure!(s.peer != self.endpoint.id());
         let start = match self.signed_record(&s.crawl)? {
             Some(old) if old.summary == *s => return self.check_record(&signed).await,
             Some(old) if s.succeeds(&old.summary) => {
@@ -299,14 +299,17 @@ impl Replication {
     }
 
     async fn progress_record(&self, summary: &Summary, offers: &Offers) -> Result<()> {
-        if summary.archived == summary.indexed
-            || summary.peer != self.endpoint.id()
-            || summary.parser != PARSER_VERSION
+        if summary.peer != self.endpoint.id()
+            || (summary.parser != PARSER_VERSION && summary.finished_at.is_some())
         {
+            return Ok(());
+        }
+        if summary.parser == PARSER_VERSION && summary.archived == summary.indexed {
             return Ok(());
         }
         let site = summary.site()?;
         let mut index = Index::open(&self.dir)?;
+        index.upgrade(summary)?;
         let mut heads = None;
         let mut offset = 0;
         while offset < summary.archived {

@@ -2,6 +2,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
@@ -83,8 +84,8 @@ impl Client {
         Client { stream }
     }
 
-    async fn read_response(&mut self) -> Result<Response, ClientError> {
-        let response: Response = read_frame(&mut self.stream).await?.ok_or_else(|| {
+    async fn read_response(reader: &mut (impl AsyncRead + Unpin)) -> Result<Response, ClientError> {
+        let response: Response = read_frame(reader).await?.ok_or_else(|| {
             ClientError::Protocol("peer closed the connection before finishing".to_owned())
         })?;
         if response.version != PROTOCOL_VERSION {
@@ -103,7 +104,7 @@ impl Client {
 
     async fn read_status(&mut self, request: Request) -> Result<StatusInfo, ClientError> {
         write_frame(&mut self.stream, &request).await?;
-        let response = self.read_response().await?;
+        let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             RESPONSE_STATUS => {
                 let info = response
@@ -123,7 +124,7 @@ impl Client {
 
     pub async fn visit(mut self, id: [u8; 32], local: bool) -> Result<Visit, ClientError> {
         write_frame(&mut self.stream, &Request::visit(id, local)).await?;
-        let response = self.read_response().await?;
+        let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             RESPONSE_VISIT => response
                 .visit
@@ -141,7 +142,7 @@ impl Client {
         local: bool,
     ) -> Result<crate::parsed::Plan, ClientError> {
         write_frame(&mut self.stream, &Request::parsed(selection, local)).await?;
-        let response = self.read_response().await?;
+        let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             crate::protocol::RESPONSE_PARSED => response
                 .parsed
@@ -155,7 +156,7 @@ impl Client {
 
     pub async fn invite(mut self) -> Result<String, ClientError> {
         write_frame(&mut self.stream, &Request::invite()).await?;
-        let response = self.read_response().await?;
+        let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             RESPONSE_INVITATION => response
                 .invitation
@@ -169,7 +170,7 @@ impl Client {
 
     pub async fn stop(mut self) -> Result<(), ClientError> {
         write_frame(&mut self.stream, &Request::stop()).await?;
-        let response = self.read_response().await?;
+        let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             RESPONSE_STOPPED => Ok(()),
             RESPONSE_ERROR => Err(remote_error(response)),
@@ -186,7 +187,7 @@ impl Client {
     ) -> Result<Option<bool>, ClientError> {
         write_frame(&mut self.stream, &Request::sql(sql)).await?;
         loop {
-            let response = self.read_response().await?;
+            let response = Self::read_response(&mut self.stream).await?;
             match response.kind {
                 RESPONSE_ANSWER => {
                     let answer = response.answer.ok_or_else(|| {
@@ -219,15 +220,39 @@ impl Client {
     }
 
     pub async fn crawls(
+        self,
+        args: Vec<CrawlArgs>,
+        on_capture: impl FnMut(CaptureEvent),
+        on_report: impl FnMut(CrawlReport),
+    ) -> Result<(), ClientError> {
+        self.crawls_until(args, on_capture, on_report, std::future::pending())
+            .await
+    }
+
+    pub async fn crawls_until(
         mut self,
         args: Vec<CrawlArgs>,
         mut on_capture: impl FnMut(CaptureEvent),
         mut on_report: impl FnMut(CrawlReport),
+        cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
         let mut waiting = args.len();
         write_frame(&mut self.stream, &Request::crawls(args)).await?;
+        let (mut reader, mut writer) = self.stream.split();
+        tokio::pin!(cancel);
+        let mut sent = false;
         while waiting > 0 {
-            let response = self.read_response().await?;
+            let next = Self::read_response(&mut reader);
+            tokio::pin!(next);
+            let response = tokio::select! {
+                response = &mut next => response?,
+                interrupted = &mut cancel, if !sent => {
+                    interrupted.map_err(ClientError::Io)?;
+                    writer.write_u8(crate::protocol::CANCEL_CRAWLS).await.map_err(ClientError::Io)?;
+                    sent = true;
+                    next.await?
+                }
+            };
             match response.kind {
                 RESPONSE_CAPTURE => {
                     let event = response.capture.ok_or_else(|| {

@@ -963,6 +963,11 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             };
             let path = data.join("crawls").join(format!("{}.sqlite", file.id));
             let snapshot = if carried_on && !path.try_exists()? {
+                if let Some(index) = Index::read(data).map_err(io::Error::other)?
+                    && index.record(&file.id).map_err(io::Error::other)?.is_some()
+                {
+                    return Err(io::Error::other(format!("missing queue for {}", file.id)));
+                }
                 Some(store.crawl_snapshot(&archive_part, &file.id)?)
             } else {
                 None
@@ -1087,11 +1092,20 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     };
     let mut index = Index::open(data)?;
     index.start(&file, own)?;
-    let evidence = if phase == Phase::Cancelled && path.try_exists()? {
-        let queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
-        queue
-            .checking()?
-            .map(|(owner, page)| serde_json::to_vec(&(owner, page.visit)))
+    let evidence = if let Some(problem) = &reason {
+        let checks = if path.try_exists()? {
+            Queue::evidence(&path)?
+        } else {
+            Vec::new()
+        };
+        diary.write(
+            Line::new("crawl_retired")
+                .text("crawl", &file.id)
+                .text("problem", problem)
+                .number("archive_checks", checks.len() as u64),
+        );
+        (!checks.is_empty())
+            .then(|| serde_json::to_vec(&checks))
             .transpose()?
     } else {
         None

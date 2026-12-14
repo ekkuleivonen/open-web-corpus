@@ -154,10 +154,19 @@ impl CrawlFile {
         for file in Self::all(data)? {
             let path = crawls_dir(data).join(format!("{}.sqlite", file.id));
             if file.state == State::Running
-                && path.try_exists()?
                 && let Some(db) = &index
                 && db.record(&file.id).map_err(io::Error::other)?.is_some()
             {
+                if !path.try_exists()? || path.metadata()?.len() == 0 {
+                    let reason = format!("missing queue for {}", file.id);
+                    crate::index::Index::open(data)
+                        .and_then(|mut index| {
+                            index.phase(&file.id, crate::index::Phase::Failed, Some(&reason), None)
+                        })
+                        .map_err(io::Error::other)?;
+                    eprintln!("owc: {reason}; cannot resume this crawl");
+                    continue;
+                }
                 crate::queue::reconcile(data, &path, &file, store.peer())
                     .map_err(io::Error::other)?;
             }
@@ -222,16 +231,6 @@ impl CrawlFile {
             .and_then(|db| db.map(|db| db.local_files()).transpose())
             .map_err(io::Error::other)?
             .unwrap_or_default();
-        for file in &files {
-            if file.state == State::Running
-                && !dir
-                    .join(format!("{}.sqlite", file.id))
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() > 0)
-            {
-                return Err(io::Error::other(format!("missing queue for {}", file.id)));
-            }
-        }
         if !dir.is_dir() {
             return Ok(files);
         }
@@ -338,13 +337,26 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let file = crawl("18eea1p7");
         let mut index = crate::index::Index::open(data.path()).unwrap();
-        let store = owc_store::Store::open(data.path()).unwrap();
+        let mut store = owc_store::Store::open(data.path()).unwrap();
         index.start(&file, store.peer()).unwrap();
-        assert!(CrawlFile::all(data.path()).is_err());
-        fs::create_dir_all(crawls_dir(data.path())).unwrap();
-        let queue = data.path().join("crawls/18eea1p7.sqlite");
-        fs::write(queue, []).unwrap();
-        assert!(CrawlFile::all(data.path()).is_err());
+        index.append(&file.id, [Ok([1; 32])]).unwrap();
+        let other = crawl("18eea2p7");
+        index.start(&other, store.peer()).unwrap();
+        let mut done = crawl("18eea3p7");
+        done.state = State::Finished;
+        done.write(data.path()).unwrap();
+        let dir = crawls_dir(data.path());
+        fs::write(dir.join("18eea2p7.sqlite"), []).unwrap();
+        fs::write(dir.join("18eea3p7.sqlite"), b"old").unwrap();
+        CrawlFile::recover(data.path(), &mut store).unwrap();
+        assert!(!dir.join("18eea3p7.sqlite").exists());
+        let files = CrawlFile::all(data.path()).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].state, State::Failed);
+        assert_eq!(files[1].state, State::Failed);
+        let failed = index.record(&file.id).unwrap().unwrap().0;
+        assert_eq!((failed.status(), failed.archived), ("failed", 1));
+        index.verify(&failed).unwrap();
     }
 
     #[test]

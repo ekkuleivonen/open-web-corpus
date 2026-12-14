@@ -821,10 +821,8 @@ impl Replication {
             let tree = trees
                 .get(&source)
                 .filter(|tree| tree.root == contribution.root);
-            if sql {
-                if contribution.root.revision.parser != owc_parse::PARSER_VERSION {
-                    plan.incomplete = true;
-                }
+            if sql && contribution.root.revision.parser != owc_parse::PARSER_VERSION {
+                plan.incomplete = true;
             }
             if sql || matches!(lookup.selection, Selection::Site(_)) {
                 coverage

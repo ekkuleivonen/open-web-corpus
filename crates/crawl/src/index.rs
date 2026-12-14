@@ -103,10 +103,10 @@ impl Summary {
             && self.pattern == old.pattern
             && self.capture_limit == old.capture_limit
             && self.started_at == old.started_at
-            && self.parser == old.parser
+            && (self.parser == old.parser || (self.parser > old.parser && !old.terminal()))
             && self.updated_at > old.updated_at
             && self.archived >= old.archived
-            && self.indexed >= old.indexed
+            && (self.parser != old.parser || self.indexed >= old.indexed)
             && (self.archived > old.archived || self.digest == old.digest)
             && (matches!(old.phase, Phase::Crawling | Phase::Archiving)
                 || (self.phase == old.phase && self.archived == old.archived))
@@ -145,9 +145,15 @@ impl Index {
         let path = dir.join(DATABASE);
         fs::create_dir_all(path.parent().unwrap())?;
         let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        Self::configure(&db)?;
         initialise(&db)?;
         Ok(Self(db))
+    }
+
+    pub fn configure(db: &Connection) -> Result<()> {
+        db.busy_timeout(std::time::Duration::from_secs(30))?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        Ok(())
     }
 
     pub fn summaries(&self) -> Result<Vec<Summary>> {
@@ -295,7 +301,7 @@ impl Index {
                     && matches!(old.phase, Phase::Crawling | Phase::Archiving),
                 "conflicting crawl record"
             );
-            return Ok(());
+            return self.upgrade(&old);
         }
         self.0.execute(
             "INSERT INTO records(crawl,summary,start_url,site,started) VALUES(?,?,?,?,?)",
@@ -308,6 +314,24 @@ impl Index {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn upgrade(&mut self, old: &Summary) -> Result<()> {
+        if old.parser == PARSER_VERSION || old.terminal() {
+            return Ok(());
+        }
+        self.change(&old.crawl, |tx, number, s| {
+            if !s.terminal() && s.parser != PARSER_VERSION {
+                ensure!(s.parser < PARSER_VERSION, "crawl requires a newer parser");
+                tx.execute(
+                    "UPDATE members SET ready=0 WHERE number=? AND ready=1",
+                    [number],
+                )?;
+                s.parser = PARSER_VERSION;
+                s.indexed = 0;
+            }
+            Ok(())
+        })
     }
 
     fn change(
