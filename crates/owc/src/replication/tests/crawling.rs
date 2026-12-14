@@ -496,6 +496,17 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             .into_iter()
             .find(|c| *c.record.peer == *id.as_bytes());
         assert_eq!(saved.is_some(), lose);
+        if !lose {
+            let first_visit = first.originals()?.remove(0);
+            *first.service().neighbours.lock().unwrap() = Default::default();
+            let resumed = first
+                .run(&request, |v| assert_ne!(v.address.path(), "/"))
+                .await?;
+            assert!(resumed.carried_on);
+            assert_eq!(resumed.crawl, first_visit.record.crawl);
+            assert_eq!(resumed.captured, 3);
+            assert_eq!(first.originals()?.len(), 3);
+        }
         if let Some(saved) = saved {
             assert!(failure.contains(&owc_store::hex(&saved.capture_id)));
             let path = first
@@ -557,6 +568,62 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 1
             );
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_pre_queue_write_fails_once_instead_of_blocking_the_command() -> Result<()> {
+    use owc_crawl::file::{CrawlFile, State};
+    let server = TestServer::start().await;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let archive = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
+    for staged in [false, true] {
+        let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
+        let request = request(&server, "feeds.test", 1);
+        let id = if staged {
+            let mut record =
+                owc_store::CaptureRecord::new(request.pattern.start().as_str(), 1, "1p1");
+            record.http_status = Some(200);
+            first
+                .store
+                .with_store(|s| {
+                    let signed = s.prepare(record, None, None)?;
+                    s.keep_rows(
+                        &owc_store::Part {
+                            site: String::new(),
+                            prefix: "crawl-1p1".into(),
+                        },
+                        &signed,
+                    )
+                })?
+                .capture_id
+        } else {
+            [0; 32]
+        };
+        CrawlFile {
+            id: "1p1".into(),
+            pattern: request.pattern.to_string(),
+            from: None,
+            limit: 1,
+            state: State::Unconfirmed {
+                peer: iroh_tickets::endpoint::EndpointTicket::new(
+                    archive.service().endpoint.addr(),
+                ),
+                id,
+            },
+        }
+        .write(first.dir.path())?;
+        let failure = first
+            .run(&request, |_| panic!("refetched"))
+            .await
+            .unwrap_err();
+        assert!(failure.to_string().contains("archive failed"), "{failure}");
+        assert_eq!(CrawlFile::all(first.dir.path())?[0].state, State::Failed);
+        let next = first.run(&request, |_| {}).await?;
+        assert!(!next.carried_on);
+        assert_eq!(next.captured, 1);
     }
     Ok(())
 }

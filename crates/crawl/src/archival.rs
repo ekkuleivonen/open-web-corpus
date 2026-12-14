@@ -51,7 +51,7 @@ pub trait Archival: Send + Sync {
 
 #[derive(Debug)]
 pub struct ArchiveError {
-    pub(crate) failed: bool,
+    pub(crate) retire: bool,
     pub(crate) message: String,
 }
 

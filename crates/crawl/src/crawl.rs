@@ -378,10 +378,15 @@ fn log_archive(diary: &Diary, fetcher: EndpointId, visit: &Visit) {
     });
 }
 
-fn check_archive(visit: &Visit, saved: u64) -> Result<()> {
+fn check_archive(visit: &Visit, queue: &mut Queue, helper: Option<EndpointId>) -> Result<()> {
     let Some(id) = visit.id else { return Ok(()) };
     let outcome = match &visit.archive {
-        Archive::Failed(problem) => format!("failed for {}: {problem}", hex(&id)),
+        Archive::Failed(problem) => {
+            if let Some(peer) = helper {
+                queue.retry(peer)?;
+            }
+            format!("failed for {}: {problem}", hex(&id))
+        }
         Archive::Unconfirmed(_) => format!(
             "unconfirmed for {}: repeat this crawl to check the same visit",
             hex(&id)
@@ -389,8 +394,8 @@ fn check_archive(visit: &Visit, saved: u64) -> Result<()> {
         _ => return Ok(()),
     };
     Err(ArchiveError {
-        failed: matches!(visit.archive, Archive::Failed(_)),
-        message: format!("archive {outcome} ({saved} confirmed)"),
+        retire: helper.is_none() && matches!(visit.archive, Archive::Failed(_)),
+        message: format!("archive {outcome} ({} confirmed)", queue.saved),
     }
     .into())
 }
@@ -439,7 +444,22 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
                     .write(Line::new("archive_error").text("problem", error));
                 Ok(Archive::Unconfirmed(own.into()))
             }
-            Err(error) => Ok(Archive::Failed(error.to_string())),
+            Err(error) => {
+                let Some(queue) = self.queue else {
+                    return Ok(Archive::Failed(error.to_string()));
+                };
+                page.visit.archive = Archive::Failed(error.to_string());
+                log_archive(self.diary, own, &page.visit);
+                Err(ArchiveError {
+                    retire: false,
+                    message: format!(
+                        "local archive failed for {}: {error} ({} confirmed)",
+                        hex(&signed.id()),
+                        queue.lock().unwrap().saved
+                    ),
+                }
+                .into())
+            }
             Ok(false) => {
                 let network = network.unwrap();
                 let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
@@ -509,12 +529,13 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
             let mut signed = self
                 .store
                 .with_state(|s, _, _| s.prepare_bytes(record, capture.body, capture.document))?;
-            page.visit.archive = self
+            let outcome = self
                 .archive(&Part::whole_site(&site), &mut signed, &mut page)
-                .await?;
+                .await;
             if let Some(indexing) = self.indexing {
                 indexing.submit(signed, self.diary);
             }
+            page.visit.archive = outcome?;
             log_archive(
                 self.diary,
                 self.store.with_state(|s, _, _| s.peer()),
@@ -592,7 +613,7 @@ async fn recover_checks(
         };
         page.visit.archive = result;
         log_archive(diary, fetcher, &page.visit);
-        check_archive(&page.visit, queue.saved)?;
+        check_archive(&page.visit, queue, (fetcher != own).then_some(fetcher))?;
         ensure!(queue.accept(fetcher, &page)?);
         log_discovery(diary, &page.visit);
     }
@@ -602,6 +623,7 @@ async fn recover_checks(
 async fn import_unfinished(
     snapshot: PartSnapshot,
     file: &CrawlFile,
+    diary: &Diary,
     queue: &mut Queue,
     store: &mut impl StoreLock,
     program: &ParseProgram,
@@ -670,11 +692,33 @@ async fn import_unfinished(
             truncated: false,
             permission: None,
         };
-        check_archive(&visit, queue.saved)?;
-        queue.import(own, &ResultPage::new(visit, &pattern, links.candidates())?)?;
+        if !matches!(visit.archive, Archive::Confirmed(_)) {
+            log_archive(diary, own, &visit);
+        }
+        check_archive(&visit, queue, None)?;
+        let page = ResultPage::new(visit, &pattern, links.candidates())?;
+        queue.import(own, &page)?;
+        log_discovery(diary, &page.visit);
     }
     reader.await??;
-    ensure!(checked, "archive unconfirmed: missing recovery input");
+    if !checked && let State::Unconfirmed { id, .. } = file.state {
+        let message = format!(
+            "archive failed for {}: interrupted before sending the visit",
+            hex(&id)
+        );
+        diary.write(
+            Line::new("archive")
+                .text("crawl", &file.id)
+                .text("capture_id", hex(&id))
+                .text("outcome", "failed")
+                .text("problem", &message),
+        );
+        return Err(ArchiveError {
+            retire: true,
+            message,
+        }
+        .into());
+    }
     Ok(true)
 }
 
@@ -802,7 +846,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                 if peer != own {
                     log_archive(ended.diary, peer, &page.visit);
                 }
-                check_archive(&page.visit, q.saved)?;
+                check_archive(&page.visit, &mut q, (peer != own).then_some(peer))?;
             }
             let Some(pull) = pull else { break };
             let job = if pull.ready
@@ -905,26 +949,42 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         ending: "stopped",
         captured: 0,
     };
-    if !carried_on || snapshot.is_some() {
-        let dir = path.parent().unwrap();
-        let building = tempfile::tempdir_in(dir)?;
-        let importing = building.path().join("queue");
-        let mut queue = Queue::open(&importing, &file.id, request, SystemTime::now())?;
-        if let Some(snapshot) = snapshot
-            && !import_unfinished(snapshot, &file, &mut queue, store, program, &mut cancel).await?
-        {
-            return Ok(CrawlOutcome::Cancelled);
-        }
-        drop(queue);
-        std::fs::hard_link(importing, &path)?;
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    drop(reader_guard);
-    let mut queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
-    file.state = State::Running;
-    store.with_state(|_, _, _| file.with_queue(data))?;
-    ended.captured = queue.saved;
     let run = async {
+        if !carried_on || snapshot.is_some() {
+            let dir = path.parent().unwrap();
+            let building = tempfile::Builder::new()
+                .prefix(&format!(".queue-{}-", file.id))
+                .tempdir_in(dir)?;
+            let importing = building.path().join("queue");
+            let mut queue = Queue::open(&importing, &file.id, request, SystemTime::now())?;
+            if let Some(snapshot) = snapshot
+                && !import_unfinished(
+                    snapshot,
+                    &file,
+                    diary,
+                    &mut queue,
+                    store,
+                    program,
+                    &mut cancel,
+                )
+                .await?
+            {
+                return Ok(None);
+            }
+            drop(queue);
+            ensure!(
+                !path.try_exists()?,
+                "queue already exists for crawl {}",
+                file.id
+            );
+            std::fs::rename(importing, &path)?;
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        drop(reader_guard);
+        let mut queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
+        file.state = State::Running;
+        store.with_state(|_, _, _| file.with_queue(data))?;
+        ended.captured = queue.saved;
         recover_checks(store, &mut queue, &archive_part, diary).await?;
         ended.captured = queue.saved;
         let queue = Mutex::new(queue);
@@ -955,14 +1015,16 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         Err(error) => {
             if error
                 .downcast_ref::<ArchiveError>()
-                .is_some_and(|e| e.failed)
+                .is_some_and(|e| e.retire)
             {
                 file.state = State::Failed;
                 store.with_state(|s, _, _| {
                     file.write(data)?;
                     s.clear_progress(&file.id)
                 })?;
-                std::fs::remove_file(path)?;
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?;
+                }
             }
             return Err(error);
         }

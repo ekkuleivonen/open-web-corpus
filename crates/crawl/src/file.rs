@@ -1,5 +1,6 @@
 use iroh_tickets::endpoint::EndpointTicket;
 use owc_store::hex;
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -155,20 +156,48 @@ impl CrawlFile {
     }
 
     pub fn recover(data: &Path, store: &mut owc_store::Store) -> io::Result<()> {
-        let pending: std::collections::HashSet<_> = Self::all(data)?
-            .into_iter()
-            .filter(|file| matches!(file.state, State::Running | State::Unconfirmed { .. }))
-            .map(|file| file.id)
-            .collect();
+        let mut pending = HashSet::new();
+        let mut ended = HashSet::new();
+        for file in Self::all(data)? {
+            if matches!(file.state, State::Running | State::Unconfirmed { .. }) {
+                pending.insert(file.id);
+            } else {
+                ended.insert(file.id);
+            }
+        }
         let dir = crawls_dir(data);
         if dir.is_dir() {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
-                if entry.file_type()?.is_dir()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .and_then(|name| name.strip_prefix("-crawl-"))
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let kind = entry.file_type()?;
+                if kind.is_file()
+                    && let Some((id, "sqlite" | "sqlite-wal" | "sqlite-shm")) = name.split_once('.')
+                    && ended.contains(id)
+                {
+                    fs::remove_file(entry.path())?;
+                }
+                if kind.is_dir()
+                    && let Some((id, _)) =
+                        name.strip_prefix(".queue-").and_then(|s| s.split_once('-'))
+                    && (pending.contains(id) || ended.contains(id))
+                    && fs::read_dir(entry.path())?.all(|item| {
+                        item.is_ok_and(|file| {
+                            file.file_type().is_ok_and(|kind| kind.is_file())
+                                && matches!(
+                                    file.file_name().to_str(),
+                                    Some("queue" | "queue-wal" | "queue-shm" | "queue-journal")
+                                )
+                        })
+                    })
+                {
+                    fs::remove_dir_all(entry.path())?;
+                    continue;
+                }
+                if kind.is_dir()
+                    && name
+                        .strip_prefix("-crawl-")
                         .and_then(|id| id.strip_suffix(".retired"))
                         .is_some_and(valid_id)
                     && fs::read_dir(entry.path())?.all(|item| {
@@ -264,8 +293,25 @@ mod tests {
         let mut store = Store::open(data.path()).unwrap();
         let old = data.path().join("crawls/-crawl-18p5.retired");
         fs::create_dir(&old).unwrap();
+        let dir = data.path().join("crawls");
+        let building = dir.join(".queue-18p4-interrupted");
+        fs::create_dir(&building).unwrap();
+        fs::write(building.join("queue"), b"incomplete").unwrap();
+        for name in [
+            "18p1.sqlite",
+            "18p2.sqlite-wal",
+            "18p3.sqlite",
+            "18p4.sqlite",
+        ] {
+            fs::write(dir.join(name), b"queue").unwrap();
+        }
         CrawlFile::recover(data.path(), &mut store).unwrap();
         assert!(!old.exists());
+        assert!(!building.exists());
+        assert!(!dir.join("18p1.sqlite").exists());
+        assert!(!dir.join("18p2.sqlite-wal").exists());
+        assert!(dir.join("18p3.sqlite").exists());
+        assert!(dir.join("18p4.sqlite").exists());
         assert_eq!(store.parts().len(), 1);
         assert_eq!(store.parts()[0].prefix, "crawl-18p4");
         assert_eq!(store.records(&store.parts()[0]).unwrap().len(), 1);
