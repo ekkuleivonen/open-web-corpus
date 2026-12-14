@@ -511,6 +511,22 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
             .await?,
         Reply::Refused
     ));
+    {
+        let (conn, mut ready) = a.service.begin(b.id().into(), &request()).await?;
+        assert!(matches!(
+            serde_json::from_slice(&ready.read_to_end(256).await?)?,
+            Reply::Ready
+        ));
+        let mut check = std::pin::pin!(b.service.confirm(a.id(), "example.com".into(), visit.id()));
+        assert!(futures::poll!(&mut check).is_pending());
+        let (mut tx, _rx) = conn.open_bi().await?;
+        tx.write_all(visit.signature()).await?;
+        tx.reset(1u8.into())?;
+        assert!(matches!(
+            timeout(Duration::from_secs(5), check).await??,
+            Reply::Missing
+        ));
+    }
     let mut damaged = body;
     damaged[4] ^= 1;
     for payload in [&body[..2], &damaged, &body] {

@@ -199,12 +199,15 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     let a = Arc::new(
         Discovery::with_endpoint(dir.path(), Network::new(None).unwrap(), endpoint).unwrap(),
     );
-    let store = CrawlStore::new(
-        Store::open(dir.path()).unwrap(),
-        owc_parse::ParseProgram::new("unused", Default::default()),
-        Readers::new(),
-    )
-    .with_network(a.clone());
+    let store = Arc::new(
+        CrawlStore::new(
+            Store::open(dir.path()).unwrap(),
+            owc_parse::ParseProgram::new("unused", Default::default()),
+            Readers::new(),
+        )
+        .with_network(a.clone()),
+    );
+    a.replication.writer.set(Arc::downgrade(&store)).unwrap();
     let offer = |space| {
         Some((
             Instant::now(),
@@ -236,7 +239,13 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
         )
         .await
     };
-    crawl().await.unwrap();
+    let busy = a.replication.admit(8192).await.unwrap();
+    let mut local = std::pin::pin!(crawl());
+    assert!(futures::poll!(&mut local).is_pending());
+    assert!(dials.lock().unwrap().is_empty());
+    assert!(store.with_store(|s| s.parts()).is_empty());
+    drop(busy);
+    local.await.unwrap();
     assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
     assert!(dials.lock().unwrap().is_empty());
     fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();

@@ -1,14 +1,22 @@
-use std::{cmp::Reverse, io, sync::Weak, time::Duration};
+use std::{
+    cmp::Reverse,
+    io,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use anyhow::{Result, ensure};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
 };
-use owc_crawl::archival::{Archival, Pending, WriteResult};
+use owc_crawl::{
+    CrawlStore,
+    archival::{Archival, Pending, WriteResult},
+};
 use owc_fetcher::site;
-use owc_store::{Part, SignedCapture, Store};
-use tokio::time::timeout;
+use owc_store::{Part, SignedCapture};
+use tokio::{sync::MutexGuard, time::timeout};
 use url::Url;
 
 use super::{
@@ -26,22 +34,21 @@ impl Archival for Discovery {
             .map(|code| (code, "dbip-country-lite".into()))
     }
 
-    fn local(
-        &self,
-        store: &mut Store,
-        part: &Part,
-        capture: &SignedCapture<'_>,
-    ) -> io::Result<bool> {
-        let service = &self.replication;
-        let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
-        let Ok(_permit) = service.write.try_lock() else {
-            return Ok(false);
-        };
-        if !service.admits(bytes) {
-            return Ok(false);
-        }
-        service.charge(store.archive(part, capture)?.warc_bytes);
-        Ok(true)
+    fn local<'a>(
+        &'a self,
+        part: &'a Part,
+        capture: &'a SignedCapture<'a>,
+    ) -> Pending<'a, io::Result<bool>> {
+        Box::pin(async move {
+            let service = &self.replication;
+            let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
+            let Some((_permit, writer)) = service.admit(bytes).await else {
+                return Ok(false);
+            };
+            let kept = writer.with_store(|store| store.archive(part, capture))?;
+            service.charge(kept.warc_bytes);
+            Ok(true)
+        })
     }
 
     fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointId>> {
@@ -115,6 +122,12 @@ impl Replication {
         })
     }
 
+    pub(crate) async fn admit(&self, bytes: u64) -> Option<(MutexGuard<'_, ()>, Arc<CrawlStore>)> {
+        let permit = timeout(HANDSHAKE, self.write.lock()).await.ok()?;
+        let writer = self.writer.get()?.upgrade()?;
+        (!writer.is_broken() && self.admits(bytes)).then_some((permit, writer))
+    }
+
     pub(super) async fn send_capture(
         &self,
         peer: EndpointId,
@@ -128,7 +141,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(conn)
         };
         self.reliable.lock().unwrap().remove(&peer);
-        let Ok(Ok(conn)) = timeout(HANDSHAKE, start).await else {
+        let Ok(Ok(conn)) = timeout(HANDSHAKE * 2, start).await else {
             return WriteResult::Failed("archive peer unavailable or refused this visit");
         };
         let transfer = async {
@@ -155,7 +168,7 @@ impl Replication {
         site: String,
         id: [u8; 32],
     ) -> Result<Reply> {
-        let _permit = self.write.try_lock()?;
+        let _permit = timeout(HANDSHAKE, self.write.lock()).await?;
         let writer = self
             .writer
             .get()
@@ -179,18 +192,12 @@ impl Replication {
         record: usize,
         body: usize,
     ) -> Result<Reply> {
-        let Ok(_permit) = self.write.try_lock() else {
-            return Ok(Reply::Refused);
-        };
         let Ok(space) = SignedCapture::space_for(record, body) else {
             return Ok(Reply::Refused);
         };
-        let Some(writer) = self.writer.get().and_then(Weak::upgrade) else {
+        let Some((_permit, writer)) = self.admit(space).await else {
             return Ok(Reply::Refused);
         };
-        if writer.is_broken() || !self.admits(space) {
-            return Ok(Reply::Refused);
-        }
         send(tx, &Reply::Ready).await?;
         let (reply, mut rx) = timeout(HANDSHAKE, conn.accept_bi()).await??;
         *tx = reply;

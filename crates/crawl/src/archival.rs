@@ -3,7 +3,7 @@ use std::io;
 use std::pin::Pin;
 
 use iroh_base::EndpointId;
-use owc_store::{Part, SignedCapture, Store};
+use owc_store::{Part, SignedCapture};
 
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -16,12 +16,11 @@ pub enum WriteResult {
 
 pub trait Archival: Send + Sync {
     fn country(&self) -> Option<(String, String)>;
-    fn local(
-        &self,
-        store: &mut Store,
-        part: &Part,
-        capture: &SignedCapture<'_>,
-    ) -> io::Result<bool>;
+    fn local<'a>(
+        &'a self,
+        part: &'a Part,
+        capture: &'a SignedCapture<'a>,
+    ) -> Pending<'a, io::Result<bool>>;
     fn destination(&self, bytes: u64) -> Pending<'_, Option<EndpointId>>;
     fn send<'a>(
         &'a self,

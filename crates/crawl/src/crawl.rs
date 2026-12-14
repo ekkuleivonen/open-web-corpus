@@ -641,20 +641,16 @@ async fn archive_capture(
 ) -> io::Result<[u8; 32]> {
     let network = store.network();
     record.fetch_country = network.as_ref().and_then(|network| network.country());
-    let signed = store.with_state(|store, _, _| {
-        store.prepare(record, capture.body.as_deref(), capture.document.as_deref())
+    let (signed, own) = store.with_state(|store, _, _| {
+        store
+            .prepare(record, capture.body.as_deref(), capture.document.as_deref())
+            .map(|signed| (signed, store.peer()))
     })?;
     let id = signed.id();
-    let local = store.with_state(|store, _, _| {
-        let kept = match &network {
-            Some(network) => network.local(store, part, &signed)?,
-            None => {
-                store.archive(part, &signed)?;
-                true
-            }
-        };
-        Ok::<_, io::Error>(kept.then(|| store.peer()))
-    });
+    let local = match &network {
+        Some(network) => network.local(part, &signed).await,
+        None => store.with_state(|store, _, _| store.archive(part, &signed).map(|_| true)),
+    };
     let (peer, result) = match local {
         Err(error) => {
             let outcome = store.with_state(|store, _, _| {
@@ -676,8 +672,8 @@ async fn archive_capture(
                 format!("local archive {outcome}: {error}"),
             ));
         }
-        Ok(Some(peer)) => (Some(peer), WriteResult::Confirmed),
-        Ok(None) => {
+        Ok(true) => (Some(own), WriteResult::Confirmed),
+        Ok(false) => {
             let network = network.unwrap();
             let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
             let peer = network.destination(bytes).await;
