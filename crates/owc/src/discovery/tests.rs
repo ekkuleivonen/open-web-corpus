@@ -1,3 +1,9 @@
+#[path = "../../../parse_program.rs"]
+mod parse_program;
+#[allow(dead_code)]
+#[path = "../../../test_server.rs"]
+mod test_server;
+
 use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks};
 use owc_crawl::{CrawlRequest, CrawlStore, Pattern, crawl_shared};
 use owc_store::{Readers, Store};
@@ -174,7 +180,7 @@ fn attach(peer: &Arc<Discovery>, store: Store) -> Arc<CrawlStore> {
     let store = Arc::new(
         CrawlStore::new(
             store,
-            owc_parse::ParseProgram::new("unused", Default::default()),
+            parse_program::parse_program(Default::default()),
             Readers::new(),
         )
         .with_network(peer.clone()),
@@ -363,21 +369,21 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
         .0
         .insert(receiver, Some((Instant::now(), b.status(0).offer)));
     let (_cancel, active) = tokio::sync::watch::channel(false);
+    let server = test_server::TestServer::start().await;
     let request = CrawlRequest {
-        pattern: Pattern::parse("http://127.0.0.1/").unwrap(),
+        pattern: Pattern::parse(&format!("http://size.test:{}/terms", server.main))?,
         from: None,
         limit: 1,
     };
-    let mut visits = 0;
-    let mut crawl = async |store: &CrawlStore| {
+    let crawl = async |store: &CrawlStore| {
         crawl_shared(
-            &owc_fetcher::Fetcher::new(),
+            &server.fetcher(),
             store,
             a_dir.path(),
             &request,
             active.clone(),
             &owc_diary::Diary::default(),
-            |_| visits += 1,
+            |_| {},
         )
         .await
     };
@@ -387,6 +393,10 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
         .with_store(|s| s.captures(&s.parts()[0]))?
         .pop()
         .unwrap();
+    assert_eq!(
+        saved.document.as_deref(),
+        Some(b"<h2>Cancellation</h2>".as_slice())
+    );
     assert_eq!(
         saved.record.fetch_country,
         Some(("FI".into(), "dbip-country-lite".into()))
@@ -405,7 +415,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     };
     assert_eq!(report.crawl, saved.record.crawl);
     assert_eq!(report.captured, 1);
-    assert_eq!(visits, 1);
+    assert_eq!(server.log().await.len(), 1);
     assert_eq!(archive.with_store(|s| s.verify())?, 1);
     Ok(())
 }
