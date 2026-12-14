@@ -22,7 +22,9 @@ A requester makes at most 12 remote availability requests, each for up to 128 vi
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches in a successful query describe the collection, not the whole web.
 
-On a network of one, **indexing pending** warns of missing visits in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. This status describes local progress, not crawl completeness. On a shared network, known gaps in selected published coverage are errors instead.
+On a network of one, **indexing pending** warns of missing visits in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. For Rust clients, `Client::sql` returns `Some(true)` for that warning, `Some(false)` for no known local backlog or `None` for unknown status. This status describes local progress, not crawl completeness. On a shared network, known gaps in selected published coverage are errors instead. Damage to the local membership list is an error, not just a backlog.
+
+A holder with the crawl records and the selected page data can check the exact capture IDs there. The peer can reuse a check for unchanged records and the same parsed versions. If the data is split, the first check may need the signed summaries and batches of up to 128 IDs. These checks have a separate reply allowance of up to 320 MiB or half the requester’s memory allowance, whichever is less. Large histories can exceed the time or transfer limits. A `site = 'example.org'` condition can reduce the work.
 
 ## Reading the tables
 
@@ -112,9 +114,11 @@ HAVING count(*) > 1;
 
 ### `crawls`
 
-In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) just about `crawls` reads the latest signed summaries it finds here and through the network directory. It doesn’t need page rows or visit lists. Copies don’t add rows. If the lookup is incomplete, the command warns you or reports an error. `Client::sql` returns `Some(true)` for that warning. On a network of one you can join `crawls` with page tables using `crawl`. On a shared network ask about the two separately. `completed` describes confirmed progress, not whether those pages are available now.
+In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) just about `crawls` reads the local records directly on a network of one. On a shared network it uses the latest signed summaries it can find. It doesn’t need page rows or visit lists. Copies don’t add rows. If the lookup is incomplete, the command warns you or reports an error. `Client::sql` returns `Some(true)` for that warning. On a network of one you can join `crawls` with page tables using `crawl`. On a shared network ask about the two separately. `completed` describes confirmed progress, not whether those pages are available now.
 
-For recent crawls, use `ORDER BY started_at DESC LIMIT 10`. Directory replies are limited to 512 KiB each and the peer budgets up to 4 MiB for the lookup.
+For recent crawls, use `SELECT crawl, status FROM crawls ORDER BY started_at DESC LIMIT 10`. This limits how many summaries each peer needs to return. Filters and aggregates can require the full history. Directory replies are paged, with up to 64 crawls and 512 KiB per reply. A shared lookup has a budget of up to 40 MiB, reduced when memory is limited. These network limits don’t apply to a local collection of one peer.
+
+If two starters claim the same crawl ID, or a newer report contradicts confirmed progress, OWC leaves out that crawl and reports an incomplete lookup. Other crawls can still be inspected. Don’t treat a count from an incomplete lookup as the total.
 
 | Column | Type | Meaning |
 |---|---|---|
