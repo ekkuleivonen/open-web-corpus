@@ -1,6 +1,6 @@
 # Your first query
 
-This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a visit](running-a-peer.md#where-the-first-copy-goes) for you. Fetching and SQL stay local. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a visit](running-a-peer.md#where-the-first-copy-goes) for you. Another peer can [index new visits](running-a-peer.md#where-to-query-a-visit). Run SQL on the peer that indexed them. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
