@@ -255,18 +255,21 @@ impl Streams {
         table: RowsTable,
         batch: &RecordBatch,
         archive: u64,
-        policy: &RowsPolicy,
+        source: RowsFormat,
     ) -> io::Result<u64> {
         let options = IpcWriteOptions::default()
             .try_with_compression(Some(CompressionType::ZSTD))
             .map_err(io::Error::other)?;
         let mut writer = StreamWriter::try_new_with_options(Vec::new(), &table.schema(), options)
             .map_err(io::Error::other)?;
-        let (file, mut out) = match self
-            .files
-            .iter_mut()
-            .find(|f| f.table == table && matches!(f.format, RowsFormat::Open(_)))
-        {
+        let target = self.files.iter_mut().rev().find(|f| {
+            f.table == table
+                && match source {
+                    RowsFormat::Open(_) => matches!(f.format, RowsFormat::Open(_)),
+                    _ => f.format == RowsFormat::Arrow && f.pending.is_some(),
+                }
+        });
+        let (file, mut out) = match target {
             Some(file) => {
                 let out = match file.pending.take() {
                     Some(out) => out,
@@ -276,7 +279,11 @@ impl Streams {
                 (file, out)
             }
             None => {
-                let (file, out) = self.create(folder, table, RowsFormat::Open(policy.time()))?;
+                let format = match source {
+                    RowsFormat::Open(_) => source,
+                    _ => RowsFormat::Arrow,
+                };
+                let (file, out) = self.create(folder, table, format)?;
                 (self.files.push_mut(file), out)
             }
         };

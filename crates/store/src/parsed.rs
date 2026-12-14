@@ -16,7 +16,7 @@ use crate::rows_folder::{ids_of, parse_visit, stopped};
 use crate::segment::Archive;
 use crate::store::corrupt;
 use crate::streams::{Streams, legacy_files, resume};
-use crate::{Part, RowsFile, RowsPolicy, RowsTable, Stored, hex, read_rows_batches};
+use crate::{Part, RowsFile, RowsFormat, RowsPolicy, RowsTable, Stored, hex, read_rows_batches};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 pub struct Key {
@@ -469,7 +469,13 @@ impl Index {
         let streams = self.streams(at)?;
         let folder = streams.folder(&root);
         parse_visit(row, program, stop, |table, batch| {
-            visit.bytes += streams.append(&folder, table, &batch, archive, policy)?;
+            visit.bytes += streams.append(
+                &folder,
+                table,
+                &batch,
+                archive,
+                RowsFormat::Open(policy.time()),
+            )?;
             Ok(())
         })?;
         streams.commit(&folder, &[(archive, visit)])?;
@@ -482,7 +488,6 @@ impl Index {
         archive: u64,
         rows: &[Stored],
         source: &Path,
-        policy: &RowsPolicy,
         stop: &AtomicBool,
     ) -> io::Result<()> {
         self.prepare()?;
@@ -490,7 +495,7 @@ impl Index {
             .iter()
             .map(|row| Ok((archive, Visit::new(row)?)))
             .collect::<io::Result<_>>()?;
-        self.distribute(visits, &legacy_files(source)?, policy, stop)?;
+        self.distribute(visits, &legacy_files(source)?, stop)?;
         self.through.insert(archive, rows.last().unwrap().sequence);
         self.publish()
     }
@@ -499,7 +504,6 @@ impl Index {
         &mut self,
         visits: Vec<(u64, Visit)>,
         files: &[RowsFile],
-        policy: &RowsPolicy,
         stop: &AtomicBool,
     ) -> io::Result<()> {
         let mut groups = BTreeMap::<usize, Vec<_>>::new();
@@ -559,7 +563,7 @@ impl Index {
                         file.table,
                         &batch.slice(first, end - first),
                         *archive,
-                        policy,
+                        file.format,
                     )?;
                     first = end;
                 }
@@ -637,7 +641,7 @@ impl Index {
                     },
                 ],
             );
-            self.distribute(visits, &files, policy, stop)?;
+            self.distribute(visits, &files, stop)?;
             for range in &mut self.ranges[at..at + 2] {
                 if let Some(streams) = &mut range.streams {
                     streams.seal(&self.root, policy, stop, &mut retired)?;

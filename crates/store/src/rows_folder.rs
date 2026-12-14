@@ -639,7 +639,7 @@ impl Builder {
                 }
                 rows.push(row);
             }
-            index.import(first, &rows, folder, &self.policy, stop)?;
+            index.import(first, &rows, folder, stop)?;
         } else {
             let row = records
                 .read()?

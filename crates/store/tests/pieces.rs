@@ -238,20 +238,21 @@ fn restarting_only_the_builder_does_not_duplicate_an_open_visits_rows() {
 }
 
 #[test]
-fn the_first_write_sets_each_deadline_even_across_a_restart() {
+fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
     use owc_store::{RowsFormat, RowsPolicy};
     use std::time::UNIX_EPOCH;
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     let minute = Arc::new(AtomicUsize::new(0));
-    let start = || {
+    let start = |split_bytes| {
         let time = minute.clone();
         RowsBuilder::start_with(
             dir.to_owned(),
             program(),
             Readers::new(),
             RowsPolicy {
+                split_bytes,
                 now: Box::new(move || {
                     UNIX_EPOCH + Duration::from_secs(60 * time.load(Ordering::SeqCst) as u64)
                 }),
@@ -261,14 +262,14 @@ fn the_first_write_sets_each_deadline_even_across_a_restart() {
         )
     };
     keep(&mut store, "/a", Some("<h2>A</h2>"));
-    let first = start();
+    let first = start(u64::MAX);
     wait_until("the first two tables", || first.is_waiting());
     let before = files(dir);
     assert_eq!(before.len(), 2);
     drop(first);
     minute.store(14, Ordering::SeqCst);
     keep(&mut store, "/b", Some(&page("/b")));
-    let next = start();
+    let next = start(u64::MAX);
     wait_until("the second visit", || next.is_waiting());
     let after = files(dir);
     assert_eq!(after.len(), 3);
@@ -291,5 +292,18 @@ fn the_first_write_sets_each_deadline_even_across_a_restart() {
         .find(|f| f.table == RowsTable::Links)
         .unwrap();
     assert_eq!(links.format, RowsFormat::Open(Duration::from_secs(14 * 60)));
+    drop(next);
+    let split = start(1);
+    wait_until("the two addresses split", || split.is_waiting());
+    let ranges = snapshot(dir).unwrap().remove(0).ranges;
+    assert_eq!(ranges.len(), 2);
+    for file in ranges.iter().flatten() {
+        if file.table == RowsTable::Links {
+            assert_eq!(file.format, links.format);
+        } else {
+            assert_eq!(file.format, RowsFormat::Arrow);
+        }
+    }
+    assert_eq!(links_in(&ranges[1]), 1);
     assert_eq!(pieced_through(dir), 2);
 }
