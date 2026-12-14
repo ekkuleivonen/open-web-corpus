@@ -393,16 +393,21 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             helper.dir.path().join("offer.json"),
             r#"{"offered_roles":["compute:crawl"]}"#,
         )?;
+        helper
+            .service()
+            .ask(archive.id().into(), Request::Routes)
+            .await?;
+        helper.offer(&archive, &[ARCHIVE]);
         if lose {
-            helper
-                .service()
-                .ask(archive.id().into(), Request::Routes)
-                .await?;
-            helper.offer(&archive, &[ARCHIVE]);
             archive
                 .service()
                 .lose_acceptance
                 .store(true, Ordering::Relaxed);
+        } else {
+            fs::write(
+                archive.dir.path().join("offer.json"),
+                r#"{"offered_roles":[]}"#,
+            )?;
         }
         let request = request(&server, "feeds.test", 3);
         let failure = first.run(&request, |_| {}).await.unwrap_err().to_string();
@@ -414,6 +419,10 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             }),
             "{failure}"
         );
+        if !lose {
+            assert!(failure.contains("refused this visit"), "{failure}");
+            assert!(helper.service().payloads.lock().unwrap().is_empty());
+        }
         let id = helper.id();
         helper.discovery.shutdown().await;
         drop(helper);
