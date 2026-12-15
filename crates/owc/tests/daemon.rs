@@ -1271,9 +1271,7 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
     assert_eq!(report.peer_id, status.peer_id);
     assert_eq!(report.fleet_id, status.fleet_id);
     assert_eq!(report.contribution.roles, status.contribution.roles);
-    assert_eq!(report.contribution.ip_country, None);
-    assert_eq!(report.usage.cpu, None);
-    assert_eq!(report.usage.memory, None);
+    assert_eq!(report.usage.stored_bytes, 0);
     finish.send(()).unwrap();
     daemon.await.unwrap().unwrap();
 }

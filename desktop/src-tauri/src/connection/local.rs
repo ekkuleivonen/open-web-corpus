@@ -371,6 +371,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fresh_setup_reads_the_reviewed_contribution_only_in_its_network() {
+        let computer = Computer::new();
+        let create = || Source::Create("Nordic news".into());
+        let reviewed = computer.review(create(), None, "create").await;
+        let peer = computer.finish(create(), None, reviewed).await;
+        let session = computer.1.active().unwrap();
+        assert_eq!(
+            session
+                .call(false, Some("other"), Client::reports)
+                .await
+                .unwrap_err(),
+            super::super::CHANGED
+        );
+        let view = session
+            .call(false, Some(&peer.network_id), Client::reports)
+            .await
+            .unwrap();
+        assert_eq!(view.connected_peer, peer.peer_id);
+        assert_eq!(view.reports.len(), 1);
+        assert_eq!(view.reports[0].contribution.cpu_millicores, Some(19));
+    }
+
+    #[tokio::test]
     async fn only_reviewed_files_create_peers_and_reopening_keeps_each_identity() {
         let laptop = Computer::new();
         let create = || Source::Create("Nordic news".into());

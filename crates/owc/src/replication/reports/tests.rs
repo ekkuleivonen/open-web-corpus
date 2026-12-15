@@ -409,6 +409,9 @@ async fn even_an_unchanged_peer_renews_before_expiry_on_its_three_hour_schedule(
     wait(|| !service.network_view().reports.is_empty()).await;
     let first = service.network_view().reports.remove(0);
     assert_eq!(first.published, start);
+    assert_eq!(first.contribution.ip_country, None);
+    assert_eq!(first.usage.cpu, None);
+    assert_eq!(first.usage.memory, None);
     for at in [2 * PERIOD + offset, 3 * PERIOD + offset] {
         advance(at);
         wait(|| {
