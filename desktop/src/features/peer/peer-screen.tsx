@@ -1,3 +1,4 @@
+import { Invitations } from "@/features/network/invitations";
 import { EmptyState, PropertyList, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import type { Contribution } from "@/lib/control";
@@ -41,6 +42,7 @@ export function PeerScreen() {
               <Button variant="outline" onClick={() => select("stop")}>Stop peer</Button>
             </>}
           </div>
+          <Invitations ssh={status.data?.ssh ?? null} />
           <h2 className="font-medium">Known peers</h2>
           {Object.entries(peer.fleetIds).map(([id, fleet]) => (
             <div key={id} className="break-all select-text">

@@ -23,10 +23,10 @@ function loader(modules) {
   return load;
 }
 
-function screen(target, data, error) {
+function screen(target, data, error, saved = []) {
   const modules = {
     "@/features/network/queries": {
-      useChoices: () => ({ data: { selected: target, saved: [], generation: 1 } }),
+      useChoices: () => ({ data: { selected: target, saved, generation: 1 } }),
       useChangeConnection: () => ({}),
     },
     "@/features/peer/queries": { useStatus: () => ({ data, error }) },
@@ -54,8 +54,10 @@ function blocked(text) {
 }
 
 test("only a verified running peer opens the workspace and shortcuts", () => {
-  blocked(screen(null, verified));
-  assert.match(screen(null), /No connections saved yet.*Connect to a peer/);
+  const welcome = screen(null, verified);
+  assert.doesNotMatch(welcome, /workspace-screen|workspace-shortcuts|crawl-dialog|Start peer/);
+  assert.match(welcome, /Welcome.*Network.*Finish.*Welcome to Open Web Corpus.*Join a network.*Start a new network.*Connect to an existing peer/);
+  assert.match(screen(null, null, null, [{ target: remote }]), /Saved connections/);
   blocked(screen(remote));
   const changed = screen(remote, { confirm: { target: remote, peerId: "different-peer" } });
   blocked(changed);
@@ -147,4 +149,38 @@ test("menu switches use the shared selection, reject old menu events and disconn
   handle("tray:8:0");
   handle("tray:9:disconnect");
   assert.deepEqual(selections, [remote, null]);
+});
+
+test("restoring the measured contribution clears custom limits without capping rounded recommendations", () => {
+  const { ContributionReview, editedLimits } = loader({})("@/features/network/contribution");
+  const MiB = 2 ** 20;
+  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 4095 * MiB + 33 };
+  const draft = new FormData();
+  draft.set("cpu_millicores", "0");
+  draft.set("memory_bytes", "512");
+  draft.set("disk_bytes", "4095");
+  const limits = editedLimits(draft, recommended);
+  assert.deepEqual(limits, { cpu_millicores: 0, memory_bytes: 512 * MiB });
+  const render = (limits) => renderToStaticMarkup(React.createElement(ContributionReview, { name: "Nordic news", recommended, limits }));
+  assert.match(render(limits), /Your contribution to Nordic news.*0 millicores.*512 MiB/);
+  draft.set("cpu_millicores", "375");
+  draft.set("memory_bytes", "750");
+  const restored = editedLimits(draft, recommended);
+  assert.deepEqual(restored, {});
+  assert.match(render(restored), /Your recommended contribution to Nordic news.*375 millicores.*750 MiB/);
+  assert.deepEqual(limits, { cpu_millicores: 0, memory_bytes: 512 * MiB });
+});
+
+test("finish distinguishes a new fleet from a private invitation and connectivity from setup", () => {
+  const { Finish } = loader({ "@/lib/control": {}, "@tanstack/react-router": { useNavigate: () => () => {} } })("@/features/network/setup");
+  function finish(action, neighbours) {
+    const status = { ...verified, ssh: null, peer: { ...verified.peer, neighbours } };
+    return renderToStaticMarkup(React.createElement(Finish, { action, status })).replace(/<[^>]*>/g, " ");
+  }
+  const waiting = finish("network", {});
+  assert.match(waiting, /Looking for other peers.*don’t need to join again.*cannot recover.*Save fleet secret.*Invite someone.*Add another computer.*Open Crawls/);
+  assert.doesNotMatch(waiting, /Connected to other peers/);
+  const added = finish("fleet", { laptop: null });
+  assert.match(added, /Connected to other peers/);
+  assert.doesNotMatch(added, /cannot recover|Looking for other peers/);
 });

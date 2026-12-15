@@ -1,0 +1,189 @@
+import { Cpu, HardDrive, MemoryStick } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import type { Contribution, Limits } from "@/lib/control";
+
+const fields = [
+  { key: "cpu_millicores", label: "CPU", Icon: Cpu, unit: "millicores", scale: 1 },
+  { key: "memory_bytes", label: "Memory", Icon: MemoryStick, unit: "MiB", scale: 2 ** 20 },
+  { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "MiB", scale: 2 ** 20 },
+] as const;
+
+type Props = { name: string; recommended: Contribution; limits: Limits; save: (limits: Limits) => void };
+
+export function ContributionReview({ name, recommended, limits, save }: Props) {
+  const [editing, edit] = useState(false);
+  const custom = Object.keys(limits).length > 0;
+  return (
+    <div className="space-y-3">
+      <p>Help fetch and index public pages, answer queries, and store and share pages and indexes.</p>
+      <details className="text-xs leading-relaxed text-muted-foreground">
+        <summary className="cursor-default font-medium">What gets shared?</summary>
+        <p className="mt-1">
+          Members can see your contribution, crawl activity and parts of your queries. They can keep copies of
+          pages and headers, including cookies. Sites see this computer’s IP address. Only join people you trust.
+        </p>
+      </details>
+      <div className="space-y-3 rounded-xl border bg-muted/30 p-4">
+        <h2 className="font-semibold">
+          Your {custom ? "contribution" : "recommended contribution"} to {name}
+        </h2>
+        <dl className="grid grid-cols-3 gap-2">
+          {fields.map(({ key, label, Icon, unit, scale }) => {
+            const value = limits[key] ?? recommended[key];
+            return (
+              <div key={key}>
+                <dt className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <Icon className="size-3.5" />
+                  {label}
+                </dt>
+                <dd className="mt-1 text-[13px] font-medium tabular-nums">
+                  {value == null ? "Unknown" : `${Math.floor(value / scale).toLocaleString()} ${unit}`}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+        <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
+          {custom ? "Based on the limits you set for this computer." : "Based on this computer’s hardware."}
+          <Button
+            type="button"
+            aria-haspopup="dialog"
+            variant="link"
+            size="xs"
+            className="px-0"
+            onClick={() => edit(true)}
+          >
+            Edit contribution
+          </Button>
+        </div>
+      </div>
+      <Dialog open={editing} onOpenChange={edit}>
+        {editing && (
+          <Editor
+            recommended={recommended}
+            limits={limits}
+            name={name}
+            save={(next) => {
+              save(next);
+              edit(false);
+            }}
+            cancel={() => edit(false)}
+          />
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+export function editedLimits(form: FormData, recommended: Contribution) {
+  const next: Limits = {};
+  for (const { key, scale } of fields) {
+    const amount = form.get(key);
+    const max = recommended[key];
+    if (amount === null || amount === "" || (max != null && Number(amount) === Math.floor(max / scale))) continue;
+    next[key] = Number(amount) * scale;
+  }
+  return next;
+}
+
+function Editor({ name, recommended, limits, save, cancel }: Props & { cancel: () => void }) {
+  const [reset, restore] = useState(0);
+  return (
+    <DialogContent className="max-h-[calc(100vh-5rem)] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>Edit contribution to {name}</DialogTitle>
+        <DialogDescription>
+          Set upper limits, not reservations. OWC uses less when fewer resources are available. One core is 1,000
+          millicores.
+        </DialogDescription>
+      </DialogHeader>
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          save(editedLimits(new FormData(event.currentTarget), recommended));
+        }}
+      >
+        {fields.map((field) => (
+          <Amount
+            key={`${field.key}:${reset}`}
+            field={field}
+            recommended={recommended[field.key]}
+            limit={reset ? undefined : limits[field.key]}
+          />
+        ))}
+        <DialogFooter>
+          <Button className="mr-auto" variant="link" type="button" onClick={() => restore(reset + 1)}>
+            Restore recommendations
+          </Button>
+          <Button variant="outline" type="button" onClick={cancel}>
+            Cancel
+          </Button>
+          <Button>Save changes</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  );
+}
+
+function Amount({
+  field,
+  recommended,
+  limit,
+}: {
+  field: (typeof fields)[number];
+  recommended: number | null;
+  limit?: number | null;
+}) {
+  const { key, label, unit, scale } = field;
+  const max = recommended == null ? undefined : Math.floor(recommended / scale);
+  const [value, setValue] = useState(String(limit == null ? (max ?? "") : limit / scale));
+  return (
+    <div className="space-y-1.5 text-sm">
+      <label className="flex items-baseline justify-between gap-3 font-medium" htmlFor={key}>
+        {label}
+        <span className="text-xs font-normal text-muted-foreground">
+          {max == null ? "Recommendation unavailable" : `Up to ${max.toLocaleString()} ${unit}`}
+        </span>
+      </label>
+      <div className="grid grid-cols-[1fr_7rem_5rem] items-center gap-3">
+        {max == null ? (
+          <span />
+        ) : (
+          <input
+            className="w-full accent-primary"
+            aria-label={`${label} limit in ${unit}`}
+            type="range"
+            min={0}
+            max={max}
+            step={1}
+            value={Number(value)}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        )}
+        <Input
+          id={key}
+          name={key}
+          type="number"
+          required={max != null}
+          min={0}
+          max={max ?? Math.floor(Number.MAX_SAFE_INTEGER / scale)}
+          step={1}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <span className="text-xs text-muted-foreground">{unit}</span>
+      </div>
+    </div>
+  );
+}

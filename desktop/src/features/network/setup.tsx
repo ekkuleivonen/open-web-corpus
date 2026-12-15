@@ -1,0 +1,337 @@
+import { useNavigate } from "@tanstack/react-router";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ArrowLeft, ArrowRight, Check, Laptop, Mail, Plus, Server } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { OwcLogo } from "@/components/brand/owc-logo";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { ContributionReview } from "@/features/network/contribution";
+import { Invitations } from "@/features/network/invitations";
+import { useChangeConnection } from "@/features/network/queries";
+import { control, type Limits, type NetworkStatus, type SetupInput, type SetupReview } from "@/lib/control";
+
+export type Completion = { generation: number; action: SetupReview["action"] };
+
+type Props = {
+  generation: number;
+  connect: () => void;
+  saved: number;
+  remote: () => void;
+  finish: (done: Completion) => void;
+};
+
+function Steps({ step }: { step: number }) {
+  return (
+    <ol className="mb-8 flex items-center gap-3 text-xs text-muted-foreground">
+      {["Welcome", "Network", "Finish"].map((label, index) => (
+        <li
+          key={label}
+          aria-current={step === index ? "step" : undefined}
+          className="flex items-center gap-2 not-last:flex-1 not-last:after:h-px not-last:after:flex-1 not-last:after:bg-border aria-[current=step]:font-semibold aria-[current=step]:text-foreground"
+        >
+          <span
+            className={`grid size-5 place-items-center rounded-full text-[11px] ${index <= step ? "bg-primary text-primary-foreground" : "border"}`}
+          >
+            {index < step ? <Check className="size-3" /> : index + 1}
+          </span>
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Heading({ children }: { children: React.ReactNode }) {
+  return <h1 className="text-2xl font-semibold tracking-tight text-balance">{children}</h1>;
+}
+
+export function Setup({ generation, connect, finish, remote, saved }: Props) {
+  const [page, setPage] = useState<"welcome" | "join" | "create">("welcome");
+  const [name, setName] = useState("");
+  const [review, setReview] = useState<SetupReview | null>(null);
+  const [limits, setLimits] = useState<Limits>({});
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef<SetupInput | null>(null);
+  useEffect(
+    () => () => {
+      input.current = null;
+    },
+    [],
+  );
+  const change = useChangeConnection();
+  const busy = checking || change.isPending;
+  function back() {
+    if (!review) setPage("welcome");
+    input.current = null;
+    setReview(null);
+    setError("");
+    setLimits({});
+    change.reset();
+  }
+  async function inspect(source?: SetupInput["source"], recover = false) {
+    if (busy) return;
+    setChecking(true);
+    setError("");
+    try {
+      let recovery: string | undefined;
+      if (recover) {
+        const path = await control.chooseSetupFile(true);
+        if (!path) return;
+        recovery = path;
+      } else if (!source) {
+        const file = await control.chooseSetupFile(false);
+        if (!file) return;
+        source = { file };
+      }
+      if (!source) return;
+      const next = { source, recovery };
+      const result = await control.reviewSetup(next);
+      if (recover && result.action !== "recover")
+        throw Error("Choose a network invitation to recover your fleet.");
+      input.current = next;
+      setReview(result);
+    } catch (reason) {
+      if (recover) back();
+      setError(String(reason));
+    } finally {
+      setChecking(false);
+    }
+  }
+  function start() {
+    if (!review || !input.current || busy) return;
+    setError("");
+    change.mutate(async () => {
+      if (!input.current) throw Error("Setup cancelled.");
+      const choices = await control.finishSetup(input.current, review.fingerprint, limits, generation);
+      input.current = null;
+      finish({ generation: choices.generation, action: review.action });
+      return choices;
+    });
+  }
+  return (
+    <fieldset disabled={busy} className="min-w-0 space-y-4">
+      <Steps step={page === "welcome" ? 0 : 1} />
+      {page !== "welcome" && (
+        <Button className="-ml-2" size="sm" variant="ghost" onClick={back}>
+          <ArrowLeft />
+          Back
+        </Button>
+      )}
+      {page === "welcome" ? (
+        <>
+          <Heading>Welcome to Open Web Corpus</Heading>
+          <p className="text-base text-muted-foreground">
+            Collect public pages together and explore how they change over time.
+          </p>
+          <div className="mt-6 grid gap-3">
+            <Button className="h-12 justify-start px-4 text-sm" onClick={() => setPage("join")}>
+              <Mail />
+              Join a network
+              <ArrowRight className="ml-auto!" />
+            </Button>
+            <Button
+              className="h-12 justify-start px-4 text-sm"
+              variant="outline"
+              onClick={() => setPage("create")}
+            >
+              <Plus />
+              Start a new network
+            </Button>
+            <Button variant="ghost" onClick={connect}>
+              <Laptop />
+              Connect to an existing peer
+            </Button>
+            {saved > 0 && (
+              <Button variant="link" onClick={connect}>
+                Saved connections ({saved})
+              </Button>
+            )}
+          </div>
+        </>
+      ) : review ? (
+        <>
+          <Heading>
+            {review.action === "create" ? "Start" : "Join"} {review.name}?
+          </Heading>
+          <p>
+            {review.action === "fleet"
+              ? "This computer will join the sender’s fleet. Only do this on your own computers. Delete both copies of the private invitation after joining."
+              : review.action === "recover"
+                ? "You’ll recover your fleet with a new peer ID. This won’t restore lost files."
+                : "This computer will start your own new fleet."}
+          </p>
+          {review.action === "network" && (
+            <Button
+              variant="link"
+              className="h-auto px-0"
+              onClick={() => void inspect(input.current?.source, true)}
+            >
+              Recover your fleet…
+            </Button>
+          )}
+          <ContributionReview
+            name={review.name}
+            recommended={review.recommended}
+            limits={limits}
+            save={setLimits}
+          />
+          <Button className="w-full" size="lg" onClick={start}>
+            {change.isPending ? "Starting peer…" : review.action === "create" ? "Start network" : "Join network"}
+            <ArrowRight />
+          </Button>
+        </>
+      ) : page === "create" ? (
+        <>
+          <Heading>Start a new network</Heading>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void inspect({ create: name.trim() });
+            }}
+          >
+            <label className="block space-y-1.5 font-medium">
+              Network name
+              <Input
+                autoFocus
+                required
+                autoComplete="off"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <p className="text-xs text-muted-foreground">People you invite will see this name.</p>
+            <Button className="w-full" disabled={!name.trim()}>
+              Review network
+              <ArrowRight />
+            </Button>
+          </form>
+          <Button variant="ghost" className="w-full" onClick={remote}>
+            <Server />
+            Start a new network on a remote computer
+          </Button>
+        </>
+      ) : (
+        <>
+          <Heading>Join a network</Heading>
+          <p className="text-muted-foreground">
+            Use an invitation to see which network and fleet you’ll join before you confirm.
+          </p>
+          <InvitationInput busy={busy} inspect={inspect} fail={setError} />
+        </>
+      )}
+      {checking && <p role="status">Checking setup…</p>}
+      {(error || change.error) && (
+        <p role="alert" className="text-destructive-foreground select-text">
+          {error || String(change.error)}
+        </p>
+      )}
+      {change.error && (
+        <Button variant="outline" onClick={connect}>
+          Check for an existing peer
+        </Button>
+      )}
+    </fieldset>
+  );
+}
+
+function InvitationInput({
+  busy,
+  inspect,
+  fail,
+}: {
+  busy: boolean;
+  inspect: (source?: SetupInput["source"]) => Promise<void>;
+  fail: (message: string) => void;
+}) {
+  const accept = useEffectEvent((source: SetupInput["source"]) => {
+    if (!busy) void inspect(source);
+  });
+  useEffect(() => {
+    function paste(event: ClipboardEvent) {
+      const text = event.clipboardData?.getData("text/plain");
+      event.preventDefault();
+      if (text) accept({ paste: text });
+    }
+    document.addEventListener("paste", paste);
+    let active = true;
+    const stop = getCurrentWindow()
+      .onDragDropEvent(({ payload }) => {
+        if (!active || payload.type !== "drop") return;
+        if (payload.paths.length === 1) accept({ file: payload.paths[0] });
+        else fail("Drop one invitation at a time.");
+      })
+      .catch(() => {
+        if (active) fail("Could not enable file drops. Paste or open the invitation instead.");
+      });
+    return () => {
+      active = false;
+      document.removeEventListener("paste", paste);
+      void stop.then((unlisten) => unlisten?.());
+    };
+  }, [fail]);
+  return (
+    <div className="grid justify-items-center gap-3 rounded-xl border border-dashed border-input bg-muted/30 p-6">
+      <Mail className="size-6 text-primary" />
+      <Input
+        autoFocus
+        type="password"
+        autoComplete="off"
+        aria-label="Paste invitation"
+        placeholder="Paste your invitation or drop a file here"
+        className="text-center"
+        value=""
+        onChange={() => fail("Paste the entire invitation at once or open it as a file.")}
+      />
+      <Button variant="outline" onClick={() => void inspect()}>
+        Open invitation…
+      </Button>
+    </div>
+  );
+}
+
+export function Finish({
+  status,
+  action,
+  done,
+}: {
+  status: NetworkStatus;
+  action: Completion["action"];
+  done: () => void;
+}) {
+  const navigate = useNavigate();
+  const waiting = !Object.keys(status.peer!.neighbours).length;
+  return (
+    <main className="flex h-screen flex-col overflow-y-auto bg-background text-sm text-foreground">
+      <div data-tauri-drag-region className="flex h-16 shrink-0 items-center px-5 mac:pl-23">
+        <OwcLogo className="pointer-events-none h-4 w-auto" />
+      </div>
+      <section className="m-auto w-full max-w-lg space-y-4 px-6 pb-10 wrap-anywhere">
+        <Steps step={2} />
+        <Heading>{status.network}</Heading>
+        <p className="font-medium" role="status">
+          {waiting ? "Looking for other peers" : "Connected to other peers"}
+        </p>
+        <p className="text-muted-foreground">
+          This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
+        </p>
+        <Invitations ssh={status.ssh} newFleet={action === "network" || action === "create"} />
+        <Button
+          className="mt-3 w-full"
+          size="lg"
+          onClick={() => {
+            void navigate({ to: "/crawls" });
+            done();
+          }}
+        >
+          Open Crawls
+          <ArrowRight />
+        </Button>
+        <p className="text-center text-xs text-muted-foreground">
+          You can also back up and invite later from Peer.
+        </p>
+      </section>
+    </main>
+  );
+}

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Laptop, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useContext, useState } from "react";
 import { RemoteUpdate } from "@/features/network/remote-update";
+import { Setup, type Completion } from "@/features/network/setup";
 import { FirstRemotePeer } from "@/features/network/first-remote-peer";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { StateLabel } from "@/components/state-dot";
@@ -14,6 +15,7 @@ import { connectionLabel, type connectionState } from "@/features/network/connec
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
 
 type Props = {
+  finish: (done: Completion) => void;
   choices: ReturnType<typeof useChoices>;
   status: ReturnType<typeof useStatus>;
   state: ReturnType<typeof connectionState>;
@@ -25,7 +27,9 @@ function name(target: Target) {
   return `${target.ssh ?? "This computer"}${target.data ? ` · ${target.data}` : ""}`;
 }
 
-export function StartPage({ choices, status, state }: Props) {
+export function StartPage({ choices, status, state, finish }: Props) {
+  const [picker, setPicker] = useState(false);
+  const [remote, setRemote] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [forget, setForget] = useState<Connection | null>(null);
@@ -36,6 +40,8 @@ export function StartPage({ choices, status, state }: Props) {
 
   function choose(next: Editor | null, remove: Connection | null = null) {
     change.reset();
+    setPicker(true);
+    setRemote(false);
     setEditor(next);
     setForget(remove);
     if (selected && !remove) change.mutate(() => control.selectConnection(null));
@@ -47,6 +53,32 @@ export function StartPage({ choices, status, state }: Props) {
     change.mutate(() => control.selectConnection(target));
   }
 
+  if (!choices.data && !choices.error) {
+    return (
+      <main className="grid h-screen place-items-center text-sm text-muted-foreground" role="status">
+        Checking saved connections…
+      </main>
+    );
+  }
+  if (!selected && !picker && !remote && choices.data) {
+    return (
+      <main className="flex h-screen flex-col overflow-y-auto bg-background text-sm text-foreground">
+        <div data-tauri-drag-region className="flex h-16 shrink-0 items-center justify-between px-5 mac:pl-23">
+          <OwcLogo className="pointer-events-none h-4 w-auto" />
+        </div>
+        <section className="m-auto w-full max-w-lg px-6 pb-10 wrap-anywhere" aria-live="polite">
+          <Setup
+            saved={saved.length}
+            key={choices.data.generation}
+            generation={choices.data.generation}
+            connect={() => setPicker(true)}
+            remote={() => setRemote(true)}
+            finish={finish}
+          />
+        </section>
+      </main>
+    );
+  }
   return (
     <main className="flex h-screen overflow-hidden bg-background text-sm text-foreground">
       <aside className="flex w-72 shrink-0 flex-col border-r bg-sidebar">
@@ -104,9 +136,7 @@ export function StartPage({ choices, status, state }: Props) {
           data-tauri-drag-region
           className="flex h-16 shrink-0 items-center justify-end px-6 text-xs text-muted-foreground"
         >
-          <StateLabel tone={state === "connecting" ? "info" : "idle"}>
-            {connectionLabel(state)}
-          </StateLabel>
+          <StateLabel tone={state === "connecting" ? "info" : "idle"}>{connectionLabel(state)}</StateLabel>
         </div>
         <div className="flex min-h-0 flex-1 overflow-y-auto px-8 pb-12">
           <fieldset
@@ -114,7 +144,28 @@ export function StartPage({ choices, status, state }: Props) {
             className="m-auto w-full max-w-md min-w-0 space-y-4 wrap-anywhere"
             aria-live="polite"
           >
-            {forget ? (
+            {!selected && !preparing && (
+              <Button
+                variant="ghost"
+                className="-ml-3"
+                onClick={() => {
+                  choose(null);
+                  setPicker(false);
+                }}
+              >
+                Back to Welcome
+              </Button>
+            )}
+            {remote && !selected ? (
+              <FirstRemotePeer
+                setPreparing={setPreparing}
+                ready={(connection) => {
+                  change.mutate(() => control.saveConnection(connection, null), {
+                    onSuccess: () => setRemote(false),
+                  });
+                }}
+              />
+            ) : forget ? (
               <>
                 <Heading>Forget this connection?</Heading>
                 <p>{name(forget.target)}</p>
@@ -171,11 +222,10 @@ export function StartPage({ choices, status, state }: Props) {
                     onSuccess: () => setEditor(null),
                   })
                 }
-                connect={connect}
               />
             ) : (
               <>
-                <Heading>Connect to a peer</Heading>
+                <Heading>Connect to an existing peer</Heading>
                 <p className="text-muted-foreground">
                   Choose a computer. Switching connections leaves the peer running.
                 </p>
@@ -234,14 +284,11 @@ function Discover({
   previous,
   setPreparing,
   save,
-  connect,
 }: Editor & {
   setPreparing: (busy: boolean) => void;
   save: (c: Connection) => void;
-  connect: (target: Target) => void;
 }) {
   const [updating, setUpdating] = useState(!!update);
-  const [first, setFirst] = useState(false);
   const [alias, setAlias] = useState(previous?.target.ssh ?? "");
   const [folder, setFolder] = useState(previous?.target.data ?? "");
   const [search, setSearch] = useState(!remote);
@@ -252,23 +299,12 @@ function Discover({
     queryKey: ["discover", ssh, data],
     queryFn: () => control.discover(ssh, data),
     enabled: search,
+    networkMode: "always",
     gcTime: 0,
   });
   const peer = discovery.data;
   if (updating && ssh)
     return <RemoteUpdate ssh={ssh} back={() => setUpdating(false)} setPreparing={setPreparing} />;
-  if (first && ssh)
-    return (
-      <FirstRemotePeer
-        ssh={ssh}
-        back={() => setFirst(false)}
-        setPreparing={setPreparing}
-        ready={(item) => {
-          setCandidate(item);
-          setFirst(false);
-        }}
-      />
-    );
   if (candidate)
     return (
       <>
@@ -335,17 +371,6 @@ function Discover({
           Update remote owc
         </Button>
       )}
-      {ssh && !previous && !data && (
-        <Button
-          variant="outline"
-          onClick={() => {
-            setSearch(false);
-            setFirst(true);
-          }}
-        >
-          Set up a new peer
-        </Button>
-      )}
       {search &&
         (discovery.isFetching ? (
           <p>Looking for a peer…</p>
@@ -355,27 +380,14 @@ function Discover({
               {String(discovery.error)}
             </p>
             {remote && String(discovery.error).includes("Update owc") && (
-              <p>
-                Use a build matching this app. Keep older collections with the version that created them.
-              </p>
+              <p>Use a build matching this app. Keep older collections with the version that created them.</p>
             )}
             <Button variant="outline" onClick={() => void discovery.refetch()}>
               Retry
             </Button>
           </>
         ) : !peer ? (
-          <>
-            <p>No peer found on {ssh ?? "this computer"}.</p>
-            {!remote && !previous && (
-              <>
-                <p>This creates a new network and fleet. To add this computer to your fleet instead, use <code>owc fleet join</code>.</p>
-                <p>Save your fleet secret somewhere safe with <code>owc fleet backup &lt;file&gt;</code>. Anyone with it can act as your fleet. OWC cannot recover it for you.</p>
-                <Button onClick={() => connect({ ssh: null, data: null })}>
-                  Set up local peer
-                </Button>
-              </>
-            )}
-          </>
+          <p>No peer found on {ssh ?? "this computer"}. Go back to Welcome to start or join a network.</p>
         ) : (
           <div className="divide-y rounded-lg border">
             <button
@@ -433,9 +445,7 @@ function Recovery({
         <>
           <Heading>Update the peer</Heading>
           {target.ssh && !target.data ? (
-            <p>
-              Check the peer and any custom data folders before updating this installation.
-            </p>
+            <p>Check the peer and any custom data folders before updating this installation.</p>
           ) : (
             <>
               <p>

@@ -2,14 +2,14 @@ import { type LucideIcon, Workflow, ScrollText, Server, SquareTerminal } from "l
 
 type Destination = {
   command: string;
-  to: "/" | "/crawls" | "/logs" | "/peer";
+  to: "/query" | "/crawls" | "/logs" | "/peer";
   label: string;
   icon: LucideIcon;
   key: string;
 };
 
 export const destinations = [
-  { command: "go-query", to: "/", label: "Query", icon: SquareTerminal, key: "1" },
+  { command: "go-query", to: "/query", label: "Query", icon: SquareTerminal, key: "1" },
   { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "2" },
   { command: "go-peer", to: "/peer", label: "Peer", icon: Server, key: "3" },
   { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "4" },
