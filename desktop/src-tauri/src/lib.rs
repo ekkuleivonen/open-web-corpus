@@ -208,16 +208,12 @@ fn bundled_owc() -> Result<PathBuf, String> {
     Ok(tests::bundled_owc_of_this_build())
 }
 
-async fn start_peer(owc: &Path, data: &Path, create: bool) -> Result<String, String> {
+async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
     let output = Command::new(owc)
         .kill_on_drop(true)
         .arg("--data")
         .arg(data)
-        .args(if create {
-            ["network", "create"]
-        } else {
-            ["peer", "start"]
-        })
+        .args(["peer", "start"])
         .stdin(Stdio::null())
         .output()
         .await
@@ -499,6 +495,11 @@ pub fn run() {
             logs,
             status,
             connection::peer_action,
+            connection::local::choose_setup_file,
+            connection::local::review_setup,
+            connection::local::finish_setup,
+            connection::local::network_invitation,
+            connection::local::save_private_file,
             sql,
             cancel_sql,
             export_csv,
@@ -563,12 +564,25 @@ mod tests {
             .build()
             .unwrap();
         let (started, reached, again) = runtime.block_on(async {
-            let started = start_peer(&owc, data, true).await;
+            assert!(start_peer(&owc, data).await.is_err());
+            assert!(!owc_control::peer_dir(data).exists());
+            assert!(
+                Command::new(&owc)
+                    .arg("--data")
+                    .arg(data)
+                    .args(["network", "create", "--yes", "--no-start"])
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let started = start_peer(&owc, data).await;
             let reached = match Client::connect(&owc_control::peer_dir(data)).await {
                 Ok(client) => client.status().await.map(|info| info.peer_id),
                 Err(error) => Err(error),
             };
-            let again = start_peer(&owc, data, false).await;
+            let again = start_peer(&owc, data).await;
             (started, reached, again)
         });
         let stopped = std::process::Command::new(&owc)
