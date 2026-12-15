@@ -83,6 +83,7 @@ impl Entry {
 struct State {
     known: BTreeMap<EndpointId, Entry>,
     pending: BTreeSet<EndpointId>,
+    unsaved: bool,
     connections: Vec<WeakConnectionHandle>,
 }
 
@@ -169,10 +170,16 @@ impl Fleets {
             }
         }
         entry.verify(self.secret.network_id)?;
-        let mut next = state.known.clone();
-        next.insert(peer, entry);
-        disk::save(&self.path, &next)?;
-        state.known = next;
+        if entry.removal.is_some() || entry.proof.binding.fleet_id == self.own.binding.fleet_id {
+            let mut next = state.known.clone();
+            next.insert(peer, entry);
+            disk::save(&self.path, &next)?;
+            state.known = next;
+            state.unsaved = false;
+        } else {
+            state.known.insert(peer, entry);
+            state.unsaved = true;
+        }
         state.pending.insert(peer);
         self.changed.notify_one();
         if entry.removal.is_some() {
@@ -186,6 +193,15 @@ impl Fleets {
                 conn.close(1u8.into(), b"removed peer ID");
                 false
             });
+        }
+        Ok(())
+    }
+
+    pub fn flush(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.unsaved {
+            disk::save(&self.path, &state.known)?;
+            state.unsaved = false;
         }
         Ok(())
     }
@@ -313,6 +329,9 @@ mod tests {
         assert_eq!(fleets.ids().len(), 1);
         fleets.admit(peer.public(), valid)?;
         assert!(fleets.remove(peer.public()).is_err());
+        fleets.flush()?;
+        let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
+        assert_eq!(restarted.fleet_id(peer.public()), Some(other.key.public()));
         Ok(())
     }
 }

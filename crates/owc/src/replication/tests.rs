@@ -745,6 +745,7 @@ async fn mutual_removals_survive_replay_and_restart_and_block_both_directions() 
     let b = a.in_fleet(&net, &lookup).await?;
     let observer = Peer::new(&net, &lookup).await;
     a.service.ask(b.id().into(), Request::Routes).await?;
+    let a = a.restart(&net, &lookup).await;
     a.service.fleets.remove(b.id())?;
     b.service.fleets.remove(a.id())?;
     for peer in [&a, &b, &a] {

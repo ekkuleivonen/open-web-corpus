@@ -318,6 +318,13 @@ impl Discovery {
         .await;
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
+        self.save_fleets();
+    }
+
+    fn save_fleets(&self) {
+        if let Err(error) = self.replication.fleets.flush() {
+            eprintln!("owc: saving known fleet bindings: {error}");
+        }
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
@@ -461,6 +468,7 @@ impl Discovery {
                         country = updated;
                     }
                     _ = sleep_until(refresh) => {
+                        self.save_fleets();
                         updates = fleets.removals();
                         refresh = next_refresh();
                         if !events.is_joined() && !bootstrap.is_empty() {

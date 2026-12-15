@@ -214,7 +214,7 @@ The joining peer saves the inviter’s contact details and retries about once a 
 
 ### Recognise, remove or recover peers
 
-`owc status` lists verified peer and fleet IDs, including known offline peers. In `owc status --json`, `peer.fleetId` identifies this peer’s fleet, `peer.fleetIds` maps known peer IDs to fleet IDs and `peer.removed` lists removed peer IDs while running. These aren’t a live count. A peer checks the fleet signature for its network and the peer ID authenticated by Iroh. Peers also sign their own fleet bindings so others can check them offline. Neither an SSH connection nor a display name proves fleet membership.
+`owc status` lists verified peer and fleet IDs, including known offline peers. In `owc status --json`, `peer.fleetId` identifies this peer’s fleet, `peer.fleetIds` maps known peer IDs to fleet IDs and `peer.removed` lists removed peer IDs while running. These aren’t a live count. Peers save their own fleet’s bindings and all removals immediately. Other fleets’ bindings are saved together about once a minute and on shutdown. A peer checks the fleet signature for its network and the peer ID authenticated by Iroh. Peers also sign their own fleet bindings so others can check them offline. Neither an SSH connection nor a display name proves fleet membership.
 
 If Alice helps fetch pages, the crawl remains your fleet’s. Ask `SELECT crawl, peer, fleet_id FROM crawls` for the starters, then `SELECT crawl, peer, fleet_id, count(*) FROM captures GROUP BY crawl, peer, fleet_id` for fetchers and their contributions. [SQL](schema.md) keeps that distinction even if a peer stops or is removed.
 
