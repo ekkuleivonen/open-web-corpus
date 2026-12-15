@@ -116,10 +116,11 @@ impl Snapshot {
         peer: &Replication,
         ids: &[[u8; 32]],
         limits: owc_query::QueryLimits,
+        worker: Option<OwnedSemaphorePermit>,
     ) -> Result<Reply> {
         let (found, _) = self
             .inputs
-            .get_or_try_init(|| self.scan(peer, limits))
+            .get_or_try_init(|| self.scan(peer, limits, worker))
             .await?;
         Ok(reply(ids, found, self.tree.complete()))
     }
@@ -128,6 +129,7 @@ impl Snapshot {
         &self,
         peer: &Replication,
         limits: owc_query::QueryLimits,
+        worker: Option<OwnedSemaphorePermit>,
     ) -> Result<(Captures, OwnedSemaphorePermit)> {
         let tree = self.tree.clone();
         let count = if tree.seal.is_some() {
@@ -156,6 +158,7 @@ impl Snapshot {
             .scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::task::spawn_blocking(move || -> Result<_> {
+            let _worker = worker;
             let mut found = Captures::with_capacity(count as usize);
             tree.each_input(&folder, Some(deadline), |id, ready| {
                 if Instant::now() >= deadline {

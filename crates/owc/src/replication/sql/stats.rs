@@ -47,7 +47,7 @@ impl super::Replication {
 pub(in crate::replication) struct Service {
     statistics: Statistics,
     pub(super) crawls: super::crawls::Cache,
-    pub(in crate::replication) workers: Semaphore,
+    pub(in crate::replication) workers: Arc<Semaphore>,
     pub(in crate::replication) inputs: Arc<Semaphore>,
     #[cfg(test)]
     pub scans: std::sync::atomic::AtomicUsize,
@@ -66,7 +66,7 @@ impl Default for Service {
         Self {
             statistics: Default::default(),
             crawls: Default::default(),
-            workers: Semaphore::new(CAPACITY),
+            workers: Arc::new(Semaphore::new(CAPACITY)),
             inputs: Arc::new(Semaphore::new(super::COVERAGE_BYTES)),
             #[cfg(test)]
             scans: Default::default(),

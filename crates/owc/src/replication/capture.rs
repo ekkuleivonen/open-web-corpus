@@ -309,13 +309,14 @@ impl Replication {
         site: String,
         id: [u8; 32],
     ) -> Result<Reply> {
-        let _permit = timeout(HANDSHAKE, self.write.lock()).await?;
+        let permit = timeout(HANDSHAKE, self.write.clone().lock_owned()).await?;
         let writer = self
             .writer
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| anyhow::anyhow!("archive closed"))?;
         let found = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             writer.with_store(|store| store.has_received(&site, peer, id))
         })
         .await??;

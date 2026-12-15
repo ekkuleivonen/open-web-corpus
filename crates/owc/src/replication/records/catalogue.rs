@@ -104,7 +104,7 @@ impl Replication {
     ) -> Result<Reply> {
         ensure!(self.can_serve_records() && n.holder.addr.id == from);
         self.verify_notice(&n)?;
-        let _permit = self.database.lock().await;
+        let permit = self.database.clone().lock_owned().await;
         let dir = self.dir.clone();
         let used = self.used.clone();
         let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
@@ -114,6 +114,7 @@ impl Replication {
             .space(&dir)
             .context("cannot check space")?;
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             index::transaction(&dir, &used, DIRECTORY, space, |tx| {
                 tx.execute_batch(
                     "CREATE TABLE IF NOT EXISTS notices(
@@ -397,13 +398,16 @@ impl Replication {
             })?;
             return Ok(response((empty && empty_directory()?).then_some(0)));
         }
-        let (limits, _permit) = if local.is_some() {
+        let (limits, permit) = if local.is_some() {
             (
                 owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?,
                 None,
             )
         } else {
-            (self.worker_limits()?, Some(self.sql.workers.try_acquire()?))
+            (
+                self.worker_limits()?,
+                Some(self.sql.workers.clone().try_acquire_owned()?),
+            )
         };
         let guard = self.readers().context("missing SQL reader")?.enter();
         let deadline = std::time::Instant::now() + limits.time;
@@ -413,6 +417,7 @@ impl Replication {
         let network_id = self.fleets.own.binding.network_id;
         let checked = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
             let _guard = guard;
+            let _permit = permit;
             let mut summaries = Vec::new();
             let mut left = limits.memory / 8;
             db.list(
@@ -745,7 +750,7 @@ impl Replication {
                     .context("missing local SQL view")?;
                 let limits =
                     owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-                snapshot.outcomes(self, ids, limits).await
+                snapshot.outcomes(self, ids, limits, None).await
             } else {
                 let addr = coverage.servers[&id].clone();
                 let op = Operation::SnapshotOutcomes(source, version, ids.to_vec());
