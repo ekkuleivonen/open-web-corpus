@@ -895,7 +895,7 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
 }
 
 #[tokio::test]
-async fn the_creator_rejoins_through_another_neighbour_when_one_is_offline() {
+async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
     let [alice, bob, dave, eve] = std::array::from_fn(|_| Computer(short_dir()));
     alice.run(&["network", "create"]).await;
     for (inviter, joiner) in [(&alice, &bob), (&bob, &dave), (&dave, &eve)] {
@@ -914,6 +914,29 @@ async fn the_creator_rejoins_through_another_neighbour_when_one_is_offline() {
                 .then_some(())
         })
         .await;
+        let ticket = alice.run(&["network", "invite"]).await;
+        for _ in 0..4 {
+            let visitor = Computer(short_dir());
+            visitor.run(&["network", "join", ticket.trim()]).await;
+            let id = visitor.status().await["peerId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            wait::until("the visitor's offer", || async {
+                alice.status().await["neighbours"][&id]
+                    .is_object()
+                    .then_some(())
+            })
+            .await;
+            drop(visitor);
+            wait::until("the visitor to leave", || async {
+                alice.status().await["neighbours"]
+                    .get(&id)
+                    .is_none()
+                    .then_some(())
+            })
+            .await;
+        }
         alice.run(&["peer", "stop"]).await;
         bob.run(&["peer", "stop"]).await;
         dave.sees(&eve_id, 5).await;

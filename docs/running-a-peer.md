@@ -200,7 +200,7 @@ Paste the ticket at `read` and press Return. The argument may briefly be visible
 
 In builds from `main`, start the peer with its usual data folder. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh offers. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute.
 
-Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. A joining peer also keeps its inviter’s contact details. These are hints about where to connect, not offers or permission to work. Addresses can go out of date.
+Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses as it renews its offer. A joining peer also keeps its inviter’s contact details. These are hints about where to connect, not offers or permission to work. Addresses can go out of date.
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 

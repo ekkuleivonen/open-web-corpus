@@ -18,6 +18,7 @@ use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
 use owc_control::{Offer, PROTOCOL_VERSION, StatusInfo};
 use tokio::time::{Instant, interval, sleep_until};
 
+use self::contacts::Contacts;
 use crate::network::Network;
 use crate::offer::{self, Limits};
 use crate::replication::{self, Replication};
@@ -135,6 +136,7 @@ pub(crate) struct Discovery {
     pub(crate) indexing: Mutex<tokio::task::JoinSet<()>>,
     router: Router,
     gossip: Gossip,
+    contacts: Arc<tokio::sync::Mutex<Contacts>>,
     initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
 }
@@ -223,6 +225,7 @@ impl Discovery {
             &limits.clone().map(|l| l.after_storing(replication.used())),
             None,
         );
+        let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let router = Router::builder(endpoint)
             .accept(iroh_gossip::ALPN, gossip.clone())
@@ -234,6 +237,7 @@ impl Discovery {
             indexing: Mutex::default(),
             router,
             gossip,
+            contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
             initial_limits: limits,
             own: Mutex::new(own),
         })
@@ -268,6 +272,7 @@ impl Discovery {
         .await;
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
+        drop(self.contacts.lock().await);
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
@@ -300,15 +305,45 @@ impl Discovery {
             .await;
     }
 
+    async fn refresh_contacts(&self, dir: &Path) {
+        let ids: Vec<_> = {
+            let mut peers = self.neighbours();
+            peers.expire(Instant::now());
+            peers
+                .direct
+                .iter()
+                .filter_map(|(&id, offer)| offer.as_ref().map(|_| id))
+                .collect()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let active = Contacts::active(self.router.endpoint(), ids).await;
+        let mut contacts = self.contacts.clone().lock_owned().await;
+        let dir = dir.to_owned();
+        if let Err(error) = tokio::task::spawn_blocking(move || contacts.remember(&dir, active))
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|result| result)
+        {
+            eprintln!("owc: cannot save neighbour contacts: {error}");
+        }
+    }
+
     pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
         let topic = TopicId::from_bytes(self.network.topic);
         let endpoint = self.router.endpoint();
-        let mut contacts = contacts::Contacts::load(dir, &self.network, endpoint.id());
-        let routes = contacts.bootstrap(&self.network);
-        let bootstrap: Vec<_> = routes.iter().map(|addr| addr.id).collect();
-        endpoint
-            .address_lookup()?
-            .add(MemoryLookup::from_endpoint_info(routes));
+        let lookup = MemoryLookup::new();
+        endpoint.address_lookup()?.add(lookup.clone());
+        let mut bootstrap = Vec::new();
+        let mut subscribe = async || {
+            self.contacts
+                .lock()
+                .await
+                .seed(&self.network, &lookup, &mut bootstrap);
+            self.gossip.subscribe(topic, bootstrap.clone()).await
+        };
+        let mut events = subscribe().await?;
         let countries = endpoint.watch_addr().stream().then(|addr| {
             let dir = dir.to_owned();
             async move {
@@ -323,75 +358,72 @@ impl Discovery {
         let mut country = None;
         let mut refresh = next_refresh();
         loop {
-            let (sender, mut events) = self
-                .gossip
-                .subscribe(topic, bootstrap.clone())
-                .await?
-                .split();
-            loop {
-                tokio::select! {
-                    event = events.next() => {
-                        let Some(event) = event else { return Ok(()) };
-                        match event? {
-                            Event::NeighborUp(id) => {
-                                if let Err(e) = self.replication.shared() {
-                                    eprintln!("owc: recording network membership: {e}");
-                                }
-                                let mut peers = self.neighbours();
-                                peers.recommended.remove(&id);
-                                peers.direct.entry(id).or_default();
+            tokio::select! {
+                event = events.next() => {
+                    let Some(event) = event else { return Ok(()) };
+                    match event? {
+                        Event::NeighborUp(id) => {
+                            if let Err(e) = self.replication.shared() {
+                                eprintln!("owc: recording network membership: {e}");
                             }
-                            Event::NeighborDown(id) => {
-                                self.neighbours().direct.remove(&id);
-                                self.replication.changed.notify_one();
-                                continue;
-                            }
-                            Event::Received(msg) => {
-                                let id = msg.delivered_from;
-                                let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
-                                self.replication.changed.notify_one();
-                                if first {
-                                    contacts.connected(dir, endpoint, id).await;
-                                }
-                                continue;
-                            }
-                            Event::Lagged => {
-                                self.neighbours().direct.clear();
-                                break;
-                            }
-                            _ => continue,
+                            let mut peers = self.neighbours();
+                            peers.recommended.remove(&id);
+                            peers.direct.entry(id).or_default();
                         }
-                    }
-                    _ = config.tick() => {
-                        let updated = Limits::read(dir);
-                        if updated == limits { continue; }
-                        if let Err(error) = &updated { eprintln!("owc: {error}; offering no roles"); }
-                        limits = updated;
-                    }
-                    Some(updated) = countries.next() => {
-                        if country == updated { continue; }
-                        country = updated;
-                    }
-                    _ = sleep_until(refresh) => {
-                        refresh = next_refresh();
+                        Event::NeighborDown(id) => {
+                            self.neighbours().direct.remove(&id);
+                            self.replication.changed.notify_one();
+                            self.refresh_contacts(dir).await;
+                            continue;
+                        }
+                        Event::Received(msg) => {
+                            let id = msg.delivered_from;
+                            let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
+                            self.replication.changed.notify_one();
+                            if first {
+                                self.refresh_contacts(dir).await;
+                            }
+                            continue;
+                        }
+                        Event::Lagged => {
+                            self.neighbours().direct.clear();
+                            self.replication.changed.notify_one();
+                            events = subscribe().await?;
+                            continue;
+                        }
+                        _ => continue,
                     }
                 }
-                let mut own = self.replication.local_offer(
-                    &limits
-                        .clone()
-                        .map(|l| l.after_storing(self.replication.used())),
-                    country.clone(),
-                );
-                if limits.is_ok() {
-                    own.outbound_bytes_per_second = self.replication.resources().0;
+                _ = config.tick() => {
+                    let updated = Limits::read(dir);
+                    if updated == limits { continue; }
+                    if let Err(error) = &updated { eprintln!("owc: {error}; offering no roles"); }
+                    limits = updated;
                 }
-                self.replication.changed.notify_one();
-                *self.own.lock().unwrap() = own.clone();
-                if events.is_joined() {
-                    sender
-                        .broadcast_neighbors(offer::encode(&own).into())
-                        .await?;
+                Some(updated) = countries.next() => {
+                    if country == updated { continue; }
+                    country = updated;
                 }
+                _ = sleep_until(refresh) => {
+                    refresh = next_refresh();
+                    self.refresh_contacts(dir).await;
+                }
+            }
+            let mut own = self.replication.local_offer(
+                &limits
+                    .clone()
+                    .map(|l| l.after_storing(self.replication.used())),
+                country.clone(),
+            );
+            if limits.is_ok() {
+                own.outbound_bytes_per_second = self.replication.resources().0;
+            }
+            self.replication.changed.notify_one();
+            *self.own.lock().unwrap() = own.clone();
+            if events.is_joined() {
+                events
+                    .broadcast_neighbors(offer::encode(&own).into())
+                    .await?;
             }
         }
     }

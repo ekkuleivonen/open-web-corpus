@@ -215,9 +215,9 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
         })
         .collect();
     network.bootstrap = Some(EndpointTicket::new(peers[0].clone()));
-    let mut contacts = contacts::Contacts::load(dir, &network, endpoint.id());
+    let mut contacts = Contacts::load(dir, &network, endpoint.id());
     for peer in &peers {
-        contacts.remember(dir, peer.clone()).unwrap();
+        contacts.remember(dir, vec![peer.clone()]).unwrap();
     }
     let file = dir.join("iroh-contacts.json");
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
@@ -497,14 +497,22 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
     let current = EndpointAddr::new(old.id)
         .with_ip_addr("127.0.0.1:4000".parse().unwrap())
         .with_relay_url("https://relay.example".parse().unwrap());
-    let mut contacts = contacts::Contacts::load(dir, &network, own);
-    contacts.remember(dir, old).unwrap();
+    let mut contacts = Contacts::load(dir, &network, own);
+    let lookup = MemoryLookup::new();
+    let mut ids = Vec::new();
+    contacts.seed(&network, &lookup, &mut ids);
+    assert!(ids.is_empty());
+    contacts.remember(dir, vec![old]).unwrap();
+    contacts.seed(&network, &lookup, &mut ids);
+    assert_eq!(ids, [current.id]);
     contacts
         .remember(
             dir,
-            current
-                .clone()
-                .with_relay_url("https://user:secret@relay.example".parse().unwrap()),
+            vec![
+                current
+                    .clone()
+                    .with_relay_url("https://user:secret@relay.example".parse().unwrap()),
+            ],
         )
         .unwrap();
     let path = dir.join("iroh-contacts.json");
@@ -513,9 +521,20 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
         saved,
         serde_json::json!({"network":network.id(), "recent":[current]})
     );
-    let read = |net: &Network, peer| contacts::Contacts::load(dir, net, peer).bootstrap(net);
+    let mut read = |net: &Network, peer| {
+        Contacts::load(dir, net, peer).seed(net, &lookup, &mut ids);
+        ids.clone()
+    };
+    assert_eq!(read(&network, own), [current.id]);
+    assert_eq!(
+        lookup
+            .get_endpoint_info(current.id)
+            .unwrap()
+            .to_endpoint_addr(),
+        current
+    );
     assert!(read(&network, current.id).is_empty());
-    assert_eq!(read(&network, own), [current]);
+    assert!(lookup.get_endpoint_info(current.id).is_none());
     assert!(read(&Network::new(None).unwrap(), own).is_empty());
     fs::write(path, b"{").unwrap();
     assert!(read(&network, own).is_empty());
@@ -560,12 +579,17 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
         .bind()
         .await
         .unwrap();
-    let mut saved = contacts::Contacts::load(dir.path(), &network, endpoint.id());
+    let mut saved = Contacts::load(dir.path(), &network, endpoint.id());
     saved
-        .remember(dir.path(), other.router.endpoint().addr())
+        .remember(
+            dir.path(),
+            vec![
+                other.router.endpoint().addr(),
+                blocked.addr(),
+                allowed.addr(),
+            ],
+        )
         .unwrap();
-    saved.remember(dir.path(), blocked.addr()).unwrap();
-    saved.remember(dir.path(), allowed.addr()).unwrap();
     let peer = Discovery::with_endpoint(dir.path(), network, endpoint).unwrap();
     let same_network = || {
         let mut joined = Network::join(&peer.invite()).unwrap();

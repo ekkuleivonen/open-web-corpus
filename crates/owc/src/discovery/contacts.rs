@@ -1,8 +1,11 @@
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 
-use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, endpoint::TransportAddrUsage};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, TransportAddr, address_lookup::memory::MemoryLookup,
+    endpoint::TransportAddrUsage,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::network::Network;
@@ -37,27 +40,34 @@ impl Contacts {
         saved
     }
 
-    pub(super) fn bootstrap(&self, network: &Network) -> Vec<EndpointAddr> {
-        network
+    pub(super) fn seed(&self, network: &Network, lookup: &MemoryLookup, ids: &mut Vec<EndpointId>) {
+        for id in ids.drain(..) {
+            lookup.remove_endpoint_info(id);
+        }
+        for route in network
             .bootstrap
             .iter()
             .map(|ticket| ticket.endpoint_addr())
             .chain(&self.recent)
-            .cloned()
-            .collect()
+        {
+            ids.push(route.id);
+            lookup.add_endpoint_info(route.clone());
+        }
     }
 
-    pub(super) async fn connected(&mut self, dir: &Path, endpoint: &Endpoint, id: EndpointId) {
-        let Some(info) = endpoint.remote_info(id).await else {
-            return;
-        };
-        let paths = info
-            .into_addrs()
-            .filter(|path| matches!(path.usage(), TransportAddrUsage::Active))
-            .map(|path| path.into_addr());
-        if let Err(error) = self.remember(dir, EndpointAddr::from_parts(id, paths)) {
-            eprintln!("owc: cannot save neighbour contacts: {error}");
+    pub(super) async fn active(endpoint: &Endpoint, ids: Vec<EndpointId>) -> Vec<EndpointAddr> {
+        let mut active = Vec::new();
+        for id in ids {
+            let Some(info) = endpoint.remote_info(id).await else {
+                continue;
+            };
+            let paths = info
+                .into_addrs()
+                .filter(|path| matches!(path.usage(), TransportAddrUsage::Active))
+                .map(|path| path.into_addr());
+            active.push(EndpointAddr::from_parts(id, paths));
         }
+        active
     }
 
     fn limit_paths(addr: &mut EndpointAddr) {
@@ -77,17 +87,34 @@ impl Contacts {
         }
     }
 
-    pub(super) fn remember(&mut self, dir: &Path, mut addr: EndpointAddr) -> std::io::Result<()> {
-        Self::limit_paths(&mut addr);
-        if addr.is_empty() || self.recent.first() == Some(&addr) {
+    pub(super) fn remember(
+        &mut self,
+        dir: &Path,
+        mut active: Vec<EndpointAddr>,
+    ) -> std::io::Result<()> {
+        active.retain_mut(|addr| {
+            Self::limit_paths(addr);
+            !addr.is_empty()
+        });
+        for old in &self.recent {
+            if !active.iter().any(|addr| addr.id == old.id) {
+                active.push(old.clone());
+            }
+        }
+        active.truncate(LIMIT);
+        if self.recent == active {
             return Ok(());
         }
-        self.recent.retain(|old| old.id != addr.id);
-        self.recent.insert(0, addr);
-        self.recent.truncate(LIMIT);
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
+        let updated = Self {
+            network: self.network.clone(),
+            recent: active,
+        };
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&file, &updated)?;
+        file.as_file().sync_all()?;
         file.persist(dir.join(FILE))?;
+        File::open(dir)?.sync_all()?;
+        *self = updated;
         Ok(())
     }
 }
