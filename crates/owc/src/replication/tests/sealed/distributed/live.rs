@@ -20,9 +20,10 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
     let expected = reference(&[&writer], SQL).await?;
     publish(&writer).await?;
     let gate = writer.service.reply_gate.lock().await;
-    let planning = reader
-        .service
-        .coverage(Selection::All, reader.service.roots(), false, true);
+    let planning =
+        reader
+            .service
+            .coverage(Selection::All, reader.service.roots(), parsed::Scope::Sql);
     tokio::pin!(planning);
     tokio::select! {
         reached = timeout(Duration::from_secs(5),writer.service.reached_gate.notified()) => reached?,
@@ -367,7 +368,7 @@ async fn cancelling_plans_releases_the_holders_limited_reservations() -> Result<
     for _ in 0..routes::CONTACTS {
         let plan = reader
             .service
-            .coverage(Selection::All, reader.service.roots(), false, true)
+            .coverage(Selection::All, reader.service.roots(), parsed::Scope::Sql)
             .await?;
         plan.assign(reader.id())?;
         plans.push(plan);
@@ -419,7 +420,11 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
     let site = "example.org";
     let plan = reader
         .service
-        .coverage(Selection::Site(site.into()), roots.clone(), false, true)
+        .coverage(
+            Selection::Site(site.into()),
+            roots.clone(),
+            parsed::Scope::Sql,
+        )
         .await?;
     assert_eq!(plan.plan.views.len(), 2);
     let sql = "SELECT count(*) FROM captures WHERE site='example.org'";
@@ -442,6 +447,7 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
             &roots,
             &mut Default::default(),
             &mut (1 << 20),
+            false,
         )
         .await
         .unwrap_err();

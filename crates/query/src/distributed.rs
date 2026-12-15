@@ -33,6 +33,9 @@ pub struct Question {
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
     let context = context_over(session(limits, 0)?, empty_tables()).await?;
+    context
+        .register_table("crawls", super::crawls::table(&[])?)
+        .map_err(|e| e.to_string())?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -75,7 +78,7 @@ fn restriction(plan: &LogicalPlan) -> Option<String> {
         }
     }
     match plan {
-        LogicalPlan::Join(_) if !aligned(plan) => None,
+        LogicalPlan::Join(_) if !fragment::same_site(plan) => None,
         LogicalPlan::Projection(_)
         | LogicalPlan::Filter(_)
         | LogicalPlan::Join(_)
@@ -125,6 +128,47 @@ fn scans_collection(plan: &LogicalPlan) -> bool {
     )
 }
 
+fn assign(node: LogicalPlan, fragments: &mut Vec<Fragment>) -> Result<Transformed<LogicalPlan>> {
+    let count = counts_rows(&node) && aligned(node.inputs()[0]);
+    let input = if count { node.inputs()[0] } else { &node };
+    if !can_ship(input) {
+        return Ok(Transformed::no(node));
+    }
+    let fragment = match Fragment::new(input, count) {
+        Ok(fragment) => fragment,
+        Err(error) if matches!(node, LogicalPlan::TableScan(_)) => return Err(error),
+        Err(_) => return Ok(Transformed::no(node)),
+    };
+    if fragments.len() >= MAX_INPUTS {
+        return plan_err!("SQL input stream limit exceeded");
+    }
+    let schema = node.schema().clone();
+    let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), fragments.len());
+    fragments.push(fragment);
+    let scan = LogicalPlan::TableScan(TableScan {
+        table_name: "assigned".into(),
+        source: provider_as_source(Arc::new(input)),
+        projection: None,
+        projected_schema: schema.clone(),
+        filters: vec![],
+        fetch: None,
+        skip: None,
+        statistics_requests: Default::default(),
+    });
+    let result = if count && let LogicalPlan::Aggregate(mut a) = node {
+        let name = schema.field(0).name();
+        a.input = Arc::new(scan);
+        a.aggr_expr = vec![sum(Expr::Column(schema.qualified_field(0).into())).alias(name)];
+        LogicalPlan::Aggregate(a)
+    } else if let LogicalPlan::Sort(mut s) = node {
+        s.input = Arc::new(scan);
+        LogicalPlan::Sort(s)
+    } else {
+        scan
+    };
+    Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
+}
+
 impl Question {
     fn has_subquery(&self) -> bool {
         self.plan
@@ -154,7 +198,11 @@ impl Question {
         scans_collection(&self.plan)
     }
 
-    pub fn distribute(self) -> Result<Distributed, String> {
+    pub fn distribute(
+        self,
+        summaries: &[owc_crawl::index::Summary],
+    ) -> Result<Distributed, String> {
+        let crawls = provider_as_source(super::crawls::table(summaries)?);
         let columns = self
             .plan
             .schema()
@@ -163,52 +211,21 @@ impl Question {
             .map(|f| f.name().clone())
             .collect();
         let mut fragments = Vec::new();
-        let replace = |node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
-            let count = counts_rows(&node) && aligned(node.inputs()[0]);
-            let input = if count { node.inputs()[0] } else { &node };
-            if !can_ship(input) {
-                return Ok(Transformed::no(node));
+        let replace = |mut node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
+            if let LogicalPlan::TableScan(scan) = &mut node
+                && scan.table_name.table() == "crawls"
+            {
+                scan.source = crawls.clone();
+                return Ok(Transformed::yes(node));
             }
-            let fragment = match Fragment::new(input, count) {
-                Ok(fragment) => fragment,
-                Err(error) if matches!(node, LogicalPlan::TableScan(_)) => return Err(error),
-                Err(_) => return Ok(Transformed::no(node)),
-            };
-            if fragments.len() >= MAX_INPUTS {
-                return plan_err!("SQL input stream limit exceeded");
-            }
-            let schema = node.schema().clone();
-            let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), fragments.len());
-            fragments.push(fragment);
-            let scan = LogicalPlan::TableScan(TableScan {
-                table_name: "assigned".into(),
-                source: provider_as_source(Arc::new(input)),
-                projection: None,
-                projected_schema: schema.clone(),
-                filters: vec![],
-                fetch: None,
-                skip: None,
-                statistics_requests: Default::default(),
-            });
-            let result = if count && let LogicalPlan::Aggregate(mut a) = node {
-                let name = schema.field(0).name();
-                a.input = Arc::new(scan);
-                a.aggr_expr = vec![sum(Expr::Column(schema.qualified_field(0).into())).alias(name)];
-                LogicalPlan::Aggregate(a)
-            } else if let LogicalPlan::Sort(mut s) = node {
-                s.input = Arc::new(scan);
-                LogicalPlan::Sort(s)
-            } else {
-                scan
-            };
-            Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
+            assign(node, &mut fragments)
         };
         let upper = self
             .plan
             .transform_down_with_subqueries(replace)
             .map_err(|e| e.to_string())?
             .data;
-        if fragments.is_empty() || scans_collection(&upper) {
+        if scans_collection(&upper) {
             return Err("missing SQL input assignment".into());
         }
         Ok(Distributed {
@@ -347,7 +364,7 @@ impl Distributed {
             .with_distributed_dynamic_filter_collection(false)?
             .with_distributed_remote_dynamic_filters(false)?
             .with_distributed_worker_connection_buffer_budget_bytes(
-                (limits.memory / 8 / tasks / self.fragments.len()).clamp(1, 4 << 20),
+                (limits.memory / 8 / tasks / self.fragments.len().max(1)).clamp(1, 4 << 20),
             )?;
         DistributedConfig::from_config_options_mut(config.options_mut())?
             .max_coordinator_channel_retries = 0;

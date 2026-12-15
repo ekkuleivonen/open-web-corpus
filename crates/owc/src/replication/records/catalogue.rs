@@ -484,7 +484,8 @@ impl Replication {
         roots: &Servers,
         directory: &mut Directory,
         budget: &mut usize,
-    ) -> Result<VisitCoverage> {
+        with_summaries: bool,
+    ) -> Result<(VisitCoverage, Vec<Summary>)> {
         let inputs = coverage
             .plan
             .views
@@ -505,6 +506,51 @@ impl Replication {
             !directory.partial && *budget > 0,
             "incomplete crawl directory"
         );
+        let mut cache = None;
+        if !with_summaries {
+            let (verified, key) = self
+                .verified_scope(site, coverage, &peers, budget, inputs, ready)
+                .await?;
+            if let Some(visits) = verified {
+                return Ok((visits, vec![]));
+            }
+            cache = key;
+        }
+        let catalogue = self
+            .read_catalogue(site, None, peers, false, budget)
+            .await?;
+        let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
+        let mut transfer =
+            (limits.memory_allowance() as usize / 2).min(4 * owc_control::MAX_FRAME_BYTES);
+        let visits = self
+            .check_coverage(&catalogue, coverage, ready, inputs - ready, &mut transfer)
+            .await?;
+        ensure!(
+            visits.archived == 0 || visits.ready > 0,
+            "no verified SQL snapshot"
+        );
+        if let Some(key) = cache {
+            self.remember_coverage(key, visits);
+        }
+        Ok((
+            visits,
+            if with_summaries {
+                catalogue.summaries()
+            } else {
+                vec![]
+            },
+        ))
+    }
+
+    async fn verified_scope(
+        &self,
+        site: Option<&str>,
+        coverage: &parsed::Coverage,
+        peers: &Servers,
+        budget: &mut usize,
+        inputs: u64,
+        ready: u64,
+    ) -> Result<(Option<VisitCoverage>, Option<Hash>)> {
         let versions = coverage
             .plan
             .views
@@ -546,33 +592,20 @@ impl Replication {
         let stable = stamps.len() == peers.len();
         if complete {
             ensure!(archived <= ready, "invalid coverage total");
-            return Ok(VisitCoverage {
-                ready: archived,
-                archived,
-                ready_outside: inputs - archived,
-                pending_outside: 0,
-            });
+            return Ok((
+                Some(VisitCoverage {
+                    ready: archived,
+                    archived,
+                    ready_outside: inputs - archived,
+                    pending_outside: 0,
+                }),
+                None,
+            ));
         }
         if stable && let Some(visits) = self.verified_crawls.lock().unwrap().get(&key) {
-            return Ok(*visits);
+            return Ok((Some(*visits), None));
         }
-        let catalogue = self
-            .read_catalogue(site, None, peers, false, budget)
-            .await?;
-        let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
-        let mut transfer =
-            (limits.memory_allowance() as usize / 2).min(4 * owc_control::MAX_FRAME_BYTES);
-        let visits = self
-            .check_coverage(&catalogue, coverage, ready, inputs - ready, &mut transfer)
-            .await?;
-        ensure!(
-            visits.archived == 0 || visits.ready > 0,
-            "no verified SQL snapshot"
-        );
-        if stable {
-            self.remember_coverage(key, visits);
-        }
-        Ok(visits)
+        Ok((None, stable.then_some(key)))
     }
 
     pub(in crate::replication) fn read_members(

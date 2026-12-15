@@ -13,15 +13,16 @@ use owc_query::{
     Answer, QueryLimits, Value,
     distributed::{self, BoxCloneSyncChannel, Fragment},
 };
-use owc_store::Readers;
+use owc_store::{Bodies, PartFiles, ReaderGuard, Readers, Records};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
 
 use super::{
     Limits, Replication, Reply, Request,
-    parsed::{Assignment, SQL},
+    parsed::{Assignment, SQL, Scope},
     protocol::{HANDSHAKE, MAX_METADATA, send},
     routes::CONTACTS,
 };
@@ -38,6 +39,50 @@ const SHARED: &str = "network-shared";
 pub(super) struct Job {
     pub work: Vec<Assignment>,
     pub fragments: Vec<Fragment>,
+    pub check_crawls: bool,
+}
+
+fn check_summaries(known: &BTreeSet<&str>, required: &[String]) -> Result<()> {
+    ensure!(
+        required.iter().all(|id| known.contains(id.as_str())),
+        "incomplete SQL coverage: missing required crawl summary"
+    );
+    Ok(())
+}
+
+async fn required_crawls(
+    parts: Vec<PartFiles>,
+    guard: &Arc<ReaderGuard>,
+    deadline: Instant,
+) -> Result<(Vec<PartFiles>, Vec<String>)> {
+    let guard = guard.clone();
+    let (cancel, _running) = tokio::sync::oneshot::channel::<()>();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let mut keys = BTreeSet::new();
+        for files in &parts {
+            for of in &files.archives {
+                let mut records = Records::open(&files.part, &of.archive, Bodies::None)?;
+                while let Some(row) = records.read()? {
+                    ensure!(
+                        !cancel.is_closed() && Instant::now() < deadline,
+                        "SQL time limit exceeded"
+                    );
+                    let id = row.record.crawl;
+                    if id.len() > 64 || id.chars().any(char::is_control) {
+                        return Err(std::io::Error::other("invalid crawl ID").into());
+                    }
+                    keys.insert(id);
+                    ensure!(
+                        keys.len() <= MAX_METADATA / 128,
+                        "SQL crawl key limit exceeded"
+                    );
+                }
+            }
+        }
+        Ok((parts, keys.into_iter().collect()))
+    })
+    .await?
 }
 
 fn pattern(fragments: &[Fragment]) -> &'static str {
@@ -243,10 +288,7 @@ impl Replication {
                 .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], QueryStatus::Local(self.pending().await)));
         }
-        ensure!(
-            tables != owc_query::Tables::Both,
-            "unsupported remote SQL: ask about crawls separately from page tables"
-        );
+        let mixed = tables == owc_query::Tables::Both;
         let question = distributed::question(sql, limits)
             .await
             .map_err(anyhow::Error::msg)?;
@@ -258,7 +300,15 @@ impl Replication {
             return Ok((answer, vec![], QueryStatus::Local(self.pending().await)));
         }
         let selection = question.site().map_or(Selection::All, Selection::Site);
-        let coverage = self.coverage(selection, roots, false, true).await?;
+        let scope = if mixed { Scope::WithCrawls } else { Scope::Sql };
+        let coverage = self.coverage(selection, roots, scope).await?;
+        let summaries = &coverage.summaries;
+        let keys = mixed.then(|| {
+            summaries
+                .iter()
+                .map(|s| s.crawl.as_str())
+                .collect::<BTreeSet<_>>()
+        });
         let mut work = coverage.assign(own)?;
         let status = QueryStatus::Shared(coverage.visits.context("missing SQL coverage")?);
         if !remote_contact {
@@ -272,26 +322,34 @@ impl Replication {
                 "incomplete SQL coverage: no other member is reachable"
             );
         }
-        if !question.needs_rows() {
+        if !question.needs_rows() && !mixed {
             let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], status));
         }
         let parts = if let Some(local) = work.remove(&own) {
-            self.open_assigned(local, Some(&coverage), &guard, deadline.into_std())
-                .await?
+            let parts = self
+                .open_assigned(local, Some(&coverage), &guard, deadline.into_std())
+                .await?;
+            if let Some(keys) = &keys {
+                let (parts, required) = required_crawls(parts, &guard, deadline).await?;
+                check_summaries(keys, &required)?;
+                parts
+            } else {
+                parts
+            }
         } else {
             vec![]
         };
         if work.is_empty() {
-            let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
+            let answer = owc_query::ask_with_crawls(parts, summaries, sql, limits, deadline, guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], status));
         }
         ensure!(work.len() <= CONTACTS, "SQL worker limit exceeded");
-        let plan = question.distribute().map_err(anyhow::Error::msg)?;
+        let plan = question.distribute(summaries).map_err(anyhow::Error::msg)?;
         report.pattern = pattern(&plan.fragments);
         report.workers = work.len();
         let local = if parts.is_empty() {
@@ -304,12 +362,13 @@ impl Replication {
             report.costs.extend(holder.costs);
             Some((target(own), holder.worker))
         };
-        let buffer = limits.memory / 4 / work.len() / plan.fragments.len();
+        let buffer = limits.memory / 4 / work.len() / plan.fragments.len().max(1);
         let mut jobs = Vec::new();
         for (id, work) in work {
             let request = Request::SqlV2(Job {
                 work,
                 fragments: plan.fragments.clone(),
+                check_crawls: mixed,
             });
             let bytes = serde_json::to_vec(&request)?.len();
             ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
@@ -319,6 +378,7 @@ impl Replication {
                 request,
                 report.budget.clone(),
                 buffer,
+                keys.as_ref(),
             ));
         }
         let remotes = try_join_all(jobs).await?;
@@ -338,6 +398,7 @@ impl Replication {
         request: Request,
         budget: Arc<Budget>,
         buffer: usize,
+        keys: Option<&BTreeSet<&str>>,
     ) -> Result<(Remote, (Url, BoxCloneSyncChannel))> {
         let url = target(addr.id);
         let (conn, mut reply) = self
@@ -348,15 +409,22 @@ impl Replication {
             conn,
             completed: false,
         };
-        let response = reply.read_to_end(128).await.with_context(|| {
-            remote
-                .conn
-                .close_reason()
-                .map_or("SQL holder disconnected", worker_error)
-        })?;
+        let response = reply
+            .read_to_end(if keys.is_some() { MAX_METADATA } else { 128 })
+            .await
+            .with_context(|| {
+                remote
+                    .conn
+                    .close_reason()
+                    .map_or("SQL holder disconnected", worker_error)
+            })?;
         budget.charge(response.len(), false)?;
         match serde_json::from_slice(&response)? {
-            Reply::Ready => (),
+            Reply::Ready if keys.is_none() => (),
+            Reply::SqlCrawls(required) if let Some(keys) = keys => {
+                check_summaries(keys, &required)?
+            }
+            Reply::SqlInputLimit => anyhow::bail!("worker SQL crawl key limit exceeded"),
             Reply::Stale => anyhow::bail!("SQL snapshot is stale or missing"),
             _ => anyhow::bail!(
                 "worker refused SQL: check permission, capacity and supported operations"
@@ -393,7 +461,8 @@ impl Replication {
         size: usize,
     ) -> Result<()> {
         ensure!(
-            (1..=distributed::MAX_INPUTS).contains(&job.fragments.len()),
+            job.fragments.len() <= distributed::MAX_INPUTS
+                && (job.check_crawls || !job.fragments.is_empty()),
             "SQL input stream limit exceeded"
         );
         let (Ok(_permit), Ok(limits), Some(readers)) = (
@@ -414,17 +483,30 @@ impl Replication {
         let run = async {
             let guard = readers.enter();
             report.budget.charge(size, false)?;
-            let parts = self
-                .open_assigned(job.work, None, &guard, deadline.into_std())
-                .await;
-            let holder = match parts {
-                Err(_) => Err(Reply::Stale),
-                Ok(parts) => distributed::holder(&job.fragments, parts, limits, &guard)
+            let prepare = async {
+                let parts = self
+                    .open_assigned(job.work, None, &guard, deadline.into_std())
                     .await
-                    .map_err(|_| Reply::Refused),
+                    .map_err(|_| Reply::Stale)?;
+                let (parts, reply) = if job.check_crawls {
+                    let (parts, crawls) =
+                        required_crawls(parts, &guard, deadline)
+                            .await
+                            .map_err(|error| match error.downcast_ref::<std::io::Error>() {
+                                Some(_) => Reply::Stale,
+                                None => Reply::SqlInputLimit,
+                            })?;
+                    (parts, Reply::SqlCrawls(crawls))
+                } else {
+                    (parts, Reply::Ready)
+                };
+                let holder = distributed::holder(&job.fragments, parts, limits, &guard)
+                    .await
+                    .map_err(|_| Reply::Refused)?;
+                Ok::<_, Reply>((holder, reply))
             };
-            let holder = match holder {
-                Ok(holder) => holder,
+            let (holder, ready) = match prepare.await {
+                Ok(prepared) => prepared,
                 Err(reply) => {
                     report
                         .budget
@@ -443,8 +525,8 @@ impl Replication {
             report.costs.extend(holder.costs);
             report
                 .budget
-                .charge(serde_json::to_vec(&Reply::Ready)?.len(), true)?;
-            send(&mut tx, &Reply::Ready).await?;
+                .charge(serde_json::to_vec(&ready)?.len(), true)?;
+            send(&mut tx, &ready).await?;
             let wire = Wire(
                 timeout(HANDSHAKE, conn.accept_bi()).await??,
                 report.budget.clone(),

@@ -197,26 +197,62 @@ impl Fragment {
     }
 }
 
-pub(super) fn aligned(plan: &LogicalPlan) -> bool {
-    (match plan {
-        LogicalPlan::TableScan(scan) => {
-            scan.skip.unwrap_or_default() == 0
-                && scan.filters.is_empty()
-                && empty_tables()
+#[derive(PartialEq)]
+enum Key {
+    Capture,
+    Crawl,
+    Site,
+}
+
+fn locality(plan: &LogicalPlan) -> Option<Key> {
+    match plan {
+        LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
+            let name = s.table_name.table();
+            if name == "crawls" {
+                Some(Key::Crawl)
+            } else {
+                empty_tables()
                     .iter()
-                    .any(|(name, _)| *name == scan.table_name.table())
+                    .any(|(n, _)| *n == name)
+                    .then_some(Key::Capture)
+            }
         }
-        LogicalPlan::Join(j) => {
-            matches!(
+        LogicalPlan::Join(j)
+            if matches!(
                 j.join_type,
                 JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi
-            ) && j.filter.is_none()
-                && matches!(j.on.as_slice(), [(Expr::Column(a),Expr::Column(b))] if a.name=="capture_id" && b.name=="capture_id")
+            ) && j.filter.is_none() =>
+        {
+            let [(Expr::Column(a), Expr::Column(b))] = j.on.as_slice() else {
+                return None;
+            };
+            if a.name != b.name {
+                return None;
+            }
+            let left = locality(&j.left)?;
+            let right = locality(&j.right)?;
+            match a.name.as_str() {
+                "capture_id" if left == Key::Capture && right == Key::Capture => Some(Key::Capture),
+                "capture_id" if left != Key::Crawl && right != Key::Crawl => Some(Key::Site),
+                "crawl" if left == Key::Crawl || right == Key::Crawl => Some(Key::Site),
+                _ => None,
+            }
         }
-        LogicalPlan::Filter(_) | LogicalPlan::SubqueryAlias(_) => true,
-        LogicalPlan::Projection(p) => p.expr.iter().all(|e| matches!(e, Expr::Column(_))),
-        _ => false,
-    }) && plan.inputs().iter().all(|p| aligned(p))
+        LogicalPlan::Filter(f) => locality(&f.input),
+        LogicalPlan::SubqueryAlias(a) => locality(&a.input),
+        LogicalPlan::Projection(p) if p.expr.iter().all(|e| matches!(e, Expr::Column(_))) => {
+            locality(&p.input)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn aligned(plan: &LogicalPlan) -> bool {
+    locality(plan) == Some(Key::Capture)
+}
+
+pub(super) fn same_site(plan: &LogicalPlan) -> bool {
+    locality(plan).is_some()
 }
 
 pub(super) fn can_ship(plan: &LogicalPlan) -> bool {

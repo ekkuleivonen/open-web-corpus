@@ -26,6 +26,7 @@ pub(in crate::replication) struct Coverage {
     pub(super) pins: Pins,
     pub plan: Plan,
     pub visits: Option<owc_control::VisitCoverage>,
+    pub summaries: Vec<owc_crawl::index::Summary>,
     pub sites: BTreeMap<String, Vec<usize>>,
     pub servers: Servers,
     pub local: BTreeMap<Hash, Arc<Snapshot>>,

@@ -353,8 +353,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         .coverage(
             owc_control::parsed::Selection::All,
             charlie.service.roots(),
-            false,
-            true,
+            parsed::Scope::Sql,
         )
         .await?;
     let work = coverage.assign(charlie.id())?.remove(&alice.id()).unwrap();
@@ -362,10 +361,14 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         owc_query::distributed::question(HEADINGS, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
-            .distribute()
+            .distribute(&[])
             .unwrap()
             .fragments;
-    let job = super::super::super::sql::Job { work, fragments };
+    let job = super::super::super::sql::Job {
+        work,
+        fragments,
+        check_crawls: false,
+    };
     settings(&alice, r#"{"offered_roles":[]}"#)?;
     assert!(matches!(
         charlie

@@ -34,6 +34,14 @@ use tree::{Edge, Filter, Root, Slot, Tree, select};
 
 pub(super) const SQL: &str = "compute:sql";
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Local,
+    Network,
+    Sql,
+    WithCrawls,
+}
+
 const SHARDS: u8 = 8;
 const LEASE: u64 = 3600 * 1_000_000_000;
 
@@ -882,8 +890,7 @@ impl Replication {
             .coverage(
                 selection,
                 if local { Servers::new() } else { self.roots() },
-                local,
-                false,
+                if local { Scope::Local } else { Scope::Network },
             )
             .await?
             .plan)
@@ -893,9 +900,10 @@ impl Replication {
         &self,
         selection: Selection,
         roots: Servers,
-        local: bool,
-        sql: bool,
+        scope: Scope,
     ) -> Result<Coverage> {
+        let local = scope == Scope::Local;
+        let sql = matches!(scope, Scope::Sql | Scope::WithCrawls);
         let mut coverage = Coverage::default();
         let plan = &mut coverage.plan;
         let mut claims = Claims::new();
@@ -1008,10 +1016,12 @@ impl Replication {
                     &lookup.roots,
                     &mut lookup.directory,
                     &mut lookup.budget,
+                    scope == Scope::WithCrawls,
                 )
                 .await
             {
-                Ok(visits) => {
+                Ok((visits, summaries)) => {
+                    coverage.summaries = summaries;
                     coverage.plan.incomplete |= !sql && visits.ready < visits.archived;
                     coverage.visits = Some(visits);
                 }

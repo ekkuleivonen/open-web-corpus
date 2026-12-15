@@ -56,6 +56,8 @@ pub(super) enum Reply {
     },
     Records(Vec<super::records::Notice>, bool),
     CrawlCoverage(super::Hash, Option<u64>),
+    SqlCrawls(Vec<String>),
+    SqlInputLimit,
     Members(Vec<super::Hash>),
     NewerRecord(Box<super::records::Signed>),
     Stale,
