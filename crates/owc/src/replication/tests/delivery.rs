@@ -841,6 +841,12 @@ async fn a_publication_during_discovery_refreshes_the_head_before_the_only_deliv
     publish(1).await?;
     let db = rusqlite::Connection::open(directory.dir.path().join(parsed::DATABASE))?;
     let old: Vec<u8> = db.query_row("SELECT data FROM entries WHERE level=0", [], |r| r.get(0))?;
+    let head = || {
+        db.query_row("SELECT data FROM entries WHERE level=-1", [], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+    };
+    let previous = head()?;
     let gate = directory.service.reply_gate.lock().await;
     let choices = Choices::default();
     let capture = visit(&fetcher, TERMS, 3);
@@ -851,7 +857,21 @@ async fn a_publication_during_discovery_refreshes_the_head_before_the_only_deliv
         result = &mut delivery => panic!("did not look up the head: {result:?}"),
     }
     publish(2).await?;
+    let current = head()?;
+    assert_eq!(
+        db.execute("UPDATE entries SET data=? WHERE level=-1", [previous])?,
+        1
+    );
     drop(gate);
+    tokio::select! {
+        reached = timeout(Duration::from_secs(3), directory.service.reached_gate.notified()) => reached?,
+        result = &mut delivery => panic!("did not refresh the head: {result:?}"),
+    }
+    assert!(attempts(&fetch).is_empty());
+    assert_eq!(
+        db.execute("UPDATE entries SET data=? WHERE level=-1", [current])?,
+        1
+    );
     assert_eq!(
         timeout(Duration::from_secs(5), delivery).await?,
         (Some(holder.id()), WriteResult::Confirmed)

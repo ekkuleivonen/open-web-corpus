@@ -354,7 +354,10 @@ fn charge(remaining: &mut usize, value: &impl Serialize) -> Result<()> {
 }
 
 #[derive(Debug)]
-pub(super) struct BranchChanged(pub usize);
+pub(super) struct BranchChanged {
+    remaining: usize,
+    source: Hash,
+}
 
 impl std::fmt::Display for BranchChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -404,7 +407,10 @@ impl Lookup<'_> {
         }
         ensure!(self.budget > 0, "parsed lookup exceeds memory budget");
         if changed {
-            anyhow::bail!(BranchChanged(self.budget));
+            anyhow::bail!(BranchChanged {
+                remaining: self.budget,
+                source: edge.slot.source
+            });
         }
         anyhow::bail!("missing parsed branch")
     }
@@ -699,6 +705,32 @@ pub(super) struct WriterHeads {
 }
 
 impl WriterHeads {
+    pub(super) async fn refresh(
+        &self,
+        peer: &Replication,
+        site: &str,
+        changed: &BranchChanged,
+    ) -> Result<Self> {
+        let mut remaining = changed.remaining;
+        let mut delays = [50, 100, 200, 400, 800].into_iter();
+        loop {
+            let fresh = peer
+                .read_heads(site, self.roots.clone(), false, remaining)
+                .await?;
+            let Some(head) = fresh.all.get(&changed.source) else {
+                anyhow::bail!("missing parsed source after refresh");
+            };
+            if head.root != self.all[&changed.source].root {
+                return Ok(fresh);
+            }
+            let Some(ms) = delays.next() else {
+                return Ok(fresh);
+            };
+            remaining = fresh.budget;
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+    }
+
     pub(super) async fn writers(
         &self,
         peer: &Replication,
@@ -787,7 +819,7 @@ impl Replication {
         self.read_heads(site, roots, repair, usize::MAX).await
     }
 
-    pub(super) async fn read_heads(
+    async fn read_heads(
         &self,
         site: &str,
         roots: Servers,

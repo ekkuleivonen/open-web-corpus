@@ -369,17 +369,17 @@ impl Replication {
         let lookup = async {
             let cell = choices.discovery(&site);
             let heads = cell
-                .get_or_try_init(|| self.writer_heads(&site, roots.clone(), false))
+                .get_or_try_init(|| self.writer_heads(&site, roots, false))
                 .await
                 .map_err(|_| "parsed head lookup unavailable")?;
             match heads.writers(self, url).await {
                 Ok(writers) => Ok((writers, heads.indexes.clone())),
                 Err(error) => {
-                    let Some(BranchChanged(remaining)) = error.downcast_ref() else {
+                    let Some(changed) = error.downcast_ref::<BranchChanged>() else {
                         return Err("parsed branch lookup unavailable");
                     };
-                    let fresh = self
-                        .read_heads(&site, roots, false, *remaining)
+                    let fresh = heads
+                        .refresh(self, &site, changed)
                         .await
                         .map_err(|_| "fresh parsed head unavailable")?;
                     let writers = fresh.writers(self, url).await.map_err(|error| {
