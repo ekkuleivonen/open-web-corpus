@@ -93,6 +93,7 @@ impl From<Value> for Cell {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Answer {
+    incomplete_summaries: bool,
     coverage: String,
     columns: Vec<String>,
     rows: Vec<Vec<Cell>>,
@@ -106,8 +107,14 @@ enum Run {
 #[derive(Default)]
 struct RunningQueries(Mutex<HashMap<(u64, u32), Run>>);
 
-async fn answer(session: Session, sql: String) -> Result<Answer, String> {
-    session.call(false, |client| collect(client, sql)).await
+async fn answer(
+    session: Session,
+    sql: String,
+    network_id: Option<String>,
+) -> Result<Answer, String> {
+    session
+        .call(false, network_id.as_deref(), |client| collect(client, sql))
+        .await
 }
 
 async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
@@ -123,6 +130,7 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
             );
         })
         .await?;
+    answer.incomplete_summaries = matches!(status, owc_control::QueryStatus::Summaries(true));
     answer.coverage = status.to_string();
     Ok(answer)
 }
@@ -134,8 +142,9 @@ async fn sql(
     running: State<'_, RunningQueries>,
     id: u32,
     sql: String,
+    network_id: Option<String>,
 ) -> Result<Answer, String> {
-    let task = tokio::spawn(answer(state.session(generation)?, sql));
+    let task = tokio::spawn(answer(state.session(generation)?, sql, network_id));
     {
         let mut runs = running.0.lock().unwrap();
         if let Some(Run::CancelledBeforeStart) = runs.remove(&(generation, id)) {
@@ -229,24 +238,86 @@ async fn status(state: State<'_, Connections>) -> Result<NetworkStatus, String> 
     state.active()?.status().await
 }
 
-#[tauri::command]
-async fn crawl(
-    state: State<'_, Connections>,
-    generation: u64,
+#[derive(Default)]
+struct RunningCrawls(Mutex<HashMap<(u64, String), oneshot::Sender<()>>>);
+
+impl RunningCrawls {
+    async fn request(
+        &self,
+        session: Session,
+        network_id: &str,
+        id: String,
+        args: owc_control::CrawlArgs,
+    ) -> Result<(), String> {
+        let key = (session.generation(), id);
+        let (send, receive) = oneshot::channel();
+        {
+            let mut runs = self.0.lock().unwrap();
+            if runs.contains_key(&key) {
+                return Err("This request is already running.".into());
+            }
+            runs.insert(key.clone(), send);
+        }
+        let result = session
+            .call(true, Some(network_id), |client| {
+                client.crawls_until(vec![args], |_| {}, |_| {}, async move {
+                    receive.await.map_err(std::io::Error::other)
+                })
+            })
+            .await;
+        self.0.lock().unwrap().remove(&key);
+        result
+    }
+
+    fn cancel(&self, generation: u64, id: String) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(&(generation, id))
+            .and_then(|sender| sender.send(()).ok())
+            .ok_or_else(|| "This crawl request is no longer connected.".into())
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct NewCrawl {
     pattern: String,
     from: Option<String>,
     limit: Option<u64>,
-) -> Result<(String, u64, bool), String> {
-    let args = owc_control::CrawlArgs {
-        pattern,
-        from,
-        limit,
-    };
-    let report = state
-        .session(generation)?
-        .call(true, |client| client.crawl(args, |_| {}))
-        .await?;
-    Ok((report.crawl, report.captured, report.capped))
+}
+
+#[tauri::command]
+async fn crawl(
+    state: State<'_, Connections>,
+    running: State<'_, RunningCrawls>,
+    generation: u64,
+    network_id: String,
+    id: String,
+    request: NewCrawl,
+) -> Result<(), String> {
+    running
+        .request(
+            state.session(generation)?,
+            &network_id,
+            id,
+            owc_control::CrawlArgs {
+                pattern: request.pattern,
+                from: request.from,
+                limit: request.limit,
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+fn cancel_crawl(
+    state: State<'_, Connections>,
+    running: State<'_, RunningCrawls>,
+    generation: u64,
+    id: String,
+) -> Result<(), String> {
+    state.session(generation)?;
+    running.cancel(generation, id)
 }
 
 #[derive(Debug, Serialize)]
@@ -257,7 +328,9 @@ struct LogEntry {
 
 async fn recent_logs(session: &Session) -> Result<Vec<LogEntry>, String> {
     let logs = session
-        .call(false, |client| client.logs(owc_control::MAX_LOG_ENTRIES))
+        .call(false, None, |client| {
+            client.logs(owc_control::MAX_LOG_ENTRIES)
+        })
         .await?;
     logs.entries
         .into_iter()
@@ -414,6 +487,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
+        .manage(RunningCrawls::default())
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             menu_bar::update_menu_bar,
@@ -421,6 +495,7 @@ pub fn run() {
             connection::select_connection,
             connection::confirm_connection,
             crawl,
+            cancel_crawl,
             logs,
             status,
             connection::peer_action,

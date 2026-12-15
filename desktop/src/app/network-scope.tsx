@@ -10,13 +10,13 @@ const KEPT = new Set<unknown>([peerKeys.status[0], choicesKey[0]]);
 export function NetworkScope() {
   const queryClient = useQueryClient();
   const { data: status, isSuccess } = useStatus();
-  const peerNetwork = status?.network;
+  const peerNetwork = status?.peer?.networkId;
   const scope = `${status?.generation}/${peerNetwork ?? ""}/${isSuccess && status?.peer ? "running" : "stopped"}`;
   const previous = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     if (previous.current !== null && previous.current !== scope) {
-      newCrawlSheet.set(false);
+      newCrawlSheet.set(null);
       clearQuery();
       queryDraft.set(null);
       lastActionError.set(null);

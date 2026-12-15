@@ -6,6 +6,7 @@ import { ResizeHandle } from "./layout/resizable";
 export type Column<T> = {
   key: string;
   header: string;
+  sort?: { direction?: "ascending" | "descending"; toggle: () => void };
   cell: (row: T) => ReactNode;
   align?: "right";
   className?: string;
@@ -114,6 +115,7 @@ export function DataTable<T>({
             {columns.map((column) => (
               <th
                 key={column.key}
+                aria-sort={column.sort?.direction}
                 ref={(cell) => {
                   headers.current[column.key] = cell;
                 }}
@@ -122,7 +124,12 @@ export function DataTable<T>({
                   column.align === "right" && "text-right",
                 )}
               >
-                {column.header}
+                {column.sort ? (
+                  <button type="button" className="hover:text-foreground" onClick={column.sort.toggle}>
+                    {column.header}
+                    {column.sort.direction && <span aria-hidden>{column.sort.direction === "ascending" ? " ↑" : " ↓"}</span>}
+                  </button>
+                ) : column.header}
                 <ResizeHandle
                   edge="right"
                   size={() => measured(column.key)}

@@ -47,7 +47,7 @@ export function Shell() {
           </div>
         </main>
       ) : state === "workspace" && status.data?.peer ? (
-        <Workspace key={status.data.generation} />
+        <Workspace key={`${status.data.generation}/${status.data.peer.networkId}`} />
       ) : (
         <StartPage choices={choices} status={status} state={state} />
       )}

@@ -90,7 +90,7 @@ async fn a_reinstalled_peer_does_not_receive_a_change() {
     let session = fixture.state.active().unwrap();
     {
         let (result, ()) = tokio::join!(
-            session.call(true, Client::stop),
+            session.call(true, None, Client::stop),
             fixture.expect_no_command(status("new"))
         );
         assert_eq!(result.unwrap_err(), MISMATCH);
@@ -116,7 +116,7 @@ async fn protocol_mismatch_says_which_side_to_update_before_sending_sql() {
             Response::error(owc_control::ErrorCode::IncompatibleVersion, "incompatible");
         response.version = version;
         let (result, ()) = tokio::join!(
-            crate::answer(session.clone(), "select 1".into()),
+            crate::answer(session.clone(), "select 1".into(), None),
             fixture.expect_no_command(response)
         );
         assert!(result.err().unwrap().contains(side));
@@ -127,7 +127,7 @@ async fn protocol_mismatch_says_which_side_to_update_before_sending_sql() {
 async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    let task = tokio::spawn(crate::answer(session.clone(), "select 1".into()));
+    let task = tokio::spawn(crate::answer(session.clone(), "select 1".into(), None));
     let mut stream = fixture.reply(status("peer")).await;
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
@@ -171,7 +171,7 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
 async fn disconnect_after_sending_a_change_reports_unknown_and_leaves_the_peer_alone() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    let task = tokio::spawn(async move { session.call(true, Client::stop).await });
+    let task = tokio::spawn(async move { session.call(true, None, Client::stop).await });
     let mut stream = fixture.reply(status("peer")).await;
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
@@ -417,4 +417,59 @@ async fn saved_menu_selection_rechecks_identity_and_cannot_undo_a_later_disconne
     assert!(reply.peer.is_none());
     assert_eq!(reply.confirm.unwrap().peer_id, "replacement");
     assert_eq!(state.snapshot().saved, choices.saved);
+}
+
+#[tokio::test]
+async fn a_different_network_does_not_receive_the_selected_crawl_query() {
+    let fixture = Fixture::confirmed().await;
+    let session = fixture.state.active().unwrap();
+    let (result, ()) = tokio::join!(
+        crate::answer(session, "SELECT * FROM crawls".into(), Some("other".into())),
+        fixture.expect_no_command(status("peer"))
+    );
+    assert_eq!(result.err().unwrap(), CHANGED);
+}
+
+#[tokio::test]
+async fn only_an_owned_request_can_cancel_its_live_control_stream() {
+    use tokio::io::AsyncReadExt;
+    let fixture = Fixture::confirmed().await;
+    let session = fixture.state.active().unwrap();
+    let generation = session.generation();
+    let running = Arc::new(crate::RunningCrawls::default());
+    let args = owc_control::CrawlArgs {
+        pattern: "example.org/*".into(),
+        from: None,
+        limit: Some(1000),
+    };
+    let request = args.clone();
+    let active = running.clone();
+    let task = tokio::spawn(async move {
+        active
+            .request(session, &"abcd".repeat(16), "owned".into(), request)
+            .await
+    });
+    let mut stream = fixture.reply(status("peer")).await;
+    assert_eq!(
+        read_frame::<_, Request>(&mut stream).await.unwrap(),
+        Some(Request::crawls(vec![args]))
+    );
+    assert!(running.cancel(generation + 1, "owned".into()).is_err());
+    assert!(running.cancel(generation, "other".into()).is_err());
+    running.cancel(generation, "owned".into()).unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), stream.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        owc_control::protocol::CANCEL_CRAWLS
+    );
+    write_frame(
+        &mut stream,
+        &Response::error(owc_control::ErrorCode::Cancelled, "crawl cancelled"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(task.await.unwrap().unwrap_err(), "crawl cancelled");
+    assert!(running.cancel(generation, "owned".into()).is_err());
 }

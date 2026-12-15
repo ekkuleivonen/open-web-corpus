@@ -1,9 +1,3 @@
-const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
-
-export function siteQuery(site: string) {
-  return `SELECT url, observed_at\nFROM pages\nWHERE site = ${quote(site)}\nORDER BY observed_at DESC\nLIMIT 100`;
-}
-
 export function previewQuery(table: string) {
   return `SELECT *\nFROM ${table}\nLIMIT 100`;
 }
