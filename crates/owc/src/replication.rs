@@ -138,6 +138,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     short_reply: AtomicBool,
     #[cfg(test)]
+    oversized_sketch: AtomicBool,
+    #[cfg(test)]
     reply_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
     reached_gate: Notify,
@@ -231,6 +233,8 @@ impl Replication {
             lose_acceptance: AtomicBool::default(),
             #[cfg(test)]
             short_reply: AtomicBool::default(),
+            #[cfg(test)]
+            oversized_sketch: AtomicBool::default(),
             #[cfg(test)]
             reply_gate: tokio::sync::Mutex::default(),
             #[cfg(test)]

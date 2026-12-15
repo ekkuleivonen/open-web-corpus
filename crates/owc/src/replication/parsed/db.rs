@@ -312,7 +312,19 @@ impl Replication {
             ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
             return self.outcomes(peer, site, view, ids).await;
         }
-        if let Operation::SnapshotOutcomes(source, version, ids) = op {
+        if let Operation::SnapshotSketch(source, version, level) = op {
+            ensure!(limits.allows(super::SQL));
+            let limits = self.worker_limits()?;
+            let Ok(_worker) = self.sql.workers.try_acquire() else {
+                return Ok(Reply::Busy);
+            };
+            let Some(snapshot) = self.published(source, version) else {
+                return Ok(Reply::Stale);
+            };
+            ensure!(snapshot.tree.seal.is_none() || self.shares_parts());
+            return snapshot.sketch(self, level, limits);
+        }
+        if let Operation::SnapshotOutcomes(source, version, scope, ids) = op {
             ensure!(limits.allows(super::SQL) && (1..=super::BATCH).contains(&ids.len()));
             let limits = self.worker_limits()?;
             let Ok(worker) = self.sql.workers.clone().try_acquire_owned() else {
@@ -323,7 +335,10 @@ impl Replication {
             };
             ensure!(snapshot.tree.seal.is_none() || self.shares_parts());
             return SQL_WORKER
-                .scope(Arc::new(worker), snapshot.outcomes(self, &ids, limits))
+                .scope(
+                    Arc::new(worker),
+                    snapshot.outcomes(scope, self, &ids, limits),
+                )
                 .await;
         }
         if let Operation::ReadPublished(version, slot) = op {

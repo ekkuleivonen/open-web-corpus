@@ -58,6 +58,8 @@ pub struct Catalog {
     pub marks: BTreeSet<[u8; 32]>,
     #[n(3)]
     pub observed: u64,
+    #[n(4)]
+    inputs: Option<BTreeMap<ByteArray<32>, Evidence>>,
 }
 
 fn root(dir: &Path, writer: bool) -> PathBuf {
@@ -122,6 +124,38 @@ impl Catalog {
         sync_dir(folder)
     }
 
+    pub fn verified(&self, view: &View) -> io::Result<Option<&Evidence>> {
+        let Some(inputs) = &self.inputs else {
+            return Ok(None);
+        };
+        Ok(inputs.get(&view.input_key()?))
+    }
+
+    pub fn remember(&mut self, key: ByteArray<32>, inputs: Evidence) -> io::Result<()> {
+        let mut live = BTreeSet::new();
+        for e in self.active.iter().chain(&self.pending) {
+            live.insert(e.view.input_key()?);
+        }
+        let checked = self.inputs.get_or_insert_default();
+        checked.insert(key, inputs);
+        checked.retain(|key, _| live.contains(key));
+        Ok(())
+    }
+
+    pub fn combined(&self) -> io::Result<Evidence> {
+        let mut inputs = fingerprint::Builder::default();
+        for entry in &self.active {
+            let checked = self
+                .verified(&entry.view)?
+                .ok_or_else(|| corrupt("missing verified parsed inputs".into()))?;
+            if checked.count != entry.view.range.captures {
+                return Err(corrupt("wrong parsed input count".into()));
+            }
+            inputs.merge(checked)?;
+        }
+        Ok(inputs.finish())
+    }
+
     pub fn blobs(&self) -> impl Iterator<Item = &Blob> {
         self.active
             .iter()
@@ -154,6 +188,10 @@ impl Blob {
 }
 
 impl View {
+    pub fn input_key(&self) -> io::Result<ByteArray<32>> {
+        Ok((*blake3::hash(&minicbor::to_vec(self).map_err(io::Error::other)?).as_bytes()).into())
+    }
+
     pub fn files(&self, folder: &Path) -> io::Result<PartFiles> {
         self.files_in(folder, folder)
     }
@@ -225,10 +263,16 @@ impl View {
     }
 
     pub fn verify(&self, folder: &Path) -> io::Result<()> {
-        self.verify_update(folder, folder, &Catalog::default())
+        self.verify_update(folder, folder, &Catalog::default(), None)
     }
 
-    pub fn verify_update(&self, folder: &Path, stage: &Path, prior: &Catalog) -> io::Result<()> {
+    pub fn verify_update(
+        &self,
+        folder: &Path,
+        stage: &Path,
+        prior: &Catalog,
+        mut inputs: Option<&mut fingerprint::Builder>,
+    ) -> io::Result<()> {
         let files = self.files_in(folder, stage)?;
         let known: HashMap<_, _> = prior.blobs().map(|b| (*b.hash, b)).collect();
         let reused: HashSet<_> = self
@@ -249,6 +293,9 @@ impl View {
             };
             let mut input = Records::open(&self.part, &of.archive, bodies)?;
             while let Some(row) = input.read()? {
+                if let Some(inputs) = &mut inputs {
+                    inputs.record(&self.part, &row.record, row.capture_id);
+                }
                 let capture = Capture::new(&row)?;
                 let id = capture.id()?;
                 if !ids.insert(id.clone()) {
@@ -709,12 +756,13 @@ pub fn export(
                     }
                 }
             }
-            view.verify_update(folder, stage, previous)?;
+            view.verify_update(folder, stage, previous, None)?;
         }
         published.ready += view.range.captures;
         published.ranges.push(view.range.clone());
     }
     if published.ready < committed {
+        published.inputs = None;
         published.pending_sites = None;
     }
     Ok(Some(Export {

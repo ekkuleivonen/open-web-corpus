@@ -21,6 +21,84 @@ pub(super) fn start(peer: &Peer) -> Result<Index> {
 }
 
 #[tokio::test]
+async fn only_a_verified_tail_of_at_most_one_batch_can_answer_for_the_earlier_crawl() -> Result<()>
+{
+    use records::Membership;
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let mut db = start(&peer)?;
+    let id = |n: usize| Hash::new(n.to_le_bytes());
+    db.append("1p1", [Ok(*id(0).as_bytes())])?;
+    let pin = db.record("1p1")?.unwrap().0;
+    let digest = Hash::from_bytes(pin.digest);
+    let check = |digest, request| {
+        peer.service
+            .membership(pin.crawl.clone(), digest, pin.archived, request, true)
+    };
+    db.append("1p1", (1..=parsed::BATCH).map(|n| Ok(*id(n).as_bytes())))?;
+    let candidates = Membership::Candidates(vec![id(0), id(1), id(parsed::BATCH)]);
+    assert!(
+        matches!(check(digest, candidates).await?, Reply::Membership(found) if found == [true, false, false])
+    );
+    assert!(
+        matches!(check(digest, Membership::Check).await?, Reply::Fingerprint(value) if Some(*value.as_bytes()) == pin.fingerprint)
+    );
+    assert!(matches!(
+        check(id(2), Membership::Check).await?,
+        Reply::Stale
+    ));
+    db.append("1p1", [Ok(*id(parsed::BATCH + 1).as_bytes())])?;
+    assert!(matches!(
+        check(digest, Membership::Check).await?,
+        Reply::Stale
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_starter_upgrades_finished_membership_and_the_copy_checks_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    db.append("1p1", [Ok([1; 32])])?;
+    db.confirmed("1p1", &[[1; 32]])?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    let mut old = db.record("1p1")?.unwrap().0;
+    let expected = db.evidence(&old)?.unwrap();
+    old.fingerprint = None;
+    old.parser -= 1;
+    let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
+    raw.execute("DELETE FROM fingerprints", [])?;
+    raw.execute("UPDATE records SET summary=?", [serde_json::to_vec(&old)?])?;
+    let signed = a.service.signed_record("1p1")?.unwrap();
+    let keep = Session::KeepRecord(
+        Box::new(signed.clone()),
+        [(a.id(), a.service.statement(&signed, true))].into(),
+    );
+    assert!(matches!(
+        a.service.exchange(b.id().into(), keep).await?,
+        Reply::State(_)
+    ));
+    let copy = Index::read(b.dir.path())?.unwrap();
+    assert_eq!(copy.record("1p1")?.unwrap().0, old);
+    a.service
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 1, true)
+        .await?;
+    let new = db.record("1p1")?.unwrap().0;
+    assert!(new.succeeds(&old));
+    assert_eq!(new.finished_at, old.finished_at);
+    assert_eq!(new.parser, old.parser);
+    assert_eq!(new.digest, old.digest);
+    assert_eq!(copy.record("1p1")?.unwrap().0, new);
+    assert_eq!(copy.evidence(&new)?, Some(expected));
+    let mut downgrade = old;
+    downgrade.updated_at = new.updated_at + 1;
+    assert!(!downgrade.succeeds(&new));
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -52,6 +130,22 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         (0..2500_u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes())),
     )?;
     let new = a.service.signed_record("1p1")?.unwrap();
+    let mut forged = new.clone();
+    forged.summary.fingerprint = Some([0; 32]);
+    assert!(matches!(
+        a.service.exchange(b.id().into(), keep(&forged)).await?,
+        Reply::Refused
+    ));
+    let evidence = db.evidence(&new.summary)?.unwrap();
+    assert!(
+        db.append("1p1", [Ok([77; 32]), Err(rusqlite::Error::InvalidQuery)])
+            .is_err()
+    );
+    assert_eq!(
+        a.service.signed_record("1p1")?.unwrap().summary,
+        new.summary
+    );
+    assert_eq!(db.evidence(&new.summary)?, Some(evidence.clone()));
     let (conn, mut reply) = a.service.begin(b.id().into(), &keep(&new)).await?;
     let (mut send, mut offset) = timeout(Duration::from_secs(5), conn.accept_bi()).await??;
     assert_eq!(offset.read_to_end(8).await?, 0u64.to_be_bytes());
@@ -87,7 +181,9 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         new.summary,
         b.service.signed_record("1p1")?.unwrap().summary
     );
-    Index::read(b.dir.path())?.unwrap().verify(&new.summary)?;
+    let copy = Index::read(b.dir.path())?.unwrap();
+    copy.verify(&new.summary)?;
+    assert_eq!(copy.evidence(&new.summary)?, Some(evidence));
     let wrong = rusqlite::Connection::open(b.dir.path().join(owc_crawl::index::DATABASE))?;
     wrong.execute("UPDATE members SET capture=? WHERE ordinal=0", [[0u8; 32]])?;
     db.phase("1p1", Phase::Finished, None, None)?;
@@ -410,6 +506,7 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
     db.phase("1p1", Phase::Finished, None, None)?;
     db.confirmed("1p1", &[[1; 32]])?;
     let mut old = db.record("1p1")?.unwrap().0;
+    let membership = db.evidence(&old)?.unwrap();
     old.parser -= 1;
     let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
     raw.execute("UPDATE records SET summary=?", [serde_json::to_vec(&old)?])?;
@@ -428,6 +525,7 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
     a.service.maintain_records(&contributions, 1, true).await?;
     let current = b.service.signed_record("1p1")?.unwrap().summary;
     assert!(current.succeeds(&old));
+    assert_eq!(db.evidence(&current)?, Some(membership));
     assert_eq!(
         (current.parser, current.indexed, current.status()),
         (owc_parse::PARSER_VERSION, 0, "indexing")
@@ -514,6 +612,7 @@ async fn conflicting_starters_and_forks_do_not_hide_unrelated_crawls() -> Result
             let mut conflicting = db.record("1p1")?.unwrap().0;
             conflicting.archived = 0;
             conflicting.digest = [0; 32];
+            conflicting.fingerprint = None;
             conflicting.updated_at += 1;
             let signature = a.service.endpoint.secret_key().sign(
                 &crate::replication::records::Signed::message(a.service.secret, &conflicting)?,

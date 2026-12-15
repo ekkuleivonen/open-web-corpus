@@ -186,6 +186,62 @@ async fn text_stays_with_the_captures_in_either_join_order_and_summaries_match_c
     )?;
     db.start(&crawl("3p3", "music.test"), index.id(), binding)?;
     db.append("3p3", [Ok(captures[5])])?;
+    let peer = &reader.service;
+    let mut pinned = peer
+        .coverage(
+            owc_control::parsed::Selection::All,
+            peer.roots(),
+            parsed::Scope::Sql,
+        )
+        .await?;
+    let all = CaptureCoverage {
+        ready: 6,
+        archived: 7,
+        ..Default::default()
+    };
+    assert_eq!(pinned.captures, Some(all));
+    let shared = pinned
+        .plan
+        .views
+        .iter_mut()
+        .find(|v| v.available.contains(&replica.id().to_string()))
+        .unwrap();
+    assert_eq!(shared.available.len(), 2);
+    shared
+        .available
+        .sort_by_key(|id| *id != first.id().to_string());
+    let records = peer
+        .catalogue(
+            None,
+            None,
+            &peer.roots(),
+            &mut Default::default(),
+            &mut (1 << 20),
+        )
+        .await?;
+    let check = || async { peer.compare(&records, &pinned, &mut (4 << 20)).await };
+    let busy = first.service.sql.workers.try_acquire_many(2)?;
+    assert_eq!(check().await?, Some(all));
+    drop(busy);
+    peer.unreachable.lock().unwrap().insert(first.id());
+    assert_eq!(check().await?, Some(all));
+    peer.unreachable.lock().unwrap().insert(replica.id());
+    assert!(check().await.is_err());
+    peer.unreachable.lock().unwrap().clear();
+    pinned.fingerprints.clear();
+    peer.verified_crawls.lock().unwrap().clear();
+    let exact = peer
+        .cover_records(
+            None,
+            &pinned,
+            &peer.roots(),
+            &mut Default::default(),
+            &mut (1 << 20),
+            false,
+        )
+        .await?;
+    assert_eq!(exact.0, all);
+    drop(pinned);
     let summaries = db.summaries()?;
     let mut files = vec![];
     for peer in [&first, &second, &other] {

@@ -1,5 +1,5 @@
 mod catalogue;
-pub(super) use catalogue::{DIRECTORY, List, Notice};
+pub(super) use catalogue::{DIRECTORY, List, Membership, Notice};
 use std::{
     collections::BTreeMap,
     io::BufReader,
@@ -364,17 +364,29 @@ impl Replication {
         summary: &Summary,
         contributions: &Contributions,
     ) -> Result<()> {
-        if summary.peer != self.endpoint.id()
-            || (summary.parser != PARSER_VERSION && summary.finished_at.is_some())
-        {
+        if summary.peer != self.endpoint.id() {
             return Ok(());
         }
-        if summary.parser == PARSER_VERSION && summary.archived == summary.indexed {
+        let finished = if summary.parser == PARSER_VERSION {
+            summary.archived == summary.indexed
+        } else {
+            summary.finished_at.is_some()
+        };
+        if finished && (summary.archived == 0 || summary.fingerprint.is_some()) {
+            return Ok(());
+        }
+        let dir = self.dir.clone();
+        let old = summary.clone();
+        let mut index = blocking(move || -> Result<_> {
+            let mut index = Index::open(&dir)?;
+            index.upgrade(&old)?;
+            Ok(index)
+        })
+        .await??;
+        if finished {
             return Ok(());
         }
         let site = summary.site()?;
-        let mut index = Index::open(&self.dir)?;
-        index.upgrade(summary)?;
         let mut heads = None;
         let mut offset = self
             .record_round

@@ -7,6 +7,7 @@ mod capture;
 pub use capture::SignedCapture;
 mod disk;
 mod documents;
+pub mod fingerprint;
 mod parsed;
 pub mod part;
 mod readers;

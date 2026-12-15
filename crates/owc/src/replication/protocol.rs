@@ -63,6 +63,7 @@ pub(super) enum Request {
         Vec<super::parsed::Assignment>,
         Option<super::Hash>,
     ),
+    Membership(String, super::Hash, u64, super::records::Membership),
     ReadMembers(String, super::Hash, u64, u64),
     CheckRecord(Box<super::records::Signed>),
     Check(Segment),
@@ -85,6 +86,9 @@ pub(super) enum Reply {
     },
     Records(Vec<super::records::Notice>, bool),
     CrawlCoverage(super::Hash, Option<u64>),
+    Fingerprint(super::Hash),
+    Sketch(String, Option<String>),
+    Membership(Vec<bool>),
     SqlCrawls(Vec<String>),
     SqlError(super::sql::Failure),
     Members(Vec<super::Hash>),
@@ -142,6 +146,8 @@ pub(super) struct Requests {
     pub(super) report_bytes: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) fleet_attempts: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) coverage_ids: std::sync::atomic::AtomicUsize,
     hints: MemoryLookup,
     recent: Mutex<VecDeque<EndpointId>>,
     pub(super) sessions: Semaphore,
@@ -181,6 +187,8 @@ impl Requests {
             report_bytes: Default::default(),
             #[cfg(test)]
             fleet_attempts: Default::default(),
+            #[cfg(test)]
+            coverage_ids: Default::default(),
             hints,
             recent: Mutex::default(),
             sessions: Semaphore::new(routes::MAX_ROOTS),
@@ -377,7 +385,25 @@ impl Replication {
                 super::Ordering::Relaxed,
             );
         }
-        request.decode_reply(&bytes)
+        let reply = request.decode_reply(&bytes)?;
+        #[cfg(test)]
+        {
+            let ids = match (&request, &reply) {
+                (_, Reply::Members(ids)) => ids.len(),
+                (Request::Membership(_, _, _, super::records::Membership::Candidates(ids)), _) => {
+                    ids.len()
+                }
+                (Request::ParsedV1(op), _) => match op.as_ref() {
+                    super::parsed::Operation::SnapshotOutcomes(_, _, _, ids) => ids.len(),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            self.requests
+                .coverage_ids
+                .fetch_add(ids, super::Ordering::Relaxed);
+        }
+        Ok(reply)
     }
 
     pub(super) async fn begin(
@@ -557,6 +583,10 @@ impl Replication {
                 .record_scope(site, work, None, expected)
                 .await
                 .unwrap_or(Reply::Refused),
+            Request::Membership(crawl, digest, count, check) => self
+                .membership(crawl, digest, count, check, false)
+                .await
+                .unwrap_or(Reply::Refused),
             Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
             Request::ReadMembers(crawl, digest, through, from) => self
                 .read_members(&crawl, digest, through, from)
@@ -575,6 +605,17 @@ impl Replication {
     #[cfg(test)]
     async fn before_reply(&self, conn: &Connection, reply: Reply, head: bool) -> Reply {
         let reply = match reply {
+            Reply::Sketch(_, ready)
+                if self.oversized_sketch.swap(false, super::Ordering::Relaxed) =>
+            {
+                Reply::Sketch("A".repeat(8193), ready)
+            }
+            Reply::Sketch(mut bytes, ready)
+                if self.short_reply.swap(false, super::Ordering::Relaxed) =>
+            {
+                bytes.pop();
+                Reply::Sketch(bytes, ready)
+            }
             Reply::Outcomes(mut statuses)
                 if self.short_reply.swap(false, super::Ordering::Relaxed) =>
             {

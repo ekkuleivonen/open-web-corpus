@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use base64::prelude::*;
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use owc_control::parsed::Selection;
@@ -83,11 +84,12 @@ pub(in crate::replication) struct Coverage {
     pub writers: Vec<(String, EndpointAddr)>,
 }
 
+type Scoped = Vec<([u8; 32], Hash, Outcome)>;
 type Captures = HashMap<[u8; 32], bool>;
 
 pub(in crate::replication) struct Snapshot {
     pub(super) tree: LocalSource,
-    inputs: OnceCell<(Captures, OwnedSemaphorePermit)>,
+    inputs: OnceCell<(Scoped, OwnedSemaphorePermit)>,
 }
 
 fn reply(ids: &[[u8; 32]], found: &Captures, complete: bool) -> Reply {
@@ -111,8 +113,34 @@ impl Snapshot {
         })
     }
 
+    pub(in crate::replication) fn sketch(
+        &self,
+        peer: &Replication,
+        level: usize,
+        limits: owc_query::QueryLimits,
+    ) -> Result<Reply> {
+        let Some((all, ready)) = &self.tree.inputs else {
+            return Ok(Reply::Missing);
+        };
+        let _permit = peer.sql.inputs.try_acquire_many(64 << 10)?;
+        ensure!(
+            COVERAGE_BYTES - peer.sql.inputs.available_permits() <= limits.memory / 8,
+            "SQL coverage memory limit exceeded"
+        );
+        let pending = all.count != ready.count;
+        Ok(Reply::Sketch(
+            BASE64_STANDARD.encode(all.section(level)?),
+            if pending {
+                Some(BASE64_STANDARD.encode(ready.section(level)?))
+            } else {
+                None
+            },
+        ))
+    }
+
     pub(in crate::replication) async fn outcomes(
         &self,
+        scope: Hash,
         peer: &Replication,
         ids: &[[u8; 32]],
         limits: owc_query::QueryLimits,
@@ -121,14 +149,25 @@ impl Snapshot {
             .inputs
             .get_or_try_init(|| self.scan(peer, limits))
             .await?;
-        Ok(reply(ids, found, self.tree.complete()))
+        let mut statuses = Vec::with_capacity(ids.len());
+        for id in ids {
+            statuses.push(match found.binary_search_by_key(id, |row| row.0) {
+                Ok(i) => {
+                    ensure!(found[i].1 == scope, "wrong crawl for SQL input");
+                    found[i].2
+                }
+                Err(_) if self.tree.complete() => Outcome::Absent,
+                Err(_) => Outcome::Unknown,
+            });
+        }
+        Ok(Reply::Outcomes(statuses))
     }
 
     async fn scan(
         &self,
         peer: &Replication,
         limits: owc_query::QueryLimits,
-    ) -> Result<(Captures, OwnedSemaphorePermit)> {
+    ) -> Result<(Scoped, OwnedSemaphorePermit)> {
         let tree = self.tree.clone();
         let count = if tree.seal.is_some() {
             tree.held
@@ -156,20 +195,77 @@ impl Snapshot {
             .scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         blocking(move || -> Result<_> {
-            let mut found = Captures::with_capacity(count as usize);
-            tree.each_input(&folder, Some(deadline), |id, ready| {
+            let mut found = Scoped::with_capacity(count as usize);
+            let mut add = |row: owc_store::Stored, ready: bool| {
+                let scope = owc_store::fingerprint::scope(
+                    &row.record.network_id,
+                    &tree.root.site,
+                    &row.record.crawl,
+                );
+                let state = if !ready {
+                    Outcome::Pending
+                } else if tree.seal.is_some() {
+                    Outcome::Ready
+                } else {
+                    Outcome::Unknown
+                };
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "SQL coverage time limit exceeded",
                     ));
                 }
-                if found.len() as u64 >= count || found.insert(id, ready).is_some() {
+                if found.len() as u64 >= count {
                     return Err(io::Error::other("conflicting SQL inputs"));
                 }
+                found.push((row.capture_id, Hash::from_bytes(scope), state));
                 Ok(())
-            })?;
+            };
+            if let Some(read) = &tree.read {
+                read.each_record(deadline, &mut add)?;
+            } else {
+                for entry in tree.held.values() {
+                    let files = entry.view.files(&folder)?;
+                    for of in files.archives {
+                        let mut input = Records::open(&files.part, &of.archive, Bodies::None)?;
+                        while let Some(row) = input.read()? {
+                            add(row, true)?;
+                        }
+                    }
+                }
+            }
             ensure!(found.len() as u64 == count, "missing SQL inputs");
+            found.sort_unstable_by_key(|row| row.0);
+            ensure!(
+                !found.windows(2).any(|rows| rows[0].0 == rows[1].0),
+                "conflicting SQL inputs"
+            );
+            ensure!(
+                Instant::now() < deadline,
+                "SQL coverage time limit exceeded"
+            );
+            if let Some(read) = &tree.read {
+                read.ready_ids(|id| {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "SQL coverage time limit exceeded",
+                        ));
+                    }
+                    let Ok(i) = found.binary_search_by_key(&id, |row| row.0) else {
+                        return Err(io::Error::other("conflicting SQL inputs"));
+                    };
+                    if found[i].2 != Outcome::Unknown {
+                        return Err(io::Error::other("conflicting SQL inputs"));
+                    }
+                    found[i].2 = Outcome::Ready;
+                    Ok(())
+                })?;
+                ensure!(
+                    found.iter().all(|(_, _, s)| *s != Outcome::Unknown),
+                    "missing SQL inputs"
+                );
+            }
             Ok((found, permit))
         })
         .await?
