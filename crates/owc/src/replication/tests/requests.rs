@@ -395,6 +395,16 @@ async fn an_approval_only_admits_the_confirmed_gossip_handshake_once() -> Result
         Reply::Routes(_)
     ));
     rejected(dial().await?).await?;
+    let other_dir = tempfile::tempdir()?;
+    let other = Fleets::fixture(other_dir.path(), &network, endpoint.secret_key());
+    let conflicting = Replication::open(other_dir.path(), &network, endpoint.clone(), other)?;
+    assert!(
+        conflicting
+            .ask(addr.clone(), Request::AdmitGossip)
+            .await
+            .is_err()
+    );
+    rejected(dial().await?).await?;
     let expired = approve().await;
     tokio::time::pause();
     tokio::time::advance(protocol::HANDSHAKE + Duration::from_millis(1)).await;
