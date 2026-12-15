@@ -31,7 +31,7 @@ type LocalSource = Arc<Tree>;
 #[cfg(test)]
 pub(super) use publish::Publications;
 pub(super) use tree::Page;
-use tree::{Edge, Filter, Root, Slot, Tree, select};
+use tree::{Edge, Filter, Revision, Root, Slot, Tree, select};
 
 pub(super) const SQL: &str = "compute:sql";
 
@@ -166,6 +166,9 @@ impl Replication {
             && claim.seal.as_ref().is_none_or(|head| {
                 head.root.source == root.source
                     && head.root.origin == root.origin
+                    && head.root.site == root.site
+                    && head.root.scope == root.scope
+                    && head.root.revision.parser == root.revision.parser
                     && (claim.addr.id == root.origin || head.root == *root)
                     && self.valid_certificate(&head.root, &head.seal)
             })
@@ -265,11 +268,51 @@ struct ParsedSource {
 
 type Claims = BTreeMap<(Hash, EndpointId), Claim>;
 
-fn remember(claims: &mut Claims, claim: Claim) {
+fn remember(claims: &mut Claims, claim: Claim, incomplete: &mut bool) {
     let key = (claim.root.source, claim.addr.id);
-    if claims.get(&key).is_none_or(|old| claim.issued > old.issued) {
-        claims.insert(key, claim);
+    if let Some(old) = claims.get(&key)
+        && claim.issued <= old.issued
+    {
+        *incomplete |= claim.issued == old.issued && claim.signature != old.signature;
+        return;
     }
+    claims.insert(key, claim);
+}
+
+impl Revision {
+    fn covers(self, prior: Self) -> bool {
+        self.parser == prior.parser
+            && self.ready >= prior.ready
+            && self.committed >= prior.committed
+    }
+
+    fn prefer_seal(self, issued: u64, sealed: Self, generation: u64) -> Result<bool> {
+        if issued < generation && sealed.covers(self) {
+            return Ok(true);
+        }
+        ensure!(
+            issued != generation && self.covers(sealed),
+            "inconsistent parsed versions"
+        );
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn signing_a_seal_later_cannot_hide_more_recent_inputs_or_resolve_a_conflict() -> Result<()> {
+    let revision = |committed, ready| Revision {
+        parser: owc_parse::PARSER_VERSION,
+        committed,
+        ready,
+        parts: 1,
+    };
+    let open = revision(82, 81);
+    assert!(!open.prefer_seal(1, revision(81, 81), 2)?);
+    assert!(open.prefer_seal(1, revision(82, 82), 2)?);
+    assert!(open.prefer_seal(1, revision(83, 80), 2).is_err());
+    assert!(open.prefer_seal(1, revision(82, 82), 1).is_err());
+    Ok(())
 }
 
 fn parsed_sources(
@@ -286,6 +329,9 @@ fn parsed_sources(
             let current = newest
                 .entry(root.source)
                 .or_insert((generation, &head.root));
+            if current.0 == generation && current.1 != &head.root {
+                *incomplete = true;
+            }
             if current.0 < generation {
                 *current = (generation, &head.root);
             }
@@ -307,13 +353,19 @@ fn parsed_sources(
             sealed: None,
             holders: Servers::new(),
         });
-        if claims
-            .get(&(source, root.origin))
-            .is_some_and(|claim| claim.issued < generation)
-            && root.revision.ready >= entry.root.revision.ready
-            && root.revision.committed >= entry.root.revision.committed
+        if let Some(writer) = claims.get(&(source, root.origin))
+            && entry.root != *root
         {
-            entry.root = root.clone();
+            *incomplete |= writer.root.site != root.site;
+            match writer
+                .root
+                .revision
+                .prefer_seal(writer.issued, root.revision, generation)
+            {
+                Ok(true) => entry.root = root.clone(),
+                Ok(false) => (),
+                Err(_) => *incomplete = true,
+            }
         }
         entry.sealed = Some(Sealed {
             version: root.version().to_string(),
@@ -346,7 +398,7 @@ fn parsed_sources(
         }
         if claim.root == entry.root {
             entry.holders.insert(claim.addr.id, claim.addr);
-        } else if claim.seal.is_none() {
+        } else if claim.seal.is_none() && claim.addr.id != entry.root.origin {
             *incomplete = true;
         }
     }
@@ -685,7 +737,7 @@ impl Lookup<'_> {
                                 if claim.addr.id != self.peer.endpoint.id()
                                     || !claims.contains_key(&(claim.root.source, claim.addr.id))
                                 {
-                                    remember(claims, claim);
+                                    remember(claims, claim, &mut plan.incomplete);
                                 }
                             } else {
                                 plan.incomplete = true;
@@ -831,7 +883,7 @@ impl Replication {
                         break;
                     }
                     trees.insert(source, Arc::new(tree));
-                    remember(claims, claim);
+                    remember(claims, claim, &mut plan.incomplete);
                 }
                 Err(_) => plan.incomplete = true,
                 _ => (),
@@ -934,7 +986,7 @@ impl Replication {
                         break;
                     }
                     trees.insert(tree.root.source, tree);
-                    remember(&mut claims, claim);
+                    remember(&mut claims, claim, &mut plan.incomplete);
                 }
                 Err(_) => plan.incomplete = true,
                 _ => (),

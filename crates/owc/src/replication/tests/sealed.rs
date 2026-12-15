@@ -1044,3 +1044,94 @@ async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_newer_signed_seal_supersedes_an_open_publication_without_adding_a_holder() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let origin = Peer::new(&net, &lookup).await;
+    let copy = Peer::new(&net, &lookup).await;
+    let fetcher = Peer::new(&net, &lookup).await;
+    let writer = attach(&origin)?;
+    let _reader = attach(&copy)?;
+    let roots = Servers::from([(origin.id(), origin.service.endpoint.addr())]);
+    for peer in [&copy, &fetcher] {
+        peer.service.routes(roots.clone())?;
+    }
+    settings(&fetcher, r#"{"roles":[]}"#)?;
+    let publish = async |peer: &Peer| {
+        peer.service
+            .publish_parsed(&mut parsed::Publications::default())
+            .await
+    };
+    add_capture(&writer, 1)?;
+    build(&origin, &writer, RowsPolicy::default()).await?;
+    publish(&origin).await?;
+    let plan = async || {
+        fetcher
+            .service
+            .parsed(owc_control::parsed::Selection::Site(SITE.into()), false)
+            .await
+    };
+    let open = plan().await?;
+    assert!(!open.incomplete && open.views[0].sealed.is_none());
+    seal(&origin, &writer, u64::MAX, u64::MAX).await?;
+    let contributions = [copy.contribution(ROLES)].into();
+    assert_eq!(
+        origin
+            .service
+            .maintain_parts(&contributions, 0)
+            .await?
+            .protected,
+        1
+    );
+    publish(&copy).await?;
+    let sealed = plan().await?;
+    assert_ne!(sealed.views[0].version, open.views[0].version);
+    assert_eq!(sealed.views[0].holders, [copy.id().to_string()]);
+    let heads = fetcher
+        .service
+        .writer_heads(SITE, roots.clone(), false)
+        .await?;
+    assert!(
+        heads
+            .writers(&fetcher.service, "https://example.com/terms")
+            .await?
+            .is_empty()
+    );
+    assert!(!sealed.incomplete, "{sealed:?}");
+    let db = rusqlite::Connection::open(origin.dir.path().join(parsed::DATABASE))?;
+    let original: Vec<u8> = db.query_row(
+        "SELECT data FROM entries WHERE level=-1 AND holder=?",
+        [copy.id().as_bytes()],
+        |row| row.get(0),
+    )?;
+    let mut forged: serde_json::Value = serde_json::from_slice(&original)?;
+    let generation = &mut forged["Head"]["seal"]["seal"]["generation"];
+    *generation = (generation.as_u64().unwrap() + 1).into();
+    let replace = "UPDATE entries SET data=? WHERE level=-1 AND holder=?";
+    db.execute(
+        replace,
+        (serde_json::to_vec(&forged)?, copy.id().as_bytes()),
+    )?;
+    assert!(
+        fetcher
+            .service
+            .writer_heads(SITE, roots.clone(), false)
+            .await
+            .is_err()
+    );
+    db.execute(replace, (original, copy.id().as_bytes()))?;
+    publish(&origin).await?;
+    let current = fetcher.service.writer_heads(SITE, roots, false).await?;
+    assert_eq!(
+        current
+            .writers(&fetcher.service, "https://example.com/terms")
+            .await?[0]
+            .1
+            .id,
+        origin.id()
+    );
+    Ok(())
+}
