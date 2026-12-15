@@ -1,27 +1,9 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
-const ts = require("typescript");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 
-function loader(modules) {
-  function load(id) {
-    if (modules[id]) return modules[id];
-    if (!id.startsWith("@/")) return require(id);
-    const base = path.join(__dirname, "../src", id.slice(2));
-    const fileName = fs.existsSync(`${base}.tsx`) ? `${base}.tsx` : `${base}.ts`;
-    const { outputText } = ts.transpileModule(fs.readFileSync(fileName, "utf8"), {
-      fileName,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-    });
-    const exports = {};
-    new Function("exports", "require", outputText)(exports, load);
-    return exports;
-  }
-  return load;
-}
+const loader = require("./loader.cjs");
 
 function screen(target, data, error, saved = []) {
   const modules = {

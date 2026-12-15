@@ -63,6 +63,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     let mut result =
         json!({"version": 1, "controlProtocol": owc_control::PROTOCOL_VERSION, "peer": null});
     if json && !folder.try_exists().map_err(|e| e.to_string())? {
+        result["recommended"] = json!(owc::Limits::recommended(folder));
         return Ok(result.to_string());
     }
     let (saved, _) = Membership::load(folder)?;

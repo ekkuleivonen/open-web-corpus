@@ -1,7 +1,8 @@
+use crate::replication::management::ActiveCrawls;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
@@ -47,7 +48,7 @@ impl Default for DaemonOptions {
 #[derive(Clone)]
 struct ConnectionContext {
     discovery: Arc<Discovery>,
-    active_crawls: Arc<AtomicU32>,
+    active_crawls: ActiveCrawls,
     progress_capacity: usize,
     write_timeout: Duration,
     stop_tx: mpsc::UnboundedSender<UnixStream>,
@@ -68,18 +69,19 @@ struct CrawlSubmission {
     signal: watch::Sender<owc_crawl::Signal>,
 }
 
-struct ActiveCounter(Arc<AtomicU32>);
+struct ActiveCrawl(ActiveCrawls, Arc<str>);
 
-impl ActiveCounter {
-    fn enter(counter: Arc<AtomicU32>) -> ActiveCounter {
-        counter.fetch_add(1, Ordering::Relaxed);
-        ActiveCounter(counter)
+impl ActiveCrawl {
+    fn enter(active: ActiveCrawls, pattern: &str) -> Self {
+        let pattern = Arc::<str>::from(pattern);
+        active.lock().unwrap().push(pattern.clone());
+        Self(active, pattern)
     }
 }
 
-impl Drop for ActiveCounter {
+impl Drop for ActiveCrawl {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.lock().unwrap().retain(|p| !Arc::ptr_eq(p, &self.1));
     }
 }
 
@@ -168,7 +170,7 @@ where
         .replication
         .enable_crawling(fetcher.clone(), logs.clone());
     let data = Arc::new(data);
-    let active_crawls = Arc::new(AtomicU32::new(0));
+    let active_crawls = discovery.replication.active_crawls.clone();
 
     let (cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
     let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<UnixStream>();
@@ -364,7 +366,7 @@ async fn run_crawl_worker<L, C>(
     fetcher: Arc<Fetcher<L, C>>,
     crawl_store: Arc<CrawlStore>,
     data: Arc<PathBuf>,
-    active_crawls: Arc<AtomicU32>,
+    active_crawls: ActiveCrawls,
     mut cancel: watch::Receiver<owc_crawl::Signal>,
     fatal_tx: mpsc::UnboundedSender<String>,
     logs: Logs,
@@ -373,7 +375,7 @@ async fn run_crawl_worker<L, C>(
     L: Lookup + Send + Sync + 'static,
     C: AddressCheck + Send + Sync + 'static,
 {
-    let _active = ActiveCounter::enter(active_crawls);
+    let _active = ActiveCrawl::enter(active_crawls, &submission.pattern);
     let mut progress = Some(submission.progress);
     let mut done = Some(submission.done);
     let mut drop_subscriber = Some(submission.drop_subscriber);
@@ -530,7 +532,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         if checked {
             return;
         }
-        let info = discovery.status(active_crawls.load(Ordering::Relaxed));
+        let info = discovery.status(active_crawls.lock().unwrap().len() as u32);
         if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
             return;
         }
@@ -554,6 +556,19 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 write_bounded(&mut writer, &response, write_timeout).await
             };
             let _ = unless_hung_up(&mut reader, lookup).await;
+        }
+        owc_control::protocol::COMMAND_FLEET => {
+            let (mut reader, mut writer) = stream.split();
+            let result = async {
+                let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
+                    (Some(id), Some(operation)) => {
+                        discovery.replication.manage(id, operation).await
+                    }
+                    _ => owc_control::fleet::Reply::Rejected,
+                };
+                write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await
+            };
+            let _ = unless_hung_up(&mut reader, result).await;
         }
         COMMAND_DOCTOR => {
             let (mut reader, mut writer) = stream.split();
@@ -1066,7 +1081,7 @@ mod tests {
                 longest_wait: Duration::from_secs(1),
             },
         ));
-        let active_crawls = Arc::new(AtomicU32::new(0));
+        let active_crawls = ActiveCrawls::default();
         let (_cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
         let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
         let (progress_tx, mut progress_rx) = mpsc::channel(1);
@@ -1097,7 +1112,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(active_crawls.load(Ordering::Relaxed), 0);
+        assert_eq!(active_crawls.lock().unwrap().len() as u32, 0);
         assert!(fatal_rx.try_recv().is_err());
         assert!(progress_rx.recv().await.is_some());
         assert!(progress_rx.recv().await.is_none());

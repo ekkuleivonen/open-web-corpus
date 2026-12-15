@@ -1,3 +1,4 @@
+pub mod fleet;
 pub mod local;
 
 use crate::ssh::Tunnel;
@@ -79,7 +80,7 @@ impl Session {
             crate::reads::local_peer(&self.0.local_data).await?
         };
         match (&self.0.saved, entry) {
-            (Some(saved), Some(entry)) if entry.matches(saved) => {
+            (Some(saved), Some(entry)) if entry.peer_id == saved.peer_id => {
                 if matches!(entry.state, crate::reads::PeerState::Stopped) {
                     Ok(())
                 } else {
@@ -539,7 +540,7 @@ pub async fn save_connection(
 ) -> Result<Choices, String> {
     let target = &connection.target;
     let found = crate::reads::find(target).await?.ok_or(MISMATCH)?;
-    if !found.matches(&connection) {
+    if found.peer_id != connection.peer_id {
         return Err(MISMATCH.into());
     }
     state.replace(

@@ -6,6 +6,12 @@
 
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
+**Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
+
+**Peer name and icon** — Private labels saved on the peer they describe. Your fleet can read them. They are not a peer ID, network name or SSH alias.
+
+**Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. A **saved limit** caps the contribution even when more is available.
+
 **Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**.
 
 **Invitation** — A signed message that lets a new peer join a network. It includes the network settings and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.

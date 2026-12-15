@@ -44,7 +44,7 @@ impl Linux {
     pub(super) fn command(&self) -> Command {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .env("HOME", self.0.path())
+            .env("HOME", self.0.path().canonicalize().unwrap())
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.path().display()));
         cmd
     }
@@ -53,11 +53,12 @@ impl Linux {
         let mut remote = Remote::open(self.command(), None).unwrap();
         let computer = remote.check("linux".into()).await.unwrap().computer;
         if computer.installed {
-            remote.peer().await.unwrap();
+            let line = remote.line().await.unwrap();
+            assert!(remote::compatible_peer(line.as_bytes()).unwrap().is_none());
             assert!(
-                remote
-                    .recommendation()
-                    .await
+                remote::status(line.as_bytes())
+                    .unwrap()
+                    .recommended
                     .unwrap()
                     .cpu_millicores
                     .is_some()
@@ -113,7 +114,13 @@ async fn interrupted_setup_does_not_publish_or_replace_a_peer() {
     let linux = Linux::new();
     let root = linux.0.path();
     fs::create_dir_all(root.join(".local/bin")).unwrap();
-    symlink(crate::bundled_owc().unwrap(), root.join(".local/bin/owc")).unwrap();
+    linux.tool(
+        ".local/bin/owc",
+        &format!(
+            "exec {} \"$@\"",
+            remote::quote(crate::bundled_owc().unwrap().to_str().unwrap())
+        ),
+    );
     let r = linux.request().await;
     let mut remote = Remote::open(linux.command(), Some(&r)).unwrap();
     remote.check("linux".into()).await.unwrap();
@@ -161,4 +168,33 @@ async fn a_changed_destination_cannot_install_and_installing_alone_never_creates
     assert!(prepare(cmd, &r).await.unwrap().is_none());
     assert!(linux.request().await.computer.installed);
     assert!(!linux.0.path().join(".local/share/owc/peer").exists());
+}
+
+#[tokio::test]
+async fn never_install_over_existing_data_or_through_a_redirected_folder() {
+    let linux = Linux::new();
+    let root = linux.0.path();
+    let r = linux.request().await;
+    let data = root.join(".local/share/owc");
+    let existing = root.join("existing");
+    fs::create_dir_all(data.parent().unwrap()).unwrap();
+    fs::create_dir(&existing).unwrap();
+    symlink(&existing, &data).unwrap();
+    assert!(
+        prepare(linux.command(), &r)
+            .await
+            .unwrap_err()
+            .contains("permissions")
+    );
+    fs::remove_file(&data).unwrap();
+    fs::create_dir(&data).unwrap();
+    symlink(&existing, data.join("peer")).unwrap();
+    assert!(
+        prepare(linux.command(), &r)
+            .await
+            .unwrap_err()
+            .contains("already exists")
+    );
+    assert!(!root.join(".local/bin").exists());
+    assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);
 }

@@ -316,7 +316,7 @@ export function Finish({
         <p className="text-muted-foreground">
           This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
         </p>
-        <Invitations ssh={status.ssh} newFleet={action === "network" || action === "create"} />
+        <Invitations status={status} newFleet={action === "network" || action === "create"} />
         <Button
           className="mt-3 w-full"
           size="lg"
@@ -329,7 +329,7 @@ export function Finish({
           <ArrowRight />
         </Button>
         <p className="text-center text-xs text-muted-foreground">
-          You can also back up and invite later from Peer.
+          You can also back up and invite later from My fleet.
         </p>
       </section>
     </main>

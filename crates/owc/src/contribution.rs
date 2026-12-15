@@ -6,7 +6,10 @@ use std::thread::available_parallelism;
 use iroh::EndpointAddr;
 use isocountry::CountryCode;
 use maxminddb::{Reader, geoip2};
-use owc_control::Contribution;
+use owc_control::{
+    Contribution,
+    fleet::{Amounts, Limit},
+};
 use owc_fetcher::address::is_public;
 pub(crate) use owc_query::resources::disk;
 use owc_query::resources::memory;
@@ -58,6 +61,45 @@ impl Limits {
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         if *self != Self::default() {
             owc_keys::save_private(&dir.join("contribution.json"), &serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+
+    pub fn amounts(&self) -> Amounts {
+        Amounts {
+            cpu_millicores: self.cpu_millicores,
+            memory_bytes: self.memory_bytes,
+            disk_bytes: self.disk_bytes,
+        }
+    }
+
+    pub(crate) fn edit(
+        &mut self,
+        recommended: &Contribution,
+        stored_bytes: u64,
+        cpu: Limit,
+        memory: Limit,
+        storage: Limit,
+    ) -> Result<(), String> {
+        for (field, limit, max) in [
+            (&mut self.cpu_millicores, cpu, recommended.cpu_millicores),
+            (&mut self.memory_bytes, memory, recommended.memory_bytes),
+            (
+                &mut self.disk_bytes,
+                storage,
+                recommended
+                    .disk_bytes
+                    .map(|n| n.saturating_add(stored_bytes)),
+            ),
+        ] {
+            *field = match limit {
+                Limit::Keep => continue,
+                Limit::Recommended => None,
+                Limit::At(value) if max.max(*field).is_some_and(|max| value <= max) => Some(value),
+                Limit::At(_) => {
+                    return Err("That limit is too high. Check the peer’s current limits and recommendations.".into());
+                }
+            };
         }
         Ok(())
     }
@@ -147,6 +189,25 @@ impl Capacity {
         }
     }
 
+    pub(crate) fn readings(&self, dir: &Path) -> (Amounts, Amounts) {
+        let (cpu_millicores, idle, memory_bytes) = owc_query::resources::host();
+        let disk_bytes = rustix::fs::statvfs(dir)
+            .ok()
+            .and_then(|v| v.f_blocks.checked_mul(v.f_frsize));
+        (
+            Amounts {
+                cpu_millicores,
+                memory_bytes,
+                disk_bytes,
+            },
+            Amounts {
+                cpu_millicores: idle.zip(self.cpu).map(|(idle, allowed)| idle.min(allowed)),
+                memory_bytes: self.memory,
+                disk_bytes: self.disk,
+            },
+        )
+    }
+
     pub fn contribution(&self, limits: &Limits, ip_country: Option<String>) -> Contribution {
         fn share(available: Option<u64>, cap: Option<u64>) -> Option<u64> {
             available.map(|n| (n / 2).min(cap.unwrap_or(u64::MAX)))
@@ -217,6 +278,32 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Contribution> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lowering_a_saved_limit_can_exceed_the_recommendation_and_storage_includes_existing_data() {
+        let gib = 1 << 30;
+        let capacity = Capacity {
+            cpu: Some(4000),
+            memory: Some(4 * gib),
+            disk: Some(40 * gib),
+        };
+        let mut limits = Limits {
+            memory_bytes: Some(3 * gib),
+            ..Limits::default()
+        };
+        let stored = 50 * gib;
+        let recommended = capacity.contribution(&Limits::default(), None);
+        let edit = |limits: &mut Limits, memory, disk| {
+            limits.edit(&recommended, stored, Limit::Keep, memory, disk)
+        };
+        edit(&mut limits, Limit::At(5 * gib / 2), Limit::At(60 * gib)).unwrap();
+        assert_eq!(limits.memory_bytes, Some(5 * gib / 2));
+        let actual = capacity.contribution(&limits.clone().after_storing(stored), None);
+        assert_eq!(actual.memory_bytes, Some(2 * gib));
+        assert_eq!(actual.disk_bytes, Some(10 * gib));
+        assert!(edit(&mut limits, Limit::At(3 * gib), Limit::Keep).is_err());
+        assert!(edit(&mut limits, Limit::Keep, Limit::At(70 * gib + 1)).is_err());
+    }
 
     #[test]
     fn only_the_limited_share_and_known_country_go_on_the_wire() {

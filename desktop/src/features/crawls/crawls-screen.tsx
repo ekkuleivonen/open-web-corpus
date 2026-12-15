@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { openNewCrawl } from "@/app/session";
@@ -12,7 +12,8 @@ import { control, type PeerStatus, type Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import { CrawlDetails, CrawlStatus, duration } from "./details";
-import { Timestamp } from "./display";
+import { useKnownPeers } from "@/features/peer/fleet";
+import { PeerNames, Timestamp } from "./display";
 import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
 import { historyQuery, useRequests } from "./queries";
 
@@ -30,10 +31,13 @@ export function CrawlView({ children }: { children: ReactNode }) {
 }
 
 export function CrawlsScreen() {
+  const known = useKnownPeers(useQueryClient());
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
   const { generation, peer } = status.data;
-  return <Crawls peer={peer} scope={{ generation, networkId: peer.networkId }} />;
+  const scope = { generation, networkId: peer.networkId };
+  const name = (peerId: string) => known({ ...scope, fleetId: peer.fleetId, peerId })?.data?.profile.name;
+  return <PeerNames.Provider value={name}><Crawls peer={peer} scope={scope} /></PeerNames.Provider>;
 }
 
 function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {

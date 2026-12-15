@@ -1,10 +1,13 @@
 mod data;
+pub mod fleet;
 pub mod frame;
 pub mod parsed;
 pub mod protocol;
 
 #[cfg(unix)]
 pub mod client;
+#[cfg(unix)]
+pub mod remote;
 #[cfg(unix)]
 pub mod transport;
 

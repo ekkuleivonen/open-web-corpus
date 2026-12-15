@@ -3,20 +3,23 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContributionReview } from "@/features/network/contribution";
-import { control, type Connection, type Limits } from "@/lib/control";
+import { control, type Connection, type FirstPeer, type NetworkStatus, type Limits } from "@/lib/control";
+
+import { rememberSSH } from "@/features/peer/fleet";
 
 type Props = {
   setPreparing: (busy: boolean) => void;
   ready: (connection: Connection) => void;
+  fleet?: NetworkStatus;
 };
 
-export function FirstRemotePeer({ ready, setPreparing }: Props) {
+export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
   const [destination, setDestination] = useState("");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(fleet?.network ?? "");
   const [ssh, setSsh] = useState("");
   const [limits, save] = useState<Limits>({});
   const check = useQuery({
-    queryKey: ["check-remote", ssh],
+    queryKey: ["check-remote", ssh, fleet?.generation],
     queryFn: () => control.checkRemote(ssh),
     enabled: !!ssh,
     networkMode: "always",
@@ -25,18 +28,49 @@ export function FirstRemotePeer({ ready, setPreparing }: Props) {
     gcTime: 0,
   });
   const setup = useMutation({
-    mutationFn: control.prepareRemote,
+    mutationFn: async (request: FirstPeer) => {
+      if (!fleet) return control.prepareRemote(request);
+      const peerId = await control.addComputer(request, fleet.generation);
+      if (!peerId) return null;
+      const target = { ssh, data: null };
+      const { networkId, fleetId } = fleet.peer!;
+      rememberSSH({ generation: fleet.generation, networkId, fleetId, peerId }, target);
+      return { target, peerId };
+    },
     networkMode: "always",
     retry: false,
     onMutate: () => setPreparing(true),
     onSettled: () => setPreparing(false),
-    onSuccess: async (connection) => {
-      if (!connection) await check.refetch();
+    onSuccess: async (connection, request) => {
+      if (connection) return;
+      const next = await check.refetch({ throwOnError: true });
+      const computer = next.data?.computer;
+      const expected = request.computer;
+      if (
+        !computer?.installed ||
+        computer.ssh !== expected.ssh ||
+        computer.user !== expected.user ||
+        computer.home !== expected.home ||
+        computer.boot !== expected.boot ||
+        computer.arch !== expected.arch
+      ) {
+        throw new Error("The computer or installation changed. Check the destination again.");
+      }
     },
   });
   const error = check.error ?? setup.error;
   const info = check.data;
   const computer = info?.computer;
+  if (setup.data && fleet)
+    return (
+      <>
+        <p role="status">
+          Peer started on {ssh}. It will appear in My fleet when the connected peer verifies its fleet binding.
+        </p>
+        <p className="font-mono text-xs break-all select-text">{setup.data.peerId}</p>
+        <Button onClick={() => ready(setup.data!)}>Done</Button>
+      </>
+    );
   if (setup.data)
     return (
       <>
@@ -52,7 +86,7 @@ export function FirstRemotePeer({ ready, setPreparing }: Props) {
     );
   return (
     <>
-      <h1 className="text-xl font-semibold">Start a new network over SSH</h1>
+      {!fleet && <h1 className="text-xl font-semibold">Start a new network over SSH</h1>}
       {!ssh ? (
         <form
           className="space-y-3"
@@ -61,14 +95,23 @@ export function FirstRemotePeer({ ready, setPreparing }: Props) {
             setSsh(destination.trim());
           }}
         >
-          <p>
-            This creates a separate network and fleet. To add a computer to your fleet instead, use a private
-            invitation.
-          </p>
-          <label className="block space-y-1">
-            Network name
-            <Input required value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
+          {fleet ? (
+            <p>
+              Use your own Linux computer. After review, a private invitation containing your fleet secret goes
+              directly to that computer over SSH.
+            </p>
+          ) : (
+            <>
+              <p>
+                This creates a separate network and fleet. To add a computer to your fleet instead, choose Add
+                another computer in My fleet.
+              </p>
+              <label className="block space-y-1">
+                Network name
+                <Input required value={name} onChange={(e) => setName(e.target.value)} />
+              </label>
+            </>
+          )}
           <label className="block space-y-1">
             SSH alias or user@computer
             <Input required value={destination} onChange={(e) => setDestination(e.target.value)} />
@@ -91,8 +134,9 @@ export function FirstRemotePeer({ ready, setPreparing }: Props) {
             {info.recommended ? (
               <>
                 <p className="select-text">
-                  Create a stopped peer in <code>{computer.home}/.local/share/owc/peer</code>. Its peer key stays
-                  on {ssh}. Traffic may cost money.
+                  {fleet ? "Add and start a peer in" : "Create a stopped peer in"}{" "}
+                  <code>{computer.home}/.local/share/owc/peer</code>. Its peer key stays on {ssh}. Traffic may cost
+                  money.
                 </p>
                 <ContributionReview
                   name={name.trim()}
@@ -108,7 +152,13 @@ export function FirstRemotePeer({ ready, setPreparing }: Props) {
               </p>
             )}
             <Button onClick={() => setup.mutate({ computer, limits, name: name.trim() })}>
-              {setup.isPending ? "Preparing…" : info.recommended ? "Create peer" : "Install and review"}
+              {setup.isPending
+                ? "Preparing…"
+                : info.recommended
+                  ? fleet
+                    ? "Add and start peer"
+                    : "Create peer"
+                  : "Install and review"}
             </Button>
           </fieldset>
         )

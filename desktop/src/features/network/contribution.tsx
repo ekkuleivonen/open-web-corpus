@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import type { Contribution, Limits } from "@/lib/control";
+import type { Contribution, Limits, Edit } from "@/lib/control";
 
 const fields = [
   { key: "cpu_millicores", label: "CPU", Icon: Cpu, unit: "millicores", scale: 1 },
@@ -85,19 +85,46 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
   );
 }
 
-export function editedLimits(form: FormData, recommended: Contribution) {
+export function editedLimits(form: FormData, recommended: Contribution, saved: Limits = {}) {
   const next: Limits = {};
   for (const { key, scale } of fields) {
     const amount = form.get(key);
     const max = recommended[key];
-    if (amount === null || amount === "" || (max != null && Number(amount) === Math.floor(max / scale))) continue;
+    const previous = saved[key];
+    if (previous != null && amount === String(Math.floor(previous / scale))) {
+      next[key] = previous;
+      continue;
+    }
+    if (amount === null || amount === "") continue;
+    if (max != null && (previous == null || previous <= max) && Number(amount) === Math.floor(max / scale)) continue;
     next[key] = Number(amount) * scale;
   }
   return next;
 }
 
-function Editor({ name, recommended, limits, save, cancel }: Props & { cancel: () => void }) {
+export function changes(saved: Limits, next: Limits): Edit {
+  const edit = {} as Edit;
+  for (const { key } of fields) {
+    const amount = next[key];
+    edit[key] =
+      (saved[key] ?? null) === (amount ?? null) ? "Keep" : amount == null ? "Recommended" : { At: amount };
+  }
+  return edit;
+}
+
+export function Editor({
+  name,
+  recommended: contribution,
+  storedBytes = 0,
+  limits,
+  save,
+  cancel,
+}: Omit<Props, "save"> & { storedBytes?: number; save?: Props["save"]; cancel: () => void }) {
   const [reset, restore] = useState(0);
+  const recommended = {
+    ...contribution,
+    disk_bytes: contribution.disk_bytes == null ? null : contribution.disk_bytes + storedBytes,
+  };
   return (
     <DialogContent className="max-h-[calc(100vh-5rem)] overflow-y-auto">
       <DialogHeader>
@@ -111,7 +138,7 @@ function Editor({ name, recommended, limits, save, cancel }: Props & { cancel: (
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          save(editedLimits(new FormData(event.currentTarget), recommended));
+          save?.(editedLimits(new FormData(event.currentTarget), recommended, reset ? {} : limits));
         }}
       >
         {fields.map((field) => (
@@ -122,6 +149,14 @@ function Editor({ name, recommended, limits, save, cancel }: Props & { cancel: (
             limit={reset ? undefined : limits[field.key]}
           />
         ))}
+        {storedBytes > 0 && (
+          <p className="text-xs text-muted-foreground">
+            The storage limit includes{" "}
+            {(storedBytes / 2 ** 20).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB already stored.
+            Lowering it won’t delete data.
+          </p>
+        )}
+        {!save && <p role="status">Wait for a fresh reply before saving.</p>}
         <DialogFooter>
           <Button className="mr-auto" variant="link" type="button" onClick={() => restore(reset + 1)}>
             Restore recommendations
@@ -129,7 +164,7 @@ function Editor({ name, recommended, limits, save, cancel }: Props & { cancel: (
           <Button variant="outline" type="button" onClick={cancel}>
             Cancel
           </Button>
-          <Button>Save changes</Button>
+          <Button disabled={!save}>Save changes</Button>
         </DialogFooter>
       </form>
     </DialogContent>
@@ -146,8 +181,9 @@ function Amount({
   limit?: number | null;
 }) {
   const { key, label, unit, scale } = field;
-  const max = recommended == null ? undefined : Math.floor(recommended / scale);
-  const [value, setValue] = useState(String(limit == null ? (max ?? "") : limit / scale));
+  const max =
+    recommended == null && limit == null ? undefined : Math.floor(Math.max(recommended ?? 0, limit ?? 0) / scale);
+  const [value, setValue] = useState(String(limit == null ? (max ?? "") : Math.floor(limit / scale)));
   return (
     <div className="space-y-1.5 text-sm">
       <label className="flex items-baseline justify-between gap-3 font-medium" htmlFor={key}>

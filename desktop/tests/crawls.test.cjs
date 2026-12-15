@@ -189,7 +189,8 @@ test("both activity lines share one selected interval and only peers in this fle
     "@/lib/text": load("../../lib/text"),
     "./display": display,
   });
-  const chart = (rows) => renderToStaticMarkup(createElement(CrawlActivity, { data: activity(rows), fleet: "mine" }));
+  const chart = (rows) => renderToStaticMarkup(createElement(display.PeerNames.Provider, { value: () => "Helsinki" },
+    createElement(CrawlActivity, { data: activity(rows), fleet: "mine" })));
   const html = chart([
     [1000, 1001, 0, "vps", "mine", 10, 0],
     [1000, 1001, 1, "vps", "mine", 1, 0],
@@ -200,9 +201,9 @@ test("both activity lines share one selected interval and only peers in this fle
   assert.match(html, /aria-valuetext="[^"]+3 captures · 2 fetching peers"/);
   assert.match(html, /2 peers · 13 captures/);
   const [mine, other] = html.split("<tbody>")[1].split("</tr>");
-  assert.match(mine, /vps.*Yours.*<td>1<\/td><td>11<\/td>/);
+  assert.match(mine, /Helsinki.*Copy peer ID: vps.*Yours.*<td>1<\/td><td>11<\/td>/);
   assert.match(other, /alice.*<td>2<\/td><td>2<\/td>/);
-  assert.doesNotMatch(other, /Yours|fleet/i);
+  assert.doesNotMatch(other, /Yours|fleet|Helsinki/i);
   const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
   assert.doesNotMatch(single, /type="range"|polyline/);
   assert.match(single, /1 capture · 1 fetching peer/);
@@ -210,7 +211,8 @@ test("both activity lines share one selected interval and only peers in this fle
 
 test("Crawls starts with All crawls and never reports an incomplete lookup as no matches", () => {
   const { CrawlView, CrawlsScreen } = load("crawls-screen", {
-    "@tanstack/react-query": { useQuery: () => ({ data: { rows: [], incomplete: true } }) },
+    "@tanstack/react-query": { useQueryClient: () => ({}), useQuery: () => ({ data: { rows: [], incomplete: true } }) },
+    "@/features/peer/fleet": { useKnownPeers: () => () => undefined },
     "@/app/session": {},
     "@/components/data-table": {},
     "@/components/layout/screen": { Screen: "main", EmptyState: "div", Inspector: "aside" },

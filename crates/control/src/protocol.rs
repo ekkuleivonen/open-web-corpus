@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -17,6 +17,7 @@ pub const COMMAND_PARSED: u32 = 8;
 pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
+pub const COMMAND_FLEET: u32 = 12;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -30,6 +31,7 @@ pub const RESPONSE_PARSED: u32 = 10;
 pub const RESPONSE_DOCTOR: u32 = 11;
 pub const RESPONSE_LOGS: u32 = 12;
 pub const RESPONSE_REMOVED: u32 = 13;
+pub const RESPONSE_FLEET: u32 = 14;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 
@@ -474,6 +476,8 @@ pub struct Request {
     pub logs: Option<u16>,
     #[n(7)]
     pub peer_id: Option<String>,
+    #[n(8)]
+    pub fleet: Option<crate::fleet::Operation>,
 }
 
 impl Request {
@@ -486,6 +490,7 @@ impl Request {
             parsed: None,
             logs: None,
             peer_id: None,
+            fleet: None,
         }
     }
 
@@ -507,6 +512,13 @@ impl Request {
 
     pub fn check_target() -> Request {
         Request::base(COMMAND_CHECK_TARGET)
+    }
+
+    pub fn fleet(peer_id: String, operation: crate::fleet::Operation) -> Request {
+        let mut req = Request::base(COMMAND_FLEET);
+        req.peer_id = Some(peer_id);
+        req.fleet = Some(operation);
+        req
     }
 
     pub fn remove(peer_id: String) -> Request {
@@ -589,6 +601,8 @@ pub struct Response {
     pub doctor: Option<DoctorReport>,
     #[n(12)]
     pub logs: Option<RecentLogs>,
+    #[n(13)]
+    pub fleet: Option<crate::fleet::Reply>,
 }
 
 impl Response {
@@ -605,6 +619,7 @@ impl Response {
             parsed: None,
             query_status: None,
             doctor: None,
+            fleet: None,
             logs: None,
         }
     }
@@ -649,6 +664,12 @@ impl Response {
         let mut resp = Response::base(RESPONSE_INVITATION);
         resp.invitation = Some(ticket);
         resp
+    }
+
+    pub fn fleet(reply: crate::fleet::Reply) -> Response {
+        let mut response = Response::base(RESPONSE_FLEET);
+        response.fleet = Some(reply);
+        response
     }
 
     pub fn removed() -> Response {

@@ -165,8 +165,8 @@ enum FleetCommand {
     Backup(PrivateFile),
     #[command(about = "Write a fleet invitation for your own computer. Contains your fleet secret")]
     Invite(PrivateFile),
-    #[command(about = "SSH fleet addition is not available yet; use fleet invite instead")]
-    Add { destination: String },
+    #[command(about = "Review and add your own Linux computer to this fleet over verified SSH")]
+    Add(setup::Add),
     #[command(
         about = "Remove one peer ID in your fleet. Anyone with the fleet secret can still create a new peer"
     )]
@@ -360,7 +360,11 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         .map_err(client_error)
     };
     let output = match cli.command {
-        Command::Join { stdin, fleet_secret, start } => start.join(&data, stdin, fleet_secret).await,
+        Command::Join {
+            stdin,
+            fleet_secret,
+            start,
+        } => start.join(&data, stdin, fleet_secret).await,
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
@@ -476,32 +480,41 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 Ok(Some("peer stopped".to_owned()))
             }
         },
-        Command::Fleet { command } => {
-            match command {
-                FleetCommand::Backup(output) => {
-                    output.membership(&peer_dir)?.0.fleet_secret(&peer_dir)?.save(&output.file)
-                        .map_err(|e| e.to_string())?;
-                    Ok(Some("Fleet secret saved. Keep it private and safe.".into()))
-                }
-                FleetCommand::Invite(output) => {
-                    let (saved, peer) = output.membership(&peer_dir)?;
-                    Network::invite_fleet(&peer_dir, &saved, &peer, &invite().await?, &output.file)?;
-                    Ok(Some("Fleet invitation saved. It contains your fleet secret. Transfer it privately to your own computer, then delete both copies.".into()))
-                }
-                FleetCommand::Add { .. } => Err("SSH fleet addition is not available yet. Use `owc fleet invite desktop.invitation`, transfer it privately, then run `owc join --stdin < desktop.invitation` there.".into()),
-                FleetCommand::Remove { peer_id } => {
-                    Client::connect(&peer_dir)
-                        .await
-                        .map_err(client_error)?
-                        .remove(peer_id)
-                        .await
-                        .map_err(client_error)?;
-                    Ok(Some("Peer ID removed. Anyone with the fleet secret can still create a new peer.".into()))
-                }
+        Command::Fleet { command } => match command {
+            FleetCommand::Backup(output) => {
+                output
+                    .membership(&peer_dir)?
+                    .0
+                    .fleet_secret(&peer_dir)?
+                    .save(&output.file)
+                    .map_err(|e| e.to_string())?;
+                Ok(Some("Fleet secret saved. Keep it private and safe.".into()))
             }
-        }
+            FleetCommand::Invite(output) => {
+                let (saved, peer) = output.membership(&peer_dir)?;
+                Network::invite_fleet(&peer_dir, &saved, &peer, &invite().await?, &output.file)?;
+                Ok(Some("Fleet invitation saved. It contains your fleet secret. Transfer it privately to your own computer, then delete both copies.".into()))
+            }
+            FleetCommand::Add(add) => add.run(&peer_dir).await,
+            FleetCommand::Remove { peer_id } => {
+                Client::connect(&peer_dir)
+                    .await
+                    .map_err(client_error)?
+                    .remove(peer_id)
+                    .await
+                    .map_err(client_error)?;
+                Ok(Some(
+                    "Peer ID removed. Anyone with the fleet secret can still create a new peer."
+                        .into(),
+                ))
+            }
+        },
         Command::Network { command } => match command {
-            NetworkCommand::Create { name, protection, start } => start.create(&data, name, protection).await,
+            NetworkCommand::Create {
+                name,
+                protection,
+                start,
+            } => start.create(&data, name, protection).await,
             NetworkCommand::Invite => invite().await.map(Some),
         },
     }?;

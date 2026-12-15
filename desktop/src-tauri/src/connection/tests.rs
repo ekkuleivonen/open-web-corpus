@@ -480,3 +480,89 @@ async fn only_an_owned_request_can_cancel_its_live_control_stream() {
     assert_eq!(task.await.unwrap().unwrap_err(), "crawl cancelled");
     assert!(running.cancel(generation, "owned".into()).is_err());
 }
+
+#[tokio::test]
+async fn only_unreachable_members_allow_recovery_and_a_lost_edit_never_changes_the_session() {
+    use owc_control::fleet::{Operation, Profile, Reply};
+    let fixture = Fixture::confirmed().await;
+    let session = fixture.state.active().unwrap();
+    let member = fleet::Member {
+        network_id: "abcd".repeat(16),
+        fleet_id: "ef01".repeat(16),
+        peer_id: "helsinki".into(),
+    };
+    let mut valid = status("peer");
+    valid
+        .status
+        .as_mut()
+        .unwrap()
+        .fleet_ids
+        .insert(member.peer_id.clone(), member.fleet_id.clone());
+    let mut removed = valid.clone();
+    removed
+        .status
+        .as_mut()
+        .unwrap()
+        .removed
+        .push(member.peer_id.clone());
+    for response in [status("peer"), removed] {
+        let (result, ()) = tokio::join!(
+            session.check_recovery(&member),
+            fixture.expect_no_command(response)
+        );
+        assert!(result.unwrap_err().contains("current member"));
+    }
+    for reply in [
+        Reply::Rejected,
+        Reply::UnsupportedProtocol,
+        Reply::Failed("busy".into()),
+        Reply::Unreachable,
+    ] {
+        let (result, ()) = tokio::join!(session.check_recovery(&member), async {
+            let mut socket = fixture.reply(valid.clone()).await;
+            assert_eq!(
+                read_frame::<_, Request>(&mut socket).await.unwrap(),
+                Some(Request::fleet(member.peer_id.clone(), Operation::Inspect))
+            );
+            write_frame(&mut socket, &Response::fleet(reply.clone()))
+                .await
+                .unwrap();
+        });
+        assert_eq!(result.is_ok(), reply == Reply::Unreachable);
+    }
+    let change = Operation::Rename(Profile::default());
+    for operation in [Operation::Inspect, change.clone()] {
+        let (result, ()) = tokio::join!(session.fleet(&member, operation.clone()), async {
+            let mut socket = fixture.reply(valid.clone()).await;
+            assert_eq!(
+                read_frame::<_, Request>(&mut socket).await.unwrap(),
+                Some(Request::fleet(member.peer_id.clone(), operation.clone()))
+            );
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(9)).await;
+            use tokio::io::AsyncReadExt;
+            assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            tokio::time::resume();
+        });
+        if operation == Operation::Inspect {
+            assert!(result.unwrap_err().contains("didn’t reply in time"));
+        } else {
+            assert_eq!(result.unwrap_err(), UNKNOWN);
+        }
+    }
+    let (result, ()) = tokio::join!(session.fleet(&member, change.clone()), async {
+        let mut socket = fixture.reply(valid.clone()).await;
+        assert_eq!(
+            read_frame::<_, Request>(&mut socket).await.unwrap(),
+            Some(Request::fleet(member.peer_id.clone(), change))
+        );
+    });
+    assert_eq!(result.unwrap_err(), UNKNOWN);
+    assert_eq!(fixture.state.snapshot().generation, session.generation());
+    assert_eq!(fixture.state.snapshot().selected, Some(Target::local()));
+    assert!(
+        timeout(Duration::from_millis(100), fixture.listener.accept())
+            .await
+            .is_err()
+    );
+}

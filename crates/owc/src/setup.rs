@@ -4,11 +4,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use owc::Limits;
-use owc::network::{Joined, Network, Protection};
+use owc::network::{Joined, Membership, Network, Protection};
+use owc_control::remote::{self, Computer, PeerState, Remote};
 use owc_control::{Contribution, MAX_INVITATION, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
+use tokio::time::{Duration, timeout};
 
 const DUPLICATE: &str =
     "a peer already exists; connect to it, use `owc peer start` or choose a fresh --data folder";
@@ -26,6 +28,115 @@ pub struct Start {
     review: bool,
     #[arg(long, hide = true, requires = "yes")]
     reviewed: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct Add {
+    destination: String,
+    #[arg(long, hide = true, requires = "expected_peer")]
+    reviewed: Option<String>,
+    #[arg(long, hide = true, requires = "reviewed")]
+    expected_peer: Option<String>,
+    #[command(flatten)]
+    limits: Limits,
+}
+
+impl Add {
+    pub async fn run(mut self, folder: &Path) -> Result<Option<String>, String> {
+        let (saved, key) = Membership::load(folder)?;
+        let name = saved.network.name.as_deref().unwrap_or("Unnamed network");
+        let native = self.reviewed.is_some();
+        let computer: Computer = if let Some(json) = self.reviewed {
+            serde_json::from_str(&json).map_err(|_| "Invalid destination.")?
+        } else {
+            if !io::stderr().is_terminal() {
+                return Err(
+                    "Use a terminal to review the destination, or transfer a private invitation."
+                        .into(),
+                );
+            }
+            let mut check = remote::check_remote(self.destination.clone()).await?;
+            if !check.computer.installed {
+                let question = format!(
+                    "Install owc {} in {}:.local/bin for {}? [y/N]",
+                    check.version, self.destination, check.computer.user
+                );
+                if !matches!(prompt(&question)?.to_lowercase().as_str(), "y" | "yes") {
+                    return Err("setup cancelled".into());
+                }
+                let mut expected = check.computer;
+                let request = remote::Request {
+                    computer: expected,
+                    name: String::new(),
+                    limits: Default::default(),
+                };
+                timeout(
+                    Duration::from_secs(300),
+                    Remote::prepare(remote::remote_command(&self.destination)?, &request, true),
+                )
+                .await
+                .map_err(|_| remote::LOST)??;
+                expected = request.computer;
+                expected.installed = true;
+                check = remote::check_remote(self.destination.clone()).await?;
+                if check.computer != expected {
+                    return Err("The destination changed. Check it again.".into());
+                }
+            }
+            eprintln!(
+                "Add {} as {} in {}/.local/share/owc. This sends your fleet secret over SSH and starts a new peer there.",
+                self.destination, check.computer.user, check.computer.home
+            );
+            confirm(
+                name,
+                &check.recommended.ok_or(remote::INVALID)?,
+                &mut self.limits,
+            )?;
+            check.computer
+        };
+        if computer.ssh != self.destination
+            || self
+                .expected_peer
+                .is_some_and(|id| id != saved.peer.to_string())
+        {
+            return Err("The connection changed.".into());
+        }
+        let request = remote::Request {
+            computer,
+            name: String::new(),
+            limits: self.limits.amounts(),
+        };
+        timeout(Duration::from_secs(300), async {
+            let command = remote::remote_command(&self.destination)?;
+            let Some(remote) = Remote::prepare(command, &request, true).await? else {
+                return Ok(None);
+            };
+            let mut client = owc_control::Client::connect(folder).await.map_err(|e| e.to_string())?;
+            let current = client.check_target().await.map_err(|e| e.to_string())?;
+            if current.peer_id != saved.peer.to_string()
+                || current.fleet_id != saved.fleet_id.to_string()
+                || current.network_id != saved.network.id()
+                || current.removed.contains(&current.peer_id)
+            {
+                return Err("Not a current member of this fleet.".into());
+            }
+            let ticket = client.invite().await.map_err(|e| e.to_string())?;
+            let invitation = Network::fleet_invitation(folder, &saved, &key, &ticket)?;
+            let peer = remote.join(&invitation).await?;
+            if peer.network_id != current.network_id
+                || peer.fleet_id.as_ref() != Some(&current.fleet_id)
+                || current.fleet_ids.contains_key(&peer.peer_id)
+                || peer.state != PeerState::Running
+            {
+                return Err("Could not confirm the new peer. Check its identity and state before continuing.".into());
+            }
+            Ok(Some(if native {
+                peer.peer_id
+            } else {
+                format!("Added peer {} to {name}. Looking for other peers.", peer.peer_id)
+            }))
+        }).await.map_err(|_| remote::LOST)?
+    }
 }
 
 fn prompt(message: &str) -> Result<String, String> {
@@ -114,7 +225,7 @@ fn edit(
 
 fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Result<(), String> {
     eprintln!(
-        "This computer can fetch and index public pages, help answer queries, and store and share pages and indexes."
+        "The peer can fetch and index public pages, help answer queries, and store and share pages and indexes."
     );
     loop {
         let label = if *limits == Limits::default() {
@@ -123,7 +234,7 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
             "contribution"
         };
         eprintln!(
-            "Your {label} to {name} (based on this computer’s hardware):\nCPU {} · Memory {} · Storage {}",
+            "Your {label} to {name} (based on the peer’s computer):\nCPU {} · Memory {} · Storage {}",
             amount(
                 recommended.cpu_millicores,
                 limits.cpu_millicores,

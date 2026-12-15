@@ -225,6 +225,27 @@ impl Fleets {
             .map(|entry| entry.signed.binding.fleet_id)
     }
 
+    pub(super) fn in_my_fleet(&self, peer: EndpointId) -> bool {
+        let state = self.state.lock().unwrap();
+        [self.own.peer, peer].iter().all(|id| {
+            state.known.get(id).is_some_and(|e| {
+                e.removal.is_none() && e.signed.binding.fleet_id == self.own.binding.fleet_id
+            })
+        })
+    }
+
+    pub(super) fn while_member<T>(
+        &self,
+        peer: EndpointId,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _guard = self.disk.lock().unwrap();
+        if !self.in_my_fleet(peer) {
+            return Err("Not in this fleet.".into());
+        }
+        f()
+    }
+
     pub fn removed(&self, peer: EndpointId) -> bool {
         self.state
             .lock()
@@ -290,7 +311,9 @@ impl Fleets {
                     let Some(conn) = handle.upgrade() else {
                         return false;
                     };
-                    if conn.remote_id() != peer {
+                    if conn.remote_id() != peer
+                        && (peer != self.own.peer || conn.alpn() != super::management::ALPN)
+                    {
                         return true;
                     }
                     conn.close(1u8.into(), b"removed peer ID");

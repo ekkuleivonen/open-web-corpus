@@ -352,7 +352,7 @@ const REFRESH: &str = "refresh";
 const GO_ITEMS: [(&str, &str, &str); 4] = [
     ("go-query", "Query", "CmdOrCtrl+1"),
     ("go-crawls", "Crawls", "CmdOrCtrl+2"),
-    ("go-peer", "Peer", "CmdOrCtrl+3"),
+    ("go-peer", "My fleet", "CmdOrCtrl+3"),
     ("go-logs", "Logs", "CmdOrCtrl+4"),
 ];
 
@@ -504,6 +504,10 @@ pub fn run() {
             cancel_sql,
             export_csv,
             reads::discover,
+            connection::fleet::fleet_peer,
+            connection::fleet::add_computer,
+            setup::update::check_member,
+            setup::update::change_member,
             setup::check_remote,
             setup::prepare_remote,
             setup::update::inspect_update,
